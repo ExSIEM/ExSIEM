@@ -78,6 +78,21 @@ const TENANT = "default";
     ["APT29 Cozy Bear TTPs Detected", "NOBELIUM", "Midnight Blizzard (retired)"],
     ["APT29 Cozy Bear TTPs Detected", "Midnight Blizzard", "Midnight Blizzard (retired)"],
     ["APT29 Cozy Bear TTPs Detected", "avsvmcloud.com", "all three"],
+    // Folded in when "Midnight Blizzard Russia-Nexus Credential Attack" (pack12)
+    // was retired into this survivor in 2.1062.0 — it had shipped after the
+    // consolidation above and put a SECOND critical on every SUNBURST hit
+    // (B52-DET-001). These six are the indicators it carried that the survivor
+    // did not already reach, so they are what the merge had to preserve.
+    ["APT29 Cozy Bear TTPs Detected", "UNC2452", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
+    ["APT29 Cozy Bear TTPs Detected", "Dark Halo", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
+    ["APT29 Cozy Bear TTPs Detected", "MagicWeb", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
+    ["APT29 Cozy Bear TTPs Detected", "FOGGYWEB", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
+    ["APT29 Cozy Bear TTPs Detected", "GoldMax", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
+    ["APT29 Cozy Bear TTPs Detected", "GoldFinder", "Midnight Blizzard Russia-Nexus Credential Attack (retired)"],
+    // The behaviour-only leg the survivor already carried. The retired rule's
+    // name promised this, but an earlier fix had removed its OAuth conditions
+    // for firing on routine app consent — so the survivor is where it lives.
+    ["APT29 Cozy Bear TTPs Detected", "add service principal credential", "behaviour leg of the survivor"],
     ["Cobalt Strike Beacon Indicator", "Cobalt Strike Beacon", "Cobalt Strike Beacon Detected (retired)"],
     ["Cobalt Strike Beacon Indicator", "cobaltstrike payload", "Cobalt Strike Beacon Activity (retired)"],
     ["Cobalt Strike Beacon Indicator", "artifact.exe", "Cobalt Strike Beacon Activity (retired)"],
@@ -110,6 +125,7 @@ const TENANT = "default";
     "APT41 Dual-Use Tool Activity", "APT41 Double Dragon - POISONPLUG Malware",
     "APT29 Cozy Bear TTP Cluster", "Midnight Blizzard (Russian APT) Tactics",
     "Cobalt Strike Beacon Activity", "Cobalt Strike Beacon Detected",
+    "Midnight Blizzard Russia-Nexus Credential Attack",
   ];
   const live = new Set([...meta.values()].map((m) => m.name));
   const stragglers = RETIRED.filter((n) => live.has(n));

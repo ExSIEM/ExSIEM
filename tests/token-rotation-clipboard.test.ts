@@ -82,9 +82,12 @@ function installEnv(env: Env) {
       };
       return ta;
     },
+    // A real DOM sets el.parentNode on append and clears it on remove; the
+    // helper's finally-cleanup navigates `ta.parentNode.removeChild(ta)`, so a
+    // mock that skips parentNode makes correct cleanup code look leaky.
     body: {
-      appendChild: () => { seen.appended++; },
-      removeChild: () => { seen.removed++; },
+      appendChild: (el: any) => { seen.appended++; el.parentNode = doc.body; },
+      removeChild: (el: any) => { seen.removed++; el.parentNode = null; },
     },
     execCommand: (cmd: string) => env.execCommand ? env.execCommand(cmd) : false,
   };

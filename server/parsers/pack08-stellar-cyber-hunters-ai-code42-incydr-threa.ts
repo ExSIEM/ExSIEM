@@ -1488,17 +1488,57 @@ export function parseFortisdwanJson(line: string): NormalizedLog | null {
 export function parseCatoJsonB143(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.cato && obj.vendor !== 'cato' && obj.vendor !== 'cato-networks') return null;
+    // `obj.cato` and `vendor: "cato"` are markers no Cato deployment sends —
+    // the same fixture-invented class the ledger records — so a real Cato event
+    // reached this parser and was declined, then claimed by the ESET gate
+    // instead. `event_sub_type` and `src_site_name` are Cato's own field names;
+    // `threat_verdict` is its own vocabulary.
+    if (!obj.cato && obj.vendor !== 'cato' && obj.vendor !== 'cato-networks'
+        && obj.event_sub_type === undefined && obj.src_site_name === undefined
+        && obj.threat_verdict === undefined) return null;
+    // Cato states its own verdict in `action` (Block / Allow / Monitor) and its
+    // own outcome in `threat_verdict`. Neither was read, so a BLOCKED Trojan
+    // download graded `info` — the record carried no `severity` field for
+    // mapSeverity to find, and Cato does not send one.
+    const catoAction = typeof obj.action === "string" ? obj.action : undefined;
+    const catoBlocked = /block|deny|drop|quarantin/i.test(catoAction ?? "");
+    const catoMalicious = /malicious|suspicious/i.test(String(obj.threat_verdict ?? ""))
+      || obj.threat_name !== undefined;
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      timestamp: _flexibleEventTime(obj.time ?? obj.timestamp ?? obj.event_time) ?? new Date(),
       source: "Cato Networks",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "network",
-      message: _msgOrSummary(obj),
+      level: obj.severity || obj.level
+        ? mapSeverity(obj.severity || obj.level)
+        : catoMalicious ? "error" : catoBlocked ? "warn" : "info",
+      category: /security|threat|malware|ips|anti/i.test(String(obj.event_type ?? "") + String(obj.event_sub_type ?? ""))
+        ? "threat" : "network",
+      message: [obj.event_sub_type ?? obj.event_type ?? "event",
+                catoAction ? `action=${catoAction}` : "",
+                obj.threat_name ? `threat=${obj.threat_name}` : "",
+                obj.file_name ? `file=${obj.file_name}` : "",
+                obj.user_name ?? obj.user ? `user=${obj.user_name ?? obj.user}` : "",
+                obj.src_ip && (obj.dest_ip ?? obj.dst_ip)
+                  ? `${obj.src_ip} → ${obj.dest_ip ?? obj.dst_ip}` : "",
+                obj.dest_country ? `dest_country=${obj.dest_country}` : "",
+                obj.rule_name ? `rule=${obj.rule_name}` : "",
+                obj.src_site_name ? `site=${obj.src_site_name}` : ""].filter(Boolean).join(" ")
+        || _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      // Cato names the authenticated principal `user_name`; only the two
+      // shorter spellings were read.
+      user: safeUser(obj.user_name || obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      action: catoAction,
+      fields: {
+        ...(obj.threat_name ? { threatName: String(obj.threat_name).slice(0, 200) } : {}),
+        ...(obj.threat_verdict ? { disposition: String(obj.threat_verdict).slice(0, 64) } : {}),
+        ...(obj.file_name ? { fileName: String(obj.file_name).slice(0, 300) } : {}),
+        ...(obj.file_hash ? { fileHash: String(obj.file_hash).slice(0, 128) } : {}),
+        ...(obj.rule_name ? { ruleName: String(obj.rule_name).slice(0, 128) } : {}),
+        ...(obj.dest_country ? { destinationCountry: String(obj.dest_country).slice(0, 8) } : {}),
+        ...(obj.src_site_name ? { site: String(obj.src_site_name).slice(0, 128) } : {}),
+      },
       rawLine: line,
       parserUsed: "parseCatoJsonB143",
     };
@@ -3585,12 +3625,30 @@ export function parseProofpointTapExtJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "ProofpointTAP",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      // A rejected or quarantined message is not informational.
+      level: /reject|quarantin|discard|block/i.test(String(obj.filter?.disposition ?? ""))
+        ? "warn" : mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      // The whole record is under `filter` and `msg.header`: the disposition
+      // (reject), who sent it, who it was for, the subject and the quarantine
+      // rule that caught it. The generic summariser printed the envelope
+      // instead — "eventType=maillog proofpoint=true guid=…" — so a REJECTED
+      // impostor mail read as an unremarkable log entry at level info.
+      message: obj.filter || obj.msg?.header
+        ? [`Proofpoint ${obj.filter?.disposition ?? obj.eventType ?? "mail"}`,
+           obj.filter?.routeDirection ? `${obj.filter.routeDirection}` : "",
+           obj.msg?.header?.from?.[0] ? `from=${obj.msg.header.from[0]}` : "",
+           obj.msg?.header?.to?.[0] ? `to=${obj.msg.header.to[0]}` : "",
+           obj.msg?.header?.subject?.[0] ? `subject="${obj.msg.header.subject[0]}"` : "",
+           obj.filter?.quarantine?.rule ? `rule=${obj.filter.quarantine.rule}` : "",
+           obj.filter?.modules?.dmarc?.authResults?.dmarc ? `dmarc=${obj.filter.modules.dmarc.authResults.dmarc}` : ""]
+          .filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.connection?.ip),
+      // Proofpoint states its enforcement in filter.disposition.
+      action: typeof obj.filter?.disposition === "string" ? obj.filter.disposition : undefined,
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      user: safeUser(obj.user || obj.username || obj.msg?.header?.to?.[0]),
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseProofpointTapExtJson",

@@ -39,7 +39,17 @@ async function main() {
   {
     const p: any = parseLogLine(FORTINET);
     const np: any = normalizeParsedLine(p);
-    ok(np && np.labels === undefined, "no rawText passed → no labels (backward compatible)");
+    // The RESIDUAL harvest is what needs raw text: it re-reads the original line
+    // for `key=value` pairs the parser skipped. This used to assert `labels ===
+    // undefined`, which stopped being the right question once normalizeParsedLine
+    // grew a SECOND, independent label tier — parsed.fields under their own names,
+    // so a custom field can resolve in a rule condition instead of vanishing. That
+    // tier has no raw line to need. Assert the harvest specifically: none of the
+    // pairs only the raw line carries may appear.
+    const rawOnly = ["sessionid", "srcintf", "dstintf", "service", "logid", "subtype"];
+    const present = rawOnly.filter((k) => np?.labels?.[k] !== undefined);
+    ok(present.length === 0,
+      `no rawText passed → the residual harvest does not run  [${present.join(", ") || "no raw-only pairs harvested"}]`);
     const plain: any = parseLogLine("simple unstructured warning message text here");
     const np2: any = normalizeParsedLine(plain, undefined, "simple unstructured warning message text here");
     ok(!np2?.labels, "unstructured line → no labels section");

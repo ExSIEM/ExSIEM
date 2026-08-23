@@ -16,7 +16,14 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { z } from "zod";
-import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
+import { insertAgentSchema, type InsertAgent, type Agent as AgentRow } from "@shared/schema";
+
+// GET /api/agents returns each row plus `liveQueryEnabled`, resolved server-side
+// from the group template merged with the agent's own config — the same merge
+// the endpoint pulls, which is the only place that question can be answered
+// correctly (B56-AGENT-002). Optional so an older server simply leaves it
+// undefined and the action stays available rather than being wrongly blocked.
+type Agent = AgentRow & { liveQueryEnabled?: boolean };
 
 // The REGISTRATION FORM's schema — the operator-provided fields only.
 //
@@ -359,12 +366,37 @@ export default function AgentsPage() {
   const { data: agentVersionInfo } = useQuery<{ version: string }>({ queryKey: ["/api/agent-version"] });
   const serverAgentVersion = agentVersionInfo?.version ?? null;
 
+  /**
+   * Every agent-derived query, not just the list.
+   *
+   * The fleet summary is a SEPARATE query (`/api/agents/summary?...`) computed
+   * server-side over all agents, and six mutation handlers each invalidated
+   * `["/api/agents"]` alone. React Query matches by key prefix, and
+   * "/api/agents/summary?staleAfterSecs=300" is a different first element, so
+   * none of them reached it: registering your first agent showed the new agent
+   * card beside "0 Agents, 0 Online, 0 Offline" until the 30-second poll caught
+   * up (B54-UX-002). The product confirmed the agent existed and denied it in
+   * the same view.
+   *
+   * A predicate rather than a list of keys, because the list is what drifted —
+   * six handlers, six chances to forget the second key, and a seventh handler
+   * would have been a seventh. This matches every query whose key starts with
+   * "/api/agents", so per-agent action and query panes refresh too, and
+   * "/api/agent-groups" / "/api/agent-version" (different prefixes) are left
+   * alone and invalidated explicitly where they are actually affected.
+   */
+  const invalidateAgentQueries = useCallback(() => {
+    queryClient.invalidateQueries({
+      predicate: (q) => typeof q.queryKey[0] === "string" && (q.queryKey[0] as string).startsWith("/api/agents"),
+    });
+  }, []);
+
   const assignGroupMutation = useMutation({
     mutationFn: async ({ agentId, groupId }: { agentId: string; groupId: string | null }) => {
       return await apiJson(`/api/agents/${agentId}/group`, "POST", { groupId });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      invalidateAgentQueries();
       queryClient.invalidateQueries({ queryKey: ["/api/agent-groups"] });
       toast({ title: "Group updated", description: "The agent will pull its group-resolved config on the next heartbeat." });
     },
@@ -395,7 +427,7 @@ export default function AgentsPage() {
       return await apiRequest('/api/agents', 'POST', agent);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
+      invalidateAgentQueries();
       setIsCreateDialogOpen(false);
       form.reset();
       toast({
@@ -422,7 +454,7 @@ export default function AgentsPage() {
       return await res.json();
     },
     onSuccess: (agent: Agent) => {
-      queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
+      invalidateAgentQueries();
       // Keep whatever OS the operator already chose in the header picker; only
       // fall back to the browser guess. Resetting to "windows" here is what
       // made the dropdown feel like it never took effect.
@@ -446,7 +478,7 @@ export default function AgentsPage() {
       return await apiRequest(`/api/agents/${agentId}/revoke`, 'POST');
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
+      invalidateAgentQueries();
       toast({
         title: "Agent Revoked",
         description: "The agent's access has been revoked and it can no longer send logs.",
@@ -471,7 +503,7 @@ export default function AgentsPage() {
       return { total: ids.length, failed: results.filter((r) => r.status === "rejected").length };
     },
     onSuccess: ({ total, failed }) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      invalidateAgentQueries();
       setSelectedIds(new Set());
       setShowBulkRevoke(false);
       toast({
@@ -490,7 +522,7 @@ export default function AgentsPage() {
       return await apiJson(`/api/agents/${agentId}/config`, "PATCH", config);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      invalidateAgentQueries();
       setConfigAgent(null);
       setConfigForm(null);
       toast({
@@ -2194,10 +2226,31 @@ service:
                         <Settings2 className="w-4 h-4 mr-2" />
                         Configure
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => onLiveQuery(agent)}>
+                      {/* A live query is only collected by an endpoint whose
+                          query worker is armed, and the capability is off by
+                          default — offering it otherwise queues a request
+                          nothing will ever answer, under a toast promising a
+                          reply on the next poll (B56-AGENT-002). */}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onLiveQuery(agent)}
+                        disabled={agent.liveQueryEnabled === false}
+                        data-testid={`button-live-query-${agent.id}`}
+                        title={
+                          agent.liveQueryEnabled === false
+                            ? "Live query is not enabled on this agent — turn on \"Enable live query\" in Configure, then wait for its next heartbeat"
+                            : undefined
+                        }
+                      >
                         <Activity className="w-4 h-4 mr-2" />
                         View Activity
                       </Button>
+                      {agent.liveQueryEnabled === false && (
+                        <span className="text-xs text-muted-foreground self-center">
+                          Live query disabled
+                        </span>
+                      )}
                       {getAgentConfig(agent).reported?.capabilities?.includes("active-response") && agent.status === 'active' && (
                         <>
                           <Button

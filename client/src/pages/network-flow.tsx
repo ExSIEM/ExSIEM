@@ -309,6 +309,18 @@ export default function NetworkFlowPage() {
     queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/netflow") });
   };
 
+  // Any backing API failing must surface as a prominent recoverable error, not
+  // as zero-valued stat tiles (the stats/timeline/collectors tiles render 0 on
+  // undefined data, which reads as "no telemetry" when the server is actually
+  // failing — Build 50 audit, B50-UI-001).
+  const failedQueries = [
+    { label: "flows",             q: flowsQuery },
+    { label: "statistics",        q: statsQuery },
+    { label: "timeline",          q: timelineQuery },
+    { label: "top conversations", q: convoQuery },
+    { label: "collectors",        q: collectorsQuery },
+  ].filter(entry => entry.q.isError);
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
@@ -362,6 +374,28 @@ export default function NetworkFlowPage() {
               </AdminOnly>
             </div>
           </div>
+
+          {/* ── Backend failure banner ────────────────────────────────────────── */}
+          {failedQueries.length > 0 && (
+            <Card className="mb-6 border-red-300 bg-red-50 dark:bg-red-900/20 dark:border-red-800" role="alert">
+              <CardContent className="p-4 flex items-start gap-3">
+                <AlertTriangle className="h-5 w-5 text-red-600 flex-shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <p className="font-medium text-red-700 dark:text-red-400">
+                    Network Flow data could not be loaded
+                  </p>
+                  <p className="text-sm text-red-600/90 dark:text-red-400/90 mt-1">
+                    The server failed to return {failedQueries.map(f => f.label).join(", ")}.
+                    The figures below may be incomplete — this is a server error, not an absence of network telemetry.
+                  </p>
+                </div>
+                <Button variant="outline" size="sm" onClick={handleRefreshAll}>
+                  <RefreshCw className="h-4 w-4 mr-2" />
+                  Retry
+                </Button>
+              </CardContent>
+            </Card>
+          )}
 
           {/* ── Stats Row ─────────────────────────────────────────────────────── */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">

@@ -443,11 +443,28 @@ export default function ExecutiveDashboard() {
   }
 
   if (error || !data) {
+    // The server returns 503 with { dataAvailable: false, unavailableInput }
+    // when a required risk input could not be read. It used to answer 200 with a
+    // score computed from zeros — an A grade and 0/100 risk on an unreadable
+    // database — so this branch is the one that must never imply "low risk".
+    const unavailableInput = (error as any)?.body?.unavailableInput
+      ?? (typeof (error as any)?.message === "string"
+        ? /"unavailableInput"\s*:\s*"([^"]+)"/.exec((error as any).message)?.[1]
+        : undefined);
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-700 dark:text-gray-100 flex items-center justify-center">
-        <div className="text-center">
+      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-700 dark:text-gray-100 flex items-center justify-center p-6">
+        <div className="text-center max-w-lg" data-testid="risk-data-unavailable">
           <XCircle className="h-10 w-10 text-red-500 mx-auto mb-3" />
-          <p className="text-gray-300">Failed to load risk data</p>
+          <p className="text-lg font-semibold text-gray-800 dark:text-gray-100">Risk posture cannot be computed</p>
+          <p className="text-sm text-gray-600 dark:text-gray-300 mt-2">
+            {unavailableInput
+              ? <>A required input (<code className="font-mono">{unavailableInput}</code>) could not be read from the security data store.</>
+              : <>A required input could not be read from the security data store.</>}
+          </p>
+          <p className="text-sm text-amber-700 dark:text-amber-300 mt-3">
+            No grade, risk score or breach estimate is shown, because none was measured.
+            <strong> This is not a low-risk result</strong> — it is an absence of evidence.
+          </p>
           <Button onClick={() => refetch()} variant="outline" className="mt-4 border-[#1e3a5f]">
             <RefreshCw className="h-4 w-4 mr-2" /> Retry
           </Button>

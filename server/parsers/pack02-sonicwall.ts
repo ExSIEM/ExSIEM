@@ -87,9 +87,26 @@ export function parsePfSense(line: string): NormalizedLog | null {
   return {
     timestamp: pfTs, source: "pfsense",
     level: action === "block" ? "warn" : "info", category: "firewall",
-    message: line, sourceIp: safeIp(isV6 ? f[15] : f[18]), destinationIp: safeIp(isV6 ? f[16] : f[19]),
+    // `message` was the raw CSV — thirty comma-separated tokens in which the
+    // parser had ALREADY located the interface, the direction, the tracker and
+    // the endpoints, and then showed none of them. The tracker is the id an
+    // administrator types into the pfSense rule list to find which rule fired,
+    // and it was reachable only by counting commas.
+    message: [`${action === "block" ? "block" : "pass"} ${f[7] === "in" ? "inbound" : f[7] === "out" ? "outbound" : (f[7] || "")}`.trim(),
+              f[4] ? `on ${f[4]}` : "",
+              (isV6 ? f[15] : f[18]) && (isV6 ? f[16] : f[19])
+                ? `${isV6 ? f[15] : f[18]}${(isV6 ? f[17] : f[20]) ? ":" + (isV6 ? f[17] : f[20]) : ""} → ${isV6 ? f[16] : f[19]}${(isV6 ? f[18] : f[21]) ? ":" + (isV6 ? f[18] : f[21]) : ""}` : "",
+              (isV6 ? f[12] : f[16]) ? `proto=${isV6 ? f[12] : f[16]}` : "",
+              f[3] ? `tracker=${f[3]}` : "",
+              f[5] && f[5] !== "match" ? `reason=${f[5]}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(isV6 ? f[15] : f[18]), destinationIp: safeIp(isV6 ? f[16] : f[19]),
     port: safePort(isV6 ? f[18] : f[21]), protocol: safeProto(isV6 ? f[12] : f[16]),
     action: action === "block" ? "blocked" : "allowed",
+    fields: {
+      ...(f[3] ? { ruleName: String(f[3]).slice(0, 32) } : {}),
+      ...(f[4] ? { interface: String(f[4]).slice(0, 32) } : {}),
+      ...(f[7] ? { direction: f[7] === "in" ? "inbound" : f[7] === "out" ? "outbound" : String(f[7]).slice(0, 16) } : {}),
+    },
     rawLine: line, parserUsed: "pfsense",
   };
 }
@@ -175,18 +192,53 @@ export function parseF5BigIP(line: string): NormalizedLog | null {
     const unitHost = line.match(/\bunit_hostname="?([^",\s]+)"?/)?.[1];
     const asmUser = line.match(/\busername="([^"]+)"/)?.[1];
     const asmSev = line.match(/\bseverity="(\w+)"/i)?.[1];
+    // ASM's own field names, all quoted in its request log.
+    const asmViolations = line.match(/\bviolations="([^"]*)"/i)?.[1] || undefined;
+    const asmAttackType = line.match(/\battack_type="([^"]*)"/i)?.[1] || undefined;
+    const asmSigNames = line.match(/\bsig_names="([^"]*)"/i)?.[1] || undefined;
+    const asmSigIds = line.match(/\bsig_ids="([^"]*)"/i)?.[1] || undefined;
+    const asmSupportId = line.match(/\bsupport_id="([^"]*)"/i)?.[1] || undefined;
+    const asmPolicy = line.match(/\bpolicy_name="([^"]*)"/i)?.[1] || undefined;
+    const asmUri = line.match(/\buri="([^"]*)"/i)?.[1] || undefined;
+    const asmMethod = line.match(/\bmethod="([^"]*)"/i)?.[1] || undefined;
     return {
       timestamp: eventTime ? new Date(eventTime.replace(" ", "T") + "Z") : new Date(),
       source: "f5-bigip",
       level: /^(critical|emergency|alert|error)$/i.test(asmSev || "") ? "error"
         : /attack|violation|reject|error/i.test(line) ? "warn" : "info",
       category: /ASM|violation|attack/i.test(line) ? "waf" : "loadbalancer",
-      message: line, sourceIp: safeIp(clientIp ?? extractIPs(line)[0]),
+      // `message` was the raw ASM record — five hundred characters of quoted KV
+      // in which every field an analyst needs is present and none is findable.
+      // ASM states the violation, the signature that matched, the attack type
+      // and the URI, and `support_id` is the identifier typed into the ASM UI
+      // to pull the full request back. All of it was carried and none of it was
+      // read, so a blocked SQL injection said only "an ASM line happened".
+      message: [asmViolations ? `violation=${asmViolations}` : "",
+                asmAttackType && asmAttackType !== asmViolations ? `attack=${asmAttackType}` : "",
+                asmSigNames ? `sig="${asmSigNames}"` : "",
+                asmMethod && asmUri ? `${asmMethod} ${asmUri}` : asmUri || "",
+                requestStatus ? `status=${requestStatus}` : "",
+                asmPolicy ? `policy=${asmPolicy}` : "",
+                asmSupportId ? `support_id=${asmSupportId}` : ""]
+               .filter(Boolean).join(" ") || line,
+      sourceIp: safeIp(clientIp ?? extractIPs(line)[0]),
       destinationIp: safeIp(destIp ?? (clientIp ? undefined : extractIPs(line)[1])),
       port: safePort(destPort),
       user: asmUser && asmUser !== "N/A" ? safeUser(asmUser) : undefined,
       hostname: unitHost,
       action: requestStatus?.toLowerCase(),
+      fields: (() => {
+        const f: Record<string, string | number> = {};
+        if (asmViolations) f.violation = asmViolations.slice(0, 200);
+        if (asmAttackType) f.attackType = asmAttackType.slice(0, 100);
+        if (asmSigNames) f.signatureName = asmSigNames.slice(0, 200);
+        if (asmSigIds) f.signatureId = asmSigIds.slice(0, 100);
+        if (asmSupportId) f.supportId = asmSupportId.slice(0, 40);
+        if (asmPolicy) f.policyName = asmPolicy.slice(0, 128);
+        if (asmUri) f.requestUrl = asmUri.slice(0, 500);
+        if (asmMethod) f.httpMethod = asmMethod.slice(0, 16);
+        return Object.keys(f).length ? f : undefined;
+      })(),
       rawLine: line, parserUsed: "f5",
     };
   }
@@ -259,7 +311,15 @@ export function parseSnort(line: string): NormalizedLog | null {
     source: "snort",
     level: priority === "1" ? "error" : priority === "2" ? "warn" : "info",
     category: "ids",
-    message: classification ? `${msg} [${classification}]` : msg,
+    // Shape C — Snort 3's syslog output, which omits the `[**]` markers — makes
+    // the message capture run all the way to `{PROTO}`, so it already CONTAINS
+    // the `[Classification: …]` and `[Priority: N]` brackets. Appending the
+    // separately-extracted classification then printed it twice. Strip the
+    // brackets that have their own home before composing.
+    message: (() => {
+      const body = msg.replace(/\s*\[(?:Classification|Priority):[^\]]*\]/gi, "").trim();
+      return classification ? `${body} [${classification}]` : body;
+    })(),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort),
@@ -306,13 +366,38 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     source: "sentinelone",
     level,
     category: "edr",
-    message: threat.threatName || threat.classification || JSON.stringify(obj).substring(0, 300),
+    // The message was the threat NAME alone — "mimikatz.exe" — while the record
+    // also stated the classification, the confidence, the path it was found at
+    // and, most of all, whether SentinelOne had actually contained it. A threat
+    // sitting at `not_mitigated` and one that was quarantined produced the
+    // identical string.
+    message: [threat.threatName || threat.classification || "threat",
+              threat.classification && threat.classification !== threat.threatName
+                ? `classification=${threat.classification}` : "",
+              threat.confidenceLevel ? `confidence=${threat.confidenceLevel}` : "",
+              threat.mitigationStatus ? `mitigation=${threat.mitigationStatus}` : "",
+              threat.filePath ? `path=${String(threat.filePath).slice(0, 300)}` : "",
+              (obj.agentRealtimeInfo?.agentComputerName || obj.agentComputerName)
+                ? `on ${obj.agentRealtimeInfo?.agentComputerName || obj.agentComputerName}` : ""]
+             .filter(Boolean).join(" ")
+      || JSON.stringify(obj).substring(0, 300),
     // Cloud Funnel threat exports nest the agent identity/address under
     // agentDetectionInfo (agentIpV4 / agentComputerName / …LoggedInUserName).
-    sourceIp: safeIp(obj.agentIpAddress || obj.agentIpV4 || obj.agentDetectionInfo?.agentIpV4)
+    // `agentRealtimeInfo` was read for the hostname three lines below and not
+    // here, so a v2.1 /threats record — the ordinary shape — named the endpoint
+    // and then had no address to join it to.
+    sourceIp: safeIp(obj.agentIpAddress || obj.agentIpV4 || obj.agentDetectionInfo?.agentIpV4
+        || obj.agentRealtimeInfo?.agentIpV4)
       || obj.networkInterfaces?.[0]?.inet?.[0] || obj.sourceIp || obj.externalIp,
-    user: safeUser(obj.agentLastLoggedInUserName || obj.agentDetectionInfo?.agentLastLoggedInUserName)
-      || obj.threatInfo?.initiatedBy,
+    // `threatInfo.initiatedBy` names WHAT started the detection — "agent_policy",
+    // "cloud_detection", "console_user" — not WHO. Falling back to it put the
+    // string "agent_policy" in the user column, which UEBA and every
+    // groupBy-user rule then treat as a real principal: a fabricated identity
+    // is worse than an empty field, because an empty field cannot be counted.
+    // Only `console_user` names a person, and only then via the console user.
+    user: safeUser(obj.agentLastLoggedInUserName
+      || obj.agentDetectionInfo?.agentLastLoggedInUserName
+      || obj.threatInfo?.processUser),
     // The v2.1 /threats API nests the endpoint under agentRealtimeInfo;
     // agentDetectionInfo holds detection-time state. Reading only the latter left
     // every threat record with NO hostname — nothing to pivot on, and nothing for
@@ -324,7 +409,19 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     // then the threat classification (Malware / Ransomware / etc.) as the
     // canonical action pivot for detection rules.
     // Raw `mitigationStatus` never reached the canonical buckets — fold it.
-    action: normalizeAction(obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined)),
+    // …and `not_mitigated` / `mitigation_failed` fell through as themselves,
+    // words no outcome filter recognises. That is the same trap the Sophos path
+    // hit: the one status meaning THE MALWARE IS STILL RUNNING sat outside the
+    // verdict vocabulary while the harmless successful containment sat inside
+    // it, so a rule asking "what did the endpoint product fail to stop" could
+    // not see the answer. Map it to a recognised not-contained verdict.
+    action: (() => {
+      const ms = String(threat.mitigationStatus ?? "");
+      if (obj.action === undefined && /^(?:not_mitigated|mitigation_failed|failed|unmitigated)$/i.test(ms)) {
+        return "allow";   // detected and NOT contained
+      }
+      return normalizeAction(obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined));
+    })(),
     // A `firewallControl` event is a NETWORK event carried on the same parser
     // as the threat exports, and its destination and port were dropped: "Block
     // outbound RDP" to 45.83.64.9:3389 could not be joined to the connection it
@@ -600,23 +697,78 @@ export function parseZscaler(obj: any): NormalizedLog | null {
   // empty separators ("Blocked  : → : rule="). The flat branch below already reads
   // the web names correctly but was unreachable for enveloped records. Read both
   // key families here instead of guessing which feed sent the record.
+  // ZPA (Private Access) is a DIFFERENT product from ZIA (the web proxy this
+  // parser was written for): it brokers zero-trust access to internal
+  // applications and names its fields accordingly — ClientPublicIP rather than
+  // ClientIP, ApplicationSegmentName for the target, ConnectionReason for why
+  // a session ended. None of those were read, so a ZPA record was stored
+  // unparsed — including a policy DENIAL of access to a production database.
+  if (obj.ApplicationSegmentName || obj.ConnectionReason || obj.SessionID
+      || (obj.ClientPublicIP && obj.ConnectionStatus)) {
+    const reason = String(obj.ConnectionReason ?? "");
+    const denied = /denied|deny|blocked|fail/i.test(reason);
+    return {
+      timestamp: obj.LogTimestamp ? new Date(obj.LogTimestamp) : new Date(),
+      source: "zscaler-zpa",
+      level: denied ? "warn" : "info",
+      category: "zero_trust",
+      message: [`ZPA ${obj.ConnectionStatus ?? "session"}`,
+                obj.ApplicationSegmentName ? `app=${obj.ApplicationSegmentName}` : "",
+                obj.Host ? `host=${obj.Host}` : "",
+                obj.Policy ? `policy="${obj.Policy}"` : "",
+                reason ? `reason=${reason}` : "",
+                obj.ClientCountryCode ? `country=${obj.ClientCountryCode}` : ""].filter(Boolean).join(" "),
+      sourceIp: safeIp(obj.ClientPublicIP ?? obj.ClientPrivateIP),
+      port: safePort(obj.ServicePort),
+      user: safeUser(obj.Username ?? obj.User),
+      hostname: typeof obj.Host === "string" ? obj.Host : undefined,
+      // The reason a broker refused a session IS its verdict.
+      action: denied ? "deny" : undefined,
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "zscaler-zpa",
+    };
+  }
+
   if (typeof obj.sourcetype === "string" && obj.sourcetype.startsWith("zscalernss") && obj.event && typeof obj.event === "object") {
     const e = obj.event;
     const act = e.action || e.reqaction || e.resaction || "";
     const isBlock = /block|drop|deny/i.test(act);
-    const src = e.csip || e.ssip || e.ClientIP || e.clientpublicIP || e.clt_sip;
-    const dst = e.cdip || e.sdip || e.serverip || e.srv_dip;
+    // `cip` is the NSS web feed's own name for the client address — the
+    // firewall feed's `csip` was read and the web feed's was not, so a blocked
+    // web transaction arrived with no source address at all and could not be
+    // tied to the workstation that made it.
+    const src = e.cip || e.csip || e.clientip || e.ssip || e.ClientIP || e.clientpublicIP || e.clt_sip;
+    const dst = e.sip || e.cdip || e.sdip || e.serverip || e.srv_dip;
     const target = e.url || e.hostname || e.dns_req || e.nwapp || e.nwsvc || "";
+    // Zscaler writes the literal string "None" into a field that has no value —
+    // it is the product's spelling of absent, not a name. Rendering it put the
+    // word "None" exactly where a threat name goes, so every clean transaction
+    // read as though something had been evaluated and named. Same reasoning for
+    // the DLP fields below.
+    const zsVal = (v: unknown): string => {
+      const s = typeof v === "string" ? v.trim() : v === undefined || v === null ? "" : String(v);
+      return /^(?:none|n\/a|na|unknown|-)$/i.test(s) ? "" : s;
+    };
     return {
       timestamp: e.datetime ? new Date(e.datetime) : new Date(),
       source: "zscaler",
       level: isBlock ? "warn" : "info",
       category: obj.sourcetype.includes("-fw") ? "firewall"
               : obj.sourcetype.includes("-dns") ? "dns" : "proxy",
-      message: [act, target, e.threatname || "", e.urlcategory || "",
+      // `reason` is Zscaler's own field for WHY the action was taken, and the
+      // DLP pair names WHICH dictionary matched and under which engine. On a
+      // blocked upload those three are the entire security content, and all
+      // three were dropped — the record said only that something at a URL had
+      // been blocked, with no way to tell a malware block from a policy block
+      // from a customer-data exfiltration attempt.
+      message: [act, target, zsVal(e.threatname), zsVal(e.urlcategory),
                 src ? `${src}${e.csport ? ":" + e.csport : ""}` : "",
                 dst ? `→ ${dst}${e.cdport || e.sdport ? ":" + (e.cdport || e.sdport) : ""}` : "",
                 e.status ? `status=${e.status}` : "",
+                zsVal(e.reason) ? `reason=${zsVal(e.reason)}` : "",
+                zsVal(e.dlpdict) ? `dlp=${zsVal(e.dlpdict)}` : "",
+                zsVal(e.dlpeng) ? `dlpengine=${zsVal(e.dlpeng)}` : "",
+                zsVal(e.filetype) ? `filetype=${zsVal(e.filetype)}` : "",
                 e.rulelabel ? `rule=${e.rulelabel}` : ""].filter(Boolean).join(" ").trim(),
       sourceIp: safeIp(src),
       destinationIp: safeIp(dst),
@@ -757,7 +909,12 @@ export function parseKlog(line: string): NormalizedLog | null {
 export function parseSquidLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // 1679900000.123 12345 10.0.0.1 TCP_MISS/200 54321 GET http://example.com - DIRECT/93.184.216.34
-  const m = line.match(/^(\d+\.\d+)\s+\d+\s+(\S+)\s+(\w+)\/(\d+)\s+(\d+)\s+(\w+)\s+(\S+)/);
+  // Field 8 of the native format is rfc931 — the username, supplied by ident
+  // or, far more commonly, by proxy authentication. It was never captured, so
+  // every authenticated request through the proxy was anonymous and a denied
+  // CONNECT to a paste site named the workstation but not the person. Squid
+  // writes "-" when there is none, which safeUser already refuses.
+  const m = line.match(/^(\d+\.\d+)\s+\d+\s+(\S+)\s+(\w+)\/(\d+)\s+(\d+)\s+(\w+)\s+(\S+)(?:\s+(\S+))?/);
   if (!m) return null;
   // The hierarchy field ('HIER_DIRECT/93.184.216.34') names the server the
   // request was forwarded to; CONNECT URLs ('host:443') carry the port.
@@ -767,6 +924,7 @@ export function parseSquidLog(line: string): NormalizedLog | null {
     timestamp: new Date(parseFloat(m[1]) * 1000), source: "squid",
     level: parseInt(m[4]) >= 400 ? "warn" : "info", category: "proxy",
     message: `${m[6]} ${m[7]} ${m[3]}/${m[4]}`, sourceIp: safeIp(m[2]),
+    user: safeUser(m[8]),
     destinationIp: safeIp(hierIp),
     port: safePort(urlPort),
     // `action` was the HTTP METHOD (GET/CONNECT). The method is not a verdict —
@@ -927,6 +1085,16 @@ export function parseMessageTrace(obj: any): NormalizedLog | null {
   // plain info-level message trace with no threat, no action. Defer to
   // parseEOPAlert, which reads the threat fields.
   if (obj.ThreatName && (obj.DeliveryAction || obj.LatestDeliveryLocation)) return null;
+  // Abnormal Security's Threat Log carries its OWN vocabulary — `abxMessageId`
+  // ("abx" is Abnormal's own prefix), `attackType`, `attackStrategy`,
+  // `remediationStatus` — and this gate accepts any record with a sender or a
+  // recipient, so a Billing Account Update Fraud that Abnormal had already
+  // auto-remediated was reported as a plain Office 365 message trace at `info`,
+  // with the attack type, the impersonated party, the sender address and the
+  // remediation all discarded. Same reasoning, and same placement, as the EOP
+  // and Mimecast defers above and below.
+  if (obj.abxMessageId !== undefined || obj.attackType !== undefined
+      || obj.attackStrategy !== undefined || obj.remediationStatus !== undefined) return null;
   // Mimecast logs use lowercase camelCase fields and have a 'route' field — defer to Mimecast parser
   if (obj.route !== undefined && !messageTraceId && !obj.Status && !obj.MessageTraceId) return null;
 
@@ -1129,7 +1297,14 @@ export function parseMSSQLAudit(line: string): NormalizedLog | null {
   // so a VPN authentication failure was recorded as a SQL Server event with the
   // username dropped. MSSQL's own phrasing is "Login failed for user '<name>'".
   // Require that, or an unambiguous product token.
-  if (!/Login failed for user/i.test(line) && !/\baction_id\b/.test(line)
+  // …and the guard stopped one character short of the phrasing it names. SQL
+  // Server always QUOTES the login — `Login failed for user 'sa'.` — while
+  // Citrix NetScaler writes `Login failed for user jrivera. Reason: Invalid
+  // credentials.` with no quotes. The prefix alone therefore still claimed an
+  // ADC authentication failure as a SQL Server event, filed under `database`,
+  // with the username captured as `jrivera.` — the sentence's full stop welded
+  // on, a value that joins to no account anywhere. Require the opening quote.
+  if (!/Login failed for user\s+'/i.test(line) && !/\baction_id\b/.test(line)
       && !/\b(?:sqlserver|mssql|MS SQL)\b/i.test(line)) {
     return null;
   }
@@ -1163,14 +1338,39 @@ export function parseMongoDB(obj: any): NormalizedLog | null {
     const clientIp = (typeof obj.attr?.client === "string" ? obj.attr.client.split(":")[0] : undefined)
       || remoteStr?.split(":")[0]
       || obj.attr?.remote?.host || obj.attr?.remoteHost;
+    // mongod logs an authentication FAILURE at severity "I" — its severities
+    // grade log verbosity, not security, and virtually everything the server
+    // says is "I". So a password-spray against the admin database produced a
+    // stream of records that carried no action, no outcome and no reason: the
+    // failure was stated only inside `msg`, as prose. A failed authentication
+    // is one of the few events where allow/deny genuinely IS the outcome, so
+    // naming it here is reading the record, not inventing a verdict.
+    const authFailed = obj.c === "ACCESS"
+      && (/^Authentication failed/i.test(obj.msg) || /^Failed to authenticate/i.test(obj.msg)
+          || typeof obj.attr?.error === "string");
+    const authOk = obj.c === "ACCESS" && /^Successfully authenticated/i.test(obj.msg);
     return {
       timestamp: new Date(obj.t.$date),
-      source: "mongodb", level,
+      source: "mongodb",
+      // Raised above the server's own "I" deliberately, and only for a failed
+      // authentication: at info it was indistinguishable from a successful one,
+      // which is the single comparison a brute-force rule has to make.
+      level: authFailed ? worstLevel(level, "warn") : level,
       category: obj.c === "ACCESS" || obj.c === "AUDIT" ? "authentication" : "database",
-      message: obj.msg,
+      // `attr` carries the reason, the mechanism and the database the principal
+      // authenticated against; the message was `msg` alone, so "Authentication
+      // failed" was the whole record.
+      message: [obj.msg,
+                typeof obj.attr?.principalName === "string" ? `user=${obj.attr.principalName}` : "",
+                typeof obj.attr?.authenticationDatabase === "string" ? `db=${obj.attr.authenticationDatabase}` : "",
+                typeof obj.attr?.mechanism === "string" ? `mech=${obj.attr.mechanism}` : "",
+                typeof obj.attr?.error === "string" ? `error=${obj.attr.error.slice(0, 200)}` : ""]
+               .filter(Boolean).join(" "),
       sourceIp: safeIp(clientIp),
       port: safePort(remoteStr?.split(":")[1]),
       user: safeUser(obj.attr?.user || obj.attr?.principalName),
+      action: authFailed ? "deny" : authOk ? "allow" : undefined,
+      fields: authFailed ? { outcome: "failure" } : authOk ? { outcome: "success" } : undefined,
       rawLine: JSON.stringify(obj), parserUsed: "mongodb",
     };
   }
@@ -2562,14 +2762,54 @@ export function parseVMware(line: string): NormalizedLog | null {
   // attacker makes — it filed at info with no action.
   const vobdAudit = line.match(/\[(esx\.audit\.[\w.]+)\]/)?.[1];
   const auditRisky = /ssh\.enabled|shell\.enabled|account|dcui|lockdown\.disabled/i.test(vobdAudit ?? "");
+  // ── vpxd event records ─────────────────────────────────────────────────────
+  // vCenter writes its audit trail as a bracketed sequence:
+  //   Event [id] [seq] [time] [vim.event.<Type>] [severity] [principal]
+  //   [object] [chain] [description]
+  // None of it was read. `message` was the RAW LINE, so the event type, the
+  // principal who acted and the object acted on were reachable only by eye, and
+  // `user` stayed empty unless the line happened to match the "User x@ip logged
+  // in" shape. A PermissionAddedEvent granting the Administrator role to a
+  // service account therefore arrived at `info` with no actor at all — on the
+  // control plane for every virtual machine in the estate.
+  const vimEvent = line.match(/\[(vim\.event\.[\w.]+)\]/)?.[1];
+  let vimSeverity: string | undefined, vimUser: string | undefined,
+      vimObject: string | undefined, vimDesc: string | undefined;
+  if (vimEvent) {
+    const after = line.slice(line.indexOf(`[${vimEvent}]`) + vimEvent.length + 2);
+    // Bounded: a vpxd line has a handful of bracket groups, never hundreds.
+    const groups = [...after.matchAll(/\[([^\]]{0,500})\]/g)].slice(0, 8).map((m) => m[1]);
+    vimSeverity = groups[0];
+    vimUser = groups[1] && groups[1] !== "" ? groups[1] : undefined;
+    vimObject = groups[2] && groups[2] !== "" ? groups[2] : undefined;
+    // The description is the last group and the only one that is a sentence.
+    vimDesc = groups.length ? groups[groups.length - 1] : undefined;
+    if (vimDesc === vimObject || vimDesc === vimUser) vimDesc = undefined;
+  }
+  // Permission, role and user-management events are the ones that change who
+  // can do what to the estate — the same reasoning as `auditRisky` above.
+  const vimRisky = /Permission|Role|User(?:Assigned|Unassigned|Password|Account)|Admin/i.test(vimEvent ?? "");
   return {
     timestamp: new Date(), source: "vmware",
-    level: /error|fail|critical|alert/i.test(line) ? "error" : /warn/i.test(line) || auditRisky ? "warn" : "info",
+    level: /error|fail|critical|alert/i.test(vimSeverity ?? line) ? "error"
+      : /warn/i.test(vimSeverity ?? line) || auditRisky || vimRisky ? "warn" : "info",
     category: /vpxd|vcenter/i.test(line) ? "virtualization" : "hypervisor",
-    message: line, hostname: syslogHost ?? line.match(/\b(esxi\S+|vcenter\S+)/i)?.[0],
+    message: vimEvent
+      ? [vimEvent.replace(/^vim\.event\./, ""),
+         vimUser ? `by ${vimUser}` : "",
+         vimObject ? `on ${vimObject}` : "",
+         vimDesc ? `— ${vimDesc.slice(0, 300)}` : ""].filter(Boolean).join(" ")
+      : line,
+    hostname: syslogHost ?? line.match(/\b(esxi\S+|vcenter\S+)/i)?.[0],
     sourceIp: safeIp(userAt?.[2]),
-    user: safeUser(userAt?.[1]),
-    action: userAt && /logged in/i.test(line) ? "login" : auditRisky ? "modify" : undefined,
+    user: safeUser(userAt?.[1] ?? vimUser),
+    action: userAt && /logged in/i.test(line) ? "login"
+      : auditRisky || vimRisky ? "modify"
+      : vimEvent ? vimEvent.replace(/^vim\.event\./, "").slice(0, 64) : undefined,
+    fields: {
+      ...(vimEvent ? { operation: vimEvent.replace(/^vim\.event\./, "").slice(0, 64) } : {}),
+      ...(vimObject ? { targetObject: vimObject.slice(0, 200) } : {}),
+    },
     rawLine: line, parserUsed: "vmware",
   };
 }
@@ -2925,8 +3165,15 @@ export function parseESET(obj: any): NormalizedLog | null {
   // Require ESET-specific fields — 'event_type' alone is too generic (Suricata, OneLogin also use it),
   // and 'threat_name' alone matched Malwarebytes / generic AV JSON. Accept threat_name only when
   // paired with another ESET marker (ipv4, occured, source_uuid, threat_type, threat_handled).
+  // …and `threat_type` is not an ESET marker either — it is what every AV and
+  // SASE product calls the same field. Paired with `threat_name` it made this
+  // gate read as "any JSON naming a threat and its type", so a Cato Networks
+  // anti-malware BLOCK was claimed here: reported as ESET, message "Security
+  // Trojan.GenericKD on " with an empty host, and the user, both addresses and
+  // the Block verdict all dropped. `ipv4`, `occured` (ESET's own misspelling),
+  // `source_uuid` and `threat_handled` stay — those ARE ESET's.
   if (!obj.scanner_id && !obj.eset_version
-      && !(obj.threat_name && (obj.ipv4 || obj.occured || obj.source_uuid || obj.threat_type || obj.threat_handled !== undefined))) return null;
+      && !(obj.threat_name && (obj.ipv4 || obj.occured || obj.source_uuid || obj.threat_handled !== undefined))) return null;
   return {
     timestamp: obj.occured || obj.firstseen ? new Date(obj.occured || obj.firstseen) : new Date(),
     source: "eset", level: obj.threat_name ? "warn" : "info", category: "edr",
@@ -2944,6 +3191,12 @@ export function parseESET(obj: any): NormalizedLog | null {
 export function parseSymantecEP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/Symantec|sep\b|SEPM|SymantecServer/i.test(line) && !/Risk\s+name|Security Risk Found|Virus Found/i.test(line)) return null;
+  // Symantec DLP is a DIFFERENT product from Symantec Endpoint Protection, and
+  // the bare word "Symantec" claimed it — so a DLP incident blocking 4,210
+  // credit-card numbers on their way to a personal mailbox was filed as an EDR
+  // record, category `edr`, with the raw line as its message and no verdict
+  // even though the record says Blocked=Yes.
+  if (/\bSymantecDLP\b/i.test(line) || (/\bIncident ID=/i.test(line) && /\bMatch Count=/i.test(line))) return null;
   return {
     timestamp: new Date(), source: "symantec-ep",
     // Symantec states the severity in the line (`Severity: High` on SEPM IPS
@@ -3009,10 +3262,25 @@ export function parseSophosCentral(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.when || obj.created_at ? new Date(obj.when || obj.created_at) : new Date(),
     source: "sophos-central", level: sophosLevel, category: "edr",
-    message: `${obj.type || ""}: ${obj.name || obj.threat || ""} on ${obj.location || ""}`,
+    // `description` is where Sophos puts what was actually detected and where —
+    // "Ransomware detected in C:\\Users\\jrivera\\Documents". Dropping it left
+    // the message naming the detection class and the endpoint but not the path,
+    // which is the part an analyst acts on.
+    message: [`${obj.type || ""}: ${obj.name || obj.threat || ""} on ${obj.location || ""}`.trim(),
+              typeof obj.description === "string" ? obj.description.slice(0, 300) : ""]
+             .filter(Boolean).join(" — "),
     sourceIp: safeIp(obj.source_info?.ip),
-    // 'user' is the logged-in endpoint user; customer_id is only a tenant id.
-    user: safeUser(obj.user || obj.customer_id),
+    // The line above said "customer_id is only a tenant id" and then fell back
+    // to it anyway, so EVERY alert in the tenant carried the same value in the
+    // user column — one fabricated principal shared by the whole estate, which
+    // is worse than an empty column: an empty one cannot be counted, while this
+    // one groups unrelated endpoints under a single "account".
+    //
+    // Sophos names the affected principal in `source`, but that field carries
+    // an endpoint hostname on some event types. Only take it when it looks like
+    // a principal — an address or a DOMAIN\\user — rather than guessing.
+    user: safeUser(obj.user
+      ?? (typeof obj.source === "string" && /@|\\/.test(obj.source) ? obj.source : undefined)),
     // On a THREAT event `location` is the malware's file path, not a host — so
     // "C:\Users\mchen\Downloads\invoice.exe" was landing in `hostname`. That is a
     // grouping entity: every threat on one endpoint grouped under a different
@@ -3087,22 +3355,44 @@ export function parseOneLogin(obj: any): NormalizedLog | null {
   // rendered as literally " by unknown" — no event, no principal, and `notes`
   // ("Failed authentication", "MFA denied", …) discarded. Resolve the code first
   // and fall back through the fields the API actually populates.
-  const oneLoginAction: string | undefined = obj.event_type
+  // …and `event_type_name` — which the Events API populates on every record and
+  // which names the event outright ("user_deactivated_otp_device") — was not in
+  // the chain at all, so a record carrying it still fell through to the opaque
+  // `event_24`. A numbered action matches no rule and reads as nothing.
+  const oneLoginAction: string | undefined = obj.event_type || obj.event_type_name
     || ({ "5": "login_success", "6": "login_failed", "8": "logout" } as Record<string, string>)[String(obj.event_type_id)]
     || (obj.event_type_id != null ? `event_${obj.event_type_id}` : undefined);
   const oneLoginUser = obj.actor_user_name || obj.user_name;
   return {
     timestamp: obj.created_at || obj.event_timestamp ? new Date(obj.created_at || obj.event_timestamp) : new Date(),
     source: "onelogin",
+    // Removing a user's MFA device, deactivating a factor or resetting a
+    // password on someone else's account is the step an account takeover takes
+    // before it uses the account — and every one of them graded `info`, because
+    // the level looked only for failure words.
     level: (Number(obj.event_type_id) === 6
             || /fail|denied|locked|mfa_denied/i.test(String(obj.event_type ?? ""))
-            || /fail|denied|locked|invalid|suspicious/i.test(String(obj.notes ?? ""))) ? "warn" : "info",
+            || /fail|denied|locked|invalid|suspicious/i.test(String(obj.notes ?? ""))
+            || /deactivated_otp|removed_otp|deleted_otp|mfa_.*(?:remov|deactiv|reset)|otp_device|password_reset|privilege|assumed/i
+                 .test(String(oneLoginAction ?? ""))) ? "warn" : "info",
     category: "authentication",
+    // The account the action was performed ON is a different principal from the
+    // one who performed it, and only the actor was named. An admin removing
+    // someone else's MFA device read identically to that person removing their
+    // own.
     message: [oneLoginAction ?? "onelogin event", obj.notes || "",
               oneLoginUser ? `by ${oneLoginUser}` : "",
+              obj.user_name && obj.user_name !== oneLoginUser ? `target=${obj.user_name}` : "",
+              obj.otp_device_name ? `device="${obj.otp_device_name}"` : "",
               obj.app_name ? `app=${obj.app_name}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.ipaddr || obj.ip_address), user: safeUser(oneLoginUser),
     action: oneLoginAction,
+    fields: {
+      ...(obj.user_name && obj.user_name !== oneLoginUser
+        ? { targetUser: String(obj.user_name).slice(0, 128) } : {}),
+      ...(obj.event_type_id != null ? { eventId: Number(obj.event_type_id) } : {}),
+      ...(obj.app_name ? { application: String(obj.app_name).slice(0, 128) } : {}),
+    },
     rawLine: JSON.stringify(obj), parserUsed: "onelogin",
   };
 }
@@ -3203,10 +3493,45 @@ export function parseCheckPoint(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/product=|cp_mgmt|FW-\d+/i.test(line) || !/src=|dst=|orig=/i.test(line)) return null;
   const kv: Record<string, string> = {};
-  const re = /(\w+)="([^"]*?)"|(\w+)=(\S+)/g;
-  let m;
-  while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  // The bare-value class excludes `|`. Check Point's Log Exporter — the shape
+  // every current deployment ships — separates fields with a PIPE and no
+  // spaces, so `\S+` swallowed the entire remainder of the line as one value:
+  // `action` came back as
+  //   Drop|origin=10.1.1.1|src=203.0.113.66|dst=10.4.2.20|proto=6|…
+  // a hundred-character string no verdict vocabulary matches, while `src`,
+  // `dst`, `rule_name` and everything after them were never keys at all. A
+  // firewall drop of inbound RDP arrived with no source, no destination and no
+  // rule. Space-separated OPSEC/SmartLog lines are unaffected: their values
+  // contain no pipes.
+  // Log Exporter's delimiter is the pipe, and its values legitimately contain
+  // SPACES — the firewall blade's own product name is "VPN-1 & FireWall-1". So
+  // when the line uses pipes, split on them and keep each value whole; the
+  // whitespace-delimited OPSEC/SmartLog form keeps its original scan.
+  if (/\|\s*\w+=/.test(line)) {
+    for (const part of line.split("|")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const rawKey = part.slice(0, eq);
+      // The first segment still carries the syslog header, so take the trailing
+      // word run as the key ("… cp-mgmt CheckPoint: time" → "time").
+      const at = rawKey.search(/\w+$/);
+      const k = at < 0 ? "" : rawKey.slice(at);
+      if (!/^\w+$/.test(k)) continue;
+      kv[k] = part.slice(eq + 1).trim().replace(/^"(.*)"$/, "$1");
+    }
+  } else {
+    const re = /(\w+)="([^"]*?)"|(\w+)=([^\s|]+)/g;
+    let m;
+    while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  }
   const action = kv.action || kv.alert || "";
+  // Check Point's classic name for the FIREWALL blade is "VPN-1 & FireWall-1",
+  // so a substring test for "vpn" filed every ordinary firewall drop under the
+  // VPN category — a mislabel that only became reachable once `product` started
+  // parsing at all. The combined name is the firewall; a genuine VPN product
+  // string ("Mobile Access", "IPSec VPN") has no FireWall in it.
+  const cpProduct = kv.product || "";
+  const cpIsFirewallBlade = /fire\s*wall/i.test(cpProduct);
   // Level is the WORST of two independent signals: (1) Check Point's explicit
   // Threat-Prevention `severity`/`loglevel` field and (2) the action keyword.
   // Deriving level from the action keyword ALONE silently under-alerted every
@@ -3222,17 +3547,35 @@ export function parseCheckPoint(line: string): NormalizedLog | null {
   const level = cpSevLevel ? worstLevel(cpSevLevel, denyLevel) : denyLevel;
   return {
     timestamp: kv.time ? new Date(parseInt(kv.time) * 1000) : new Date(),
-    source: kv.product || kv.orig || "checkpoint",
+    source: cpIsFirewallBlade ? "checkpoint" : (cpProduct || kv.orig || "checkpoint"),
     level,
-    category: /vpn/i.test(kv.product || "") ? "vpn" : "firewall",
-    message: kv.message || kv.rule_name || kv.reason || line.substring(0, 300),
+    category: /vpn/i.test(cpProduct) && !cpIsFirewallBlade ? "vpn" : "firewall",
+    // The message was the raw line whenever `message`/`rule_name`/`reason` were
+    // missing — and under the old split they always were. Name the decision:
+    // what was done, between whom, on which service, under which rule.
+    message: kv.message || kv.reason
+      || [action || "event",
+          kv.src && kv.dst ? `${kv.src} → ${kv.dst}${kv.service ? ":" + kv.service : ""}` : "",
+          kv.rule_name ? `rule=${kv.rule_name}` : "",
+          kv.layer_name ? `layer=${kv.layer_name}` : "",
+          kv.protection_name ? `protection=${kv.protection_name}` : "",
+          kv.ifdir && kv.ifname ? `${kv.ifdir}/${kv.ifname}` : ""].filter(Boolean).join(" ")
+      || line.substring(0, 300),
     sourceIp: safeIp(kv.src),
     destinationIp: safeIp(kv.dst),
     port: safePort(kv.dport ? parseInt(kv.dport) : kv.service ? parseInt(kv.service) : undefined),
     protocol: safeProto(kv.proto),
     action,
     user: safeUser(kv.user || kv.src_user_name),
-    hostname: kv.orig,
+    // `origin` is the gateway's ADDRESS; Log Exporter also states its NAME in
+    // `hostname`, and a name is what an analyst searches the host column for.
+    hostname: kv.hostname || kv.orig,
+    fields: {
+      ...(kv.rule_name ? { ruleName: kv.rule_name.slice(0, 128) } : {}),
+      ...(kv.layer_name ? { policyName: kv.layer_name.slice(0, 128) } : {}),
+      ...(kv.ifdir ? { direction: kv.ifdir.slice(0, 16) } : {}),
+      ...(kv.protection_name ? { threatName: kv.protection_name.slice(0, 200) } : {}),
+    },
     rawLine: line,
     parserUsed: "checkpoint",
   };
@@ -3327,7 +3670,13 @@ export function parseSendmail(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parsePulseSecure(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/PulseSecure|ivanti|pulse_secure|Pulse\s+Secure|primaryUsername=|AUT\d{8}/i.test(line)) return null;
+  // `AUT\d{8}` asked for EIGHT digits and Ivanti Connect Secure writes FIVE —
+  // AUT24326, AUT23458, ADM22668. No real ICS message id has ever matched it,
+  // so that alternative was dead: a line carrying nothing but its message id
+  // (which is the ordinary native shape) reached no VPN parser at all and fell
+  // to generic syslog, where a primary-authentication failure has no user, no
+  // verdict and no level. The prefixes below are ICS's own.
+  if (!/PulseSecure|ivanti|pulse_secure|Pulse\s+Secure|primaryUsername=|\b(?:AUT|ADM|SYS|NWC|WEB|ERR)\d{5,8}\b/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)="([^"]*)"|(\w+)=(\S+)/g;
   let m;
@@ -3364,7 +3713,12 @@ export function parsePulseSecure(line: string): NormalizedLog | null {
     // every authentication FAILURE — arrived with no username at all, so a
     // credential-stuffing run against the VPN could not be attributed or counted.
     user: safeUser(kv.primaryUsername || kv.user
-      || line.match(/\]\s+([A-Za-z0-9._\\@-]+)\s*\([^)]*\)\s*\[/)?.[1]
+      // …and the positional form carries an optional REALM prefix,
+      // `Root::jrivera(Users)[]`, whose `::` is not in the name class — so the
+      // realm-qualified shape, which is what an ICS with more than one auth
+      // realm emits, matched nothing and left the account empty again. Take the
+      // part after the realm separator.
+      || line.match(/\]\s+(?:[A-Za-z0-9._-]{1,64}::)?([A-Za-z0-9._\\@-]+)\s*\([^)]*\)\s*\[/)?.[1]
       || line.match(/\bfor user\s+([A-Za-z0-9._\\@-]+)/i)?.[1]),
     rawLine: line,
     parserUsed: "pulse-secure",

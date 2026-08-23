@@ -104,7 +104,12 @@ export function parseThousandEyes(obj: any): NormalizedLog | null {
   const teType = obj?.type ?? obj?.alertType;
   if (!teName || !obj?.severity || !teType) return null;
   if (!obj?.permalink && !obj?.agents && !obj?.testId && !obj?.thousandeyes && !obj?.monitors) return null;
-  const sev = String(obj.severity).toLowerCase();
+  const sev = String(obj.severity ?? "").toLowerCase();
+  // With no severity word to read, grade it the way Abnormal itself does: the
+  // money-movement attack types are the ones that cost, and a VIP or executive
+  // as the attacked party is the same signal from the other direction.
+  const isFraud = /fraud|invoice|payroll|billing|wire|payment|extortion/i.test(String(obj.attackType))
+    || /vip|executive/i.test(String(obj.attackedParty ?? ""));
   return {
     timestamp: obj.dateStart ? new Date(obj.dateStart) : new Date(),
     source: "thousandeyes",
@@ -136,6 +141,8 @@ export function parseAppDynamics(obj: any): NormalizedLog | null {
     level: /critical|high/.test(sev) ? "error" : /warn|medium/i.test(sev) ? "warn" : "info",
     category: "application",
     message: `[${sev}] ${obj.eventType}: ${obj.summary || ""} app=${obj.application} tier=${obj.tier || ""}`,
+    // `accountName` is the only principal an AppDynamics event carries.
+    user: safeUser(obj.accountName ?? obj.account_name ?? obj.userName),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "appdynamics",
   };
@@ -499,7 +506,12 @@ export function parseTenableCloud(obj: any): NormalizedLog | null {
     // finding to the traffic actually reaching it. Stump Industries, LLC
     port: safePort(obj.port?.port ?? obj.port),
     protocol: typeof obj.port?.protocol === "string" ? obj.port.protocol.toLowerCase() : undefined,
-    action: typeof obj.state === "string" ? obj.state : undefined,
+    // NO verdict. Tenable reports vulnerabilities and enforces nothing, and
+    // `state` is a DISPOSITION whose values are OPEN and CLOSED — which the
+    // action normaliser maps to "allow" and "block" respectively. So a live,
+    // unremediated finding was filed as ALLOWED and a closed one as BLOCKED:
+    // exactly backwards, and both invented. The state goes to a field.
+    fields: { outcome: typeof obj.state === "string" ? obj.state.toLowerCase() : "" },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tenable-cloud",
   };
@@ -642,7 +654,15 @@ export function parseElasticSecurity(obj: any): NormalizedLog | null {
 //    { "threatId": "...", "attackType": "...", "severity": "...", "recipientAddress": "...", "senderAddress": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseAbnormalSecurity(obj: any): NormalizedLog | null {
-  if (!obj?.threatId || !obj?.attackType || !obj?.severity) return null;
+  // …and the gate demanded a THIRD field the product does not send. Abnormal's
+  // Threat Log has no `severity`: it grades an attack by `attackType` and
+  // `attackedParty`, not by a severity word. So the same record the comment
+  // below describes — a documented BEC, with threatId and attackType present —
+  // still failed here and still reached the generic JSON handler, where the
+  // Office 365 message-trace gate then claimed it and filed an auto-remediated
+  // Billing Account Update Fraud as a plain message trace at `info`, under a
+  // different vendor's name.
+  if (!obj?.threatId || !obj?.attackType) return null;
   // Abnormal's own API names these `fromAddress` and `toAddresses`/`recipients`;
   // only the `senderAddress`/`recipientAddress` spellings were accepted, so a
   // Business Email Compromise threat in the vendor's documented shape failed
@@ -655,18 +675,32 @@ export function parseAbnormalSecurity(obj: any): NormalizedLog | null {
     ? recipientRaw.filter((x: unknown) => typeof x === "string")[0]
     : recipientRaw;
   if (!recipient && !sender) return null;
-  const sev = String(obj.severity).toLowerCase();
+  const sev = String(obj.severity ?? "").toLowerCase();
+  // With no severity word to read, grade it the way Abnormal itself does: the
+  // money-movement attack types are the ones that cost, and a VIP or executive
+  // as the attacked party is the same signal from the other direction.
+  const isFraud = /fraud|invoice|payroll|billing|wire|payment|extortion/i.test(String(obj.attackType))
+    || /vip|executive/i.test(String(obj.attackedParty ?? ""));
   return {
     timestamp: obj.firstObserved ?? obj.receivedTime ? new Date(obj.firstObserved ?? obj.receivedTime) : new Date(),
     source: "abnormal-security",
-    level: /critical|extreme|high/.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    level: /critical|extreme|high/.test(sev) || isFraud ? "error" : /medium/i.test(sev) ? "warn" : "info",
     category: "email_security",
     // The attack STRATEGY (impersonation of an external party, of the CEO, a
     // compromised internal account) and the subject line are what separate one
     // BEC from another; neither reached the message.
-    message: `[${sev}] ${obj.attackType}${obj.attackStrategy ? ` / ${obj.attackStrategy}` : ""}: from=${sender || ""} to=${recipient || ""}${obj.subject ? ` subject="${String(obj.subject).slice(0, 80)}"` : ""}`,
+    message: `${sev ? `[${sev}] ` : ""}${obj.attackType}${obj.attackStrategy ? ` / ${obj.attackStrategy}` : ""}: from=${sender || ""} to=${recipient || ""}${obj.subject ? ` subject="${String(obj.subject).slice(0, 80)}"` : ""}`,
     user: safeUser(recipient),
     action: obj.remediationStatus || "detected",
+    sourceIp: safeIp(obj.senderIpAddress ?? obj.sender_ip_address),
+    fields: {
+      ...(obj.attackType ? { threatName: String(obj.attackType).slice(0, 128) } : {}),
+      ...(obj.attackVector ? { attackVector: String(obj.attackVector).slice(0, 64) } : {}),
+      ...(obj.impersonatedParty ? { targetObject: String(obj.impersonatedParty).slice(0, 128) } : {}),
+      ...(obj.attackedParty ? { attackedParty: String(obj.attackedParty).slice(0, 64) } : {}),
+      ...(obj.remediationStatus ? { disposition: String(obj.remediationStatus).slice(0, 64) } : {}),
+      ...(sender ? { senderAddress: String(sender).slice(0, 320) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "abnormal-security",
   };
@@ -777,14 +811,27 @@ export function parseDropbox(obj: any): NormalizedLog | null {
 export function parseCiscoWebexJson(obj: any): NormalizedLog | null {
   if (!obj?.actorEmail || !obj?.eventType) return null;
   if (!obj?.actorId && !obj?.targetType) return null;
-  if (!obj?.orgId) return null;
-  const isRisky = /delete|remove|ban|blocked|exfil|data_loss/i.test(obj.eventType);
+  // The Events API names it `actorOrgId`; only `orgId` was accepted, so every
+  // Webex admin event failed this gate — including a board deck downloaded out
+  // of a private space with externalShare set.
+  if (!obj?.orgId && !obj?.actorOrgId) return null;
+  // A file leaving a private space, and an external share, are the events this
+  // product is ingested for; neither verb was in the list.
+  const isRisky = /delete|remove|ban|blocked|exfil|data_loss|download|share/i.test(String(obj.eventType))
+    || obj?.data?.externalShare === true;
   return {
     timestamp: obj.created ? new Date(obj.created) : new Date(),
     source: "cisco-webex",
     level: isRisky ? "warn" : "info",
     category: "application",
-    message: `${obj.eventType}: user=${obj.actorEmail} target=${obj.targetType || ""}`,
+    // WHICH file, and out of WHICH space, is the content of a download record —
+    // "target=" empty said only that something happened.
+    message: [`${obj.eventType}:`,
+              `user=${obj.actorEmail}`,
+              obj.data?.fileName ? `file=${obj.data.fileName}` : "",
+              obj.data?.spaceName ? `space="${obj.data.spaceName}"` : "",
+              obj.data?.externalShare === true ? "externalShare=true" : "",
+              obj.targetType ? `target=${obj.targetType}` : ""].filter(Boolean).join(" "),
     user: safeUser(obj.actorEmail),
     action: obj.eventType.toLowerCase(),
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -1078,6 +1125,62 @@ export function parseCloudflareAccessAudit(obj: any): NormalizedLog | null {
     application: obj.AppDomain,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cloudflare-access",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cloudflare Gateway HTTP log (Zero Trust web filtering)
+//    { "Datetime": "...", "Action": "block", "PolicyName": "...", "Email": "...",
+//      "SourceIP": "...", "DestinationIP": "...", "HTTPHost": "...", "URL": "...",
+//      "HTTPMethod": "...", "DeviceName": "...", "URLCategoryNames": [...] }
+//
+// The DNS half of Gateway had a parser and the HTTP half did not, so a blocked
+// request reached no Cloudflare parser at all — and was picked up instead by
+// the CyberArk audit gate, which accepted any record carrying a `PolicyID`.
+// A POST to a command-and-control domain, blocked by policy, was reported as a
+// privileged-access audit event at `info` with the message "block".
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseCloudflareGatewayHttp(obj: any): NormalizedLog | null {
+  // `HTTPHost`+`URL` together are Gateway's own HTTP-log spelling. Requiring an
+  // Action or a policy alongside them keeps this from claiming any record that
+  // merely mentions a URL.
+  if (typeof obj?.HTTPHost !== "string" || typeof obj?.URL !== "string") return null;
+  if (obj?.Action === undefined && obj?.PolicyName === undefined) return null;
+  const act = String(obj.Action ?? "");
+  const isBlocked = /block|isolate/i.test(act);
+  const cats = Array.isArray(obj.URLCategoryNames) ? obj.URLCategoryNames
+    : Array.isArray(obj.Categories) ? obj.Categories : [];
+  return {
+    timestamp: obj.Datetime ? new Date(obj.Datetime) : new Date(),
+    source: "cloudflare-gateway",
+    level: isBlocked ? "warn" : "info",
+    category: "proxy",
+    message: [act || "http",
+              obj.HTTPMethod ? String(obj.HTTPMethod) : "",
+              obj.URL,
+              obj.Email ? `user=${obj.Email}` : "",
+              obj.DeviceName ? `device=${obj.DeviceName}` : "",
+              obj.PolicyName ? `policy=${obj.PolicyName}` : "",
+              cats.length ? `category=${cats.join(",")}` : "",
+              // A file stopped on the way out names itself and says why.
+              obj.BlockedFileName ? `file=${obj.BlockedFileName}` : "",
+              obj.BlockedFileReason ? `reason=${obj.BlockedFileReason}` : ""]
+             .filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.SourceIP ?? obj.SourceInternalIP),
+    destinationIp: safeIp(obj.DestinationIP),
+    user: safeUser(obj.Email),
+    hostname: typeof obj.DeviceName === "string" ? obj.DeviceName : undefined,
+    action: act || undefined,
+    fields: {
+      ...(obj.PolicyName ? { policyName: String(obj.PolicyName).slice(0, 128) } : {}),
+      ...(cats.length ? { category: cats.join(",").slice(0, 200) } : {}),
+      ...(typeof obj.UserAgent === "string" ? { userAgent: obj.UserAgent.slice(0, 300) } : {}),
+      ...(typeof obj.HTTPMethod === "string" ? { httpMethod: obj.HTTPMethod.slice(0, 16) } : {}),
+      ...(typeof obj.URL === "string" ? { requestUrl: obj.URL.slice(0, 500) } : {}),
+      ...(typeof obj.BlockedFileHash === "string" ? { fileHash: obj.BlockedFileHash.slice(0, 128) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cloudflare-gateway-http",
   };
 }
 
@@ -1393,7 +1496,13 @@ export function parseOktaB201Json(line: string): NormalizedLog | null {
       message: obj.displayMessage || obj.eventType || "",
       sourceIp: safeIp(obj.client?.ipAddress || obj.src_ip),
       destinationIp: safeIp(obj.dst_ip),
-      user: safeUser(obj.actor?.alternateId || obj.actor?.displayName),
+      // Okta's `actor` is an object on the System Log shape and a bare STRING on
+      // several of its webhook shapes; only the object form was read, so the
+      // string form left the user column empty on a record that names the
+      // principal outright. `actor.id` is deliberately NOT in this chain — an
+      // opaque `00u…` identifier is not an account name.
+      user: safeUser(obj.actor?.alternateId || obj.actor?.displayName
+        || (typeof obj.actor === "string" ? obj.actor : undefined)),
       hostname: obj.client?.device || obj.hostname,
       rawLine: line,
       parserUsed: "parseOktaB201Json",
@@ -2647,6 +2756,13 @@ export function parseMcAfeeMvisionCasbSyslog(line: string): NormalizedLog | null
 export function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
+
+    // A cloud-app name plus a policy and a file is the shape of EVERY CASB.
+    // Without this, a Symantec CASB quarantine was reported as McAfee MVISION —
+    // a product the customer may not even run. A competing vendor's own marker
+    // is decisive.
+    if (obj.symantec_casb || obj.netskope || obj.bitglass || obj.forcepoint
+        || /^(?:symantec|netskope|bitglass|forcepoint|zscaler)$/i.test(String(obj.vendor ?? ""))) return null;
     if (!obj.casb_policy && !obj.cloud_app && !obj.mvision_casb) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -2862,7 +2978,12 @@ export function parseSecuronixUbaB207Json(line: string): NormalizedLog | null {
       message: obj.policy_name || obj.threat_name || obj.message || "",
       sourceIp: safeIp(obj.src_ip || obj.ipaddress),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.violator || obj.user || obj.accountname),
+      // Securonix's `violator` is a CATEGORY — "Users", "Resources",
+      // "Activity Accounts" — not a principal, and it was read FIRST, so the
+      // literal string "Users" landed in the user column ahead of the real
+      // account. A fabricated identity is worse than an empty one: every
+      // groupBy-user rule then counts unrelated people as one principal.
+      user: safeUser(obj.accountname || obj.user || obj.username || obj.employeeid),
       hostname: obj.hostname || obj.devicehostname,
       rawLine: line,
       parserUsed: "parseSecuronixUbaB207Json",
@@ -2947,8 +3068,13 @@ export function parseSplunkUbaSyslog(line: string): NormalizedLog | null {
 export function parseSplunkUbaJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.splunk_uba && !obj.threat_name) return null;
-    if (!obj.anomaly_type && !obj.risk_score && !obj.uba_version) return null;
+    // `threat_name` alone let this claim any record naming a threat, and
+    // `risk_score` alone let the second guard pass on the same records — so
+    // between them the two guards identified no vendor. `anomaly_type` and
+    // `uba_version` are Splunk UBA's own vocabulary; `threat_name` is now read
+    // for its VALUE but no longer sufficient on its own to claim a record.
+    if (!obj.splunk_uba && !obj.anomaly_type && !obj.uba_version) return null;
+    if (!obj.anomaly_type && !obj.risk_score && !obj.uba_version && !obj.threat_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Splunk UBA",

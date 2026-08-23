@@ -55,8 +55,11 @@ ok(/GENERIC_UPLOAD_MIMES = new Set\(\['application\/octet-stream', ''\]\)/.test(
 // ── 2. The extension requirement is preserved (AND, not OR) ─────────────────
 ok(/hasValidExtension && hasAcceptableMime/.test(code),
   "acceptance still requires BOTH a valid extension AND an acceptable MIME");
-ok(/SECURITY_LOG_UPLOAD_EXTENSIONS = \['\.csv', '\.txt', '\.json'\]/.test(code),
-  "the accepted extensions are unchanged (csv/txt/json)");
+// .log joined the list in the Build 47 remediation: BindPlane/Fluent Bit
+// forwarders ship files named *.log, and rejecting the forwarder's default
+// filename was an operational trap. It takes the same plain-text path as .txt.
+ok(/SECURITY_LOG_UPLOAD_EXTENSIONS = \['\.csv', '\.txt', '\.json', '\.log'\]/.test(code),
+  "the accepted extensions are unchanged (csv/txt/json/log)");
 ok(/GENERIC_UPLOAD_MIMES\.has\(mime\)/.test(code),
   "a generic MIME is accepted only through the fallback set, never as a wildcard");
 

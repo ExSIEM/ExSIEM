@@ -442,6 +442,44 @@ docker stop exsiem && docker rm exsiem
 
 ---
 
+## Build provenance and supply-chain pinning
+
+Build inputs are **version-pinned but not digest-pinned**, and that distinction
+matters for reproducibility:
+
+| Input | Today | Hardened |
+|---|---|---|
+| Container images (`postgres:16-alpine`, `redis:7-alpine`, `nginx:alpine`, `caddy:2-alpine`, `clickhouse/clickhouse-server:24.3-alpine`) | channel/version tags | `image: postgres:16-alpine@sha256:…` |
+| GitHub Actions (`actions/checkout@v4`, `actions/setup-node@v4`, …) | mutable major tags | `actions/checkout@<commit-sha>` |
+| `deploy/ai-service/requirements.txt` | exact `==` versions | `pip-compile --generate-hashes` + `pip install --require-hashes` |
+
+A tag is a mutable pointer. `redis:7-alpine` today and `redis:7-alpine` next
+month can be different images with no change in this repository — which is
+convenient for patching and fatal for reproducing a build, or for noticing that
+an upstream release path was compromised.
+
+These are **not** pinned by default on purpose. Digest-pinning a base image
+means committing to an explicit update cadence: without tooling to move the
+digests, a deployment freezes on an unpatched base, which trades a
+supply-chain risk for a vulnerability-management one. Adopt them together:
+
+```bash
+# Resolve the digest you are actually running, then pin it
+docker image inspect postgres:16-alpine --format '{{index .RepoDigests 0}}'
+
+# Hash-lock the AI service's Python dependencies (see the header of
+# deploy/ai-service/requirements.txt)
+pip-compile --generate-hashes --output-file requirements.lock requirements.txt
+pip install --require-hashes -r requirements.lock
+```
+
+and run something that raises a PR when a digest moves (Renovate and Dependabot
+both understand digest pins and Action SHAs), so the pin is a decision you
+review rather than a version you are stuck on.
+
+No malicious dependency or current CVE has been demonstrated in these inputs;
+this is provenance hardening, not an incident response.
+
 ## Backup and Restore
 
 ### Automated Backups (Ubuntu)

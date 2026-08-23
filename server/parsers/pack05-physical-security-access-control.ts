@@ -2,7 +2,8 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, extractHostname, extractIPs, extractTimestamp, mapSeverity, safeIp, safeUser } from "./common";
+import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, extractHostname, extractIPs, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safeUser,
+} from "./common";
 
 
 // ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──────────────────────────────────────────────
@@ -1742,16 +1743,47 @@ export function parseKafkaSyslog(line: string): NormalizedLog | null {
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
   const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
+  // `kafka.authorizer.logger` writes one fixed sentence, and nothing here spoke
+  // it: none of the generic `src=` / `user=` / `msg=` extractors above find a
+  // key in "Principal = User:svc-etl is Denied Operation = Read from host =
+  // 203.0.113.66 on resource = Topic:LITERAL:payments-pii". A denied read of a
+  // cardholder topic therefore arrived at `info` with no verdict and no source
+  // address — the one Kafka log line that is an access-control decision.
+  const kAuthz = line.match(/\bPrincipal\s*=\s*(\S+)\s+is\s+(Allowed|Denied)\b/i);
+  const kOp = line.match(/\bOperation\s*=\s*(\w+)/i)?.[1];
+  const kHost = line.match(/\bfrom\s+host\s*=\s*([0-9a-fA-F.:]+)/i)?.[1];
+  const kResource = line.match(/\bon\s+resource\s*=\s*(\S+)/i)?.[1];
+  const kDenied = /^denied$/i.test(kAuthz?.[2] ?? "");
+  // Kafka prefixes a principal with its TYPE — `User:svc-etl`. Storing the
+  // prefix means the account never joins to the same name from any other
+  // source; the type is kept as its own field rather than thrown away.
+  const kPrincipalRaw = kAuthz?.[1];
+  const kPrincipal = kPrincipalRaw?.replace(/^[A-Za-z]+:/, "");
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Apache Kafka",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
+    level: sevMatch ? mapSeverity(sevMatch[1])
+      : kDenied ? "warn"
+      : _extRiskLevel(line),
+    category: kAuthz ? "authorization" : "security",
+    message: kAuthz
+      ? [`${kAuthz[2]} ${kOp ?? "operation"}`,
+         kPrincipal ? `principal=${kPrincipal}` : "",
+         kResource ? `resource=${kResource}` : "",
+         kHost ? `from=${kHost}` : ""].filter(Boolean).join(" ")
+      : (msgMatch?.[1] || _extSyslogBody(line)),
     hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    action: _extVerdict(line),
-    user: safeUser(_extActor(line)),
+    sourceIp: safeIp(srcMatch?.[1] ?? kHost),
+    action: kAuthz ? (kDenied ? "deny" : "allow") : _extVerdict(line),
+    // The authorizer's own sentence wins over the generic actor sweep, which
+    // returns the principal WITH its `User:` type prefix.
+    user: safeUser(kPrincipal ?? _extActor(line)),
+    fields: kAuthz ? {
+      outcome: kDenied ? "failure" : "success",
+      ...(kOp ? { operation: kOp.slice(0, 32) } : {}),
+      ...(kResource ? { targetObject: kResource.slice(0, 200) } : {}),
+      ...(kPrincipalRaw?.includes(":") ? { principalType: kPrincipalRaw.split(":")[0].slice(0, 32) } : {}),
+    } : undefined,
     rawLine: line,
     parserUsed: "parseKafkaSyslog",
   };
@@ -1765,16 +1797,33 @@ export function parseRabbitMqSyslog(line: string): NormalizedLog | null {
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
   const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
+  // RabbitMQ writes its own fixed sentence for a rejected connection and none
+  // of the generic extractors speak it: there is no `src=`, no `user=` and no
+  // `msg=` in "Error on AMQP connection <0.912.0> (203.0.113.66:44231 ->
+  // 10.4.2.30:5672, state: starting): PLAIN login refused: user 'guest' -
+  // invalid credentials". A refused login against the broker from an external
+  // address therefore arrived at `info` with no principal, no verdict and no
+  // peer — the one AMQP line that is an authentication decision.
+  const mqRefused = /\blogin refused\b|\bauthentication failure\b|\baccess refused\b/i.test(line);
+  const mqUser = line.match(/\buser\s+'([^']{1,128})'/i)?.[1];
+  const mqPeer = line.match(/\((\d{1,3}(?:\.\d{1,3}){3}):\d+\s*->/)?.[1];
+  const mqLevel = line.match(/\[(error|warning|warn|info|debug)\]/i)?.[1];
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RabbitMQ",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
+    level: sevMatch ? mapSeverity(sevMatch[1])
+      : mqLevel ? normalizeLevel(mqLevel)
+      : _extRiskLevel(line),
+    category: mqRefused ? "authentication" : "security",
+    message: mqRefused
+      ? [`login refused`, mqUser ? `user=${mqUser}` : "", mqPeer ? `from=${mqPeer}` : "",
+         line.match(/\blogin refused:\s*(?:user\s+'[^']*'\s*-\s*)?(.{1,120})$/i)?.[1]?.trim() ?? ""].filter(Boolean).join(" ")
+      : (msgMatch?.[1] || _extSyslogBody(line)),
     hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    action: _extVerdict(line),
-    user: safeUser(_extActor(line)),
+    sourceIp: safeIp(srcMatch?.[1] ?? mqPeer),
+    action: mqRefused ? "deny" : _extVerdict(line),
+    user: safeUser(_extActor(line) ?? mqUser),
+    ...(mqRefused ? { fields: { outcome: "failure" } } : {}),
     rawLine: line,
     parserUsed: "parseRabbitMqSyslog",
   };

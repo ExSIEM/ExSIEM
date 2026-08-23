@@ -814,6 +814,678 @@
       "status": "fixed",
       "hasRealisticFixture": false,
       "note": "Two more security-regression invariants asserted the exact characters of the Darktrace parser rather than its behaviour, and broke when the destination read was WIDENED to cover Antigena's spelling \u2014 a change that strengthened the rule they protect. Converted to run parseLogLine, like the Duo, endpoint-rule, Tracee and nine-gate invariants before them. That is now five separate occasions this session; the pattern is that a test which pins formatting fails on improvements and passes on regressions it cannot see."
+    },
+    {
+      "id": "symantec-dlp-claimed-by-endpoint-protection",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Symantec DLP is a different product from Symantec Endpoint Protection, and the bare word 'Symantec' claimed it \u2014 so a DLP incident BLOCKING 4,210 credit-card numbers on their way to a personal mailbox was filed as an EDR record with the raw line as its message and no verdict, although the record says Blocked=Yes. Once routed correctly the DLP parser also had to be taught that Blocked=Yes / BlockedStatus=Blocked IS its enforcement (neither is an explicit-verdict key, so the shared reader found nothing), and to name the policy, the rule, the match count and the file."
+    },
+    {
+      "id": "proofpoint-podr-record-flattened-to-its-envelope",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The whole record lives under `filter` and `msg.header` \u2014 the disposition, sender, recipient, subject and the quarantine rule that caught it. The generic summariser printed the envelope instead ('eventType=maillog proofpoint=true guid=\u2026'), so a REJECTED impostor mail read as an unremarkable log entry at info with no verdict and no connecting address."
+    },
+    {
+      "id": "qradar-offense-verdict-derived-from-magnitude",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A QRadar OFFENSE is a correlation result; QRadar enforces nothing at the point the record describes. The parser computed allow/deny from the offense MAGNITUDE and filed every CLOSED offense as 'allow', which reads as 'this was permitted'. A first attempt to carry `status` in `action` instead was worse \u2014 'OPEN' normalises to 'allow' at the choke point \u2014 so the status now goes to a field of its own and the verdict column is left empty."
+    },
+    {
+      "id": "oci-audit-allow-hid-the-operation",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Filing every successful OCI API call as `action: allow` says nothing a rule can use and hides the thing that matters: a DELETE of an IAM user reported 'allow', so a rule looking for user deletion could not see it. The operation is now the action, as in the CloudTrail parser, while a genuine refusal (401/403) keeps its deny. The message also printed `principal=` empty because it read principalId where OCI sends principalName."
+    },
+    {
+      "id": "four-products-have-no-json-parser",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud alerts all reach the generic JSON handler unparsed: each product HAS a parser, but every one is syslog-only (guarded by _isJsonDoc). Recorded rather than half-built \u2014 four new JSON parsers plus their dispatch sites is its own change, and the records concerned are a ZPA policy denial to a production database, a refused Cloudflare Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert. FIXED: three were a casing or dataset mismatch inside an EXISTING JSON parser rather than a missing one \u2014 Defender for Cloud reads the PascalCase schema Azure actually emits, Cloudflare Access is a snake_case dataset distinct from HTTP Logpush, and ZPA is a different product from the ZIA web proxy with its own field names. The fourth needed a new reader for HashiCorp's hclog JSON envelope (@level/@message/@timestamp), which Consul, Nomad, Vault and Boundary all share, so one handler covered the family."
+    },
+    {
+      "id": "mdfc-alert-status-fabricated-as-a-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Found while fixing the casing: Defender for Cloud mapped an Active alert to `deny` and a Dismissed one to `allow`. It DETECTS and enforces nothing, so both assert an outcome the product never issued \u2014 and `allow` on a dismissed alert reads as 'this activity was permitted', the more dangerous direction. Same class as the Inspector, Macie, SCC, Sumo, Panther, Qualys, QRadar and OCI verdicts removed before it; the alert's status is a disposition and now goes to a field. ExtendedProperties, where Defender puts the attacker address and the attempt count, was also never read."
+    },
+    {
+      "id": "open-closed-disposition-inverted-into-a-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "normalizeAction maps 'open' to allow and 'closed' to block, which is right for a CONNECTION and backwards for a FINDING: a live, unremediated Tenable vulnerability was filed as ALLOWED and a settled one as BLOCKED. The normaliser cannot tell the two apart from the value alone, so the fix belongs in the parsers. Four were putting a disposition in the verdict column \u2014 Tenable (state=OPEN), TheHive and Expel (case status mapped to 'allow'), and Nagios (a host being DOWN is not a denial and UP is not a permission). All four now carry the disposition in a field."
+    },
+    {
+      "id": "user-column-held-a-mechanism-or-a-category",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A wrong user is worse than no user: an empty field cannot be counted, while a fabricated one is treated as a real principal by UEBA and by every groupBy-user rule. SentinelOne fell back to threatInfo.initiatedBy, which names WHAT started the detection ('agent_policy', 'cloud_detection') rather than WHO. Securonix read `violator` FIRST, which is a CATEGORY \u2014 'Users', 'Resources', 'Activity Accounts' \u2014 so the literal string 'Users' landed in the user column ahead of the real accountname. A source scan for this shape found five candidates, three of which correctly test type === 'user'."
+    },
+    {
+      "id": "exabeam-claimed-by-knowbe4-then-by-aws-ssm",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "KnowBe4's gate accepted a bare `risk_score` \u2014 universal to every UEBA, SIEM and scoring product \u2014 so an Exabeam UEBA session (risk 142, seven reasons, first access to prod-db) was rendered as a phishing-training record with campaign=\"\" and clicked=. Tightening that moved the record to parseAWSSSMJson, because a previous round had tightened SSM to require a session id and Exabeam has one: a bare session_id is not an SSM marker either. SSM now requires an AWS-shaped companion. The synthetic fixture {eventType:v1,sessionId:v1} that made the over-broad gate look justified was replaced with a record AWS actually emits."
+    },
+    {
+      "id": "symantec-casb-claimed-by-two-competitors",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A policy name plus a file name is the shape of EVERY DLP and CASB product. Trellix DLP claimed a Symantec CASB incident and rendered it 'rule=? user=? action=?' \u2014 every Trellix field absent because the record is not Trellix's; tightening that moved it to McAfee MVISION CASB, one layer down. Both now defer on a competing vendor's own marker. Mis-attributed telemetry is worse than unparsed telemetry: it looks like trustworthy data about a product the customer may not run."
+    },
+    {
+      "id": "generic-id-fields-used-as-vendor-identity",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Found by a scan rather than by hand: a record carrying only parser X's own vendor marker plus neutral fields must not be claimed by parser Y. 1,544 markers probed, 20 flagged, five confirmed against realistic records \u2014 every one a gate keyed on a field the whole industry emits. An Asimily medical-device alert was filed as RSA NetWitness on a bare `device_class`; a Wandera mobile-threat record as Palo Alto on `threat_category`; a Harness deployment as GitLab CI on `pipeline_id`; a Gigamon detection as ExtraHop on `detection_id`; and an Akamai ETP lookup as Cisco Umbrella on a domain plus a verdict. Note the scan alone was not enough \u2014 the pre-filter scan two releases ago produced only artifacts \u2014 so every candidate was re-checked against a record the product actually emits before anything was changed."
+    },
+    {
+      "id": "tightening-a-gate-peels-to-the-next-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Each tightening moved the record to the NEXT parser gating on a generic field: Asimily went NetWitness -> Datto -> Flashpoint, and Akamai ETP went Umbrella -> Cloud IDS -> IriusRisk. Stopping wrong answers is only half a fix, so both chains were followed to their endpoint. Asimily's own parser claimed it once the others released it. Akamai ETP turned out to have no JSON parser at all \u2014 only syslog \u2014 so one was written and wired into the JSON chain. Datto's gate was then loosened rather than tightened: its own alerts carry no vendor marker (an 'Agent Offline' record is alertType + deviceName + siteName and nothing more), so requiring one broke real records; it now defers on a COMPETING vendor's marker instead."
+    },
+    {
+      "id": "netwitness-invariant-pinned-source-text",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "The seventh security-regression invariant this session to assert a parser's exact characters rather than its behaviour, and it broke on a WIDENING that strengthened the rule it protects. Converted to run parseLogLine over three records: a bare rule_name plus an address, a bare device_class, and a genuine NetWitness record that must still be claimed."
+    },
+    {
+      "id": "arista-eos-reported-as-cisco",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Arista EOS emits the same %FACILITY-severity-MNEMONIC syslog shape as Cisco IOS and the Cisco parser runs first, so an Arista switch was reported as Cisco with source 'cisco-mlag'. MLAG is Arista's own terminology \u2014 Cisco's equivalent is vPC \u2014 as are the VXLAN-CONTROLLER and ZTP mnemonics, so those identify the vendor even on a line that never says 'Arista'. Genuine Cisco syslog is unaffected."
+    },
+    {
+      "id": "axonius-claimed-by-qualys-policy-compliance",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`compliance_status` is emitted by every posture, CSPM and asset-inventory product, so on its own it claimed an Axonius asset record \u2014 a production host flagged for a MISSING EDR AGENT \u2014 and reported it as Qualys Policy Compliance."
+    },
+    {
+      "id": "salesforce-export-row-count-never-read",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The row count is the exfiltration signal, and the bulk-export threshold read only the Bulk API's `ROWS_PROCESSED` spelling. A ReportExport carries `NUMBER_OF_ROWS`, so 42,100 contacts leaving in one export never reached the threshold and was filed at info with the number absent from the message \u2014 the single event that test exists to catch. Its action was also `allow` on every successful event, hiding the operation a rule would key on."
+    },
+    {
+      "id": "area1-put-the-attacker-in-the-user-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The parser set `user` from the SENDER. On a business email compromise the sender is an attacker address, so every groupBy-user rule counted attackers as principals of the tenant; the recipient is the party inside the organisation. The message was also the same sentence for every detection \u2014 'disposition=MALICIOUS score=? campaign=?' \u2014 with the sender, recipient, subject and policy action all dropped, and question marks printed for fields the payload does not carry."
+    },
+    {
+      "id": "unclaimed-marker-scan-measured-fixture-invented-keys",
+      "severity": "low",
+      "status": "dismissed",
+      "hasRealisticFixture": false,
+      "note": "NOT a defect. A scan for vendor markers whose JSON reaches no parser flagged 516, but inspection showed the markers themselves are fixture-invented \u2014 `nxos_version`, `junos_version`, `eos_version`, `devo_version` and hundreds like them are not fields those products emit; they exist only to satisfy coverage fixtures. The scan was therefore measuring synthetic gate keys rather than real coverage, and nothing was changed on its evidence. Recorded so the same scan is not rebuilt and believed later. The underlying observation \u2014 that many guards key on markers no product sends \u2014 is the previously-recorded fixture-invented-gate class."
+    },
+    {
+      "id": "coverage-was-measured-optimistically",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "The gap list counts identities the corpus never runs (1,289 of 3,880) and that was the number being tracked. It is the optimistic one: of the 2,605 identities the corpus DOES run, only 767 have a line that resembles something a product actually sends \u2014 the other 1,838 are exercised solely by a synthetic probe built from the parser's own gate literals. Such a probe cannot catch any defect class found this session, because a fixture invented to satisfy a gate will always satisfy it, and twice one actively ratified a defect: the AWS SSM gate looked justified because {eventType:\"v1\",sessionId:\"v1\"} passed it, and a scan for 'unclaimed' vendor markers returned 516 hits that were all fixture-invented keys. Gate 3bv now derives and reports both numbers on every run and ratchets the realistic one, so the honest figure is measured rather than assumed. 3,113 of 3,880 identities (80%) still have no realistic record."
+    },
+    {
+      "id": "snowflake-query-history-never-read",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Snowflake's QUERY_HISTORY columns are the record and none were read. A SELECT returning 4.21 MILLION rows from a cardholder table, run under ACCOUNTADMIN, arrived as an anonymous key dump at level info with no user and no client address. Volume and a superuser role are the two things that make a query worth looking at; an ordinary query under a normal role still stays at info, so the signal means something."
+    },
+    {
+      "id": "kong-request-uri-spelling",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Kong's http-log plugin emits `request.uri`; only `request.url` was accepted, so a 401 on /api/v1/keys \u2014 an unauthenticated attempt at a key-management endpoint \u2014 reached no parser. Once routed, the message rendered the path as the literal word 'undefined' for the same reason."
+    },
+    {
+      "id": "webex-actor-org-id-spelling",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The Webex Events API names it `actorOrgId`; only `orgId` was accepted, so every Webex admin event failed the gate \u2014 including a board deck downloaded out of a private space with externalShare set. Neither `download` nor `share` was in the risk verb list either, so even once parsed the event would have been filed as routine."
+    },
+    {
+      "id": "oracle-ebs-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Oracle E-Business Suite had no parser at all, so its audit records fell to the generic key/value fallback \u2014 which reported action=UPDATE and the operator, and dropped the two fields that ARE the record: the account the change was made TO, and the privilege granted. Adding 'Payables Super User' to a user is a segregation-of-duties event and read as an anonymous update. `MODULE=FND_` identifies EBS unambiguously (FND is its applications-object library). The operator stays the actor and the account changed is named in the message, because putting it in `user` would make a groupBy-user rule attribute the change to the person it was done TO."
+    },
+    {
+      "id": "five-products-gated-on-invented-version-markers",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true,
+      "note": "Ironscales, FortiSIEM, Devo, AT&T USM and BlackBerry UEM each reach no parser: every one is gated on a `<vendor>_version` field that appears to be fixture-invented. The only way to widen them from here would be to accept markers invented for the probe records themselves, which is the class gate 3bv exists to measure. Recorded rather than papered over, pending a real schema for any of the five."
+    },
+    {
+      "id": "json-fallback-dropped-pascal-cased-actor-and-address",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "azure-parser-blind-to-log-analytics-flattened-columns",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "outcome-helper-named-only-the-present-tense-of-failure",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "hyperv-vm-name-dropped-by-the-generic-windows-path",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "gitlab-runner-empty-assignments-and-no-ci-fields",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "citrix-sharefile-json-gated-on-invented-product-markers",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "mcafee-guard-matched-the-tail-of-any-word-ending-in-ens",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "skyhigh-casb-gate-claimed-another-vendors-record",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "netskope-alert-records-declined-by-their-own-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "user-agent-fallback-accepted-any-quoted-string-mentioning-curl",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "salesforce-asserted-status-ok-and-dropped-the-impersonated-account",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-web-feed-client-ip-and-dlp-reason-dropped",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-none-placeholder-rendered-as-a-threat-name",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "pgaudit-documented-csv-payload-never-parsed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "mongodb-auth-failure-carried-no-outcome-and-no-reason",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sophos-tenant-id-in-the-user-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "squid-proxy-authenticated-user-never-captured",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "f5-asm-violation-signature-and-support-id-unqueryable",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "jenkins-audit-trail-actor-and-script-console-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "auth0-tenant-log-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cyberark-json-gate-claimed-any-record-with-a-policyid",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cloudflare-gateway-http-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "mssql-gate-claimed-an-appliance-writing-the-same-words-unquoted",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "panos-message-built-from-the-trailing-empty-padding-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "delinea-rendered-an-absent-result-as-an-empty-assignment",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "checkpoint-log-exporter-pipe-swallowed-the-whole-line",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "checkpoint-firewall-blade-categorised-as-vpn",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sentinelone-message-was-the-threat-name-alone",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sentinelone-not-mitigated-outside-the-verdict-vocabulary",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "fortigate-utm-msg-hid-the-domain-and-the-category",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "pfsense-message-was-the-raw-filterlog-csv",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "wazuh-alerts-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-process-create-dropped-the-command-line",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "windows-logon-keylength-never-surfaced",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "fmc-unquoted-signature-name-dropped",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "six-rules-keyed-on-raw-json-the-parser-rewrites",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cron-persistence-rule-matched-maintenance-as-netcat",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "eset-reported-threat-none-on-a-trojan-detection",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "eset-defaulted-to-allow-when-the-action-was-unreadable",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "leef-message-was-the-vendor-and-the-event-id",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "vcenter-vpxd-event-principal-and-object-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kafka-authorizer-decision-had-no-verdict-or-source",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sap-invented-a-user-from-the-word-user-in-prose",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "two-divergent-copies-of-the-user-prose-stoplist",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "shared-extractors-did-not-treat-pipe-as-a-delimiter",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "ivanti-message-id-guard-asked-for-eight-digits",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "ivanti-realm-qualified-principal-unread",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "meraki-prefilter-never-learned-the-model-number-hostname",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sophos-xg-message-was-two-words",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "snort3-syslog-printed-the-classification-twice",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "pingfederate-audit-log-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "insightidr-alerts-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "abnormal-gate-required-a-severity-the-product-never-sends",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "artifactory-pipe-delimited-access-log-unhandled",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "rabbitmq-refused-login-had-no-principal-or-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "grafana-failed-login-named-no-account",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "snyk-webhook-payload-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "eset-gate-claimed-a-cato-anti-malware-block",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cato-json-gate-keyed-on-invented-vendor-markers",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "forescout-address-in-the-hostname-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "terraform-cloud-audit-element-shape-declined",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "illumio-gate-required-the-siem-export-only-field",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "armis-rendered-question-marks-and-dropped-both-endpoints",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "avast-and-splunk-uba-gates-named-no-vendor",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "okta-and-jamf-left-a-canonical-slot-empty",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "knowbe4-gate-named-none-of-the-fields-it-sends",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "knowbe4-event-type-was-not-read-as-the-outcome",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "docusign-connect-webhook-never-names-the-vendor",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "beyondtrust-pra-event-key-unread-message-was-the-raw-line",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cef-severity-alone-graded-a-blocked-request-as-debug",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cef-message-said-permitted-while-act-said-blocked",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "vectra-detect-v2-nests-the-source-under-src-host",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proxysg-user-was-in-the-message-not-the-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "onelogin-event-type-name-unread-mfa-removal-at-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "extrahop-participant-ipaddr-unread-and-ms-timestamp-multiplied",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "extrahop-out-of-band-ndr-asserted-a-deny-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "extrahop-mitre-tactics-objects-stringified-to-object-Object",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "1password-events-api-unparsed-mfa-failure-anonymous-at-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "lastpass-enterprise-report-unparsed-shared-folder-change-anonymous",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "six-honeypot-parsers-hardcoded-deny-inverting-the-decoy-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "opencanary-syslog-dropped-logdata-username-its-json-sibling-read",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "tpot-json-omitted-the-attack-count-that-set-its-own-level",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "glastopf-syslog-never-read-the-status-the-decoy-returned",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "honeypot-parsers-emitted-no-typed-fields-at-all",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

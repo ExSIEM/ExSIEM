@@ -78,6 +78,15 @@ export const API_KEY_SCOPES: ApiScope[] = [
   { id: "read:assets", label: "Read assets", group: "Assets & Network", description: "View asset inventory, network segments, and risk." },
   { id: "write:assets", label: "Manage assets", group: "Assets & Network", description: "Create/update assets, network segments, and discovery." },
   { id: "read:vulnerabilities", label: "Read vulnerabilities", group: "Assets & Network", description: "View vulnerability assessments and exposure data." },
+  // Endpoint-agent fleet reads. Deliberately its own scope rather than folding
+  // into read:assets: the fleet surface is per-host OS/version, heartbeat
+  // liveness, group configuration and certificate-pinning state — i.e. which
+  // hosts are unpatched, which are silent, and which are NOT mTLS-pinned. That
+  // is target selection for the containment endpoints AGENT_RESPOND_RE already
+  // gates, so it earns a grant of its own. No manage:agents partner is defined:
+  // nothing would enforce it on writes, and an advertised-but-unenforced scope
+  // is precisely the cosmetic-scope defect this file has been fixed for twice.
+  { id: "read:agents", label: "Read agent fleet", group: "Assets & Network", description: "View endpoint agent inventory, health, versions, and groups." },
 
   // AI
   { id: "read:ai", label: "Read AI config", group: "AI", description: "View AI harness status, models, task assignments, and metrics." },
@@ -199,7 +208,7 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
 // accept the AI scopes since those endpoints hang off alert/offense namespaces.
 const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Active response — the most dangerous mutations (isolate host, block IP).
-  { prefixes: ["/api/response/", "/api/active-response", "/api/soc/block-ip", "/api/soc/unblock-ip", "/api/soc/isolate-host", "/api/soc/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
+  { prefixes: ["/api/response/", "/api/active-response", "/api/block-ip", "/api/unblock-ip", "/api/isolate-host", "/api/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
   // Destructive log administration (mass delete / archive / cleanup). Checked BEFORE
   // the ingestion rule (first match wins), so a narrowly-scoped write:logs ingestion
   // key can't reach these — they require config-management. Otherwise an admin who
@@ -208,7 +217,7 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Log ingestion. socOperations (POST /logs/ingest/batch) is mounted at /api, /api/soc
   // AND /api/v1, so include the /api/soc and /api/v1 spellings or a key lacking write:logs
   // slips through the coarse write-floor at those mounts.
-  { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector", "/api/soc/logs", "/api/v1/logs"], scopes: ["write:logs"] },
+  { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
   { prefixes: ["/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
   // SOAR playbooks. Base scope is manage:soar — authoring/editing/deleting/importing a
@@ -229,18 +238,18 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // bulk-import/write routes are reachable under all three spellings — list them
   // all or a key lacking write:ioc slips through the coarse write-floor at the
   // /api/soc and /api/v1 mounts.
-  { prefixes: ["/api/iocs", "/api/ioc", "/api/soc/iocs", "/api/soc/ioc", "/api/v1/iocs", "/api/v1/ioc"], scopes: ["write:ioc", "manage:threat-intel"] },
+  { prefixes: ["/api/iocs", "/api/ioc"], scopes: ["write:ioc", "manage:threat-intel"] },
   // Alerts. Canonical mutation handlers live at /api/siem/alerts (productionSiem); /api/alerts
   // is an alias rewritten to it; mobileRoutes (PATCH /alerts/:id/acknowledge, no inline
   // requireScope) mounts at /api/mobile. AI scopes are NOT listed here — AI_ACTION_RE below
   // adds use:ai/manage:ai only for the /investigate|/analyze|… sub-action paths, so a key
   // scoped strictly use:ai can't acknowledge/resolve/escalate real alerts.
-  { prefixes: ["/api/alerts", "/api/soc/alerts", "/api/siem/alerts", "/api/mobile/alerts"], scopes: ["write:alerts"] },
+  { prefixes: ["/api/alerts", "/api/siem/alerts", "/api/mobile/alerts"], scopes: ["write:alerts"] },
   // Offenses. socOperations (POST /offenses/bulk/update — status/severity/assignee/close on
   // up to 1000 offenses, no inline requireScope) mounts at /api, /api/soc AND /api/v1;
   // mobileRoutes (PATCH /offenses/:id/status) mounts at /api/mobile. AI scopes are NOT in the
   // base (AI_ACTION_RE adds them only for genuine AI sub-action paths).
-  { prefixes: ["/api/offenses", "/api/siem/offenses", "/api/soc/offenses", "/api/v1/offenses", "/api/mobile/offenses"], scopes: ["write:offenses"] },
+  { prefixes: ["/api/offenses", "/api/siem/offenses", "/api/mobile/offenses"], scopes: ["write:offenses"] },
   // Cases.
   { prefixes: ["/api/cases"], scopes: ["write:cases"] },
   // UEBA.
@@ -353,11 +362,43 @@ export function isReadViaPostSearchPath(path: string): boolean {
   return READ_VIA_POST_SEARCH_PATHS.has(p) || SAVED_SEARCH_RUN_RE.test(p);
 }
 
+/**
+ * Collapse the SOC automation router's alias mounts before matching.
+ *
+ * Applies to BOTH floors. `socOperations` is mounted three times —
+ * `app.use('/api', …)`, `app.use('/api/v1', …)` and `app.use('/api/soc', …)` —
+ * so every route it declares is served at three spellings of the same handler.
+ * The rules below are written once, against `/api/...`, and the aliases slipped
+ * past them: `/api/offenses/:id/export` was gated by read:offenses while
+ * `/api/soc/offenses/:id/export` and `/api/v1/offenses/:id/export` returned the
+ * same bytes to any key at all.
+ *
+ * The write floor had the same gap in the same shape. `/api/soc/iocs`,
+ * `/api/v1/ioc`, `/api/soc/alerts`, `/api/soc/offenses` and `/api/v1/logs` were
+ * hand-listed there; `/api/v1/alerts` and `/api/soc/cases` were not — and the
+ * write floor's default is the coarse any-write-scope pass, so an ingest-only
+ * key reached the spellings nobody remembered. Hand-listing every alias is what
+ * left them uncovered; collapsing once serves both floors and cannot be
+ * forgotten for a rule added later.
+ *
+ * Only these two prefixes are collapsed. `/api/siem` is a DIFFERENT router
+ * (productionSiem) whose paths are its own, and `/api/soc-metrics` is a separate
+ * mount that the `/` boundary below already keeps distinct from `/api/soc`.
+ */
+export function canonicalScopePath(path: string): string {
+  const p = (path || "").toLowerCase();
+  for (const alias of ["/api/v1", "/api/soc"]) {
+    if (p === alias) return "/api";
+    if (p.startsWith(alias + "/")) return "/api" + p.slice(alias.length);
+  }
+  return p;
+}
+
 export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: string): boolean {
   if (!scopes || scopes.length === 0) return true; // unrestricted key — owner role governs
   if (scopes.includes("admin")) return true;
   const held = new Set(scopes.map(String));
-  const p = (path || "").toLowerCase();
+  const p = canonicalScopePath(path);
   // Search reads exposed over POST are authorized by read scopes, not the write
   // floor (a write:logs ingest key must NOT read logs via search; a read:logs /
   // read:search key MUST be able to search). Checked before the write rules so the
@@ -445,7 +486,20 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // the very data it protects. (The audit rule above intentionally does NOT capture
   // /api/security-logs — the `pre + "/"` boundary keeps /api/security from matching it — so
   // it must be gated HERE, under read:logs, exactly as the audit-rule comment asserts.)
-  { prefixes: ["/api/logs", "/api/search", "/api/siem/logs", "/api/siem/search", "/api/live-tail", "/api/livetail", "/api/log-search", "/api/security-logs", "/api/siem/security-logs", "/api/dashboard-data/security-logs"], scopes: ["read:logs", "manage:search"] },
+  // `read:search` is advertised as "Execute ExQL queries and run saved searches"
+  // and mapped NOTHING, so a key holding exactly that scope was DENIED
+  // /api/search — the one thing it names. Not a hole; an advertised control that
+  // did not work, which is its own kind of untruth. Granted here on the query
+  // endpoints and the saved-search surface only. It deliberately does NOT appear
+  // on the /api/logs rule below: running a query is not the same capability as
+  // browsing the raw log store, even though a broad enough query overlaps.
+  { prefixes: ["/api/search", "/api/log-search", "/api/siem/search", "/api/exql",
+               "/api/saved-searches"],
+    scopes: ["read:search", "read:logs", "manage:search"] },
+  // "/api/search", "/api/siem/search" and "/api/log-search" are handled by the
+  // rule above (the first matching rule wins), so listing them again here would
+  // be dead entries.
+  { prefixes: ["/api/logs", "/api/siem/logs", "/api/live-tail", "/api/livetail", "/api/security-logs", "/api/siem/security-logs", "/api/dashboard-data/security-logs"], scopes: ["read:logs", "manage:search"] },
   { prefixes: ["/api/alerts", "/api/siem/alerts"], scopes: ["read:alerts"] },
   { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["read:offenses"] },
   { prefixes: ["/api/cases", "/api/siem/cases"], scopes: ["read:cases"] },
@@ -455,12 +509,31 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // the granular read:soar scope (manage:soar implies read). Without this a key scoped
   // e.g. read:logs read every playbook — a confused-deputy the read scope never granted.
   { prefixes: ["/api/soar", "/api/playbooks", "/api/mobile/playbooks"], scopes: ["read:soar", "manage:soar"] },
-  { prefixes: ["/api/iocs", "/api/ioc", "/api/soc/iocs", "/api/soc/ioc", "/api/v1/iocs", "/api/v1/ioc"], scopes: ["read:ioc", "write:ioc", "manage:threat-intel"] },
+  { prefixes: ["/api/iocs", "/api/ioc"], scopes: ["read:ioc", "write:ioc", "manage:threat-intel"] },
   { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["read:threat-intel", "manage:threat-intel"] },
   { prefixes: ["/api/ueba"], scopes: ["read:ueba", "manage:ueba"] },
   { prefixes: ["/api/analytics", "/api/dashboards", "/api/dashboard", "/api/soc-metrics", "/api/soc-gamification", "/api/attack-paths", "/api/statistics"], scopes: ["read:analytics"] },
   { prefixes: ["/api/reports", "/api/report-templates"], scopes: ["read:analytics", "manage:reports"] },
-  { prefixes: ["/api/assets", "/api/network-assets", "/api/network"], scopes: ["read:assets"] },
+  { prefixes: ["/api/assets", "/api/network-assets", "/api/network", "/api/network-segments"], scopes: ["read:assets"] },
+  // Endpoint-agent fleet. UNMAPPED until now, so it took the lenient default and
+  // any explicitly-scoped key inherited its owner's fleet-discovery capability:
+  // hostnames, IPs, OS and agent versions, log-source paths, cloud metadata
+  // (including IAM role names), heartbeat liveness, group config, live-query
+  // eligibility and certificateFingerprint/authMethod. maskAgent() hides the
+  // enrollment key and its hash and nothing else — which is what it says it does;
+  // this was a missing read scope, not a broken mask.
+  //
+  // ORDERING NOTE: AGENT_INSTALLER_RE is tested BEFORE this prefix loop, so
+  // GET /api/agents/:id/installer keeps its stricter manage:config-only rule and
+  // is not widened by read:agents. That ordering is load-bearing — it mints a
+  // credential.
+  { prefixes: ["/api/agents", "/api/agent-groups", "/api/agent-detection-rules", "/api/agent-version", "/api/fleet"], scopes: ["read:agents", "manage:config"] },
+  // Executive security brief. Aggregates tenant alert/offense/log-volume/category
+  // telemetry AND invokes a model. "/api/security" does not prefix-match it (the
+  // boundary is `pre` or `pre + "/"`), which is exactly why it slipped through to
+  // the default-allow branch — the same boundary that correctly keeps
+  // /api/security-logs out of the audit rule.
+  { prefixes: ["/api/security-brief"], scopes: ["read:analytics", "manage:reports"] },
   { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["read:compliance", "manage:compliance"] },
   // Bulk export — the single most concentrated read in the product, and it was
   // UNMAPPED, so it fell through to the lenient default below. GET
@@ -475,13 +548,202 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // configuration rather than data, so read:config covers it; export:data does not
   // need to imply it, and vice versa.
   { prefixes: ["/api/storage-info"], scopes: ["read:config", "manage:config"] },
+  // AI configuration. `read:ai` is ADVERTISED in the key UI as "View AI harness
+  // status, models, task assignments, and metrics" (see API_KEY_SCOPES) and the
+  // WRITE floor already confines these same paths to manage:ai — but the read
+  // floor never listed them, so they fell through to the lenient default and a
+  // key scoped e.g. ["read:logs"] inherited its owner's access to the entire AI
+  // configuration surface: model endpoints and metadata, task routing and system
+  // prompts, token-budget usage, per-user AI grants, agent policy and revocation
+  // state. Exactly the confused-deputy read the rest of this list exists to stop,
+  // and exactly the shape already fixed once for the data tier. `use:ai` is
+  // deliberately NOT accepted: it means "invoke AI", not "read how AI is
+  // configured".
+  //
+  // "/api/ai-models" does not prefix-match "/api/ai/..." (the boundary below is
+  // `pre` or `pre + "/"`), so the two families are listed separately.
+  // ── The families this map had never been given ────────────────────────────
+  //
+  // The rules above close the three GET families a Build 62 audit named. Its
+  // closing point was that the real correction is not three families but an
+  // inventory — and that was understated: a walk of every registered GET route
+  // found 246 of 533 that a key scoped ["read:logs"] could read, because this
+  // list is hand-maintained and everything absent from it falls through to the
+  // lenient default at the bottom of keyAllowsReadToPath. Four separate audits
+  // have now found this shape by hand, one family at a time (/api/security-logs,
+  // /api/backups/:id/download, /api/soar, then these).
+  //
+  // The rules below classify every remaining family whose response discloses
+  // operator configuration, detection logic, security posture, threat
+  // intelligence, evidence, or an alias of data already gated above. What
+  // remains unclassified is frozen and enumerated by
+  // tests/read-scope-inventory.test.ts, which fails on any NEW unclassified GET
+  // route and refuses to let one be added to that baseline without a written
+  // reason. The default stays lenient rather than flipping to deny: a coarse
+  // flip would break every long-tail integration at once, and the ratchet gets
+  // to the same place without a cliff.
+
+  // Data-export destinations (B62-CODE-008, the extended-audit finding).
+  // Response-level redaction already hides the HEC token, webhook secret and
+  // OTLP headers. The DESTINATIONS are still egress reconnaissance: where this
+  // tenant ships its telemetry.
+  { prefixes: ["/api/data-export"], scopes: ["read:config", "manage:config"] },
+
+  // Cluster topology and the agent identity service, alongside the fleet rule
+  // above. read:agents is the fleet's own least-privilege scope; manage:config
+  // is accepted because issuing agent credentials is already treated here as a
+  // config-management act (see AGENT_INSTALLER_RE).
+  { prefixes: ["/api/cluster", "/api/ais"], scopes: ["read:agents", "manage:config"] },
+
+  // Ingest connectors, collectors, parsers and pipeline configuration. Each
+  // returns an operator-configured source: a cloud subscription and its
+  // collector state, a firewall's syslog binding, a watched file path, the
+  // pipeline rules that decide what is parsed at all.
+  { prefixes: ["/api/azure-collectors", "/api/cloudtrail-collectors", "/api/firewall-connectors",
+               "/api/edr-collectors", "/api/misp-configs", "/api/file-watch-sources",
+               "/api/file-watch-stats", "/api/netflow", "/api/log-pipeline-rules",
+               "/api/custom-parsers", "/api/parsers", "/api/data-fields", "/api/siem/data-fields",
+               "/api/log-sources", "/api/siem/log-sources", "/api/source-health",
+               "/api/siem/integration-providers", "/api/reference-sets", "/api/geoip",
+               "/api/federated"],
+    scopes: ["read:config", "manage:config"] },
+
+  // Stored-credential, connector and platform configuration. SSO and LDAP binds,
+  // notification and webhook targets, storage backends, retention, IP access
+  // rules, database and queue state, licensing, and the self-describing route
+  // map (which is a target list).
+  //
+  // "/api/sso-configs" is listed even though the admin rule above already
+  // carries "/api/sso" and "/api/sso-config": the `pre` / `pre + "/"` boundary
+  // means neither matches it, so the SSO configuration router — mounted at
+  // exactly "/api/sso-configs" — sat outside the rule written to cover SSO.
+  { prefixes: ["/api/webhooks", "/api/notification-channels", "/api/ldap", "/api/auth/saml",
+               "/api/sso-configs", "/api/storage", "/api/siem/storage-backends",
+               "/api/retention-policies", "/api/ip-access-rules", "/api/system",
+               "/api/system-settings", "/api/system-security", "/api/system-status",
+               "/api/admin", "/api/license", "/api/branding", "/api/themes",
+               "/api/clickhouse", "/api/timescaledb", "/api/backup", "/api/maintenance-alerts",
+               "/api/enterprise/database", "/api/enterprise/queue", "/api/enterprise/cache",
+               "/api/enterprise/observability", "/api/ori", "/api/billing", "/api/meta",
+               "/api/mobile/install-config"],
+    scopes: ["read:config", "manage:config"] },
+
+  // Detection content. `read:rules` is advertised in API_KEY_SCOPES as "View
+  // correlation, detection, Sigma, and suppression/gate rules" and mapped
+  // nothing at all — so the scope granted no access and its absence blocked
+  // none. Suppression and gate rules are the sharpest of these: they are a
+  // written list of what this deployment ignores.
+  { prefixes: ["/api/rules", "/api/detection-rules", "/api/threat-rules",
+               "/api/correlation-rules", "/api/siem/correlation-rules",
+               "/api/sigma", "/api/siem/sigma", "/api/suppression-rules",
+               "/api/siem/suppression-rules", "/api/gate-rules", "/api/detection-content",
+               "/api/detection-coverage", "/api/detection-validation", "/api/blade"],
+    scopes: ["read:rules", "manage:rules"] },
+
+  // AI surfaces outside the /api/ai* namespace. Listed before the analytics rule
+  // below so "/api/dashboard-data/ai-insights" resolves here rather than to the
+  // broader "/api/dashboard-data".
+  { prefixes: ["/api/ai-analyses", "/api/enterprise/ai", "/api/enterprise/ai-resource",
+               "/api/dashboard-data/ai-insights", "/api/investigate"],
+    scopes: ["read:ai", "manage:ai", "use:ai"] },
+
+  // Security posture and executive reporting, alongside the security-brief rule
+  // above.
+  { prefixes: ["/api/executive", "/api/zero-trust", "/api/mitre",
+               "/api/mitre-coverage", "/api/siem/mitre", "/api/siem/mitre-techniques",
+               "/api/attack-chains", "/api/purple-team", "/api/breach-assessments",
+               "/api/breach-likelihood", "/api/supply-chain", "/api/performance",
+               "/api/custom-dashboards", "/api/metrics", "/api/dashboard-stats",
+               "/api/dashboard-data", "/api/dashboard-widgets", "/api/stats",
+               "/api/siem/metrics", "/api/siem/dashboard", "/api/siem/system-health",
+               "/api/sla-configs", "/api/siem/sla-configs", "/api/siem/sla-metrics",
+               "/api/calculated-roi-metrics", "/api/cost-metrics", "/api/chart",
+               "/api/threat-value-estimates", "/api/insights", "/api/stream",
+               "/api/overview", "/api/mobile/dashboard", "/api/mobile/quick-stats"],
+    scopes: ["read:analytics"] },
+  { prefixes: ["/api/scheduled-reports"], scopes: ["read:analytics", "manage:reports"] },
+  { prefixes: ["/api/vulnerabilities"], scopes: ["read:vulnerabilities", "read:assets"] },
+  // "/api/siem/compliance-frameworks" matches neither "/api/compliance" nor
+  // "/api/siem/compliance-reports" under the prefix boundary.
+  { prefixes: ["/api/siem/compliance", "/api/siem/compliance-frameworks"],
+    scopes: ["read:compliance", "manage:compliance"] },
+
+  // Threat-intelligence siblings the "/api/threat-intel" rule cannot reach:
+  // "/api/dark-web-mentions" does not prefix-match "/api/dark-web", and
+  // enrichment/reputation lookups return feed data by another name.
+  { prefixes: ["/api/threat-actors", "/api/dark-web-mentions", "/api/credential-breaches",
+               "/api/credential-monitoring", "/api/reputation", "/api/enrich",
+               "/api/ioc-entries"],
+    scopes: ["read:threat-intel", "manage:threat-intel", "read:ioc"] },
+
+  // Entity dossiers and behavioural profiles — the UEBA surface under other names.
+  { prefixes: ["/api/entities", "/api/entity-profiles", "/api/entity-profiling",
+               "/api/entity-profiling-configs", "/api/mobile/ueba-anomalies"],
+    scopes: ["read:ueba", "manage:ueba"] },
+
+  // Hunts: saved queries plus their materialised results over the log store.
+  { prefixes: ["/api/hunts", "/api/threat-hunts"],
+    scopes: ["read:search", "read:logs", "manage:search"] },
+
+  // Mobile aliases of data gated above. Same confused-deputy shape that
+  // "/api/security-logs" had: a second spelling of a governed read.
+  // ("/api/mobile/playbooks" is already covered by the SOAR rule.)
+  { prefixes: ["/api/mobile/alerts"], scopes: ["read:alerts"] },
+  { prefixes: ["/api/mobile/offenses"], scopes: ["read:offenses"] },
+
+  // Evidence. An offense artifact or note attachment IS the investigation's
+  // evidence, and "/api/files" is the index of what a case has collected (the
+  // only GET in that family — there is no content-download route, which is why
+  // it sits here rather than under export:data, a scope that means a
+  // full-tenant dump and deliberately implies nothing else).
+  { prefixes: ["/api/offense-artifacts", "/api/offense-notes", "/api/note-attachments",
+               "/api/artifacts", "/api/files"],
+    scopes: ["read:offenses", "write:offenses", "read:cases"] },
+
+  // Deception. Knowing where the decoys are placed is exactly what defeats them.
+  { prefixes: ["/api/deception"], scopes: ["read:threat-intel", "manage:threat-intel"] },
+
+  { prefixes: [
+      "/api/ai-models", "/api/siem/ai-models",
+      "/api/ai-task-assignments", "/api/siem/ai-task-assignments",
+      "/api/ai-task-types", "/api/siem/ai-task-types",
+      "/api/ai-token-budget", "/api/siem/ai-token-budget",
+      "/api/ai-model-status", "/api/ai-cache-stats",
+      "/api/ai-agent", "/api/siem/ai-security",
+      // GET /api/ai-analyst/actions returns getAvailableActions() — the
+      // catalogue of agentic actions the analyst may take, which is AI
+      // capability configuration by any reading. It was missed when this rule
+      // was written because "/api/ai-analyst" does not prefix-match "/api/ai"
+      // under the `pre` / `pre + "/"` boundary, so it fell through to the
+      // lenient default like the rest of the family once did.
+      "/api/ai-analyst",
+      "/api/ai",
+    ], scopes: ["read:ai", "manage:ai"] },
 ];
+
+/**
+ * The scopes that cover a read of `path`, or null when no rule classifies it.
+ *
+ * Exists so tests/read-scope-inventory.test.ts can ask the real question —
+ * "is this route classified?" — instead of probing with a made-up scope and
+ * reading an allow as an absence. A route legitimately covered by the scope you
+ * probe with is indistinguishable from an unmapped one otherwise, which is how
+ * an inventory of this list undercounts itself.
+ */
+export function classifyReadPath(path: string): string[] | null {
+  const p = canonicalScopePath(path);
+  if (AGENT_INSTALLER_RE.test(p)) return ["manage:config"];
+  for (const rule of READ_SENSITIVE_PATH_RULES) {
+    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/"))) return [...rule.scopes];
+  }
+  return null;
+}
 
 export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: string): boolean {
   if (!scopes || scopes.length === 0) return true; // unrestricted key — owner role governs
   if (scopes.includes("admin")) return true;
   const held = new Set(scopes.map(String));
-  const p = (path || "").toLowerCase();
+  const p = canonicalScopePath(path);
   // Credential-minting GET — gated here because the write floor never sees a GET.
   // See AGENT_INSTALLER_RE.
   if (AGENT_INSTALLER_RE.test(p)) {

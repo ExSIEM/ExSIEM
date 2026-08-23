@@ -274,15 +274,54 @@ Unknown scope ids are silently dropped at creation; the catalog is served at `GE
 | Threat Intelligence | `read:ioc`, `write:ioc`, `read:threat-intel`, `manage:threat-intel` |
 | Detection & Response | `read:rules`, `manage:rules`, `read:soar`, `manage:soar`, `respond:actions` |
 | Analytics | `read:ueba`, `manage:ueba`, `read:analytics`, `manage:reports` |
-| Assets & Network | `read:assets`, `write:assets`, `read:vulnerabilities` |
+| Assets & Network | `read:assets`, `write:assets`, `read:vulnerabilities`, `read:agents` |
 | AI | `read:ai`, `use:ai`, `manage:ai` |
 | Compliance | `read:compliance`, `manage:compliance` |
 | Administration | `read:users`, `manage:users`, `read:config`, `manage:config`, `read:audit`, `manage:tenants`, `export:data` |
 | Full access | `admin` — everything the key's owner may call |
 
+#### How a read is classified (2.1105.0)
+
+Every `GET /api/...` route falls into one of two states, and the state is checked
+in CI rather than maintained by memory:
+
+- **Classified** — the route's namespace appears in the read floor and requires
+  a scope from the table above. A key without it gets `403 insufficient_scope`.
+- **Deliberately unclassified** — a short, enumerated set (liveness probes, the
+  pre-login surface, and endpoints returning only the caller's own session
+  state: `/api/auth/user`, `/api/notifications`, `/api/push/status`, …). These
+  answer any authenticated key.
+
+There is no third state. `tests/read-scope-inventory.test.ts` walks every
+registered GET route and fails the build on one that is neither — and refuses to
+let a route join the unclassified list without a written reason.
+
+**This tightened in 2.1105.0.** A route absent from the read floor was simply
+*allowed*, and 246 of 533 GET routes were absent: a key scoped to one thing could
+read ingest connector and SSO configuration, detection and suppression rules,
+data-export destinations, federated peer endpoints, dark-web credential
+intelligence, security-posture reports, and the server's own route map. If an
+integration of yours reads outside its scopes it will now get `403` — grant the
+scope the table above names, or use an unscoped key (which inherits the owner's
+role, unchanged; `admin` is unaffected).
+
+Two scopes were advertised in the key-creation UI and governed nothing:
+`read:rules` ("View correlation, detection, Sigma, and suppression/gate rules")
+mapped no path at all, and a key holding exactly `read:search` was refused
+`/api/search`, the one thing it names. Both now work.
+
+`/api/v1/...` and `/api/soc/...` are alias mounts of the same router as
+`/api/...`; scope rules apply identically at all three spellings, on the write
+floor as well as the read floor. The aliases used to be hand-listed rule by rule
+— so `/api/soc/offenses/:id/export` answered any key while
+`/api/offenses/:id/export` required `read:offenses`, and an ingest-only
+`write:logs` key could `POST /api/v1/alerts/:id/acknowledge`.
+
 Notes:
 - Log ingestion specifically requires `write:logs` — a key scoped only to e.g. `use:ai` cannot ingest.
 - `export:data` gates full backups and per-table exports (the most concentrated exfiltration capability) — nothing else implies it; grant sparingly.
+- `read:agents` gates the endpoint-agent fleet — `GET /api/agents`, `/api/agents/summary`, `/api/agents/:id`, `/api/agent-groups`, `/api/agent-detection-rules`, `/api/agent-version` and `/api/fleet/*`. These were previously unmapped, so any explicitly-scoped key inherited its owner's fleet view. Grant it deliberately: the fleet surface includes per-host OS and agent versions, heartbeat liveness, cloud metadata, and `certificateFingerprint` / `authMethod` — i.e. which hosts are unpatched, which are silent, and which are not mTLS-pinned. `manage:config` also satisfies it. `GET /api/agents/:id/installer` is **not** covered — it mints an enrollment credential and remains `manage:config` only.
+- `GET /api/security-brief` requires `read:analytics` or `manage:reports`. It was previously unmapped and reachable by any scoped key; it is both a tenant telemetry summary and an AI model invocation.
 - Scope violations return `403 {"error": "insufficient_scope", ...}`; per-key rate-limit violations return `429`.
 
 ---

@@ -11,7 +11,7 @@ import cron from "node-cron";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
-import { generateReport } from "./reportGenerator";
+import { generateReport, ReportDataUnavailable } from "./reportGenerator";
 import { storage } from "./storage";
 
 const log = createChildLogger("report-scheduler");
@@ -74,6 +74,44 @@ const ENSURE_TABLE = sql`
   )
 `;
 
+/**
+ * Run outcome, added because `last_run_at` alone could not tell a delivered
+ * report from a withheld one.
+ *
+ * The run is CLAIMED by stamping last_run_at before generation (the claim is
+ * what stops two replicas firing the same schedule). So when generation then
+ * threw — a report-critical query failing, say — the schedule's row still read
+ * "last run: a moment ago", the operator's list showed it as current, and the
+ * only trace was a line in the server log. A schedule that has silently
+ * produced nothing for a month looked identical to one working perfectly.
+ * Withholding the artifact is right; withholding it invisibly is not.
+ *
+ * ADD COLUMN IF NOT EXISTS: this table is created by the module's own DDL rather
+ * than by the drizzle schema, so an existing deployment gains the columns on the
+ * next boot without a migration step.
+ */
+const ENSURE_RUN_STATUS_COLUMNS = sql`
+  ALTER TABLE scheduled_reports
+    ADD COLUMN IF NOT EXISTS last_status TEXT,
+    ADD COLUMN IF NOT EXISTS last_error TEXT,
+    ADD COLUMN IF NOT EXISTS last_error_at TIMESTAMPTZ
+`;
+
+/** Record how a run ended, so the schedule list can show it. Best-effort. */
+async function recordRunOutcome(id: string, status: "ok" | "failed", error?: string): Promise<void> {
+  try {
+    await db.execute(sql`
+      UPDATE scheduled_reports
+         SET last_status = ${status},
+             last_error = ${error ?? null},
+             last_error_at = ${status === "failed" ? sql`NOW()` : sql`NULL`}
+       WHERE id = ${id}
+    `);
+  } catch (err: any) {
+    log.warn(`Could not record run outcome for schedule ${id}: ${err?.message ?? String(err)}`);
+  }
+}
+
 // ── Active cron tasks registry ────────────────────────────────────────────────
 
 import type { ScheduledTask } from "node-cron";
@@ -84,6 +122,7 @@ const activeTasks = new Map<string, ScheduledTask>();
 export async function initReportScheduler(): Promise<void> {
   try {
     await db.execute(ENSURE_TABLE);
+    await db.execute(ENSURE_RUN_STATUS_COLUMNS);
     await rescheduleAll();
     log.info("Report scheduler initialized");
   } catch (err: any) {
@@ -203,8 +242,20 @@ export function scheduleReport(sched: any): void {
         }
 
         // last_run_at was already stamped by the claim above.
+        await recordRunOutcome(id, "ok");
         log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
       } catch (err: any) {
+        // generateReport now THROWS when a required input cannot be read, so this
+        // path withholds the artifact and the email rather than delivering a
+        // fabricated one. It used to return all-zero metrics, and the run went on
+        // to persist, email executives, and log "Scheduled report completed" — a
+        // blackout was indistinguishable from a quiet month, on the way to a board.
+        if (err instanceof ReportDataUnavailable) {
+          await recordRunOutcome(id, "failed", `Required input "${err.input}" could not be read; no report was generated or delivered.`);
+          log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): required input "${err.input}" could not be read — nothing was persisted or emailed. ${err.message}`);
+          return;
+        }
+        await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500));
         log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
       }
     },
@@ -364,9 +415,19 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
       sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${tenantId}`
     );
 
+    await recordRunOutcome(id, "ok");
     log.info("On-demand report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
     return { success: true, message: "Report executed successfully", ...(downloadUrl ? { downloadUrl } : {}) } as any;
   } catch (err: any) {
+    if (err instanceof ReportDataUnavailable) {
+      await recordRunOutcome(id, "failed", `Required input "${err.input}" could not be read; no report was generated or delivered.`);
+      log.error(`On-demand report WITHHELD (id=${id}): required input "${err.input}" could not be read — nothing was persisted. ${err.message}`);
+      return {
+        success: false,
+        message: `This report cannot be generated: the "${err.input}" input could not be read. No report was produced and nothing was delivered.`,
+      };
+    }
+    await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500));
     log.error(`On-demand report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
     return { success: false, message: "Report execution failed. See server logs for details." };
   }

@@ -16,6 +16,15 @@ COPY server/ ./server/
 COPY shared/ ./shared/
 COPY migrations/ ./migrations/
 COPY scripts/ ./scripts/
+# tools/ is REQUIRED in this stage, twice over, and was never copied:
+#   - `npm run build` runs the package `prebuild` script first, which is
+#     tools/fetch-world-atlas.cjs — so the RUN below failed with MODULE_NOT_FOUND
+#     before Vite or esbuild was ever reached.
+#   - deploy/docker-compose.yml builds THIS stage as its mandatory `migrate`
+#     service and runs `node tools/db-push.cjs --force`, and the app service waits
+#     on `service_completed_successfully`.
+# Both are deterministic: the files exist in the repo and not in the image.
+COPY tools/ ./tools/
 COPY vite.config.ts tailwind.config.ts postcss.config.js components.json drizzle.config.ts VERSION ./
 
 RUN npm run build
@@ -37,6 +46,10 @@ RUN npm ci --only=production --ignore-scripts && \
 COPY --from=builder --chown=exsiem:exsiem /app/dist ./dist
 COPY --from=builder --chown=exsiem:exsiem /app/client/dist ./client/dist
 COPY --chown=exsiem:exsiem drizzle.config.ts shared/ migrations/ scripts/ VERSION .env.example ./
+# deploy/entrypoint.sh prefers tools/db-push.cjs and only falls back to an
+# opportunistic `npm install drizzle-kit` whose failure is swallowed at image
+# build time. Ship the canonical migrator so startup never depends on that.
+COPY --chown=exsiem:exsiem tools/ ./tools/
 COPY --chown=exsiem:exsiem deploy/entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh
 

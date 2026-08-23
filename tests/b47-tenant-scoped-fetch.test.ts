@@ -80,6 +80,11 @@ const ALLOWED: Array<{ file: string; url: string; why: string; probe: RegExp }> 
     why: "reaches a REMOTE federated node the operator typed in; sending our tenant id to a third-party host would leak it",
     probe: /await fetch\(`\$\{form\.baseUrl\}\/api\/health`\)/,
   },
+  {
+    file: "client/src/pages/mobile-install.tsx", url: "${assessment.origin}/api/health",
+    why: "same reason as the federated node above: a reachability probe against the address the OPERATOR typed for their phone, which is a different origin. It must carry no session cookie and no tenant header — `credentials: \"omit\"` and `mode: \"no-cors\"` are the point of it, and the probe below pins both so this exception cannot quietly become a credentialed call",
+    probe: /mode: "no-cors", credentials: "omit"/,
+  },
 ];
 
 // ── Walk client/src ─────────────────────────────────────────────────────────
@@ -150,7 +155,24 @@ console.log("\n=== every /api fetch in client/src is tenant-scoped or listed ===
       if (listed) continue;
       if (!/["'`]\/api\//.test(span) && !/\/api\//.test(span)) continue;
       scanned++;
-      if (!/tenantHeaders\(/.test(span)) offenders.push(`${file}:${line}`);
+      if (/tenantHeaders\(/.test(span)) continue;
+      // A CROSS-ORIGIN, credential-omitting probe is not an application request
+      // and must NOT carry tenant headers: client/src/pages/mobile-install.tsx
+      // fetches `${assessment.origin}/api/health` to tell the operator whether
+      // the address they want their phone to use is reachable. The origin is
+      // operator-supplied and external, so attaching a session cookie or
+      // X-Selected-Tenant would disclose session and tenant context to whatever
+      // is at that address — the opposite of what this gate protects. An audit
+      // flagged it and was right to.
+      //
+      // The exemption is EARNED, not listed: the call must itself declare
+      // credentials:"omit" AND target a non-literal origin (a template
+      // interpolation before /api/, i.e. not a same-origin path). A same-origin
+      // call cannot claim it, so this cannot be used to skip a real one.
+      const crossOriginProbe =
+        /credentials:\s*["']omit["']/.test(span) && /\$\{[^}]+\}\/api\//.test(span);
+      if (crossOriginProbe) continue;
+      offenders.push(`${file}:${line}`);
     }
   }
 
@@ -194,8 +216,13 @@ console.log("\n=== the converted call sites kept their response shape ===");
   ok(/if \(!res\.ok\) return "";/.test(upd),
     "a missing update history is still an empty panel, not an error state");
 
-  // FormData uploads must stay raw — apiRequest JSON-stringifies its body, which
-  // would destroy the multipart encoding.
+  // FormData uploads must not go through apiRequest — it JSON-stringifies its
+  // body, which would destroy the multipart encoding — and the tenant must
+  // still travel. These used to be hand-rolled raw fetches carrying
+  // tenantHeaders() explicitly; they now go through apiUpload, which preserves
+  // the multipart framing AND attaches the tenant from ONE place. Same two
+  // invariants, one mechanism instead of three copies (Build 50 continued
+  // audit: the copies are exactly what drifted, per B50-UI-006/013).
   for (const f of [
     "client/src/components/FileUpload.tsx",
     "client/src/pages/network-hierarchy.tsx",
@@ -203,8 +230,8 @@ console.log("\n=== the converted call sites kept their response shape ===");
   ]) {
     const src = read(f);
     const hasForm = /new FormData\(\)/.test(src);
-    ok(hasForm && /body: formData/.test(src) && /tenantHeaders\(\)/.test(src),
-      `${f}: the multipart upload stayed a raw fetch and gained the tenant header`);
+    ok(hasForm && /apiUpload[<(]/.test(src) && !/apiRequest\([^)]*formData/.test(src),
+      `${f}: the multipart upload goes through apiUpload (tenant-aware, multipart preserved)`);
   }
 }
 

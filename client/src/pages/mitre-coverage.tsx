@@ -27,6 +27,8 @@ import {
   Cpu,
 } from "lucide-react";
 import { useLocation } from "wouter";
+import { apiDownload } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -874,6 +876,7 @@ interface AiCoverageResponse {
 }
 
 export default function MitreCoverage() {
+  const { toast } = useToast();
   const [view, setView] = useState<"rules" | "agent">("rules");
   const [activeTab, setActiveTab] = useState<"heatmap" | "gaps" | "strong">("heatmap");
 
@@ -902,8 +905,22 @@ export default function MitreCoverage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const handleExport = () => {
-    window.location.href = "/api/mitre-coverage/export";
+  // apiDownload, not window.location.href: a browser navigation cannot carry
+  // X-Selected-Tenant, so the export resolved to the caller's OWN tenant and a
+  // Tenant B operator downloaded DEFAULT-tenant rule counts and coverage
+  // statuses — a wrong-tenant audit artefact presented as a success (Build 50
+  // audit, B50-UI-014). The server route is already tenant-scoped; the context
+  // was lost at the client transport boundary.
+  const handleExport = async () => {
+    try {
+      await apiDownload("/api/mitre-coverage/export", "mitre-coverage.csv");
+    } catch (err: any) {
+      toast({
+        title: "Export failed",
+        description: err?.message || "Could not download MITRE coverage export.",
+        variant: "destructive",
+      });
+    }
   };
 
   const summary = coverage?.summary;

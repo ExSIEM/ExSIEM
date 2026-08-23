@@ -186,6 +186,10 @@ interface BatchWriterStats {
   // full. When the spool is enabled and disk is sufficient, totalDropped stays 0.
   totalSpooled: number;
   spoolDroppedDiskFull: number;
+  /** Events that could not be JSON-serialized and so were never written. A real,
+   *  permanent loss — retrying cannot help — and previously invisible: append()
+   *  skipped them and reported success for the rest. (EX63-009) */
+  spoolDroppedUnserializable: number;
   spoolBytes: number;
   spoolEnabled: boolean;
 }
@@ -280,6 +284,7 @@ class BatchLogWriter {
     queueDepths: { critical: 0, high: 0, medium: 0, low: 0 },
     totalSpooled: 0,
     spoolDroppedDiskFull: 0,
+    spoolDroppedUnserializable: 0,
     spoolBytes: 0,
     spoolEnabled: SPOOL_ENABLED,
     flushErrors: 0,
@@ -307,15 +312,42 @@ class BatchLogWriter {
     return this.spool;
   }
 
-  /** Spill entries to the durable spool. Returns true if durably held (accepted,
-   *  not dropped); false only when the spool is off or the append itself failed. */
+  /**
+   * Spill entries to the durable spool. Returns true if EVERY entry is durably
+   * held; false when the spool is off, the append failed, or any entry was lost.
+   *
+   * The old contract was "true if appended > 0", which collapsed a PARTIAL
+   * append to a whole-batch success. append() skips events JSON cannot
+   * serialize, so a mixed batch returned {appended: 2, unserializable: 1} and
+   * this reported `true` — after which callers cleared their buffers, and
+   * shutdown/outage paths recorded the whole batch as durable. The events were
+   * gone and no counter said so. The sibling forward-spool path
+   * (ingestForwarder.shedOverflow) already checked `appended < overflow.length`
+   * and counted the difference, which is the accounting model this now matches.
+   * (EX63-009)
+   */
   private spill(entries: BatchLogEntry[]): boolean {
     const spool = this.getSpool();
     if (!spool) return false;
-    const { appended, dropped } = spool.append(entries);
+    const { appended, dropped, unserializable } = spool.append(entries);
     if (dropped > 0) this.stats.spoolDroppedDiskFull += dropped;
-    if (appended > 0) { this.stats.totalSpooled += appended; return true; }
-    return false;
+    if (appended > 0) this.stats.totalSpooled += appended;
+    if (unserializable > 0) {
+      // A genuine, counted loss: the event cannot be represented on disk, so no
+      // amount of retrying will spool it. Surfaced rather than swallowed.
+      this.stats.spoolDroppedUnserializable += unserializable;
+      writerLog.error(
+        `${unserializable} event(s) in a ${entries.length}-event batch could not be serialized and were NOT spooled ` +
+        `(${appended} were). These are lost; the batch is not fully durable.`,
+      );
+    }
+    // Only "all of it reached the disk" is a durable spill. A caller that clears
+    // its buffer on true must not do so while part of the batch never landed.
+    // Unserializable events count AGAINST durability here (unlike the forward
+    // spool, which has a per-tenant drop counter to record them against): this
+    // returns a single boolean and it must not say "durable" about a batch that
+    // lost an event.
+    return appended === entries.length;
   }
 
   /**

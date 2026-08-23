@@ -3269,11 +3269,16 @@ export class DatabaseStorage implements IStorage {
     if (!existing) return null;
     const completed = [...new Set([...(existing.completedSteps || []), stepNumber])];
     const newStepData = { ...(existing.stepData || {}), [stepNumber]: stepData || {} };
-    const isCompleted = completed.length >= (existing.totalSteps || 8);
+    const totalSteps = existing.totalSteps || 8;
+    const isCompleted = completed.length >= totalSteps;
     return this.updateOnboardingProgress(userId, {
       completedSteps: completed,
       stepData: newStepData,
-      currentStep: Math.max(stepNumber + 1, existing.currentStep || 1),
+      // The step AFTER the last one does not exist. Advancing past totalSteps
+      // made a finished record render "Step 9 of 8" with an empty wizard body
+      // on the next reload — the completed state has to point at the final
+      // valid step, not at the one past the end.
+      currentStep: isCompleted ? totalSteps : Math.max(stepNumber + 1, existing.currentStep || 1),
       isCompleted,
       ...(isCompleted ? { completedAt: new Date() } : {}),
     });

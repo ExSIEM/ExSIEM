@@ -1,0 +1,288 @@
+/**
+ * Ingest-to-search consistency contract (Build 50 audit, B50-UI-002).
+ *
+ * The audit accepted six tenant events through the production ingest path,
+ * verified their rows in PostgreSQL, and then watched ExQL Explorer, AI Log
+ * Search and AI Analyst all report ZERO results for the exact fixture marker —
+ * a clean-looking "no evidence" answer over data the platform had acknowledged.
+ * That false negative can happen whenever the tier a search reads lags the tier
+ * that acknowledged the event: ClickHouse-primary reads behind the PG hot
+ * store, rows still sitting in the durable ingest_queue (INGEST_QUEUE_MODE=pg)
+ * or the unlogged security_logs_staging table (SYSLOG_STAGING_TABLE=true)
+ * before their drain, or any future search-tier regression.
+ *
+ * This module makes a zero-result answer HONEST instead of silently clean:
+ *
+ *  - `zeroResultConsistencyCheck` runs a bounded, strictly tenant-scoped
+ *    keyword probe of the relational evidence store (security_logs) for the
+ *    query's high-value terms. Matches mean the search tier failed to surface
+ *    accepted events — callers can serve them as a marked fallback (AI Log
+ *    Search) or attach a prominent warning (ExQL Explorer).
+ *  - It also counts rows still in the pending tiers (ingest_queue / staging),
+ *    so "accepted but not yet searchable" is reported as indexing lag, never
+ *    as an absence of evidence.
+ *  - It returns the tenant's event count and latest-event watermark for the
+ *    searched window, so a TRUE zero can be qualified ("tenant has N events in
+ *    this window; latest at T") rather than left ambiguous.
+ *
+ * Every query here is tenant-scoped and bounded (row cap + time window), per
+ * the audit's requirement that the fallback "preserve strict tenant filtering
+ * and query limits".
+ */
+
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+// The db module is imported lazily inside the probe: it throws at import time
+// when DATABASE_URL is unset, and the pure helpers below (term extraction,
+// window parsing) must stay usable in tests/tools without a database.
+async function getDb() {
+  return (await import("./db")).db;
+}
+
+const log = createChildLogger("search-consistency");
+
+/** Max fallback rows returned to a caller. */
+const FALLBACK_ROW_CAP = 200;
+/** Default / maximum probe window. */
+const DEFAULT_WINDOW_MS = 24 * 3600_000;
+const MAX_WINDOW_MS = 30 * 24 * 3600_000;
+
+const STOPWORDS = new Set([
+  "the", "and", "for", "from", "with", "that", "this", "last", "show", "find",
+  "search", "logs", "log", "events", "event", "all", "any", "recent", "today",
+  "yesterday", "week", "month", "year", "hour", "hours", "days", "sort", "head",
+  "tail", "limit", "count", "top", "rare", "where", "timeline", "desc", "asc",
+  "timestamp", "level", "source", "category", "user", "list", "give", "what",
+  "who", "when", "were", "was", "are", "has", "have", "activity", "security",
+  "tell", "about", "into", "please", "everything", "anything", "related",
+  "regarding", "happening", "lately", "investigate", "investigation", "incident",
+  "incidents", "attack", "attacks", "suspicious", "tenant", "multi", "matching",
+]);
+
+/**
+ * Pull the terms worth probing for out of a raw query: quoted phrases first,
+ * then marker-like tokens (digits/hyphens/dots — AUDIT-B50, CVE ids, event ids,
+ * hashes, hostnames), then plain distinctive words. Field/pipe syntax and
+ * stopwords are dropped. Bounded to 5 terms.
+ */
+export function extractHighValueTerms(query: string): string[] {
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  const push = (t: string) => {
+    const v = t.trim();
+    if (v.length < 3 || v.length > 128) return;
+    const k = v.toLowerCase();
+    if (seen.has(k) || STOPWORDS.has(k)) return;
+    seen.add(k);
+    terms.push(v);
+  };
+
+  // Quoted phrases are explicit exact intent.
+  for (const m of query.matchAll(/"([^"]{3,128})"|'([^']{3,128})'/g)) push(m[1] ?? m[2]);
+
+  // Strip pipes and field:value / field=value syntax before tokenizing.
+  const base = query.split("|")[0]
+    .replace(/\b[\w.]+\s*[:=]\s*\S+/g, " ")
+    .replace(/\blast\s+\d+\s*[hdmws]\b/gi, " ");
+
+  const tokens = base.split(/[\s,;()]+/).filter(Boolean);
+  // Marker-like tokens first: they discriminate far better than prose words.
+  for (const t of tokens) if (/[\d]/.test(t) || /[-_.]/.test(t)) push(t.replace(/^["']+|["']+$/g, ""));
+  for (const t of tokens) push(t.replace(/^["']+|["']+$/g, ""));
+
+  return terms.slice(0, 5);
+}
+
+/** Parse a `last Nh/Nd/...` window out of an ExQL string; default 24h, capped. */
+export function probeWindowMs(exql: string): number {
+  const m = exql.match(/\blast\s+(\d+)\s*([hdmws])\b/i);
+  if (!m) return DEFAULT_WINDOW_MS;
+  const n = parseInt(m[1], 10);
+  const unit = m[2].toLowerCase();
+  const ms = unit === "s" ? n * 1000
+    : unit === "m" ? n * 60_000
+    : unit === "h" ? n * 3600_000
+    : unit === "w" ? n * 7 * 24 * 3600_000
+    : n * 24 * 3600_000;
+  return Math.min(Math.max(ms, 60_000), MAX_WINDOW_MS);
+}
+
+export interface ConsistencyCheckResult {
+  /** High-value terms the probe searched for. */
+  terms: string[];
+  /** Rows in security_logs matching the terms (tenant + window scoped, capped). */
+  fallbackRows: any[];
+  /** Total matches in security_logs for the terms (window scoped). */
+  fallbackTotal: number;
+  /** Accepted rows still sitting in ingest_queue / security_logs_staging for this tenant. */
+  pendingCount: number;
+  /** Total tenant events in the probed window (any content). */
+  tenantEventsInWindow: number;
+  /** Timestamp of the tenant's newest security_logs row, if any. */
+  latestEventAt: string | null;
+  /** Human-readable warnings for the UI. Empty when the zero was a clean true zero. */
+  warnings: string[];
+  /**
+   * Why the primary search tier returned zero while evidence existed
+   * (B52-EXQL-001). These are different faults with different remedies and must
+   * never be reported as one another:
+   *   - `indexing-lag`   accepted events are still queued for indexing; the
+   *                      rows are genuinely not searchable yet. Retrying works.
+   *   - `query-rewrite`  the events ARE indexed and searchable — the executed
+   *                      ExQL simply did not match them. Retrying changes
+   *                      nothing; the query text is what has to change.
+   *   - null             no fallback was served.
+   */
+  fallbackReason: "indexing-lag" | "query-rewrite" | null;
+}
+
+// Pending-tier tables exist only under their respective opt-in modes; probe
+// their existence once per process.
+let _pendingTables: string[] | null = null;
+async function pendingTierTables(): Promise<string[]> {
+  if (_pendingTables) return _pendingTables;
+  const db = await getDb();
+  const found: string[] = [];
+  for (const t of ["ingest_queue", "security_logs_staging"]) {
+    try {
+      const r: any = await db.execute(sql`SELECT to_regclass(${"public." + t}) AS reg`);
+      const reg = r?.rows?.[0]?.reg ?? r?.[0]?.reg;
+      if (reg) found.push(t);
+    } catch { /* treat as absent */ }
+  }
+  _pendingTables = found;
+  return found;
+}
+
+/**
+ * Run the consistency probe after a search surface returned ZERO rows.
+ * Strictly tenant-scoped; never call with a null tenant (returns null).
+ */
+export async function zeroResultConsistencyCheck(opts: {
+  originalQuery: string;
+  exqlQuery: string;
+  tenantId: string | null | undefined;
+  /**
+   * True when `exqlQuery` was machine-generated from natural language rather
+   * than typed by the analyst. A rewritten query that misses indexed evidence
+   * is a translation fault, and saying "the search tier is lagging" about it
+   * sends the analyst to wait for an index that is already up to date.
+   */
+  translated?: boolean;
+  /**
+   * True when the CALLER will serve `fallbackRows` as the answer (AI Log Search
+   * does; the structured ExQL surfaces only attach the warning).
+   *
+   * It changes the sentence, because it changes what is on the screen beside it.
+   * The warning opened "Search returned 0 results, but 3 accepted event(s)
+   * match…" — written for the structured surface, where zero rows really are
+   * displayed. AI Log Search then overwrote totalCount and rows with the
+   * fallback, so a first-run engineer was shown "0 results" over a Total Logs
+   * of 3 and three rendered rows on one screen, and had to work out for
+   * themselves that the zero described the discarded ExQL and the three
+   * described what they were looking at. Both numbers were right; the sentence
+   * was describing a result that had been replaced.
+   */
+  servesFallback?: boolean;
+}): Promise<ConsistencyCheckResult | null> {
+  const tenantId = opts.tenantId;
+  if (!tenantId) return null;
+
+  const terms = extractHighValueTerms(opts.originalQuery);
+  const windowMs = probeWindowMs(opts.exqlQuery);
+  const since = new Date(Date.now() - windowMs);
+
+  try {
+    const db = await getDb();
+    // Window stats for the tenant — qualifies a true zero.
+    const statsRes: any = await db.execute(sql`
+      SELECT count(*)::int AS in_window,
+             (SELECT max(timestamp) FROM security_logs WHERE tenant_id = ${tenantId}) AS latest
+      FROM security_logs
+      WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+    `);
+    const statsRow = statsRes?.rows?.[0] ?? statsRes?.[0] ?? {};
+    const tenantEventsInWindow = Number(statsRow.in_window ?? 0);
+    const latestEventAt = statsRow.latest ? new Date(statsRow.latest).toISOString() : null;
+
+    // Keyword probe of the relational evidence store.
+    let fallbackRows: any[] = [];
+    let fallbackTotal = 0;
+    if (terms.length > 0) {
+      const likeClauses = terms.map(t => sql`message ILIKE ${"%" + t.replace(/[%_\\]/g, c => "\\" + c) + "%"}`);
+      const orExpr = sql.join(likeClauses, sql` OR `);
+      const rowsRes: any = await db.execute(sql`
+        SELECT id, timestamp, level, source, category, message, source_ip AS "sourceIp",
+               destination_ip AS "destinationIp", "user", action, threat_score AS "threatScore", tenant_id AS "tenantId"
+        FROM security_logs
+        WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND (${orExpr})
+        ORDER BY timestamp DESC
+        LIMIT ${FALLBACK_ROW_CAP}
+      `);
+      fallbackRows = rowsRes?.rows ?? rowsRes ?? [];
+      if (fallbackRows.length >= FALLBACK_ROW_CAP) {
+        const cntRes: any = await db.execute(sql`
+          SELECT count(*)::int AS c FROM security_logs
+          WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND (${orExpr})
+        `);
+        fallbackTotal = Number((cntRes?.rows?.[0] ?? cntRes?.[0])?.c ?? fallbackRows.length);
+      } else {
+        fallbackTotal = fallbackRows.length;
+      }
+    }
+
+    // Accepted-but-not-yet-searchable rows in the pending tiers.
+    let pendingCount = 0;
+    for (const t of await pendingTierTables()) {
+      try {
+        const r: any = await db.execute(sql`
+          SELECT count(*)::int AS c FROM ${sql.raw(t)} WHERE tenant_id = ${tenantId}
+        `);
+        pendingCount += Number((r?.rows?.[0] ?? r?.[0])?.c ?? 0);
+      } catch { /* table dropped between probe and query — ignore */ }
+    }
+
+    const warnings: string[] = [];
+    // Separate the two faults before writing a word about either. Rows sitting
+    // in a pending tier really are not searchable yet — that is indexing lag.
+    // Rows the evidence store can return on demand ARE searchable, so a zero
+    // from the primary tier means the executed query did not match them.
+    let fallbackReason: ConsistencyCheckResult["fallbackReason"] = null;
+    if (fallbackTotal > 0) {
+      fallbackReason = pendingCount > 0 ? "indexing-lag" : "query-rewrite";
+      const matched = `${fallbackTotal} accepted event(s) in this tenant's relational evidence store match ` +
+        `${terms.map(t => `"${t}"`).join(", ")} within the searched window`;
+      const ran = opts.translated ? `interpreted as \`${opts.exqlQuery}\`` : `\`${opts.exqlQuery}\``;
+      // Two audiences, two sentences. Where the fallback rows are SHOWN, the
+      // zero belongs to the query and must be attributed to it by name —
+      // never to "search", which is the thing the analyst can see returned
+      // rows.
+      const opening = opts.servesFallback
+        ? `The executed query — ${ran} — matched 0 events directly. The results shown are evidence-store matches: ${matched}.`
+        : `Search returned 0 results, but ${matched}.`;
+      warnings.push(
+        fallbackReason === "indexing-lag"
+          ? `${opening} The search tier appears to be lagging the ingest ` +
+            `acknowledgement — do not treat this as an absence of evidence.`
+          : `${opening} Those events are indexed and searchable, so this is not ` +
+            `indexing lag: the executed query${opts.servesFallback ? "" : ` — ${ran} —`} ` +
+            `did not match them. Retrying will not change the result; search the exact term in quotes, or use ` +
+            `\`logs | search "<term>"\`, to query it directly.`,
+      );
+    }
+    if (pendingCount > 0) {
+      warnings.push(
+        `${pendingCount} accepted event(s) for this tenant are still queued for indexing (ingest queue/staging) and are not yet ` +
+        `searchable. Retry shortly; a zero result now does not mean the events are absent.`,
+      );
+    }
+
+    return { terms, fallbackRows, fallbackTotal, pendingCount, tenantEventsInWindow, latestEventAt, warnings, fallbackReason };
+  } catch (err: any) {
+    // The probe is a truth-teller, never a breaker: on failure the original
+    // (zero) result stands and we log why the qualification is missing.
+    log.warn(`zero-result consistency probe failed: ${err?.message ?? String(err)}`);
+    return null;
+  }
+}

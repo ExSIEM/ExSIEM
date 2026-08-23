@@ -555,9 +555,22 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Privilege Escalation",
     outputSeverity: "critical",
     conditions: [
+      // Global / Company / Privileged Role Administrator moved OUT, to the
+      // specific rule "Azure Global Administrator Role Assigned". Both are
+      // pattern rules and both fired on one Entra role assignment, so a Global
+      // Admin grant raised two alerts saying different things about one event.
+      // The specific rule carries the better title for the worst case; this one
+      // keeps the rest of the privileged set.
       // Azure `source` is a resourceId or "azure" — never "AzureActiveDirectory".
       // Match the operationName via `action` (parser sets action=operationName).
       { field: "action", operator: "contains", value: "Add member to role" },
+      // The rule had ONE condition — `action contains "Add member to role"` —
+      // and no test that the role is PRIVILEGED. Adding somebody to Message
+      // Center Reader or Reports Reader paged at CRITICAL. The role list is the
+      // set Entra ID itself treats as privileged; note `Company Administrator`,
+      // which is the directory's internal name for Global Administrator and the
+      // spelling that actually appears in the audit record.
+      { field: "message", operator: "regex", value: "(?i)((Privileged Authentication|Security|Exchange|SharePoint|User|Application|Cloud Application|Conditional Access|Intune|Hybrid Identity|Domain Name|Authentication|Billing|Helpdesk)\\s+Administrator|Global Reader|Directory Writers|Application Developer|Partner Tier[12] Support)" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-001", threshold: 1 },
     ruleType: "pattern_match",
@@ -789,6 +802,12 @@ const AZURE_RULES: CloudRule[] = [
     conditions: [
       // StorageBlobLogs data-plane op is SetContainerACL (contains is case-insensitive).
       { field: "action", operator: "contains", value: "SetContainerACL" },
+      // The rule had ONE condition — `action contains "SetContainerACL"` — and no
+      // test that the ACL became public. Setting a container to `off` is the
+      // HARDENING action and it raised a CRITICAL, which is the same inversion
+      // that made `securityContext.privileged=false` alert. The name promises
+      // "Made Public"; this is the check that keeps that promise.
+      { field: "message", operator: "regex", value: "(?i)(publicAccess|x-ms-blob-public-access|publicaccesslevel)[\"'\\s:=]{0,4}\"?(container|blob)\\b|\"?(container|blob)\"?\\s*(public|anonymous)\\s*(read|access)|anonymous[\\s_-]?(read|access)[\\s_-]?(enabled|allowed)" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-012", threshold: 1 },
     ruleType: "pattern_match",
@@ -1071,7 +1090,14 @@ const GCP_RULES: CloudRule[] = [
 
 // ── All cloud rules combined ────────────────────────────────────────────────
 
-const ALL_CLOUD_RULES: CloudRule[] = [...AWS_RULES, ...AZURE_RULES, ...GCP_RULES];
+// Exported so the rule library's size is introspectable without a database.
+// tests/rule-ledger-baseline-freshness.test.ts bounds the checked-in
+// verification baseline by what the library actually defines: five releases of
+// duplicate-collision work retired 51 rules and nobody regenerated the
+// baseline, and nothing noticed because the only gate that reads it needs a
+// seeded Postgres. A rule has to be in the library to be seeded, so the library
+// is the bound — and counting it must not itself require the database.
+export const ALL_CLOUD_RULES: CloudRule[] = [...AWS_RULES, ...AZURE_RULES, ...GCP_RULES];
 
 // ── Seed function ────────────────────────────────────────────────────────────
 

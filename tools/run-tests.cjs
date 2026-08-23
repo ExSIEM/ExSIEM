@@ -16,10 +16,30 @@
  * `--jobs N` is available for the DB-free subset, but is NOT safe in general.
  *
  * Usage:
+ * TENANT TEARDOWN. 75 test files create tenants; 3 removed them. A leaked test
+ * tenant is not inert — it holds a full out-of-box rule library, and the audit
+ * database reached 68 tenants and 112,526 correlation_rules that way, at which
+ * point later tests were sharing an inflated database and timing out (the
+ * multi-node delivery gate was failing at 400/600 events until its residue was
+ * cleared). B52-TEST-001.
+ *
+ * Asking 75 files to each remember a teardown is the arrangement that produced
+ * those numbers, and it cannot cover a test that crashes before its cleanup
+ * line. So the runner enforces it instead: it snapshots the tenant list around
+ * every file, purges whatever appeared, and NAMES the file that left it. A test
+ * still owns its cleanup — the per-test report is how you find the ones that
+ * do not do it — but the database no longer depends on all 75 getting it right.
+ *
+ * Attribution needs serial execution; under --jobs the purge still runs at the
+ * end of the suite but blames nobody, because it cannot honestly tell which of
+ * the concurrent files created what.
+ *
+ * Usage:
  *   node tools/run-tests.cjs                 # all tests, serial
  *   node tools/run-tests.cjs --filter parser # only files matching a substring
  *   node tools/run-tests.cjs --jobs 4        # concurrent (UNSAFE for DB tests)
  *   node tools/run-tests.cjs --bail          # stop at first failure
+ *   node tools/run-tests.cjs --no-purge      # report leaked tenants, keep them
  */
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -67,6 +87,93 @@ console.log(`[run-tests] running ${files.length} test file(s), jobs=${jobs}\n`);
 const results = [];
 const started = Date.now();
 
+// ── Tenant leak tracking ─────────────────────────────────────────────────────
+const noPurge = has("--no-purge");
+const BASELINE_TENANTS = new Set(
+  ["default", ...(process.env.EXSIEM_BASELINE_TENANTS ?? "").split(",")]
+    .map((s) => s.trim()).filter(Boolean),
+);
+const leaks = [];              // { file, tenants: string[] }
+let tenantClient = null;
+
+async function openTenantClient() {
+  try {
+    const pg = require("pg");
+    const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await c.connect();
+    return c;
+  } catch (e) {
+    console.log(`[run-tests] tenant leak tracking unavailable (${e?.message ?? e}) — continuing without it.`);
+    return null;
+  }
+}
+
+async function tenantIds() {
+  if (!tenantClient) return null;
+  try {
+    const { rows } = await tenantClient.query("SELECT id FROM tenants");
+    return new Set(rows.map((r) => String(r.id)));
+  } catch { return null; }
+}
+
+// The catalog-driven delete from tests/_tenant-cleanup.ts. 153 public tables
+// carry a tenant_id and a hand-written list goes stale the moment one is added,
+// so the set comes from information_schema — but that returns them in no order,
+// and they reference each other (alerts.offense_id → offenses.id). Each pass
+// therefore skips whatever is still blocked and retries it next time round; a
+// pass that clears nothing raises rather than reporting a purge that did not
+// happen. Kept in step with the TypeScript copy, which this cannot import.
+async function purgeTenant(id) {
+  const lit = `'${String(id).replace(/'/g, "''")}'`;
+  await tenantClient.query(
+    `DO $$
+     DECLARE
+       t text;
+       blocked text[] := ARRAY[]::text[];
+       pending text[];
+       pass int := 0;
+     BEGIN
+       SELECT array_agg(table_name::text)
+         INTO pending
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'tenant_id';
+       IF pending IS NULL THEN RETURN; END IF;
+
+       WHILE array_length(pending, 1) > 0 LOOP
+         pass := pass + 1;
+         blocked := ARRAY[]::text[];
+         FOREACH t IN ARRAY pending LOOP
+           BEGIN
+             EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, ${lit});
+           EXCEPTION WHEN foreign_key_violation THEN
+             blocked := array_append(blocked, t);
+           END;
+         END LOOP;
+         IF array_length(blocked, 1) = array_length(pending, 1) THEN
+           RAISE EXCEPTION 'purgeTenant: % table(s) still blocked by foreign keys after % pass(es): %',
+             array_length(blocked, 1), pass, array_to_string(blocked, ', ');
+         END IF;
+         pending := blocked;
+       END LOOP;
+     END $$;`,
+  );
+  await tenantClient.query("DELETE FROM tenants WHERE id = $1", [id]);
+}
+
+async function collectLeaks(file, before) {
+  if (!tenantClient || !before) return;
+  const after = await tenantIds();
+  if (!after) return;
+  const created = [...after].filter((id) => !before.has(id) && !BASELINE_TENANTS.has(id));
+  if (created.length === 0) return;
+  leaks.push({ file, tenants: created });
+  if (noPurge) return;
+  for (const id of created) {
+    try { await purgeTenant(id); }
+    catch (e) { console.log(`[run-tests] could not purge ${id} (${e?.message ?? e})`); }
+  }
+}
+
 function runOne(file) {
   return new Promise((resolve) => {
     const full = path.join(TESTS_DIR, file);
@@ -113,9 +220,14 @@ function runOne(file) {
 }
 
 (async () => {
+  tenantClient = await openTenantClient();
+  const suiteBaseline = await tenantIds();
+
   if (jobs === 1) {
     for (const f of files) {
+      const before = await tenantIds();
       const okRun = await runOne(f);
+      await collectLeaks(f, before);
       if (!okRun && bail) break;
     }
   } else {
@@ -129,6 +241,29 @@ function runOne(file) {
       }
     });
     await Promise.all(workers);
+  }
+
+  // Under --jobs, no single file can be blamed for a tenant, so sweep once
+  // against the suite baseline and say plainly that attribution is missing.
+  if (jobs > 1) await collectLeaks("(concurrent run — file not attributable)", suiteBaseline);
+
+  if (tenantClient) {
+    if (leaks.length === 0) {
+      console.log("\n[run-tests] no test left a tenant behind.");
+    } else {
+      const total = leaks.reduce((n, l) => n + l.tenants.length, 0);
+      console.log(`\n[run-tests] ${total} tenant(s) left behind by ${leaks.length} file(s)` +
+        `${noPurge ? " (--no-purge: NOT removed)" : " — purged"}:`);
+      for (const l of leaks) {
+        console.log(`  ${l.file}: ${l.tenants.slice(0, 6).join(", ")}${l.tenants.length > 6 ? ` … +${l.tenants.length - 6}` : ""}`);
+      }
+      console.log("\n  These files should remove what they create — the runner cleaning up after");
+      console.log("  them keeps the database honest but hides the omission from the test itself:");
+      console.log("      import { purgeTenant, tenantResidue } from \"./_tenant-cleanup\";");
+      console.log("      await purgeTenant(client, TENANT);");
+      console.log("      ok((await tenantResidue(client, TENANT)).total === 0, \"no residue\");");
+    }
+    try { await tenantClient.end(); } catch { /* closing is best effort */ }
   }
 
   const failures = results.filter((r) => r.code !== 0);

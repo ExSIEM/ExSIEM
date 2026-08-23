@@ -214,6 +214,31 @@ function buildRecommendations(riskScore: number, criticalCount: number, mttd: nu
 
 // ─── Shared calculation function (called directly by both routes) ─────────────
 
+/**
+ * A required risk input could not be read.
+ *
+ * Every query below used to be wrapped in a catch whose whole body was the
+ * comment "gracefully skip", over a variable pre-initialised to 0. A database timeout therefore produced
+ * criticalAlerts=0, highAlerts=0, logCount=0 — and the route went on to compute
+ * a risk score from those zeroes, award a letter grade, estimate a breach cost
+ * and return HTTP 200. The output of an unreadable database was an A-grade,
+ * zero-risk executive dashboard and a board briefing to match, at exactly the
+ * moment the platform could not see whether anything was on fire.
+ *
+ * "Gracefully skip if no data" is the right instinct for an OPTIONAL series and
+ * the wrong one for a REQUIRED input: no data and no answer are different facts,
+ * and only one of them is evidence about risk. The same file already learned
+ * this once — meanTimeToDetect/meanTimeToRespond were changed from a fabricated
+ * 4.2h/18.0h to null so an unmeasured metric reads as unmeasured — but the three
+ * inputs that actually feed the score kept their zeros.
+ */
+export class RiskDataUnavailable extends Error {
+  constructor(public readonly input: string, cause: unknown) {
+    super(`risk input "${input}" is unavailable: ${(cause as any)?.message ?? String(cause)}`);
+    this.name = "RiskDataUnavailable";
+  }
+}
+
 async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
@@ -294,7 +319,7 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
           prevHigh     = Number(prev.high     ?? 0);
           prevMedium   = Number(prev.medium   ?? 0);
         }
-      } catch (_e) { /* gracefully skip if no data */ }
+      } catch (e) { throw new RiskDataUnavailable("alert-counts", e); }
 
       try {
         const logResult = await db
@@ -307,7 +332,7 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
             )
           );
         logCount = Number(logResult[0]?.cnt ?? 0);
-      } catch (_e) { /* gracefully skip */ }
+      } catch (e) { throw new RiskDataUnavailable("log-volume", e); }
 
       // Real detection coverage. The dashboard used to display
       // `100 - riskScore * 0.4` as "Detection Coverage — Of known attack
@@ -329,7 +354,7 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
           detectionRulesEnabled = Number(cov.rules ?? 0);
           detectionTechniquesCovered = Number(cov.techniques ?? 0);
         }
-      } catch (_e) { /* gracefully skip */ }
+      } catch (e) { throw new RiskDataUnavailable("detection-coverage", e); }
 
       const riskScore = calcRiskScore(criticalAlerts, highAlerts, mediumAlerts, logCount);
       const prevScore = calcRiskScore(prevCritical, prevHigh, prevMedium, Math.max(1, logCount));
@@ -376,14 +401,14 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
             criticalAlerts: dayData.critical,
           });
         }
-      } catch (_e) {
-        // Fallback: slight decay toward current risk score over the week
-        for (let i = 6; i >= 0; i--) {
-          const d = new Date(now.getTime() - i * 86_400_000).toISOString().split("T")[0];
-          const fraction = (6 - i) / 6;
-          const dayScore = Math.round(Math.max(0, Math.min(100, riskScore * (0.85 + fraction * 0.15))));
-          weeklyTrend.push({ date: d, riskScore: dayScore, incidents: 0, criticalAlerts: 0 });
-        }
+      } catch (e) {
+        // The old fallback invented a week of history: a decay curve derived from
+        // the CURRENT risk score, with incidents: 0 on every day. It rendered as
+        // a real chart of a real week that had never been measured. An
+        // unavailable series is empty; the client draws nothing rather than a
+        // fabricated trend.
+        execLog.warn(`weekly trend unavailable for tenant ${tenantId}: ${(e as any)?.message ?? String(e)}`);
+        weeklyTrend.length = 0;
       }
 
       return {
@@ -414,8 +439,18 @@ export function registerExecutiveRiskRoutes(app: Express): void {
     try {
       const tenantId: string = (req as any).tenantId;
       const summary = await buildRiskSummary(tenantId);
-      res.json(summary);
+      res.json({ ...summary, dataAvailable: true });
     } catch (err: any) {
+      if (err instanceof RiskDataUnavailable) {
+        // 503, not 200-with-zeroes, and NO grade/score/probability/cost/
+        // recommendations in the body — there is nothing to grade.
+        execLog.error(`GET /api/executive/risk-summary: ${err.message}`);
+        return res.status(503).json({
+          dataAvailable: false,
+          unavailableInput: err.input,
+          message: "Risk posture cannot be computed: a required input could not be read. This is not a low-risk result.",
+        });
+      }
       execLog.error(`GET /api/executive/risk-summary failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
@@ -426,15 +461,20 @@ export function registerExecutiveRiskRoutes(app: Express): void {
     try {
       const tenantId: string = (req as any).tenantId;
       // Call the shared calculation directly (no HTTP self-fetch needed)
-      const summary: Partial<RiskSummary> = await buildRiskSummary(tenantId).catch(() => ({}))
+      // No `.catch(() => ({}))`. That swallow turned an unreadable database into a
+      // board briefing built entirely from the ?? defaults below — grade "C",
+      // risk 0, breach probability 5%, cost "$0.21M" — presented as measurement.
+      const summary: RiskSummary = await buildRiskSummary(tenantId);
 
-      const grade = summary.securityPostureGrade ?? "C";
-      const riskScore = summary.overallRiskScore ?? 0;
-      const trend = summary.riskTrend ?? "stable";
-      const breachProb = summary.breachProbability30Days ?? 5;
-      const cost = summary.estimatedBreachCost
-        ? `$${(summary.estimatedBreachCost / 1_000_000).toFixed(2)}M`
-        : "$0.21M";
+      // Read directly, with no `??` defaults. buildRiskSummary now either returns
+      // every one of these as a measurement or throws RiskDataUnavailable, so a
+      // default here could only ever substitute an invented number for a missing
+      // one — which is what "grade C, risk 0, 5%, $0.21M" was doing.
+      const grade = summary.securityPostureGrade;
+      const riskScore = summary.overallRiskScore;
+      const trend = summary.riskTrend;
+      const breachProb = summary.breachProbability30Days;
+      const cost = `$${(summary.estimatedBreachCost / 1_000_000).toFixed(2)}M`;
       // A board briefing must never quote a number the product did not measure.
       // These used to fall back to 4.2 / 18.0 hours and the template then graded
       // them "EXCEEDING TARGET", so a system that had never detected anything
@@ -445,7 +485,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
         v === null
           ? "Not enough resolved incidents in the reporting period to measure."
           : `${v} hours ${v <= excellentBelow ? "(industry benchmark: <24 hours — EXCEEDING TARGET)" : v <= 24 ? "(industry benchmark: <24 hours — ON TARGET)" : "(industry benchmark: <24 hours — ACTION REQUIRED)"}`;
-      const criticals = summary.criticalThreatsActive ?? 0;
+      const criticals = summary.criticalThreatsActive;
       const topRec = summary.recommendations?.[0]?.title ?? "Review security posture";
       const today = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 
@@ -479,6 +519,20 @@ This report is generated automatically from live security telemetry. For detaile
       res.setHeader("Content-Type", "text/plain");
       res.send(reportText);
     } catch (err: any) {
+      if (err instanceof RiskDataUnavailable) {
+        // A board briefing is the last place to guess. No grade, no score, no
+        // breach probability, no financial exposure — say which input is missing.
+        execLog.error(`GET /api/executive/report: ${err.message}`);
+        res.status(503).setHeader("Content-Type", "text/plain");
+        return res.send(
+          "SECURITY POSTURE EXECUTIVE BRIEFING — NOT AVAILABLE\n\n" +
+          `This briefing could not be produced: the required input "${err.input}" could not be read ` +
+          "from the security data store.\n\n" +
+          "No grade, risk score, breach probability or financial exposure is shown, because none was " +
+          "measured. THIS IS NOT A LOW-RISK RESULT — it is an absence of evidence. Restore the data " +
+          "store and regenerate before presenting anything to the board.\n"
+        );
+      }
       execLog.error(`GET /api/executive/report failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }

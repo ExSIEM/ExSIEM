@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { getSelectedTenant } from "@/lib/queryClient";
+import { tenantStreamUrl } from "@/lib/queryClient";
 import {
   Activity, Pause, Play, Trash2, Download, Radio, Filter,
   AlertTriangle, Info, Bug, Zap, ChevronRight
@@ -165,10 +165,13 @@ export default function LiveLogs() {
     // treats ?tenantId as an authorization SELECTOR subject to the same
     // middleware checks, not as trusted identity, so this grants nothing a
     // non-superadmin did not already have.
-    const selectedTenant = getSelectedTenant();
-    if (selectedTenant) params.set("tenantId", selectedTenant);
+    //
+    // Via the shared tenantStreamUrl rather than open-coded here: this page had
+    // the fix and the Threat World Map did not, which is precisely how one
+    // stream went on serving Default's events under another tenant's name
+    // (B54-UX-003). One implementation, so the next SSE client inherits it.
     const qs = params.toString();
-    return `/api/logs/live${qs ? `?${qs}` : ""}`;
+    return tenantStreamUrl(`/api/logs/live${qs ? `?${qs}` : ""}`);
   }, [levelFilter, categoryFilter, debouncedSearch]);
 
   const connect = useCallback(() => {

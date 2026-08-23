@@ -137,6 +137,8 @@ cd exsiem
 npm install
 ```
 
+**Using pnpm instead?** `pnpm install --frozen-lockfile` is supported and needs no manual `pnpm approve-builds` step, on a pnpm satisfying `engines.pnpm` in `package.json` (pnpm enforces it and tells you to upgrade otherwise): the dependency build-script policy (`strictDepBuilds`, `onlyBuiltDependencies`, `ignoredBuiltDependencies`) is committed in `pnpm-workspace.yaml`, which approves `bcrypt`, `bufferutil` and `esbuild` and explicitly refuses `es5-ext` and `puppeteer`. See GETTING_STARTED.md → "Installing with pnpm" for the reasoning behind each entry.
+
 ### Configure Environment
 ```bash
 cp .env.example .env
@@ -150,11 +152,23 @@ sudo nano .env
 Essential production configuration:
 ```env
 DATABASE_URL=postgresql://exsiem_user:your_secure_password_here@localhost:5432/exsiem
-SESSION_SECRET=generate_a_secure_random_string_here
+SESSION_SECRET=generate_a_secure_random_string_here          # openssl rand -base64 64
+FIELD_ENCRYPTION_KEY=generate_a_separate_random_string_here  # openssl rand -base64 32
+PUBLIC_BASE_URL=https://siem.yourdomain.com
 OIDC_CLIENT_ID=your-oidc-client-id
 OIDC_DOMAINS=yourdomain.com
 NODE_ENV=production
 ```
+
+- **`FIELD_ENCRYPTION_KEY`** anchors stored-credential encryption, forensic-export
+  signatures, signed agent actions and the audit seal chain. It falls back to
+  `SESSION_SECRET`, so set it separately — otherwise rotating the session secret
+  invalidates every existing forensic signature and audit seal.
+- **`PUBLIC_BASE_URL`** is the address other devices reach this instance at, used for
+  the mobile install QR code and agent-installer callbacks. Behind a reverse proxy it
+  should be the public HTTPS URL, not the app's own port.
+
+Both are detailed in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
 ### Initialize Database
 ```bash

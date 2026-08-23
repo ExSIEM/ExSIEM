@@ -1604,7 +1604,12 @@ export function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
   // it in this list let a Kaspersky endpoint detection be reported as a Google
   // Cloud IDS network intrusion, inventing both a vendor and a kill-chain stage.
   // A Cloud IDS record always carries the network 5-tuple or a threat id.
-  if (!finding?.networkInfo && !finding?.clientIp && !finding?.serverIp
+  // …and a bare `clientIp` is not a Cloud IDS signal either — every proxy, DNS
+  // and web product reports one. On its own it claimed an Akamai ETP record (a
+  // blocked Emotet C2 lookup) once the Umbrella gate released it. Cloud IDS
+  // always carries the network pair or its own threat id.
+  if (!finding?.networkInfo
+      && !(finding?.clientIp && finding?.serverIp)
       && finding?.threatId === undefined) return null;
   const category = String(finding.category ?? finding.threatName ?? "");
   const severity = String(finding.severity ?? finding.Severity ?? "").toUpperCase();
@@ -2173,20 +2178,61 @@ export function parseKnowBe4Json(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // KnowBe4 JSON: event_type + recipient_email + phishing_campaign + click_link + risk_score
   const eventType = obj.event_type ?? obj.eventType ?? obj.event ?? "";
-  const user = obj.recipient_email ?? obj.email ?? obj.user ?? "";
+  // KnowBe4's Phishing Security Test payload nests the target under `user`, so
+  // reading `obj.user` as a string produced "[object Object]" or nothing at all
+  // on the shape the product actually sends.
+  const user = obj.recipient_email ?? obj.email
+    ?? (typeof obj.user === "object" && obj.user ? (obj.user.email ?? obj.user.username) : obj.user)
+    ?? "";
   if (!eventType && !user) return null;
-  if (!obj.campaign_name && !obj.phish_link_clicked && !obj.risk_score) return null;
-  const campaign = obj.campaign_name ?? obj.campaign ?? "";
+  // `risk_score` is universal — every UEBA, SIEM and scoring product emits one
+  // — so paired with a bare user this gate claimed anything. An Exabeam UEBA
+  // session (risk 142, seven reasons, prod-db first access) was rendered as a
+  // KnowBe4 phishing-training record: `campaign=""`, `clicked=`, `training=false`.
+  // Require something only a phishing-simulation product emits.
+  // …and the marker list named none of the fields KnowBe4 actually sends.
+  // `pst_id` is its Phishing Security Test identifier and `phish_prone_percentage`
+  // its own metric — nothing else emits either — while `campaign_id` is the
+  // spelling its API uses for the campaign this list looked for as `campaign`.
+  // Without them a real "Clicked Link" event was declined here and reached the
+  // generic JSON handler: a user who took the bait on a payroll-themed
+  // simulation, stored with no campaign, no outcome and no principal.
+  if (!obj.campaign_name && !obj.campaign && !obj.campaign_id
+      && obj.pst_id === undefined && obj.phish_prone_percentage === undefined
+      && !obj.phish_link_clicked
+      && !obj.training_assigned && !obj.knowbe4 && obj.vendor !== "knowbe4") return null;
+  const campaign = obj.campaign_name ?? obj.campaign
+    ?? (typeof obj.template === "object" && obj.template ? obj.template.name : undefined)
+    ?? (obj.campaign_id !== undefined ? `campaign-${obj.campaign_id}` : "");
   const result = obj.clicked_link ?? obj.phish_link_clicked ?? obj.result ?? "";
   const riskScore = obj.risk_score ?? obj.riskScore ?? 0;
   const training = obj.training_assigned ?? obj.remediation ?? false;
-  const lvl: "error" | "warn" | "info" = (result === true || /clicked/i.test(String(result))) ? "warn" : "info";
+  // `event_type` IS the outcome on the PST payload — "Clicked Link", "Data
+  // Entered", "Attachment Open" — and only the separate `clicked_link` field
+  // was consulted, so the event that says the user took the bait graded `info`.
+  // "Data Entered" is worse than a click: credentials were typed.
+  const tookBait = /clicked|data entered|attachment open|macro enabled|replied/i.test(String(eventType));
+  const enteredData = /data entered|credential/i.test(String(eventType));
+  const lvl: "error" | "warn" | "info" =
+    enteredData ? "error"
+    : (result === true || /clicked/i.test(String(result)) || tookBait) ? "warn" : "info";
   return {
     timestamp: obj.sent_at ? new Date(obj.sent_at) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "knowbe4",
     level: lvl,
     category: "security",
-    message: `KnowBe4 ${eventType} user=${user} campaign="${campaign}" clicked=${result} risk=${riskScore} training=${training}`,
+    // Every clause was appended unconditionally, so a record that states no
+    // campaign and no click arrived as `campaign="" clicked= risk=0` — three
+    // values it never made.
+    message: [`KnowBe4 ${eventType}`,
+              user ? `user=${user}` : "",
+              campaign ? `campaign="${campaign}"` : "",
+              result !== "" && result !== undefined ? `clicked=${result}` : "",
+              riskScore ? `risk=${riskScore}` : "",
+              obj.phish_prone_percentage !== undefined ? `phish_prone=${obj.phish_prone_percentage}%` : "",
+              training ? `training=${training}` : "",
+              obj.ip ? `ip=${obj.ip}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.ip ?? obj.ip_address),
     user: safeUser(user),
     action: String(eventType),
     rawLine: JSON.stringify(obj),
@@ -2675,7 +2721,17 @@ export function parseDelineaJson(obj: any): NormalizedLog | null {
     source: "delinea-secret-server",
     level: lvl,
     category: "identity",
-    message: `Delinea ${eventType} user=${user} secret=${secretId}:${secretName} folder=${folder} ip=${ip} result=${result}`,
+    // Every clause was appended unconditionally, so a record that states no
+    // result — which is most of them, since Delinea only writes one on a
+    // failure — ended in `result=`, an empty assignment a reader takes as "the
+    // result was blank" rather than "there was none". Same for a secret with no
+    // folder or an event with no address.
+    message: [`Delinea ${eventType}`,
+              user ? `user=${user}` : "",
+              secretName || secretId ? `secret=${[secretId, secretName].filter(Boolean).join(":")}` : "",
+              folder ? `folder=${folder}` : "",
+              ip ? `ip=${ip}` : "",
+              result ? `result=${result}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(ip),
     action: eventType,
@@ -3366,16 +3422,29 @@ export function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
   // of properties.alertType made every message read "MDFC 2517" — the alert's
   // identity replaced by its serial number, and the same string then written into
   // `action` as the verdict.
-  const alertType = obj.alertType ?? obj.properties?.alertType ?? obj.name ?? "";
-  const prodName = obj.productName ?? obj.properties?.productName ?? "";
+  // The Azure Security alert schema is PascalCase — AlertType, ProductName,
+  // AlertDisplayName, Severity, CompromisedEntity — and only the camelCase
+  // spellings were read, so every Defender for Cloud alert in the shape the
+  // product actually emits failed this gate and reached the generic JSON
+  // handler unparsed. An RDP brute force followed by a successful login was
+  // stored as an anonymous blob at level info.
+  const alertType = obj.alertType ?? obj.AlertType ?? obj.properties?.alertType ?? obj.name ?? "";
+  const prodName = obj.productName ?? obj.ProductName ?? obj.properties?.productName ?? "";
   if (!/Defender.*Cloud|Security.*Center|ASC|MDFC|Azure.*Defender/i.test(prodName + alertType)) return null;
   if (!alertType) return null;
   // …and `compromisedEntity` is a RESOURCE NAME, not a severity. As the default
   // it made the level depend on whether a VM happened to be called "vm-high-01".
-  const severity = String(obj.severity ?? obj.properties?.severity ?? "Medium");
-  const resource = obj.compromisedEntity ?? obj.properties?.compromisedEntity ?? obj.resourceId ?? "";
-  const display = obj.alertDisplayName ?? obj.properties?.alertDisplayName ?? "";
-  const desc = obj.description ?? obj.properties?.description ?? display ?? alertType;
+  const severity = String(obj.severity ?? obj.Severity ?? obj.properties?.severity ?? "Medium");
+  const resource = obj.compromisedEntity ?? obj.CompromisedEntity ?? obj.properties?.compromisedEntity
+    ?? obj.resourceId ?? "";
+  const display = obj.alertDisplayName ?? obj.AlertDisplayName ?? obj.properties?.alertDisplayName ?? "";
+  const desc = obj.description ?? obj.Description ?? obj.properties?.description ?? display ?? alertType;
+  // ExtendedProperties is where Defender puts the evidence — the attacker
+  // address and the attempt count on a brute force. It was never read, so the
+  // alert named a victim and nothing about the attack.
+  const ext = (obj.ExtendedProperties ?? obj.extendedProperties ?? obj.properties?.extendedProperties);
+  const attacker = ext && typeof ext === "object"
+    ? (ext["Attacker IP"] ?? ext["attacker IP"] ?? ext.attackerIp ?? ext["Client IP"]) : undefined;
   const lvl = /High|Critical/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
   // Every party to the alert is in properties.entities — the host it happened on,
   // the account that did it, the address it talked to. None of them was read, so
@@ -3384,7 +3453,7 @@ export function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
     : Array.isArray(obj.entities) ? obj.entities : [];
   const ent = (t: string) => entities.find(e => String(e?.type ?? "").toLowerCase() === t);
   const hostEnt = ent("host"), acctEnt = ent("account"), ipEnt = ent("ip");
-  const status = String(obj.properties?.status ?? obj.status ?? "");
+  const status = String(obj.properties?.status ?? obj.status ?? obj.Status ?? "");
   const intent = String(obj.properties?.intent ?? obj.intent ?? "");
   const extras: Record<string, string> = {};
   if (status) extras.alertStatus = status;
@@ -3396,14 +3465,26 @@ export function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
     source: "microsoft-defender-cloud",
     level: lvl,
     category: "threat",
-    message: `MDFC ${display || alertType} severity=${severity}${intent ? ` intent=${intent}` : ""} resource=${resource}${status ? ` status=${status}` : ""}: ${String(desc).slice(0, 120)}`,
-    sourceIp: safeIp(ipEnt?.address ?? obj.properties?.sourceAddress),
+    message: [`MDFC ${display || alertType}`, `severity=${severity}`,
+              intent ? `intent=${intent}` : "", `resource=${resource}`,
+              status ? `status=${status}` : "",
+              attacker ? `attacker=${attacker}` : "",
+              `: ${String(desc).slice(0, 120)}`].filter(Boolean).join(" "),
+    sourceIp: safeIp(ipEnt?.address ?? obj.properties?.sourceAddress ?? attacker),
     hostname: (typeof hostEnt?.hostName === "string" && hostEnt.hostName) || (typeof resource === "string" ? resource : undefined) || undefined,
     user: safeUser(acctEnt?.name ?? obj.properties?.userName),
     // A dismissed alert is not a live one. `action` is the verdict field, and it
     // used to hold the alert type — a label, not an outcome.
-    action: /dismissed|resolved/i.test(status) ? "allow" : "deny",
-    fields: Object.keys(extras).length ? extras : undefined,
+    // NO derived verdict. Defender for Cloud DETECTS; it permits and refuses
+    // nothing, so mapping an Active alert to "deny" and a Dismissed one to
+    // "allow" asserted an enforcement that never happened — and "allow" on a
+    // dismissed alert reads as "this activity was permitted", which is the
+    // more dangerous direction. Same class as the Inspector, Macie, SCC, Sumo,
+    // Panther, Qualys, QRadar and OCI verdicts removed before it. The alert's
+    // own status is a disposition and belongs in a field.
+    fields: Object.keys(extras).length || status
+      ? { ...extras, ...(status ? { outcome: status.toLowerCase() } : {}) }
+      : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSDefenderForCloudJson",
   };
@@ -3454,6 +3535,7 @@ export function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   if (obj.manufacturer) extras.manufacturer = String(obj.manufacturer);
   if (ports) extras.openPorts = String(ports);
   if (riskLevel) extras.riskLevel = String(riskLevel);
+  if (obj.accountName ?? obj.account_name) extras.accountName = String(obj.accountName ?? obj.account_name);
   return {
     timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
     source: "sentinelone-ranger",
@@ -3468,9 +3550,11 @@ export function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
     // fields, and an unmanaged device is the only thing resembling a verdict.
     action: /unmanaged|rogue|unauthorized/i.test(managed) ? "deny" : undefined,
     fields: Object.keys(extras).length ? extras : undefined,
-    // Ranger names the account the asset belongs to; it is the only principal
-    // the record carries, and a grouping rule has nothing without it.
-    user: safeUser(obj.accountName ?? obj.account_name),
+    // NO `user`: Ranger's accountName is the SentinelOne management account —
+    // the customer/site ("Contoso Ltd"), i.e. the TENANT — not a person. A
+    // company name in the identity column poisons every user-keyed rule that
+    // groups by it (one synthetic "user" absorbs the whole fleet's events).
+    // The value stays available in fields.accountName for display and search.
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneRangerJson",
   };

@@ -678,6 +678,9 @@ export default function LogSources() {
         description: data.message,
         variant: data.success ? "default" : "destructive",
       });
+      // The source test may update its exact source's liveness and counters.
+      // Refresh the card immediately so a successful verification is visible.
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
     },
     onError: (err: any) => {
       toast({ title: "Test failed", description: err?.message || "Unknown error", variant: "destructive" });
@@ -2451,7 +2454,10 @@ function CustomParsersSection() {
   // through to Save so the generated parser keeps its event-time extraction.
   const [aiExtras, setAiExtras] = useState<{ timestampField?: string; timestampFormat?: string; description?: string }>({});
   const [reparseResult, setReparseResult] = useState<any>(null);
-  const { isAdmin } = useRole();
+  const { isAdmin, isSuperAdmin } = useRole();
+  // B47-P2-02: deliberate global authoring — superadmin only, explicit
+  // acknowledgement, and the server enforces both again.
+  const [globalScope, setGlobalScope] = useState(false);
   const [formData, setFormData] = useState({
     name: "", description: "", priority: 100, detectRegex: "", detectContains: "",
     defaultSource: "", defaultCategory: "", defaultLevel: "info",
@@ -2549,6 +2555,7 @@ function CustomParsersSection() {
     setEditParser(null);
     setTestResult(null);
     setTestLines("");
+    setGlobalScope(false);
     setAiHint("");
     setAiRefineText("");
     setAiResult(null);
@@ -2563,6 +2570,9 @@ function CustomParsersSection() {
         fieldRules: rules,
         ...(aiExtras.timestampField ? { timestampField: aiExtras.timestampField } : {}),
         ...(aiExtras.timestampFormat ? { timestampFormat: aiExtras.timestampFormat } : {}),
+        // Global scope requires the explicit acknowledgement; the server
+        // re-checks superadmin + confirmGlobal regardless.
+        ...(globalScope ? { scope: "global", confirmGlobal: true } : {}),
       });
     } catch {
       toast({ title: "Invalid JSON in field rules", variant: "destructive" });
@@ -2717,6 +2727,27 @@ function CustomParsersSection() {
             </div>
             <div><label className="text-sm font-medium">Field Extraction Rules (JSON)</label><Textarea rows={6} value={formData.fieldRules} onChange={e => setFormData(f => ({...f, fieldRules: e.target.value}))} className="font-mono text-xs" /></div>
             <div><label className="text-sm font-medium">Sample Log Lines (for live test)</label><Textarea rows={3} value={testLines} onChange={e => setTestLines(e.target.value)} placeholder="Paste sample log lines here, one per line" className="font-mono text-xs" /></div>
+            {isSuperAdmin && (
+              <div className={`border rounded-md p-3 ${globalScope ? "border-amber-500 bg-amber-500/5" : ""}`}>
+                <label className="flex items-start gap-2 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={globalScope}
+                    onChange={(e) => setGlobalScope(e.target.checked)}
+                    data-testid="checkbox-global-parser"
+                  />
+                  <span>
+                    <span className="font-medium">Platform-global parser (superadmin)</span>
+                    <span className="block text-xs text-muted-foreground mt-0.5">
+                      Runs against <span className="font-semibold text-amber-600 dark:text-amber-400">every tenant's</span> log
+                      stream, ahead of built-in parsers. Only tick this for a rule genuinely meant for all tenants —
+                      the creation is audit-logged.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
             <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={handleTest} disabled={testMutation.isPending}>
                 {testMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Testing...</> : "Test Parser"}
@@ -2747,13 +2778,22 @@ function CustomParsersSection() {
                 <div>
                   <span className="font-medium text-sm">{p.name}</span>
                   <span className="text-xs text-muted-foreground ml-2">priority: {p.priority}</span>
+                  {p.tenantId == null && (
+                    <Badge variant="outline" className="ml-2 text-xs border-amber-500 text-amber-600 dark:text-amber-400" title="Platform-global: runs against every tenant's log stream; superadmin-managed">
+                      Global
+                    </Badge>
+                  )}
                   {p.isEnabled === false && <Badge variant="secondary" className="ml-2 text-xs">Disabled</Badge>}
                   <p className="text-xs text-muted-foreground font-mono mt-1">detect: {p.detectRegex?.substring(0, 60)}</p>
                   {p.matchCount > 0 && <p className="text-xs text-green-600 mt-0.5">{p.matchCount} matches</p>}
                 </div>
-                <Button size="sm" variant="ghost" aria-label={`Delete parser ${p.id}`} onClick={() => { if (confirm("Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending}>
+                {/* Global rows are superadmin-managed; tenants see them (they run
+                    on their stream) but cannot delete them. */}
+                {(p.tenantId != null || isSuperAdmin) && (
+                <Button size="sm" variant="ghost" aria-label={`Delete parser ${p.id}`} onClick={() => { if (confirm(p.tenantId == null ? "Delete this PLATFORM-GLOBAL parser? It runs for every tenant." : "Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending}>
                   <Trash2 className="h-4 w-4 text-red-500" />
                 </Button>
+                )}
               </div>
             ))}
           </div>

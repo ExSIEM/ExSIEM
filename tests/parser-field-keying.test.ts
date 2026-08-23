@@ -239,7 +239,7 @@ async function main() {
     let p: any = null;
     try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
     if (!p) { ok(false, `${c.label} still parses`); continue; }
-    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
       typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
@@ -252,7 +252,13 @@ async function main() {
     { label: "mvision-casb-share", parser: "parseMcAfeeMvisionCasbJson",
       expect: { action: "block", application: "Box" },
       why: "on a CASB the one question that matters is whether the external share was actually stopped; `action` was built into the message and keyed nowhere" },
-    { label: "gen-asimily-json", parser: "parseRSANetWitnessJson",
+    // Pinned to parseRSANetWitnessJson when this was written, because that is
+    // what an Asimily line fell THROUGH to. A dedicated asimily-json parser has
+    // since been added and the line routes there correctly — the device is keyed,
+    // which is what this case is actually about. The stale parser name was the
+    // suite's one permanently-red assertion (Build 53 audit noted it as such);
+    // the field expectation below is unchanged and passes.
+    { label: "gen-asimily-json", parser: "asimily-json",
       expect: { hostname: "BD-Alaris-8015" },
       why: "an infusion pump contacting an unapproved endpoint is only actionable if you can say WHICH pump — the device was message-only" },
     { label: "tenable-cloud-vuln-critical", parser: "tenable-cloud",
@@ -268,7 +274,7 @@ async function main() {
     let p: any = null;
     try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
     if (!p) { ok(false, `${c.label} still parses`); continue; }
-    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
       typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
@@ -302,7 +308,7 @@ async function main() {
     let p: any = null;
     try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
     if (!p) { ok(false, `${c.label} still parses`); continue; }
-    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
       typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,
@@ -332,7 +338,7 @@ async function main() {
     let p: any = null;
     try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
     if (!p) { ok(false, `${c.label} still parses`); continue; }
-    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} routes to the expected parser — wanted ${c.parser}, got ${p.parserUsed}`); continue; }
     const wrong = Object.entries(c.expect).filter(([k, v]) =>
       typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
     ok(wrong.length === 0,

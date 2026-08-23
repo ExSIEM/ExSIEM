@@ -95,7 +95,11 @@ async function main(): Promise<void> {
   ok(/FAILED|only what Postgres still retains/i.test(String(res.plan?.reason ?? "")),
     "…and the human-readable reason says the coverage is reduced, not merely which tiers ran");
 
-  await db.delete(securityLogs).where(eq(securityLogs.tenantId, TENANT));
+  // Deleting the logs left the TENANT behind, and a leaked tenant carries a full
+  // out-of-box rule library and skews later tests on this database (B52-TEST-001).
+  const { purgeTenantVia } = await import("./_tenant-cleanup");
+  const { sql } = await import("drizzle-orm");
+  await purgeTenantVia((text) => db.execute(sql.raw(text)), TENANT);
 
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ExQL degraded-tier: ${passed} passed, ${failed} failed`);

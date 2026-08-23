@@ -66,10 +66,45 @@ if (!process.env.DATABASE_URL) {
 // first "{" in stdout and hit a JSON-shaped fragment of a server startup log.
 const REPORT = join(tmpdir(), `exsiem-rule-ledger-${process.pid}.json`);
 try {
-  execFileSync("npx", ["tsx", join(ROOT, "tools", "rule-verification-ledger.mjs"), `--json-out=${REPORT}`],
-    { cwd: ROOT, encoding: "utf8", stdio: "ignore" });
+  // `--env-file-if-exists=.env` keeps the child's environment resolution
+  // identical to the package script that launches the parent
+  // (`tsx --env-file-if-exists=.env tests/rule-verification.test.ts`), so the two
+  // cannot diverge. It is NOT what supplies DATABASE_URL: a child inherits
+  // process.env, and the Build 57 rule-engine audit reported this flag as the
+  // repair for a ledger that "silently skips its database-backed measurements"
+  // — measured here, the child sees the parent's DATABASE_URL with or without
+  // it. What actually sent that investigation the wrong way is the line below.
+  //
+  // stdio: "pipe", not "ignore". Discarding the child's output made EVERY
+  // ledger failure — an unreachable database, an unseeded one, a throw inside
+  // the tool — report exactly one thing:
+  //
+  //   ❌ the ledger tool failed to run: Command failed: npx tsx …ledger.mjs
+  //
+  // and nothing else. A gate that cannot say why it failed costs more than the
+  // failure does; this one cost an external audit a wrong root cause. The
+  // child's own diagnosis is the most useful thing here, so it is printed.
+  execFileSync("npx", ["tsx", "--env-file-if-exists=.env", join(ROOT, "tools", "rule-verification-ledger.mjs"), `--json-out=${REPORT}`],
+    { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 } catch (e: any) {
   console.error("❌ the ledger tool failed to run:", e?.message ?? String(e));
+  // execFileSync attaches the captured streams to the error. Print the tail of
+  // each: the reason is almost always in the last few lines, and the tool is
+  // chatty enough on success that the whole buffer would bury it.
+  const tail = (buf: any, label: string) => {
+    const text = String(buf ?? "").trimEnd();
+    if (!text) return;
+    const lines = text.split("\n");
+    console.error(`\n── ledger ${label} (last ${Math.min(lines.length, 20)} of ${lines.length} line(s)) ──`);
+    console.error(lines.slice(-20).join("\n"));
+  };
+  tail(e?.stderr, "stderr");
+  tail(e?.stdout, "stdout");
+  console.error(
+    "\nRun it directly to iterate:\n" +
+    "  npx tsx --env-file-if-exists=.env tools/rule-verification-ledger.mjs\n" +
+    "The ledger is database-backed, so an unreachable or unseeded database fails here rather than skipping.",
+  );
   process.exit(1);
 }
 const { summary, rows } = JSON.parse(readFileSync(REPORT, "utf8"));
@@ -96,9 +131,42 @@ ok(summary.noisy === 0,
   `${summary.noisy} single-event rule(s) fire on CLEAN benign traffic: ` +
   rows.filter((r: any) => r.status === "NOISY").map((r: any) => `${r.name} ← ${r.cleanEvidence.join(", ")}`).join(" | "));
 
-ok(summary.proven >= b.proven,
-  `PROVEN fell from ${b.proven} to ${summary.proven}. A rule that used to be demonstrated on a real ` +
-  `attack line no longer is — that is a regression even though nothing looks broken.`);
+// A PROVEN count can fall two ways, and the ratchet has to tell them apart.
+//
+//   REGRESSION — a rule still in the library stopped being demonstrated by an
+//   attack line. Nothing looks broken; a detection quietly stopped being proved.
+//
+//   RETIREMENT — a proven rule was DELETED on purpose. Five releases of
+//   duplicate-collision work retired 51 rules that way, and the ratchet read
+//   every one as the first case.
+//
+// Arithmetic separates them without needing per-rule history: if the library
+// shrank by exactly as many rules as PROVEN and UNTESTED lost between them,
+// every missing proof left with a rule. Anything unaccounted for is real.
+//
+// This is why it matters: the baseline shipped claiming 1,572 rules / 472 PROVEN
+// while the tool measured 1,544 / 461 at the very commit that wrote it, so
+// `npm run rules:verify` was red on main and the message named the wrong cause.
+// A ratchet that cries regression at a deliberate deletion gets regenerated to
+// silence it, which is exactly how a real regression would slip through.
+const rulesLost = b.rules - summary.rules;
+const proofLost = b.proven - summary.proven;
+const untestedLost = b.untested - summary.untested;
+const fullyExplainedByRetirement = proofLost > 0 && rulesLost === proofLost + untestedLost;
+
+ok(summary.proven >= b.proven || fullyExplainedByRetirement,
+  proofLost > 0 && rulesLost > 0
+    ? `PROVEN fell from ${b.proven} to ${summary.proven} and the library shrank by ${rulesLost}, but ` +
+      `${proofLost} lost proofs + ${untestedLost} lost untested = ${proofLost + untestedLost} does not ` +
+      `account for it. The unexplained remainder is a rule that is STILL SHIPPING and no longer proved.`
+    : `PROVEN fell from ${b.proven} to ${summary.proven}. A rule that used to be demonstrated on a real ` +
+      `attack line no longer is — that is a regression even though nothing looks broken.`);
+
+if (fullyExplainedByRetirement) {
+  console.log(`  note: PROVEN ${b.proven} → ${summary.proven} is fully accounted for by ${rulesLost} ` +
+              `retired rule(s) (${proofLost} proven + ${untestedLost} untested). Regenerate the baseline: ` +
+              `npx tsx tools/rule-verification-ledger.mjs --write`);
+}
 
 ok(summary.untested <= b.untested,
   `UNTESTED rose from ${b.untested} to ${summary.untested}. A rule was added without any log line ` +

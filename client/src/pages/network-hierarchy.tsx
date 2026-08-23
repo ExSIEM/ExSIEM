@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiJson, tenantHeaders } from "@/lib/queryClient";
+import { apiJson, apiUpload } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import {
   Network,
@@ -233,20 +233,12 @@ export default function NetworkHierarchy() {
       const formData = new FormData();
       formData.append('file', file);
       const endpoint = type === "assets" ? '/api/network-assets/import-csv' : '/api/network-segments/import-csv';
-      // Raw on purpose: multipart CSV import — apiRequest would JSON-stringify
-      // the FormData. The tenant scope still travels, so a superadmin importing
-      // into the selected tenant does not populate their own inventory instead.
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        body: formData,
-        credentials: 'include',
-        headers: tenantHeaders(),
-      });
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.message || 'Import failed');
-      }
-      return response.json();
+      // apiUpload, not a hand-rolled fetch: it preserves the multipart framing
+      // (apiRequest would JSON-stringify the FormData) while attaching the
+      // selected tenant from one central place. Without that header the import
+      // silently populates the caller's OWN inventory rather than the selected
+      // workspace's (Build 50 audit, B50-UI-006).
+      return await apiUpload<any>(endpoint, formData);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });

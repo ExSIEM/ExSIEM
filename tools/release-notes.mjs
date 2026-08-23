@@ -96,10 +96,30 @@ try {
   }
 } catch { /* not a git checkout, or git unavailable — the local check still applies */ }
 
-const banner = readFileSync(bannerPath, "utf8").trimEnd();
+const bannerRaw = readFileSync(bannerPath, "utf8").trimEnd();
 const notes = readFileSync(changelogPath, "utf8").trimEnd();
-if (!banner.startsWith("> ")) { console.error("banner must start with '> ' (a markdown blockquote)"); process.exit(1); }
-if (!banner.includes(next)) { console.error(`banner does not mention ${next}`); process.exit(1); }
+if (!bannerRaw.startsWith("> ")) { console.error("banner must start with '> ' (a markdown blockquote)"); process.exit(1); }
+if (!bannerRaw.includes(next)) { console.error(`banner does not mention ${next}`); process.exit(1); }
+
+// The tool demotes the previous "Latest" a few lines below, but it used to
+// insert the author's banner VERBATIM — so a banner written `> **X.Y.Z** — …`
+// (the same spelling the demotion produces, and the obvious one to copy from
+// the release above) left a README with no "Latest" label at all. That is a
+// red `parser-count-consistency` on main — "found 0" — and it also strands the
+// next release: the label is the anchor the demotion pass looks for. Owning
+// the retirement of the old label and not the creation of the new one is half
+// a job; the tool now promotes the banner it was given.
+const banner = /^> \*\*Latest \(/.test(bannerRaw)
+  ? bannerRaw
+  : bannerRaw
+      .replace(/^> \*\*v?(\d+\.\d+\.\d+)\*\* — /, "> **Latest ($1)** — ")
+      .replace(/^> \*\*v?(\d+\.\d+\.\d+)\*\*(?! — )/, "> **Latest ($1)**");
+if (!/^> \*\*Latest \(/.test(banner)) {
+  console.error(`banner must name the release as its first bold span, so it can be`);
+  console.error(`labelled "Latest (${next})". Write it as:`);
+  console.error(`  > **${next}** — **headline.** body…`);
+  process.exit(1);
+}
 
 // ── Render every file in memory before touching the tree ────────────────────
 const out = new Map();
@@ -129,8 +149,17 @@ out.set("package.json", pkg.replace(pkgFrom, `"version": "${next}"`));
 const readme = readFileSync("README.md", "utf8");
 const rmFrom = `**Version ${cur}**`;
 if (readme.split(rmFrom).length - 1 !== 1) { console.error(`README.md: expected exactly one ${rmFrom}`); process.exit(1); }
-const bannerAt = readme.search(/^> \*\*Latest \(/m);
-if (bannerAt < 0) { console.error("README.md: no '> **Latest (' banner to insert above"); process.exit(1); }
+// A banner to anchor on — EITHER a "Latest" one or an already-demoted
+// versioned one. This used to demand the "Latest" form specifically, which was
+// a stale precondition: the insertion point computed below already accepts
+// both, and a release cut by hand (or by a process that writes the banner
+// without the label) leaves a README with versioned banners and no "Latest" at
+// all. The tool then refused to run on a tree it could handle perfectly well,
+// on the one gate — "exactly one Latest banner" — that a missing label makes
+// red. Same shape as the `v`-prefix bug this file already carries a note for:
+// the tool assumed a README shape the README had drifted from.
+const bannerAt = readme.search(/^> \*\*(?:Latest \(|v?\d+\.\d+\.\d+\*\*)/m);
+if (bannerAt < 0) { console.error("README.md: no release banner to insert above"); process.exit(1); }
 // Demote whatever is currently labelled "Latest" before inserting the new
 // banner. This used to be left to the author, and it was forgotten often
 // enough — especially when two sessions cut releases close together — that a
@@ -138,9 +167,11 @@ if (bannerAt < 0) { console.error("README.md: no '> **Latest (' banner to insert
 // exactly one thing, so the tool that creates it is the right place to retire
 // the previous one. Both spellings the README has used are handled:
 //   > **Latest (X.Y.Z)** — text     and     > **Latest (X.Y.Z) — text**
+// The `v` prefix is optional: banners have been written both ways, and a
+// pattern that missed one form left two "Latest" banners and a red build.
 const readmeDemoted = readme
-  .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
-  .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
+  .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
+  .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
 const readmeVersioned = readmeDemoted.replace(rmFrom, `**Version ${next}**`);
 // After demotion there is no "Latest" left, so insert above the first versioned
 // banner instead. Recomputed on the post-replacement text — an index taken
@@ -148,6 +179,24 @@ const readmeVersioned = readmeDemoted.replace(rmFrom, `**Version ${next}**`);
 const insertAt = readmeVersioned.search(/^> \*\*(?:Latest \(|\d+\.\d+\.\d+\*\*)/m);
 if (insertAt < 0) { console.error("README.md: no release banner to insert above"); process.exit(1); }
 out.set("README.md", readmeVersioned.slice(0, insertAt) + banner + "\n\n" + readmeVersioned.slice(insertAt));
+
+// The published API artifacts are a SIXTH and SEVENTH version surface, and
+// they drifted furthest of all: Build 54 shipped as 2.1062.0 while
+// docs/openapi-spec.yaml and docs/API_DOCUMENTATION.md still advertised
+// 2.1011.0 — fifty releases of an API contract that named the wrong build
+// (B54-DOC-005). They carry only their version line here; the route content
+// comes from scripts/generate-openapi.ts run against a live route table, which
+// is exactly why they cannot be regenerated at cut time and why they were left
+// behind by every release that did not think to touch them. Same rule as the
+// other five: written atomically by this tool, not by hand.
+for (const { file, pattern, what } of [
+  { file: "docs/openapi-spec.yaml", pattern: /^(info:\n(?:[ \t]+.*\n)*?[ \t]{2}version:[ \t]+)(\d+\.\d+\.\d+)$/m, what: "openapi info.version" },
+  { file: "docs/API_DOCUMENTATION.md", pattern: /^(> Version )(\d+\.\d+\.\d+)(?= ·)/m, what: "API reference header version" },
+]) {
+  const raw = readFileSync(file, "utf8");
+  if (!pattern.test(raw)) { console.error(`${file}: no ${what} line to stamp — update tools/stamp-docs-version.mjs alongside the generator`); process.exit(1); }
+  out.set(file, raw.replace(pattern, `$1${next}`));
+}
 
 const changelog = readFileSync("CHANGELOG.md", "utf8");
 const clAt = changelog.search(/^## \[/m);

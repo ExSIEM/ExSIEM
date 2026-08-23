@@ -72,12 +72,39 @@ async function ensureTable(): Promise<void> {
 }
 
 // 60s per-tenant cache so isAuthenticated doesn't read the DB on every request.
+//
+// `lastKnownGood` outlives the TTL on purpose. (EX63-008) A refresh failure used
+// to answer DEFAULT_SESSION_POLICY — idle timeout off, concurrent-session limit
+// off, IP binding off — so a tenant that had deliberately enabled all three lost
+// all three during a partial policy-table read failure, and lost them silently:
+// every session became unbounded, unlimited and unpinned at exactly the moment
+// the store was misbehaving. A policy the tenant set is a decision; a read error
+// is not a new decision, and must not be answered as if it were one.
 interface CacheEntry { policy: SessionPolicy; loadedAt: number; }
 const cache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 60_000;
 
+/** The last policy this process successfully READ for a tenant. Never expires:
+ *  it is not a cache, it is the fallback that keeps enforcement continuous. */
+const lastKnownGood = new Map<string, SessionPolicy>();
+
+/** Tenants currently being served from a stale policy, for the health surface. */
+const degraded = new Map<string, { since: number; reason: string }>();
+
+/** Tenants whose session policy is being enforced from a stale read. */
+export function degradedSessionPolicyTenants(): Array<{ tenantId: string; since: number; reason: string }> {
+  return [...degraded.entries()].map(([tenantId, d]) => ({ tenantId, ...d }));
+}
+
 export function invalidateSessionPolicy(tenantId: string): void {
   cache.delete(tenantId);
+}
+
+/** Test hook: forget everything, including the stale-fallback map. */
+export function _resetSessionPolicyState(): void {
+  cache.clear();
+  lastKnownGood.clear();
+  degraded.clear();
 }
 
 export async function getSessionPolicy(tenantId: string): Promise<SessionPolicy> {
@@ -99,11 +126,45 @@ export async function getSessionPolicy(tenantId: string): Promise<SessionPolicy>
         })
       : DEFAULT_SESSION_POLICY;
     cache.set(tenantId, { policy, loadedAt: Date.now() });
+    lastKnownGood.set(tenantId, policy);
+    if (degraded.delete(tenantId)) {
+      log.info(`Session policy for ${tenantId} refreshed successfully; enforcement is current again`);
+    }
     return policy;
   } catch (err: any) {
-    // Fail OPEN to the default (no enforcement) — a policy-store hiccup must never
-    // lock a tenant out of their own SIEM.
-    log.warn(`getSessionPolicy(${tenantId}) failed, using default: ${err?.message ?? String(err)}`);
+    // A read failure is not a decision to disable the tenant's controls.
+    //
+    // Serve the last policy we actually read. That keeps the tenant's configured
+    // idle timeout, concurrency limit and IP binding in force through a
+    // policy-table blip instead of turning all three off — while still never
+    // hard-locking anyone, because the worst case is that a policy edit made
+    // during the outage takes effect late.
+    const stale = lastKnownGood.get(tenantId);
+    const reason = err?.message ?? String(err);
+    if (stale) {
+      if (!degraded.has(tenantId)) {
+        // Once per outage, not once per request: this is on the auth path.
+        log.error(
+          `getSessionPolicy(${tenantId}) failed — ENFORCING THE LAST KNOWN POLICY ` +
+          `(idle=${stale.idleTimeoutMinutes}m, maxConcurrent=${stale.maxConcurrentSessions}, ipBinding=${stale.ipBinding}). ` +
+          `Session-policy enforcement is degraded until the store recovers: ${reason}`,
+        );
+        degraded.set(tenantId, { since: Date.now(), reason });
+      }
+      return stale;
+    }
+    // Nothing was ever read for this tenant in this process, so there is no
+    // policy to keep enforcing — the default is the only answer available, and
+    // it is the same one a tenant with no policy row gets. Say so loudly rather
+    // than logging it at warn beside the ordinary case.
+    if (!degraded.has(tenantId)) {
+      log.error(
+        `getSessionPolicy(${tenantId}) failed with NO previously-read policy in this process; ` +
+        `falling back to the disabled default. If this tenant has configured session controls, ` +
+        `they are not being enforced right now: ${reason}`,
+      );
+      degraded.set(tenantId, { since: Date.now(), reason });
+    }
     return DEFAULT_SESSION_POLICY;
   }
 }

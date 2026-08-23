@@ -473,7 +473,13 @@ export function parseQualysPolicyComplianceSyslog(line: string): NormalizedLog |
 export function parseQualysPolicyComplianceJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.qualys_control_id && !obj.policy_id && !obj.compliance_status) return null;
+    // `compliance_status` is emitted by every posture, CSPM and asset-inventory
+    // product, so on its own it claimed an Axonius asset record — a
+    // production host flagged for a MISSING EDR AGENT — and reported it as
+    // Qualys Policy Compliance. Require Qualys's own key alongside it.
+    if (!obj.qualys_control_id && !obj.policy_id
+        && !(obj.compliance_status && (obj.qualys || obj.qualys_version || obj.qid
+             || /^qualys$/i.test(String(obj.vendor ?? ""))))) return null;
     return {
       timestamp: obj.timestamp || obj.scan_datetime || new Date().toISOString(),
       source: "Qualys Policy Compliance",

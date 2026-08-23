@@ -257,7 +257,14 @@ export function parseCyberArkAuditSyslog(line: string): NormalizedLog | null {
 export function parseCyberArkAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.product !== "CyberArk" && obj.source !== "CyberArkAudit" && !obj.cyberArkAuditEvent && !obj.SafeName && !obj.PolicyID) return null;
+    // `PolicyID` was in this list and is not CyberArk's — it is a field name
+    // Cloudflare, Zscaler, Netskope and every cloud policy engine also use. A
+    // Cloudflare Gateway HTTP log carrying `PolicyID` was therefore claimed
+    // here and reported as a CyberArk privileged-access audit event: a blocked
+    // request to a C2 domain arrived at `info` with the message "block" and no
+    // user, no address and no policy. `SafeName` stays — a Safe is CyberArk's
+    // own container concept and nothing else names one.
+    if (obj.product !== "CyberArk" && obj.source !== "CyberArkAudit" && !obj.cyberArkAuditEvent && !obj.SafeName) return null;
     return {
       timestamp: obj.timestamp ?? obj.Time ?? new Date().toISOString(),
       source: "CyberArk Audit",
@@ -1099,16 +1106,33 @@ export function parseJenkinsSyslog(line: string): NormalizedLog | null {
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
   const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
+  // The audit-trail plugin does not write `user=` or `src_ip=` — it writes the
+  // requested URI followed by `by <user>` and, when configured to log the client
+  // address, ` from <ip>`. Nothing here looked for that shape, so every audited
+  // Jenkins action arrived with no actor and no source address: the generic
+  // key-value extractors found nothing to read.
+  const jkTrail = line.match(/(\/[^\s]*)\s+by\s+([^\s,]+)(?:\s+from\s+((?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{3,45}))?/);
+  const jkUri = jkTrail?.[1];
+  // `/script` and `/scriptText` are the Groovy script console: arbitrary code on
+  // the Jenkins controller, running as the controller's own account, with
+  // access to every credential the instance holds. It read at `info`, the same
+  // level as a job being viewed. Credential and agent-launch endpoints are the
+  // adjacent ones worth separating from routine traffic.
+  const jkPrivileged = jkUri !== undefined
+    && /^\/(?:script(?:Text)?\b|manage\b|credentials\b|computer\/[^/]*\/(?:script|launch)|pluginManager\/)/i.test(jkUri);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Jenkins",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
+    level: sevMatch ? mapSeverity(sevMatch[1])
+      : jkPrivileged ? "warn"
+      : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
+    sourceIp: safeIp(srcMatch?.[1] ?? jkTrail?.[3]),
     action: _extVerdict(line),
-    user: safeUser(_extActor(line)),
+    user: safeUser(_extActor(line) ?? jkTrail?.[2]),
+    fields: jkUri ? { requestUrl: jkUri.slice(0, 500) } : undefined,
     rawLine: line,
     parserUsed: "parseJenkinsSyslog",
   };
@@ -1246,7 +1270,12 @@ export function parseGitLabCIAuditSyslog(line: string): NormalizedLog | null {
 export function parseGitLabCIAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.gitlab_ci_audit && obj.product !== "gitlab-ci" && !obj.pipeline_id) return null;
+    // `pipeline_id` is CI vocabulary shared by every CD platform, so it claimed a
+    // Harness deployment — a FAILED production pipeline whose approval step was
+    // rejected — and reported it as GitLab CI.
+    if (!obj.gitlab_ci_audit && obj.product !== "gitlab-ci"
+        && !(obj.pipeline_id && (obj.gitlab || obj.project_path || obj.ref
+             || /^gitlab/i.test(String(obj.vendor ?? ""))))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "GitLab CI Audit",
@@ -2663,17 +2692,48 @@ export function parseDocuSignAuditSyslog(line: string): NormalizedLog | null {
 export function parseDocuSignAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.docusign_audit_event && obj.product !== "docusign" && obj.vendor !== "docusign") return null;
+    // Those three are markers no DocuSign deployment sends. The Connect
+    // webhook — the shape a SIEM receives — identifies itself with an
+    // `envelopeId` under `data` and a `/restapi/` uri, so a completed envelope
+    // reached the generic JSON handler: a wire-authorization document signed by
+    // an external address, with the sender, the subject and the signer all
+    // unread.
+    const dsData = obj.data ?? {};
+    const isConnect = typeof dsData.envelopeId === "string"
+      || (typeof obj.uri === "string" && /\/restapi\//.test(obj.uri) && typeof obj.event === "string");
+    if (!obj.docusign_audit_event && obj.product !== "docusign" && obj.vendor !== "docusign"
+        && !isConnect) return null;
+    const dsSummary = dsData.envelopeSummary ?? {};
+    const dsSender = dsSummary.sender ?? {};
+    const dsSigners: any[] = Array.isArray(dsSummary.recipients?.signers) ? dsSummary.recipients.signers : [];
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "DocuSign Audit",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      message: isConnect
+        ? [obj.event ?? "envelope event",
+           dsSummary.status ? `status=${dsSummary.status}` : "",
+           dsSummary.emailSubject ? `subject="${String(dsSummary.emailSubject).slice(0, 200)}"` : "",
+           dsSender.userName ? `sender=${dsSender.userName}` : "",
+           dsSigners.length
+             ? `signers=${dsSigners.map((r: any) => r?.email).filter(Boolean).slice(0, 5).join(",")}` : "",
+           dsData.envelopeId ? `envelope=${dsData.envelopeId}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      // The SENDER is the principal in our directory; the signers are external
+      // parties named in the message rather than promoted to the user column.
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || dsSender.ipAddress),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      user: safeUser(obj.user || obj.username || dsSender.userName),
       hostname: obj.hostname || obj.host,
+      action: isConnect && typeof obj.event === "string" ? obj.event : undefined,
+      fields: isConnect ? {
+        ...(dsData.envelopeId ? { targetObject: String(dsData.envelopeId).slice(0, 128) } : {}),
+        ...(dsSummary.status ? { disposition: String(dsSummary.status).slice(0, 64) } : {}),
+        ...(dsSigners.length
+          ? { recipientAddress: dsSigners.map((r: any) => r?.email).filter(Boolean).slice(0, 5).join(",").slice(0, 320) }
+          : {}),
+      } : undefined,
       rawLine: line,
       parserUsed: "parseDocuSignAuditJson",
     };

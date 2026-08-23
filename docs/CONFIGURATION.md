@@ -9,7 +9,25 @@ All configuration is done via environment variables. For Docker, pass them with 
 | Variable | Description | Example |
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
-| `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -hex 32` |
+| `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -base64 64` |
+| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below | `openssl rand -base64 32` |
+
+### `FIELD_ENCRYPTION_KEY`
+
+It anchors four things: encryption of stored federated-search API keys
+(`server/federatedSearch.ts`), the HMAC on forensic export bundles
+(`server/forensicExporter.ts`), signed agent action dispatch
+(`server/activeResponse.ts`), and the audit-trail seal chain
+(`server/auditSeal.ts`).
+
+Each of those falls back to `SESSION_SECRET` when it is unset, so the product
+runs without it — but the two then share one key across unrelated trust domains,
+and rotating the session secret silently invalidates every existing forensic
+signature and audit seal. Set it separately.
+
+Leaving **both** unset does not produce unsigned artifacts, which would be worse
+than none because they look like protection: audit sealing logs
+`Audit tamper-evidence DISABLED` and stops, and forensic export refuses to run.
 
 ---
 
@@ -214,13 +232,47 @@ The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regar
 
 ---
 
-## Object Storage (Backups)
+## Public Address
 
 | Variable | Default | Description |
 |---|---|---|
+| `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. |
+
+Without it, each surface guesses from the current request. On a first-run self-hosted setup that guess is the administrator's own browser origin — commonly `http://127.0.0.1:5000` — and a phone scanning a QR code built from it resolves `127.0.0.1` to itself. The Mobile App page refuses to publish a QR code for a loopback or unspecified address and asks for the real one instead; setting `PUBLIC_BASE_URL` makes the correct address the default.
+
+Prefer an HTTPS value: phone browsers withhold service workers, "Add to Home Screen" and push notifications outside a secure context, so **Enable Offense Alerts** cannot work from a plain-HTTP address no matter how reachable it is.
+
+---
+
+## Backups
+
+| Variable | Default | Description |
+|---|---|---|
+| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source / container install** — see below. |
 | `OBJECT_STORAGE_ENDPOINT` | (none) | Object storage endpoint URL for cloud backups (local filesystem used if unset) |
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
+
+### `BACKUP_DIR` on a from-source install
+
+`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes an explicit `BACKUP_DIR` into `.env`. A **from-source or container** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
+
+Before first run, either create the default path for the account ExSIEM runs as, or set `BACKUP_DIR` to one you own:
+
+```bash
+# option A — provision the default
+sudo mkdir -p /var/lib/exsiem/backups
+sudo chown "$(id -u):$(id -g)" /var/lib/exsiem/backups
+sudo chmod 700 /var/lib/exsiem/backups
+
+# option B — choose your own location in .env
+echo 'BACKUP_DIR=/srv/exsiem/backups' >> .env
+mkdir -p /srv/exsiem/backups && chmod 700 /srv/exsiem/backups
+```
+
+Mode `0700` is not cosmetic: a backup file is the entire tenant — offenses, alerts, security logs, IOCs, login history and the audit trail — with only field-level redaction of auth columns.
+
+`GET /api/storage-info` reports the destination's readiness (`backupDirReady`, `backupDirProblem`, `backupDirRemediation`), and the Backup dashboard disables **Create Backup** with a *Recovery readiness: blocked* card while it is unwritable, rather than letting the failure surface as a failed backup at recovery time.
 
 ---
 
@@ -233,6 +285,120 @@ For self-hosted deployments, backups are written to the local filesystem. Cloud 
 | `RATE_LIMIT_WINDOW_MS` | `900000` | Rate limit window in ms (15 minutes) |
 | `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per window per IP |
 | `AUTH_RATE_LIMIT_MAX` | `10` | Max auth attempts per 15-minute window |
+
+---
+
+## Outbound Integration Targets (SSRF policy)
+
+Server-side fetches — webhooks, EDR/cloud collectors, threat-intel feeds — are
+restricted to public hosts by default. One switch relaxes that, and it relaxes
+exactly one thing.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | Permit RFC1918 / loopback outbound targets, for an on-prem Splunk, Elasticsearch or webhook receiver. **Cloud metadata addresses stay blocked in both modes** — `169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254` and the rest — and connect-time DNS re-checking stays on, so a public name that rebinds to metadata is still refused at the socket. |
+| `WEBHOOK_ALLOW_PRIVATE` | `false` | Compatibility alias for the same policy. Prefer the name above; either being `true` enables private targets. |
+
+The decision is the same at every point of an integration's life: creating it,
+editing it, running its connectivity test, and actually sending or polling. It
+used to differ between them — a webhook could be saved and then never delivered,
+and an EDR collector honoured the flag when polling but not when being
+configured.
+
+## Legacy Forwarder Ingest
+
+The BindPlane and Fluent Bit endpoints (`POST /api/bindplane/logs/:agentId`,
+`/api/fluentbit/logs/:agentId`) take a **non-secret identifier** in the path and
+a **secret in a header**.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_REQUIRE_FORWARDER_SECRET` | `false` | Refuse identifier-only ingest for tenants that have not yet been given a forwarder secret. Leave it off during migration; set it once every collector has been updated. |
+
+**Generate a secret:** `POST /api/tenants/:id/forwarder-secret` (admin). The raw
+value is returned **once** — only its SHA-256 is stored, and no route can hand it
+back. Configure the collector with `X-API-Key: <secret>` (or
+`Authorization: Bearer <secret>`).
+
+Setting a secret makes it **mandatory for that tenant from the next request**,
+and there is no way back to identifier-only ingest once one exists. A tenant with
+no secret keeps ingesting on the identifier alone — so upgrading does not break
+deployed forwarders — and logs a deprecation warning hourly until one is set.
+
+> Why: the agent ID used to be the entire credential. A value carried in a URL
+> path is recorded by every reverse proxy and load balancer that sees the
+> request, kept in browser history, and captured in screenshots and support
+> bundles — and it was returned in ordinary tenant API reads besides. Guessing
+> was never the threat; disclosure and replay were.
+
+## Reverse Proxy and TLS
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_HTTP_BIND` | `127.0.0.1` | Host interface the base stack's bundled **HTTP-only** nginx publishes on. Loopback by default because that proxy has no active TLS listener — publishing it on `0.0.0.0` served logins, session cookies and every API call in plaintext to whatever network the host sits on. Set it to `0.0.0.0` only when you are deliberately putting your own TLS terminator in front. |
+| `EXSIEM_DOMAIN` | `localhost` | FQDN for the Caddy TLS overlay. |
+| `EXSIEM_TLS_MODE` | `internal` | `internal` serves a locally-trusted self-signed certificate; **any email address** switches Caddy to automatic Let's Encrypt for `EXSIEM_DOMAIN`. |
+
+**The production deployment is base + TLS overlay:**
+
+```bash
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d
+```
+
+Exactly one process must terminate TLS and own ports 80/443. The overlay's
+`ports: !reset []` releases the bundled proxy's ports so Caddy owns them — a
+plain `ports: []` would *merge* with the base list and collide. If you prefer to
+terminate TLS on the host, stop the container proxy first and point your own at
+`127.0.0.1:5000`; `deploy/nginx.conf` is written for the Docker network
+(`exsiem`, `ai-service`) and is not a drop-in for `/etc/nginx/nginx.conf`.
+
+## Optional AI Microservice (`deploy/ai-service`)
+
+An optional FastAPI service, **not used by the application** — ExSIEM's own AI
+plane is `server/aiModelProvider.ts`, where tenant model enablement, per-user
+model and task ACLs, the token budget and the inference log live. Nothing in the
+product calls this service; it ships for operators who want a standalone
+inference endpoint, and it is no longer reverse-proxied at `/ai/*`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AI_SERVICE_TOKEN` | *(unset)* | **Required to enable the service.** Sent as `X-AI-Service-Token`, compared in constant time. Unset means the service answers `/health` and refuses everything else — it fails closed rather than defaulting to open. |
+| `AI_SERVICE_ALLOWED_MODELS` | *(empty)* | Comma-separated models this service may spend `OPENAI_API_KEY` on. `model` arrives in the request body, so an empty list means nothing is callable. |
+| `AI_SERVICE_CORS_ORIGINS` | *(empty)* | Comma-separated browser origins. Empty means none; credentials are only allowed when an origin is configured. |
+| `AI_SERVICE_MAX_LOG_LINES` | `50` | Log lines accepted per request. |
+| `AI_SERVICE_MAX_LOG_LINE_CHARS` | `4000` | Characters kept per log line. |
+| `AI_SERVICE_REDIS_TIMEOUT_S` | `1.0` | Bound on every Redis call. A cache is an optimisation and must never be why a request hangs. |
+| `AI_SERVICE_CACHE_TTL_S` | `3600` | Analysis cache lifetime. |
+
+`GET /health` is liveness and unauthenticated, so an orchestrator can probe it
+without a credential. `GET /ready` is authenticated and reports what each
+dependency actually answered — a configured-but-unreachable Redis reads
+`degraded`, not `healthy`.
+
+> Why the token is required rather than optional: this service applies none of
+> the application's trust boundary — no session, no API-key scope, no tenant
+> authorization, no RBAC. The base deployment used to publish it through nginx at
+> `/ai/*`, so anyone who could reach the host could spend the operator's provider
+> quota and choose the model it was spent on. The proxy is gone, but "not routed
+> publicly" is a property of one config file, and config files get edited.
+
+## Storage Directories
+
+| Variable | Default | Description |
+|---|---|---|
+| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Where database backups are written. Checked at boot: exists, writable by the service user, not world-accessible, owned by the running uid. |
+| `COLD_STORAGE_PATH` | `/var/lib/exsiem/cold` | Cold-tier export destination. Checked at boot the same way. Both checks warn loudly and never block startup — an install that does neither must still serve. |
+
+A from-source install does not create either directory for the service user. The
+cold-tier check exists because an unusable path otherwise surfaces as `EACCES`
+inside a scheduled lifecycle run, days after go-live, on the job whose whole
+purpose is moving data off the hot tier.
+
+## Request Filtering
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_BLOCK_SQLI_PATTERNS` | `false` | Reject any request whose query string or body contains a SQL-injection signature (`UNION SELECT`, `xp_cmdshell`, SQL comments, …) with HTTP 400. **Off by default, deliberately.** On a SIEM those strings are the evidence: an analyst searching for the payload they are investigating, or a detection rule being tested against the log line that triggered it. ExSIEM's own database access is parameterized, so the block protected nothing and cost the analyst their search. The match is still detected and logged as telemetry either way. Turn it on only if these routes front something that is not parameterized. |
 
 ---
 

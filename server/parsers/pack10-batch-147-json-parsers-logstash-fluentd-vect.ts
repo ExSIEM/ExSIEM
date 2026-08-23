@@ -1363,14 +1363,29 @@ export function parseArea1EmailJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "area1-email", level, category: "email",
-    message: `Area1Email: disposition=${disposition ?? "?"} score=${phishScore ?? "?"} campaign=${campaignId ?? "?"}`,
+    // A disposition alone identifies nothing: every Area 1 detection prints the
+    // same sentence. Who sent it, who it was for and what it claimed to be are
+    // the record — and printing "score=? campaign=?" for fields the payload
+    // simply does not carry is noise dressed as missing data.
+    message: [`Area1Email: ${disposition ?? obj.detection ?? "detection"}`,
+              obj.detection && disposition ? `type=${obj.detection}` : "",
+              sender ? `from=${sender}` : "",
+              Array.isArray(obj.recipients) && obj.recipients[0] ? `to=${obj.recipients[0]}` : "",
+              obj.subject ? `subject="${obj.subject}"` : "",
+              obj.policy_action ? `policy=${obj.policy_action}` : "",
+              phishScore !== undefined && phishScore !== null ? `score=${phishScore}` : "",
+              campaignId ? `campaign=${campaignId}` : ""].filter(Boolean).join(" "),
     // `sender` was read into a local and never used — a dead variable that is
     // the giveaway this parser's field plumbing was never finished. The
     // disposition (MALICIOUS | SUSPICIOUS | CLEAN) is the verdict a rule keys
     // on, and it was message-only too.
     // Stump Industries, LLC
     action: typeof disposition === "string" ? disposition : undefined,
-    user: safeUser(sender),
+    // The RECIPIENT is the party inside the organisation. The sender on a BEC
+    // is an attacker address, and putting it here makes every groupBy-user
+    // rule count attackers as principals of the tenant.
+    user: safeUser((Array.isArray(obj.recipients) ? obj.recipients[0] : obj.recipient)
+      ?? obj.recipient_email ?? sender),
     rawLine: JSON.stringify(obj), parserUsed: "parseArea1EmailJson",
   };
 }

@@ -50,6 +50,7 @@ import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { recordOffenseLogMappings } from "./offenseEvidence";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
+import { isPrivateOrReservedIp } from "./ipScope";
 
 const log = createChildLogger("blade");
 
@@ -1869,7 +1870,12 @@ function detectDataStaging(tenantId: string, logs: any[]): DetectedAnomaly[] {
 // asset engine's private ranges (IPv4 RFC-1918/loopback/link-local/CGNAT + IPv6
 // loopback/link-local/ULA).
 function isPrivateOrLocalIp(ip: string): boolean {
-  return /^10\.|^127\.|^169\.254\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|^::1$|^fe[89ab][0-9a-f]:|^f[cd][0-9a-f]{2}:/i.test(ip);
+  // One definition, in ipScope.ts (EX63-006). The ninth copy of this
+  // predicate in server/, and the one impossible-travel depends on: a
+  // non-public source IP must not be treated as a location, and this copy
+  // read 0.0.0.0, 240/4 and the TEST-NET ranges as real places to travel
+  // from.
+  return isPrivateOrReservedIp(ip);
 }
 // Two public IPs in the same /24 (IPv4) or /48 (IPv6) are almost certainly the same
 // egress pool (proxy/VPN concentrator, carrier NAT), not two locations.

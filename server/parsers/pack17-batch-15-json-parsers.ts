@@ -1258,8 +1258,23 @@ export function parseTrendMicroSyslog(line: string): NormalizedLog | null {
 export function parseESETSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\beset\b|nod32/i.test(line)) return null;
-  const threat = line.match(/Threat detected:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bthreat[=:]\s*([^\s,]+)/i)?.[1];
-  const object = line.match(/Object:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bfile[=:]\s*([^\s,]+)/i)?.[1];
+  // `\bthreat[=:]` requires `threat` to be followed immediately by = or :, and
+  // ESET PROTECT writes `threat_name=Win32/Agent.ABC` — the underscore made it
+  // miss. The message then asserted `threat=none`, which is not an absence but
+  // a CLAIM: a Trojan detection reported that there was no threat, and `level`
+  // is derived from the same variable, so it also filed at `info`.
+  const threat = line.match(/Threat detected:\s*([^,\n]+)/)?.[1]?.trim()
+    || line.match(/\bthreat_name[=:]\s*"([^"]{1,200})"/i)?.[1]
+    || line.match(/\bthreat_name[=:]\s*([^\s,]{1,200})/i)?.[1]
+    || line.match(/\bthreat[=:]\s*([^\s,]+)/i)?.[1];
+  const threatType = line.match(/\bthreat_type[=:]\s*"?([^"\s,]{1,64})/i)?.[1];
+  // Same shape for the object: ESET names it `object_uri`, and only a bare
+  // `file=` was looked for, so the path the threat was found at was dropped and
+  // the message ended in an empty `object=`.
+  const object = line.match(/Object:\s*([^,\n]+)/)?.[1]?.trim()
+    || line.match(/\bobject_uri[=:]\s*"([^"]{1,400})"/i)?.[1]
+    || line.match(/\bobject_uri[=:]\s*([^\s,]{1,400})/i)?.[1]
+    || line.match(/\bfile[=:]\s*([^\s,]+)/i)?.[1];
   // ERA/PROTECT syslog is quoted KV: user="DOMAIN\jdoe" account="jdoe"
   // hostname="EP-01" ipv4="10.0.0.5" — strip the quotes when capturing.
   const user = line.match(/User:\s*([^\s,\n]+)/)?.[1]
@@ -1275,11 +1290,30 @@ export function parseESETSyslog(line: string): NormalizedLog | null {
     source: "eset",
     level: threat ? "error" : "info",
     category: "endpoint-security",
-    message: `[ESET] threat=${threat || "none"} object=${object || ""} action=${action || ""}`,
+    // Every clause was appended unconditionally, so an absent object or action
+    // rendered as `object= action=` — read as blank rather than absent — and
+    // `threat=none` stated an outcome the record never made.
+    message: ["[ESET]",
+              threat ? `threat=${threat}` : "",
+              threatType ? `type=${threatType}` : "",
+              object ? `object=${object}` : "",
+              action ? `action=${action}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(srcIp || extractIPs(line)[0]),
     hostname,
-    action: isBlock ? "deny" : "allow",
+    // `isBlock ? "deny" : "allow"` asserted ALLOW whenever the action was
+    // unreadable — on an anti-malware product, a statement that the threat was
+    // permitted to run. ESET states its containment in `action_taken`; when it
+    // says nothing, neither does this.
+    action: isBlock ? "deny"
+      : /^(?:no action|not cleaned|cleaning failed|error)/i.test(action || "") ? "allow"
+      : undefined,
+    fields: {
+      ...(threat ? { threatName: threat.slice(0, 200) } : {}),
+      ...(threatType ? { threatType: threatType.slice(0, 64) } : {}),
+      ...(object ? { filePath: object.slice(0, 400) } : {}),
+      ...(action ? { disposition: action.slice(0, 128) } : {}),
+    },
     rawLine: line,
     parserUsed: "eset",
   };
@@ -1388,8 +1422,22 @@ export function parseSophosXG(line: string): NormalizedLog | null {
   // don't match (they lack the `name`/`=` that follows).
   const user = line.match(/\buser(?:_?name)?="?([^"\s]+)"?/i)?.[1];
   const sigMsg = line.match(/\bsignature_msg="([^"]+)"/)?.[1];
+  // Sophos states the rule that fired and where the traffic came from, and the
+  // fallback message used neither: a denied inbound RDP attempt from Russia
+  // rendered as the two words "Firewall Deny". Everything below is already
+  // parsed or one match away, and none of it was shown.
+  const fwRule = line.match(/\bfw_rule_id=(\d+)/i)?.[1];
+  const srcCountry = line.match(/\bsrc_country_code="?([A-Z0-9]{2,4})"?/)?.[1];
+  const inIface = line.match(/\bin_interface="([^"]+)"/i)?.[1];
+  const srcPortXg = line.match(/\bsrc_port=(\d+)/i)?.[1];
   const msg = line.match(/\bmessage="([^"]+)"/)?.[1]
-    || (sigMsg ? `${logType || "event"} ${action || ""}: ${sigMsg}` : `${logType || "event"} ${action || ""}`);
+    || [`${logType || "event"} ${action || ""}`.trim(),
+        sigMsg ? `: ${sigMsg}` : "",
+        src && dst ? ` ${src}${srcPortXg ? ":" + srcPortXg : ""} → ${dst}${dstPort ? ":" + dstPort : ""}` : "",
+        proto ? ` ${proto}` : "",
+        srcCountry && srcCountry !== "R1" ? ` src_country=${srcCountry}` : "",
+        inIface ? ` in=${inIface}` : "",
+        fwRule && fwRule !== "0" ? ` rule=${fwRule}` : ""].filter(Boolean).join("");
   const isDeny = /deny|drop|block/i.test(action || "");
   return {
     timestamp: ts ? new Date(`${ts[1]}T${ts[2]}`) : new Date(),
@@ -1403,6 +1451,12 @@ export function parseSophosXG(line: string): NormalizedLog | null {
     protocol: safeProto(proto),
     user: safeUser(user),
     action: isDeny ? "deny" : "allow",
+    fields: {
+      ...(fwRule && fwRule !== "0" ? { ruleName: fwRule.slice(0, 32) } : {}),
+      ...(srcCountry && srcCountry !== "R1" ? { sourceCountry: srcCountry.slice(0, 4) } : {}),
+      ...(inIface ? { interface: inIface.slice(0, 32) } : {}),
+      ...(srcPortXg ? { sourcePort: srcPortXg.slice(0, 6) } : {}),
+    },
     rawLine: line,
     parserUsed: "sophos-xg",
   };
@@ -1564,9 +1618,17 @@ export function parseExtraHopSyslog(line: string): NormalizedLog | null {
     source: "extrahop",
     level: riskNum >= 80 || /critical|high/i.test(sevStr || "") ? "error" : riskNum >= 50 || /medium/i.test(sevStr || "") ? "warn" : "info",
     category: "ndr",
-    message: `${title || "detection"} risk=${risk || "?"} src=${src || ""}`,
+    // `risk=?` and a trailing `src=` were printed whether or not the record
+    // carried either.
+    message: [title || "detection",
+              risk ? `risk=${risk}` : "",
+              src ? `src=${src}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(src),
-    action: "deny",
+    // `action: "deny"` was hardcoded. ExtraHop is an out-of-band NDR — it
+    // detects and does not block — so every detection claimed an enforcement
+    // the product never performed, and a rule asking "what did we actually
+    // stop" counted them all.
+    action: undefined,
     rawLine: line,
     parserUsed: "extrahop",
   };
@@ -1635,6 +1697,11 @@ export function parseGELF(obj: any): NormalizedLog | null {
 //    { "timestamp": "...", "action": "BLOCKED", "domain": "...", "internalIp": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseCiscoUmbrella(obj: any): NormalizedLog | null {
+  // A domain plus a blocked/allowed verdict is what EVERY DNS-security product
+  // emits, so this claimed an Akamai ETP record — a blocked Emotet C2 lookup —
+  // and reported it as Cisco Umbrella. A competing vendor's own marker wins.
+  if (obj?.akamai_etp || obj?.akamai || obj?.bluecat || obj?.infoblox
+      || /^(?:akamai|bluecat|infoblox|quad9|cloudflare)$/i.test(String(obj?.vendor ?? ""))) return null;
   if ((!obj?.domain && !obj?.identities) || obj?.action === undefined) return null;
   if (!["BLOCKED", "ALLOWED", "PROXIED"].includes(String(obj.action).toUpperCase())) return null;
   const isBlocked = /block/i.test(obj.action);
@@ -1937,6 +2004,109 @@ export function parseRapid7(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// 1Password Events API — sign-in attempts and item usage
+//   { "uuid", "session_uuid", "timestamp", "category", "type", "country",
+//     "target_user": { "uuid", "email", "name" },
+//     "client": { "app_name", "app_version", "ip_address", "os_name",
+//                 "platform_name" } }
+//
+// A password manager had no parser, so its sign-in stream reached the generic
+// JSON handler: an MFA failure from another country arrived at `info` with no
+// user and no address, though `target_user.email` and `client.ip_address` are
+// both right there. `category` is 1Password's own outcome vocabulary —
+// `success`, `credentials_failed`, `mfa_failed`, `firewall_failed` — and
+// nothing downstream can read a value it has never been told about.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseOnePasswordEvent(obj: any): NormalizedLog | null {
+  // `target_user` + `category` together are the Events API's own shape;
+  // `session_uuid` is its own spelling. Requiring the pair keeps this from
+  // claiming any JSON with a category.
+  const tu = obj?.target_user;
+  if (!tu || typeof obj?.category !== "string") return null;
+  if (typeof tu.email !== "string" && typeof tu.uuid !== "string") return null;
+  const cat = obj.category.toLowerCase();
+  const failed = /failed|blocked|denied/.test(cat);
+  const client = obj.client ?? {};
+  return {
+    timestamp: _flexibleEventTime(obj.timestamp) ?? new Date(),
+    // An MFA failure on the vault that holds every other credential is not the
+    // same as a mistyped password, and neither is routine.
+    level: /mfa_failed|firewall/.test(cat) || /mfa/.test(String(obj.type ?? "")) ? "error"
+      : failed ? "warn" : "info",
+    source: "1password",
+    category: "authentication",
+    message: [obj.category,
+              obj.type && obj.type !== obj.category ? `type=${obj.type}` : "",
+              tu.email ? `user=${tu.email}` : "",
+              obj.country ? `country=${obj.country}` : "",
+              client.app_name ? `client=${client.app_name}` : "",
+              client.os_name ? `os=${client.os_name}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(client.ip_address),
+    user: safeUser(tu.email ?? tu.name),
+    // Sign-in is one of the few event classes where allow/deny genuinely IS the
+    // outcome — the attempt either authenticated or it did not. `deny` and
+    // `block` are the same canonical verdict downstream (normalizeAction folds
+    // deny into block), so the enforced-block case is carried by `level`, not
+    // by a second verdict word that cannot survive normalization.
+    action: failed ? "deny" : "allow",
+    fields: {
+      outcome: failed ? "failure" : "success",
+      ...(obj.type ? { operation: String(obj.type).slice(0, 64) } : {}),
+      ...(obj.country ? { sourceCountry: String(obj.country).slice(0, 8) } : {}),
+      ...(obj.session_uuid ? { sessionId: String(obj.session_uuid).slice(0, 64) } : {}),
+      ...(client.user_agent ? { userAgent: String(client.user_agent).slice(0, 300) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "1password",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LastPass Enterprise reporting API
+//   { "Time": "yyyy-MM-dd HH:mm:ss", "Username": "...", "IP_Address": "...",
+//     "Action": "...", "Data": "..." }
+//
+// Also unparsed, and the column names are the whole giveaway: `IP_Address` and
+// `Username` in PascalCase-with-underscore appear nowhere else. A shared-folder
+// item being removed — the record that says a stored credential left a
+// collection — arrived as anonymous JSON.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseLastPassReport(obj: any): NormalizedLog | null {
+  if (typeof obj?.Action !== "string") return null;
+  if (typeof obj?.Username !== "string" && typeof obj?.IP_Address !== "string") return null;
+  if (obj?.Time === undefined && obj?.Timestamp === undefined) return null;
+  const act = obj.Action;
+  // LastPass writes its administrative actions in plain English. The ones that
+  // move or expose a stored secret are the ones worth separating from a login.
+  const sensitive = /shared folder|share|export|master password|deleted|removed|disabled|policy|admin|impersonat|super admin/i.test(act);
+  const failed = /fail|denied|invalid|blocked/i.test(act);
+  return {
+    timestamp: _flexibleEventTime(obj.Time ?? obj.Timestamp) ?? new Date(),
+    source: "lastpass",
+    level: failed ? "warn" : sensitive ? "warn" : "info",
+    category: /login|log in|master password|multifactor|mfa/i.test(act) ? "authentication" : "identity",
+    message: [act,
+              obj.Username ? `user=${obj.Username}` : "",
+              obj.Data ? `data="${String(obj.Data).slice(0, 200)}"` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.IP_Address ?? obj.IP),
+    user: safeUser(obj.Username),
+    // `Action` is a free-text administrative verb — "Removed item from Shared
+    // Folder", "Created group". Copying that sentence into the verdict column
+    // makes an audit record read as an enforcement decision it never was, and
+    // the column stops being groupable at all. Only a login outcome, which IS a
+    // verdict, renders one; the verb itself belongs in `operation`.
+    action: failed ? "deny" : /^log ?in$/i.test(act.trim()) ? "allow" : undefined,
+    fields: {
+      operation: act.slice(0, 96),
+      ...(obj.Data ? { targetObject: String(obj.Data).slice(0, 200) } : {}),
+      ...(failed ? { outcome: "failure" } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "lastpass",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ExtraHop RevealX NDR
 //    { "type": "DETECTION", "title": "...", "risk_score": 85, "participants": [...] }
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1946,16 +2116,53 @@ export function parseExtraHop(obj: any): NormalizedLog | null {
   const victim = (obj.participants || []).find((p: any) => p.role === "victim") || {};
   // Detections API participants carry the address as object_value with
   // object_type "ipaddr" (ip_addr is the older webhook shape).
-  const partIp = (p: any) => p.ip_addr ?? (p.object_type === "ipaddr" ? p.object_value : undefined);
+  // The Detections API spells it `ipaddr`, with no underscore, on every
+  // participant — and only the older webhook's `ip_addr` was read, so a
+  // ransomware detection knew which host was the offender and which the victim
+  // and could put neither address in a column. One character.
+  const partIp = (p: any) => p.ipaddr ?? p.ip_addr
+    ?? (p.object_type === "ipaddr" ? p.object_value : undefined);
+  // `mitre_tactics` is an array of OBJECTS on the Detections API
+  // (`{tactic_id, name, url}`), not of strings. Joining it stringified each
+  // element as "[object Object]", so both the message and the `mitreTactic`
+  // field named the literal text `[object Object]` instead of `TA0040` —
+  // a technique column that cannot be grouped, filtered or mapped to ATT&CK.
+  const tacticIds: string[] = (Array.isArray(obj.mitre_tactics) ? obj.mitre_tactics : [])
+    .map((t: any) => typeof t === "string" ? t : (t?.tactic_id ?? t?.id ?? t?.name))
+    .filter((t: any) => typeof t === "string" && t.length > 0)
+    .map((t: string) => t.slice(0, 32));
   return {
-    timestamp: obj.start_time ? new Date(obj.start_time * 1000) : new Date(),
+    // `start_time` is MILLISECONDS on the Detections API, and multiplying it by
+    // a thousand put every detection tens of thousands of years in the future —
+    // outside every retention window and every correlation window at once.
+    // Decide by magnitude rather than by assumption.
+    timestamp: (() => {
+      const t = Number(obj.start_time);
+      if (!Number.isFinite(t) || t <= 0) return new Date();
+      return new Date(t > 1e12 ? t : t * 1000);
+    })(),
     source: "extrahop",
     level: obj.risk_score >= 70 ? "error" : obj.risk_score >= 40 ? "warn" : "info",
     category: "ndr",
-    message: `[Risk ${obj.risk_score}] ${obj.title} — ${obj.categories.join(", ")}`,
+    message: [`[Risk ${obj.risk_score}] ${obj.title}`,
+               obj.type ? `type=${obj.type}` : "",
+               offender.hostname || partIp(offender)
+                 ? `offender=${offender.hostname ?? partIp(offender)}` : "",
+               victim.hostname || partIp(victim)
+                 ? `victim=${victim.hostname ?? partIp(victim)}` : "",
+               tacticIds.length ? `mitre=${tacticIds.join(",")}` : "",
+               `— ${obj.categories.join(", ")}`].filter(Boolean).join(" "),
     sourceIp: safeIp(partIp(offender)),
     destinationIp: safeIp(partIp(victim)),
     hostname: offender.hostname,
+    // ExtraHop is an NDR: it DETECTS. It sits out of band and permits and
+    // denies nothing, so no verdict is invented for it.
+    fields: {
+      riskScore: Number(obj.risk_score),
+      ...(obj.type ? { alertType: String(obj.type).slice(0, 128) } : {}),
+      ...(victim.hostname ? { targetObject: String(victim.hostname).slice(0, 128) } : {}),
+      ...(tacticIds.length ? { mitreTactic: tacticIds[0] } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "extrahop",
   };
@@ -2013,10 +2220,96 @@ export function parseDarktrace(obj: any): NormalizedLog | null {
 // Netskope CASB / SSE
 //    { "timestamp": epoch, "type": "application", "app": "...", "action": "blocked", "user": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════════
+// Auth0 tenant log
+//   { "date": "...", "type": "fp", "description": "Wrong email or password.",
+//     "connection": "...", "client_name": "...", "ip": "...", "user_name": "...",
+//     "user_agent": "...", "log_id": "..." }
+//
+// Auth0 had no parser at all, so a tenant's authentication stream reached the
+// generic JSON fallback: a failed password attempt arrived at `info` with no
+// action, and the message was the record printed back as JSON. Auth0 states the
+// event in `type`, a short code — `fp` is "failed login: wrong password",
+// `limit_wc` is "blocked account, too many attempts from this IP" — and nothing
+// downstream can read a two-letter code it has never been told about, so
+// credential stuffing against the tenant was indistinguishable from ordinary
+// traffic on every field a rule keys on.
+// ══════════════════════════════════════════════════════════════════════════════
+const AUTH0_TYPE: Record<string, string> = {
+  s: "success login", ssa: "success silent auth", seacft: "success exchange authorization code",
+  slo: "success logout", sepft: "success passwordless login", scoa: "success cross-origin auth",
+  sapi: "success API operation", sdu: "success delete user", signup: "success signup",
+  f: "failed login", fp: "failed login — wrong password", fu: "failed login — invalid user",
+  fc: "failed by connector", fco: "failed cross-origin request", fcoa: "failed cross-origin auth",
+  feacft: "failed exchange authorization code", fepft: "failed passwordless login",
+  fapi: "failed API operation", fsa: "failed silent auth",
+  limit_wc: "blocked account — too many attempts from this IP",
+  limit_ui: "blocked account — too many failed logins for this user",
+  limit_mu: "blocked IP address — suspicious traffic",
+  limit_sul: "blocked account — suspicious login",
+  pwd_leak: "breached password used", w: "warning", depnote: "deprecation notice",
+};
+export function parseAuth0TenantLog(obj: any): NormalizedLog | null {
+  const t = typeof obj?.type === "string" ? obj.type : undefined;
+  if (!t || !AUTH0_TYPE[t]) return null;
+  if (obj?.date === undefined) return null;
+  // A two-letter `type` is common enough on its own that the code alone would
+  // be an over-broad gate. Require it alongside a field only Auth0's tenant log
+  // carries under these names.
+  if (typeof obj?.log_id !== "string"
+      && typeof obj?.client_name !== "string" && typeof obj?.client_id !== "string"
+      && typeof obj?.connection !== "string") return null;
+  // `limit_*` means Auth0 STOPPED serving this principal or address — the state
+  // an abuse rule exists to find — and `pwd_leak` means the credential is known
+  // breached. Both are above an ordinary failure.
+  const blocked = t.startsWith("limit_") || t === "pwd_leak";
+  const failed = t.startsWith("f") || t === "w";
+  return {
+    timestamp: _flexibleEventTime(obj.date) ?? new Date(),
+    source: "auth0",
+    level: blocked ? "error" : failed ? "warn" : "info",
+    category: "authentication",
+    message: [AUTH0_TYPE[t],
+              typeof obj.description === "string" && obj.description ? `"${obj.description}"` : "",
+              obj.user_name ? `user=${obj.user_name}` : "",
+              obj.client_name ? `client=${obj.client_name}` : "",
+              obj.connection ? `connection=${obj.connection}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.ip),
+    // Authentication is one of the few event classes where allow/deny genuinely
+    // IS the outcome — the attempt either authenticated or it did not.
+    action: blocked ? "block" : failed ? "deny" : "allow",
+    user: safeUser(obj.user_name ?? obj.user_id),
+    hostname: typeof obj.hostname === "string" ? obj.hostname : undefined,
+    fields: {
+      auth0Type: t,
+      outcome: failed || blocked ? "failure" : "success",
+      ...(typeof obj.connection === "string" ? { connection: obj.connection.slice(0, 128) } : {}),
+      ...(typeof obj.client_name === "string" ? { clientName: obj.client_name.slice(0, 128) } : {}),
+      ...(typeof obj.user_agent === "string" ? { userAgent: obj.user_agent.slice(0, 300) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "auth0",
+  };
+}
+
 export function parseNetskope(obj: any): NormalizedLog | null {
   // risk_level_id is only present on enriched events — the REST v2 event
   // stream carries app + appcategory (Netskope-specific spelling) instead.
-  if (!obj?.app || (obj?.risk_level_id === undefined && !obj?.appcategory)) return null;
+  //
+  // An ALERT record carries neither. It is identified by Netskope's own alert
+  // vocabulary: `alert_type`, `ccl` (Cloud Confidence Level — a Netskope
+  // coinage), `dlp_incident_id`, `access_method`, `traffic_type`. Requiring
+  // only the first two spellings meant a DLP alert — a blocked upload of a
+  // customer export, with the rule, the incident id and the source address all
+  // present — was declined here and picked up further down the chain by the
+  // Skyhigh CASB parser, which named a DIFFERENT VENDOR as the source and
+  // dropped `srcip` entirely. Every name below is Netskope's own, not a marker
+  // invented to make a probe record match.
+  const nsMarker = obj?.risk_level_id !== undefined || obj?.appcategory !== undefined
+    || obj?.ccl !== undefined || obj?.alert_type !== undefined
+    || obj?.dlp_incident_id !== undefined || obj?.access_method !== undefined
+    || obj?.traffic_type !== undefined;
+  if (!obj?.app || !nsMarker) return null;
   if (!obj?.type || !["application", "alert", "page", "audit", "network", "nspolicy", "infrastructure"].includes(obj.type)) return null;
   const isBlocked = /block/i.test(obj.action || "");
   return {
@@ -2160,6 +2453,179 @@ export function parsePingFederate(obj: any): NormalizedLog | null {
     protocol: safeProto(obj.protocol || obj.authn_protocol),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "pingfederate",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PingFederate audit.log (the product's own default layout, over syslog)
+//   2026-08-20 14:38:00,114| tracking-id:9f2b| subject:jrivera| ip:203.0.113.90|
+//   app:SP-Salesforce| connectionid:acme:sp| protocol:SAML20| role:IdP|
+//   status:failure| adapterid:HTMLForm| description:Authentication failed
+//
+// Only the JSON shape had a parser, and audit.log is what PingFederate actually
+// writes — the JSON form exists only where someone has configured a structured
+// appender. So the default deployment's federated-authentication trail reached
+// generic syslog: a FAILED SSO assertion for a named subject, from a named
+// address, against a named service provider, arrived with no user, no verdict
+// and no level. The fields are `key:value` separated by `| `, and `subject`
+// and `status` are the two that matter.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parsePingFederateAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bPingFederate\b|\bpf-audit\b/i.test(line)) return null;
+  // `subject:` and `status:` together are audit.log's own shape. Requiring both
+  // keeps this from claiming any pipe-separated line that mentions the product.
+  const kv: Record<string, string> = {};
+  for (const part of line.split("|")) {
+    const m = /^\s*([a-z][a-z0-9_-]{1,32})\s*:\s*(.*?)\s*$/i.exec(part);
+    if (m) kv[m[1].toLowerCase()] = m[2];
+  }
+  if (kv.subject === undefined || kv.status === undefined) return null;
+  const failed = /fail|error|denied|reject/i.test(kv.status);
+  return {
+    // audit.log leads with its own `yyyy-MM-dd HH:mm:ss,SSS` stamp; the syslog
+    // envelope's time is the relay's, not the event's.
+    timestamp: _flexibleEventTime(line.match(/\b(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})(?:[.,]\d{1,6})?/)?.[1]) ?? new Date(),
+    source: "pingfederate",
+    level: failed ? "warn" : "info",
+    category: "authentication",
+    message: [`${kv.role || "SSO"} ${kv.status}`,
+              kv.subject ? `subject=${kv.subject}` : "",
+              kv.app ? `app=${kv.app}` : "",
+              kv.protocol ? `protocol=${kv.protocol}` : "",
+              kv.connectionid ? `connection=${kv.connectionid}` : "",
+              kv.adapterid ? `adapter=${kv.adapterid}` : "",
+              kv.description ? `— ${kv.description.slice(0, 200)}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(kv.ip),
+    // Federated authentication is one of the event classes where allow/deny
+    // genuinely IS the outcome.
+    action: failed ? "deny" : "allow",
+    user: safeUser(kv.subject),
+    protocol: safeProto(kv.protocol),
+    application: kv.app,
+    fields: {
+      outcome: failed ? "failure" : "success",
+      ...(kv.protocol ? { authProtocol: kv.protocol.slice(0, 32) } : {}),
+      ...(kv.connectionid ? { targetObject: kv.connectionid.slice(0, 128) } : {}),
+      ...(kv.adapterid ? { operation: kv.adapterid.slice(0, 64) } : {}),
+      ...(kv["tracking-id"] ? { sessionId: kv["tracking-id"].slice(0, 64) } : {}),
+    },
+    rawLine: line,
+    parserUsed: "pingfederate-audit",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Snyk issue / webhook payload
+//   { "project": { "name", "origin" }, "org": { "name" },
+//     "newIssues": [{ "pkgName", "pkgVersions", "priorityScore",
+//       "issueData": { "title", "severity", "cvssScore",
+//                      "identifiers": { "CVE": [...] }, "exploitMaturity" } }] }
+//
+// Snyk had no parser, so a dependency finding reached the generic JSON fallback
+// with its own severity unread: a CRITICAL prototype-pollution CVE at CVSS 9.8
+// with `exploitMaturity: "mature"` — a working public exploit — arrived at
+// `info`, indistinguishable from any other JSON document.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseSnykIssue(obj: any): NormalizedLog | null {
+  const issues: any[] = Array.isArray(obj?.newIssues) ? obj.newIssues
+    : Array.isArray(obj?.issues) ? obj.issues
+    : obj?.issueData ? [obj] : [];
+  const first = issues[0];
+  const d = first?.issueData ?? first;
+  if (!d || typeof d?.severity !== "string") return null;
+  // `issueData` alongside a Snyk project or org is Snyk's own shape; the
+  // `SNYK-` identifier prefix is its own too. Requiring one of them keeps this
+  // from claiming any JSON that happens to carry a severity.
+  const looksSnyk = obj?.project !== undefined || obj?.org !== undefined
+    || /^SNYK-/i.test(String(d?.id ?? first?.id ?? ""));
+  if (!looksSnyk) return null;
+  const sev = d.severity.toLowerCase();
+  const cve: string | undefined = Array.isArray(d?.identifiers?.CVE) ? d.identifiers.CVE[0] : undefined;
+  const cvss = typeof d?.cvssScore === "number" ? d.cvssScore : undefined;
+  // Snyk states whether a working exploit exists, which is the difference
+  // between a finding to schedule and one to act on today.
+  const mature = /mature|proof of concept/i.test(String(d?.exploitMaturity ?? ""));
+  return {
+    timestamp: _flexibleEventTime(obj?.timestamp ?? d?.disclosureTime ?? d?.publicationTime) ?? new Date(),
+    source: "snyk",
+    level: sev === "critical" || sev === "high" ? "error" : sev === "medium" ? "warn" : "info",
+    category: "vulnerability",
+    message: [d.title ?? "issue",
+              cve ? `${cve}` : "",
+              `severity=${sev}`,
+              cvss !== undefined ? `cvss=${cvss}` : "",
+              first?.pkgName ? `pkg=${first.pkgName}${Array.isArray(first.pkgVersions) && first.pkgVersions[0] ? "@" + first.pkgVersions[0] : ""}` : "",
+              obj?.project?.name ? `project=${obj.project.name}` : "",
+              mature ? `exploit=${d.exploitMaturity}` : "",
+              issues.length > 1 ? `(+${issues.length - 1} more)` : ""].filter(Boolean).join(" "),
+    // A scanner REPORTS a finding; it permits and denies nothing, so no verdict
+    // is invented for it.
+    hostname: typeof obj?.project?.name === "string" ? obj.project.name : undefined,
+    fields: {
+      statedSeverity: sev.slice(0, 16),
+      ...(cve ? { cveId: cve.slice(0, 32) } : {}),
+      ...(cvss !== undefined ? { cvssScore: cvss } : {}),
+      ...(first?.pkgName ? { targetObject: String(first.pkgName).slice(0, 200) } : {}),
+      ...(d?.exploitMaturity ? { exploitMaturity: String(d.exploitMaturity).slice(0, 64) } : {}),
+      ...(issues.length ? { findingCount: issues.length } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "snyk",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Rapid7 InsightIDR alert / investigation
+//   { "alert_type": "...", "title": "...", "priority": "HIGH", "created_at": "...",
+//     "actors": [{ "type": "USER", "name": "..." }], "source_ip": "...",
+//     "target_asset": "...", "rrn": "rrn:idr:…" }
+//
+// InsightIDR had no parser, so its alerts reached the generic JSON fallback and
+// its own `priority` — the whole of its triage — went unread. An "Ingress From
+// Disallowed Country" alert at HIGH arrived at `info` with no user and no
+// action, indistinguishable from any other JSON document.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseInsightIDRAlert(obj: any): NormalizedLog | null {
+  if (typeof obj?.title !== "string") return null;
+  // `rrn:` is Rapid7's own resource-name scheme; `alert_type` + `priority`
+  // together are the alert shape. Either identifies the product without
+  // relying on a marker no record sends.
+  const isRrn = typeof obj?.rrn === "string" && /^rrn:/.test(obj.rrn);
+  if (!isRrn && !(typeof obj?.alert_type === "string" && obj?.priority !== undefined)) return null;
+  const prio = String(obj.priority ?? "").toUpperCase();
+  const actors: any[] = Array.isArray(obj.actors) ? obj.actors : [];
+  const userActor = actors.find((a) => typeof a?.name === "string"
+    && (a?.type === undefined || /user|account|principal/i.test(String(a.type))));
+  return {
+    timestamp: _flexibleEventTime(obj.created_at ?? obj.detected_at ?? obj.timestamp) ?? new Date(),
+    source: "insightidr",
+    // InsightIDR's documented priority set is LOW | MEDIUM | HIGH | CRITICAL.
+    level: prio === "CRITICAL" || prio === "HIGH" ? "error" : prio === "MEDIUM" ? "warn" : "info",
+    category: "threat",
+    message: [obj.title,
+              obj.alert_type ? `type=${obj.alert_type}` : "",
+              prio ? `priority=${prio}` : "",
+              userActor?.name ? `actor=${userActor.name}` : "",
+              obj.target_asset ? `asset=${obj.target_asset}` : "",
+              // `disposition` is the analyst's verdict, not the product's, so it
+              // is reported as what it is rather than promoted to `action`.
+              obj.disposition && obj.disposition !== "UNDECIDED" ? `disposition=${obj.disposition}` : ""]
+             .filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.source_ip ?? obj.src_ip),
+    destinationIp: safeIp(obj.destination_ip ?? obj.dest_ip),
+    user: safeUser(userActor?.name),
+    hostname: typeof obj.target_asset === "string" ? obj.target_asset : undefined,
+    // A detection product REPORTS; it does not permit or deny. Naming an
+    // allow/deny here would state an enforcement decision InsightIDR never made.
+    fields: {
+      ...(obj.alert_type ? { alertType: String(obj.alert_type).slice(0, 128) } : {}),
+      ...(prio ? { statedSeverity: prio.toLowerCase().slice(0, 16) } : {}),
+      ...(obj.disposition ? { disposition: String(obj.disposition).slice(0, 64) } : {}),
+      ...(typeof obj.rrn === "string" ? { alertId: obj.rrn.slice(0, 200) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "insightidr",
   };
 }
 
@@ -2432,16 +2898,27 @@ export function parseJamf(obj: any): NormalizedLog | null {
   if (!obj?.component || !obj?.action) return null;
   if (!obj?.computer && !obj?.device && !obj?.username) return null;
   if (!/jamf|JAMF|MDM/i.test(obj.component)) return null;
-  const device = obj.computer || obj.device || {};
+  // Jamf sends `computer` as an OBJECT on the MDM webhook and as a bare device
+  // NAME on several report exports. Only the object form was read, so the
+  // string form left the hostname column empty — on an MDM feed, where the
+  // device is the entire subject of the record.
+  const deviceName = typeof obj.computer === "string" ? obj.computer
+    : typeof obj.device === "string" ? obj.device : undefined;
+  const device = (typeof obj.computer === "object" && obj.computer)
+    || (typeof obj.device === "object" && obj.device) || {};
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "jamf-pro",
     level: /fail|error|remove|wipe/i.test(obj.action) ? "warn" : "info",
     category: "mdm",
-    message: `${obj.action} device=${device.name || device.serialNumber || ""} user=${obj.user?.username || obj.username || ""}`,
+    message: [obj.action,
+               device.name || device.serialNumber || deviceName
+                 ? `device=${device.name || device.serialNumber || deviceName}` : "",
+               obj.user?.username || obj.username
+                 ? `user=${obj.user?.username || obj.username}` : ""].filter(Boolean).join(" "),
     user: safeUser(obj.user?.username || obj.username),
     action: (obj.action || "").toLowerCase(),
-    hostname: device.name,
+    hostname: device.name ?? device.serialNumber ?? deviceName,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "jamf",
   };
@@ -2452,14 +2929,22 @@ export function parseJamf(obj: any): NormalizedLog | null {
 //    { "client_ip": "...", "request": { "method": "...", "url": "..." }, "response": { "status": 200 } }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseKongGateway(obj: any): NormalizedLog | null {
-  if (!obj?.request?.url || !obj?.response?.status || !obj?.service?.name) return null;
+  // Kong's http-log plugin emits `request.uri`; only `request.url` was accepted,
+  // so a 401 on /api/v1/keys — an unauthenticated attempt at a key-management
+  // endpoint — reached no parser at all.
+  if (!(obj?.request?.url || obj?.request?.uri) || !obj?.response?.status
+      || !(obj?.service?.name || obj?.route?.id)) return null;
   const status = parseInt(obj.response.status);
   return {
     timestamp: obj.started_at ? new Date(obj.started_at) : new Date(),
     source: "kong",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",
-    message: `${obj.request.method || "GET"} ${obj.request.url} → ${status} service=${obj.service.name}`,
+    message: [`${obj.request.method || "GET"}`,
+              `${obj.request.url ?? obj.request.uri ?? ""}`,
+              `→ ${status}`,
+              obj.service?.name ? `service=${obj.service.name}` : "",
+              obj.consumer?.username ? `consumer=${obj.consumer.username}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.client_ip),
     protocol: "http",
     action: status >= 400 ? "deny" : "allow",
@@ -2503,7 +2988,14 @@ export function parseBitdefender(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseVectra(obj: any): NormalizedLog | null {
   if (!obj?.threat || obj?.certainty === undefined) return null;
-  if (!obj?.src_ip && !obj?.host_ip && !obj?.dst_ip) return null;
+  // The Detect v2 detection object has no top-level `src_ip` at all — the
+  // source is nested under `src_host: { id, ip, name }`, and `dst_ips` is an
+  // array beside it. Requiring the flat spellings meant the documented shape
+  // was declined here and by the sibling parser both, so a COMMAND & CONTROL
+  // detection at threat 88 / certainty 92 reached the generic JSON handler and
+  // sat at `info` with neither endpoint.
+  if (!obj?.src_ip && !obj?.host_ip && !obj?.dst_ip
+      && !obj?.src_host?.ip && !obj?.src_host?.name) return null;
   if (!obj?.detection_type && !obj?.type) return null;
   const threat = parseInt(obj.threat) || 0;
   const certainty = parseInt(obj.certainty) || 0;
@@ -2519,7 +3011,15 @@ export function parseVectra(obj: any): NormalizedLog | null {
     ?? gd.map((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips[0] : g?.dst_ip).find(Boolean);
   const dstPort = obj.dst_port
     ?? gd.map((g: any) => Array.isArray(g?.dst_ports) ? g.dst_ports[0] : g?.dst_port).find((p: any) => p != null);
-  const allDst = Array.from(new Set(gd.flatMap((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips : []))).slice(0, 8);
+  // `dst_ips` also sits at the top level and under `summary` on the v2 object,
+  // not only inside grouped_details.
+  const topDst: string[] = Array.isArray(obj.dst_ips) ? obj.dst_ips
+    : Array.isArray(obj.summary?.dst_ips) ? obj.summary.dst_ips : [];
+  const allDst = Array.from(new Set([
+    ...gd.flatMap((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips : []),
+    ...topDst,
+  ])).slice(0, 8);
+  const srcIpV2 = obj.src_ip || obj.host_ip || obj.src_host?.ip;
   const sent = gd.reduce((a: number, g: any) => a + (Number(g?.bytes_sent) || 0), 0);
   const recv = gd.reduce((a: number, g: any) => a + (Number(g?.bytes_received) || 0), 0);
   return {
@@ -2529,16 +3029,25 @@ export function parseVectra(obj: any): NormalizedLog | null {
     category: "network_detection",
     message: [`[T:${threat}/C:${certainty}]`,
               String(obj.detection_type || obj.type),
-              `src=${obj.src_ip || obj.host_ip || ""}`,
+              srcIpV2 ? `src=${srcIpV2}` : "",
               `dst=${allDst.length ? allDst.join(",") : (dstIp ?? "")}`,
               dstPort != null ? `dport=${dstPort}` : "",
               obj.src_host?.name ? `host=${obj.src_host.name}` : "",
               sent ? `bytes_sent=${sent}` : "",
               recv ? `bytes_received=${recv}` : ""].filter(Boolean).join(" ").substring(0, 500),
-    sourceIp: safeIp(obj.src_ip || obj.host_ip),
-    destinationIp: safeIp(dstIp),
+    sourceIp: safeIp(srcIpV2),
+    destinationIp: safeIp(dstIp ?? topDst[0]),
     port: safePort(dstPort),
     hostname: obj.src_host?.name,
+    // The account, when Vectra attributes the detection to one rather than to a
+    // host, is the principal — and it was never read.
+    user: safeUser(obj.src_account?.name ?? obj.account_name),
+    fields: {
+      threatScore: threat,
+      certaintyScore: certainty,
+      ...(obj.detection_category ? { category: String(obj.detection_category).slice(0, 64) } : {}),
+      ...(obj.state ? { disposition: String(obj.state).slice(0, 32) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "vectra",
   };
@@ -2648,18 +3157,54 @@ export function parseTanium(obj: any): NormalizedLog | null {
 //    { "pce_fqdn": "...", "event_type": "...", "severity": "...", "src": { "ip": "..." } }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseIllumio(obj: any): NormalizedLog | null {
-  if (!obj?.pce_fqdn || !obj?.event_type) return null;
-  const isBlocked = /blocked|violation|deny/i.test(obj.event_type + (obj.action || ""));
+  // `pce_fqdn` appears on the SIEM-export shape only. Illumio's auditable-events
+  // API — the one a webhook or a poller receives — identifies itself with an
+  // `href` under `/orgs/`, and carries the actor in `created_by.user.username`.
+  // Requiring the export-only field meant a segmentation-POLICY change reached
+  // no Illumio parser at all: the rule set that was edited, who edited it and
+  // from where were all dropped on the control plane for the estate's
+  // east-west enforcement.
+  const isApiEvent = typeof obj?.href === "string" && /^\/orgs\//.test(obj.href);
+  if ((!obj?.pce_fqdn && !isApiEvent) || !obj?.event_type) return null;
+  const isBlocked = /blocked|violation|deny/i.test(obj.event_type + (typeof obj.action === "string" ? obj.action : ""));
+  // A change to the security policy is not traffic; it is who changed the rules.
+  const isPolicyChange = /^sec_policy\./.test(String(obj.event_type));
+  const apiActor = obj?.created_by?.user?.username ?? obj?.created_by?.agent?.hostname
+    ?? obj?.created_by?.system;
+  const ruleSet = Array.isArray(obj?.resource_changes)
+    ? obj.resource_changes.map((c: any) => c?.resource?.rule_set?.name).filter((n: any) => typeof n === "string")[0]
+    : undefined;
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "illumio",
-    level: isBlocked ? "warn" : "info",
+    level: isBlocked || isPolicyChange ? "warn" : "info",
     category: "microsegmentation",
-    message: `${obj.event_type} src=${obj.src?.ip || ""} dst=${obj.dst?.ip || ""} proto=${obj.network_traffic?.proto || ""}`,
-    sourceIp: safeIp(obj.src?.ip),
+    message: isApiEvent
+      ? [obj.event_type,
+         apiActor ? `by ${apiActor}` : "",
+         ruleSet ? `rule_set=${ruleSet}` : "",
+         obj.status ? `status=${obj.status}` : "",
+         obj.action?.api_method && obj.action?.api_endpoint
+           ? `${obj.action.api_method} ${obj.action.api_endpoint}` : "",
+         obj.action?.src_ip ? `from=${obj.action.src_ip}` : ""].filter(Boolean).join(" ")
+      : [obj.event_type,
+         obj.src?.ip && obj.dst?.ip ? `src=${obj.src.ip} dst=${obj.dst.ip}` : "",
+         obj.network_traffic?.proto ? `proto=${obj.network_traffic.proto}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.src?.ip ?? obj?.action?.src_ip),
     destinationIp: safeIp(obj.dst?.ip),
     protocol: safeProto(obj.network_traffic?.proto),
-    action: obj.action || (isBlocked ? "deny" : "allow"),
+    user: safeUser(apiActor),
+    // On the API shape `action` is an OBJECT (the HTTP call), not a verdict —
+    // handing it to a string field would have written "[object Object]" into
+    // the outcome column.
+    action: typeof obj.action === "string" ? obj.action
+      : isApiEvent ? (isPolicyChange ? "modify" : undefined)
+      : (isBlocked ? "deny" : "allow"),
+    fields: {
+      ...(ruleSet ? { policyName: String(ruleSet).slice(0, 128) } : {}),
+      ...(obj.status ? { outcome: String(obj.status) === "success" ? "success" : "failure" } : {}),
+      ...(obj?.action?.api_endpoint ? { requestUrl: String(obj.action.api_endpoint).slice(0, 300) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "illumio",
   };
@@ -3015,8 +3560,20 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
   const isFailure = !isSuccess && /fail|error|denied|invalid|lock/i.test(sfStatus);
   // A ReportExport/DataExport pulling six figures of rows is the Salesforce
   // exfil shape; it carried no status and filed at info.
+  // `ROWS_PROCESSED` is the Bulk API's spelling; a ReportExport carries
+  // `NUMBER_OF_ROWS`. Reading only the first meant the row threshold never
+  // fired on report exports at all, so 42,100 contacts leaving in one export
+  // was filed at `info` — the single event this test exists to catch.
+  const bulkRows = Number(obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED ?? 0);
   const isBulkExport = /^(ReportExport|DataExport|BulkApiRequest)$/i.test(String(obj.EVENT_TYPE))
-    && Number(obj.ROWS_PROCESSED ?? 0) >= 10000;
+    && bulkRows >= 10000;
+  // An administrator opening a session AS another user is a privileged
+  // impersonation, and it read at `info` — the same level as that user's own
+  // ordinary login. It is a supported and often legitimate operation, so this
+  // is `warn` and not higher; the point is that it is distinguishable at all.
+  // Requiring the delegated account keeps an ordinary `Login` untouched.
+  const isImpersonation = /^LoginAs$/i.test(String(obj.EVENT_TYPE ?? ""))
+    && Boolean(obj.DELEGATED_USER_NAME || obj.DELEGATED_USER_ID);
   return {
     // TIMESTAMP_DERIVED is the ISO form and TIMESTAMP the compact
     // yyyyMMddHHmmss.SSS one; an EventLogFile export carries either, and only
@@ -3024,12 +3581,48 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
     // Stump Industries, LLC
     timestamp: _flexibleEventTime(obj.TIMESTAMP_DERIVED) ?? _flexibleEventTime(obj.TIMESTAMP) ?? new Date(),
     source: "salesforce",
-    level: isFailure || isBulkExport ? "warn" : "info",
+    level: isFailure || isBulkExport || isImpersonation ? "warn" : "info",
     category: "application",
-    message: `${obj.EVENT_TYPE} user=${obj.USER_NAME || obj.USER_ID} status=${obj.LOGIN_STATUS || obj.STATUS || "ok"}${isBulkExport ? ` rows=${obj.ROWS_PROCESSED}${obj.REPORT_NAME ? ` report="${obj.REPORT_NAME}"` : ""}` : ""}`,
+    // The ROW COUNT is the exfiltration signal — 42,100 contacts leaving is a
+    // different event from one — and it was printed only when `isBulkExport`
+    // matched, on the `ROWS_PROCESSED` spelling alone. A ReportExport carries
+    // `NUMBER_OF_ROWS`, so the number that matters was absent from exactly the
+    // event where it matters most.
+    message: [`${obj.EVENT_TYPE}`,
+              `user=${obj.USER_NAME || obj.USER_ID}`,
+              // `|| "ok"` used to sit here. A ReportExport carries no status
+              // field at all, so every export — including one that failed —
+              // asserted `status=ok`: an outcome the record never stated,
+              // written as fact. An absent status is absent.
+              obj.LOGIN_STATUS || obj.STATUS ? `status=${obj.LOGIN_STATUS || obj.STATUS}` : "",
+              // LoginAs is an administrator authenticating AS another user, and
+              // the account being impersonated is the whole content of the
+              // event. Without it every LoginAs in the org is the identical
+              // string, and "who was the CEO's session opened by, and as whom"
+              // is unanswerable from these records.
+              obj.DELEGATED_USER_NAME || obj.DELEGATED_USER_ID
+                ? `as=${obj.DELEGATED_USER_NAME ?? obj.DELEGATED_USER_ID}` : "",
+              (obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED) !== undefined
+                ? `rows=${obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED}` : "",
+              obj.REPORT_NAME || obj.REPORT_DESCRIPTION
+                ? `report="${obj.REPORT_NAME ?? obj.REPORT_DESCRIPTION}"` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.CLIENT_IP || obj.SOURCE_IP),
     user: safeUser(obj.USER_NAME || obj.USER_ID),
-    action: isFailure ? "deny" : "allow",
+    // `targetUser` is the established key for the object of an action, and it
+    // is what lets a rule group by "whose account was entered" rather than only
+    // by who did the entering. The operator stays in the `user` column.
+    fields: obj.DELEGATED_USER_NAME || obj.DELEGATED_USER_ID
+      ? { targetUser: String(obj.DELEGATED_USER_NAME ?? obj.DELEGATED_USER_ID).slice(0, 128) }
+      : undefined,
+    // Event-type aware. For a LOGIN, allow/deny genuinely IS the outcome — the
+    // attempt either authenticated or it did not — and an earlier invariant
+    // rightly pins that. For everything else "allow" says nothing a rule can
+    // use and hides the operation: a ReportExport of 42,100 rows reported
+    // `action: allow`, so a rule looking for a bulk export could not see it.
+    action: isFailure ? "deny"
+      : /^(?:Login|LoginAs|Logout)$/i.test(String(obj.EVENT_TYPE ?? "")) ? "allow"
+      : (typeof obj.EVENT_TYPE === "string" ? obj.EVENT_TYPE
+         : typeof obj.eventType === "string" ? obj.eventType : undefined),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "salesforce",
   };
@@ -3290,21 +3883,49 @@ export function parseStrongDM(obj: any): NormalizedLog | null {
 //    { "type": "audit_trail_event", "attributes": { "action": { "type": "..." }, "actor": {...} } }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseTerraformCloud(obj: any): NormalizedLog | null {
-  if (obj?.type !== "audit_trail_event" && !obj?.attributes?.action?.type) return null;
-  if (!obj?.attributes?.actor) return null;
+  // The gate expected a JSON:API `attributes` wrapper. Terraform Cloud's audit
+  // trail returns elements of the documented shape
+  //   { id, type, timestamp, auth: {…}, request: {…}, resource: { id, type, action, meta } }
+  // and nothing here read it, so the whole trail reached the generic JSON
+  // fallback: a workspace flipped from remote to LOCAL execution — which moves
+  // every subsequent plan and apply, and the credentials they use, off the
+  // platform — arrived with no actor, no action and no resource.
+  const hasElem = obj?.resource?.action !== undefined && obj?.auth !== undefined;
+  if (obj?.type !== "audit_trail_event" && !obj?.attributes?.action?.type && !hasElem) return null;
+  if (!obj?.attributes?.actor && !hasElem) return null;
   const attrs = obj.attributes || {};
-  const action = attrs.action?.type || "event";
-  const actor = attrs.actor?.email || attrs.actor?.name || "";
-  const ip = attrs.actor?.ip_address;
+  const action = attrs.action?.type
+    ?? (hasElem ? `${obj.resource.type ?? "resource"}.${obj.resource.action}` : "event");
+  // `auth.description` is the token's own name — the closest thing an audit
+  // element has to a principal, since a Team Token has no email.
+  const actor = attrs.actor?.email || attrs.actor?.name
+    || (hasElem ? (obj.auth.description ?? obj.auth.accessor_id ?? "") : "");
+  const ip = attrs.actor?.ip_address ?? obj?.auth?.ip_address;
+  const meta = hasElem ? (obj.resource.meta ?? {}) : {};
   return {
-    timestamp: attrs.timestamp ? new Date(attrs.timestamp) : new Date(),
+    timestamp: _flexibleEventTime(attrs.timestamp ?? obj?.timestamp) ?? new Date(),
     source: "terraform-cloud",
-    level: /destroy|delete|error|fail/i.test(action) ? "warn" : "info",
+    // Moving a workspace to LOCAL execution takes the plan, the apply and the
+    // credentials off the platform — a supply-chain change, not a setting.
+    level: /destroy|delete|error|fail/i.test(action)
+      || (String(meta.attribute ?? "") === "execution_mode" && /local/i.test(String(meta.new_value ?? "")))
+      ? "warn" : "info",
     category: "devops",
-    message: `${action} by ${actor} org=${attrs.organization?.name || ""}`,
+    message: [action,
+              actor ? `by ${actor}` : "",
+              obj?.auth?.type ? `via ${obj.auth.type}` : "",
+              hasElem && obj.resource?.id ? `resource=${obj.resource.id}` : "",
+              meta.attribute ? `${meta.attribute}: ${meta.old_value ?? "?"} → ${meta.new_value ?? "?"}` : "",
+              attrs.organization?.name || obj?.auth?.organization_id
+                ? `org=${attrs.organization?.name ?? obj.auth.organization_id}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip),
     user: safeUser(actor),
     action: action.toLowerCase(),
+    fields: {
+      ...(hasElem && obj.resource?.id ? { targetObject: String(obj.resource.id).slice(0, 200) } : {}),
+      ...(obj?.auth?.type ? { authPackage: String(obj.auth.type).slice(0, 64) } : {}),
+      ...(meta.attribute ? { operation: String(meta.attribute).slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "terraform-cloud",
   };
@@ -3342,6 +3963,8 @@ export function parseHuntress(obj: any): NormalizedLog | null {
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "endpoint",
     message: `[${sev}] ${obj.headline} account=${obj.account_name}`,
+    // `account_name` is the principal a Huntress detection names.
+    user: safeUser(obj.account_name ?? obj.accountName ?? obj.user),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "huntress",
   };

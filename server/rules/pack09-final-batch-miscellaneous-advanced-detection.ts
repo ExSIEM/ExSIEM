@@ -76,7 +76,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects access to Kubernetes Dashboard exposed without authentication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kubernetes.*dashboard.*unauthenticated|k8s.*dashboard.*public.*access|kubernetes.*UI.*no.*auth.*access|dashboard.*kubernetes.*anonymous|k8s.*dashboard.*expose.*internet)" },
+      // Rewritten on real evidence. The dashboard does not report its own exposure. The
+      // observables are the flags that remove its login (--enable-skip-login,
+      // --disable-settings-authorizer), a Service that publishes it outside the
+      // cluster, and system:anonymous being bound to anything -- which is how the
+      // 2018 Tesla cryptomining compromise started.
+      { field: "message", operator: "regex", value: "(?i)(--enable-skip-login|--disable-settings-authorizer|kubernetes-dashboard[^\\n]{0,140}(\\\"?type\\\"?[\\s:=\\\"]{1,4}(LoadBalancer|NodePort)|nodePort|externalIPs)|(kubernetes|k8s)[\\s_-]?dashboard[^\\n]{0,60}(anonymous|unauthenticated|skip[\\s_-]?login|no[\\s_-]?auth|publicly)|system:anonymous[^\\n]{0,90}(cluster-admin|kubernetes-dashboard|system:masters))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -106,7 +111,11 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects cross-tenant data access in multi-tenant SaaS or platform applications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cross.*tenant.*data.*access|tenant.*isolation.*breach|multi-tenant.*data.*leak|tenant.*ID.*mismatch.*data.*access|IDOR.*cross.*tenant.*access)" },
+      // Rewritten on real evidence. A multi-tenant application that catches this writes
+      // the comparison it failed -- the tenant on the session against the tenant on
+      // the resource -- or its database refuses the row and names row-level security.
+      // Neither of those is the sentence "cross tenant data access".
+      { field: "message", operator: "regex", value: "(?i)((tenant|org(ani[sz]ation)?|customer)[\\s_-]?id[^\\n]{0,40}mismatch|cross[\\s_-]?tenant[^\\n]{0,40}(access|read|query|leak|violation)|(session|token)[\\s_-]?tenant[^\\n]{0,40}(!=|does not match|differs)|(IDOR|insecure[\\s_-]?direct[\\s_-]?object)[^\\n]{0,40}(tenant|org)|row[\\s_-]?level[\\s_-]?security[^\\n]{0,40}(bypass|disabled|violation|denied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -181,7 +190,11 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects tools scanning process memory to extract credentials from running applications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process.*memory.*scan.*credential|ReadProcessMemory.*credential.*extract|process.*scan.*password.*memory|memory.*scraper.*credential.*detect|process.*memory.*hunt.*password)" },
+      // Rewritten on real evidence. Reading another process's memory is one API call and
+      // an ordinary one; what makes it credential scanning is doing it ACROSS many
+      // processes, or against a target chosen for what it holds. EDR telemetry says
+      // which, and /proc/<pid>/mem is the same act on Linux.
+      { field: "message", operator: "regex", value: "(?i)((ReadProcessMemory|NtReadVirtualMemory|process_vm_readv|\\/proc\\/[0-9]+\\/mem)[^\\n]{0,90}(scan|sweep|search|harvest|enumerat|multiple[\\s_-]?process|credential|password|\\bsecret\\b)|(memory|\\bRAM\\b)[\\s_-]?(scan|scrap|sweep)[^\\n]{0,50}(credential|password|token|\\bsecret\\b)|MiniDumpWriteDump[^\\n]{0,80}(multiple|all[\\s_-]?process|enumerat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -193,36 +206,6 @@ export const RULES_PACK09: SeedRule[] = [
   },
 
   // ── 1000-Rule Milestone Batch ─────────────────────────────────────────────
-  {
-    name: "Named Pipe Impersonation for Privilege Escalation",
-    description: "Detects named pipe impersonation attacks used for local privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(named.*pipe.*impersonation|CreateNamedPipe.*impersonate|ConnectNamedPipe.*token.*steal|pipe.*impersonate.*SYSTEM|PrintSpoofer.*named.*pipe)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Named Pipe Impersonation Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1134.001"],
-  },
-  {
-    name: "Windows DCOM Lateral Movement",
-    description: "Detects DCOM-based lateral movement executing code on remote hosts.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCOM.*lateral.*movement|MMC20.*Application.*remote|ShellWindows.*DCOM.*exec|ShellBrowserWindow.*DCOM.*remote|DCOM.*remote.*code.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "DCOM-Based Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.003"],
-  },
   {
     name: "Windows Subsystem for Linux Abuse",
     description: "Detects misuse of Windows Subsystem for Linux to bypass security controls.",
@@ -254,26 +237,16 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1115"],
   },
   {
-    name: "Persistence via Windows Accessibility Features",
-    description: "Detects backdooring of Windows accessibility features (sethc.exe, osk.exe) for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sethc\\.exe.*replaced|osk\\.exe.*backdoor|utilman\\.exe.*replace.*cmd|magnify\\.exe.*replace.*backdoor|accessibility.*feature.*replace.*shell)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Windows Accessibility Feature Backdoor Installation",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.008"],
-  },
-  {
     name: "Active Directory Replication to Non-DC",
     description: "Detects domain replication being initiated from non-domain-controller hosts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AD.*replication.*non-DC|domain.*replication.*workstation|DRS.*GetChanges.*non-controller|DRSUAPI.*replication.*unauth.*host|domain.*sync.*non.*domain.*controller)" },
+      // Was `DRS.*GetChanges.*non-controller` — prose no DC logs. DCSync is
+      // visible as 4662 on the DS-Replication-Get-Changes control-access GUIDs,
+      // which is what this now reads, alongside the tools (dcsync, secretsdump,
+      // Get-ADReplAccount) and a DRSGetNCChanges call. Healthy DC-to-DC
+      // replication does not carry those GUIDs.
+      { field: "message", operator: "regex", value: "(?i)(1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c|lsadump::dcsync|\\bdcsync\\b|\\bsecretsdump|DRSGetNCChanges|Get-ADReplAccount|DRSUAPI[^\\n]{0,40}(replica|GetNCChanges)|replicat\\w{0,6}[^\\n]{0,50}(non-?DC\\b|workstation|member[\\s_-]?server|non[\\s_-]?domain[\\s_-]?controller))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -288,7 +261,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects reverse shell establishment using netcat or its variants.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nc.*-e.*\\/bin\\/bash|netcat.*reverse.*shell|ncat.*-e.*cmd|ncat.*reverse.*shell|nc.*-lvp.*exec.*shell|netcat.*bind.*shell)" },
+      // Rewritten on real evidence. A reverse shell is a COMMAND LINE, and process
+      // telemetry records it verbatim -- nc with -e, bash redirecting a session into
+      // /dev/tcp, or the mkfifo pipe trick used where netcat was built without -e.
+      // The interpreter one-liners are here too, because a socket followed by dup2
+      // is the same shell in another language.
+      { field: "message", operator: "regex", value: "(?i)((\\bnc\\b|\\bncat\\b|netcat|busybox\\s+nc\\b)[^\\n]{0,60}(-e\\s{0,2}\\/bin\\/(sh|bash)|--exec|-c\\s{0,2}\\/bin\\/(sh|bash))|\\/dev\\/tcp\\/[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\/[0-9]{2,5}|bash[^\\n]{0,20}-i[^\\n]{0,30}>&[^\\n]{0,20}\\/dev\\/(tcp|udp)|mkfifo[^\\n]{0,60}(\\bnc\\b|netcat)|(python[0-9]?|perl|ruby)[^\\n]{0,90}socket[^\\n]{0,90}(dup2|exec[lv]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -303,7 +281,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects Office VBA macros executing external shell commands via WScript or Shell.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VBA.*Shell.*cmd.*exec|Office.*macro.*WScript.*exec|Excel.*VBA.*CreateObject.*WScript|Word.*macro.*Shell.*cmd|VBA.*macro.*run.*external.*cmd)" },
+      // Rewritten on real evidence. The observable is LINEAGE: an Office application as
+      // the PARENT of a script host, which Sysmon writes on every process create.
+      // Both directions are matched because vendors put parent and child in either
+      // order, and the macro entry points are added for the case where script-block
+      // logging catches the document instead of the child.
+      { field: "message", operator: "regex", value: "(?i)((WINWORD|EXCEL|POWERPNT|MSPUB|MSACCESS|VISIO)\\.EXE[^\\n]{0,120}(spawn|child|->|created process|CommandLine)[^\\n]{0,60}(cmd\\.exe|powershell|wscript|cscript|mshta|rundll32|regsvr32|certutil)|(cmd\\.exe|powershell|wscript|cscript|mshta|rundll32|regsvr32)[^\\n]{0,120}(ParentImage|parent)[^\\n]{0,50}(WINWORD|EXCEL|POWERPNT|MSPUB|MSACCESS)\\.EXE|(Auto_?Open|Document_Open|Workbook_Open)[^\\n]{0,60}(\\bShell\\b|CreateObject|WScript))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -312,21 +295,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Office VBA Macro Executing External Shell Command",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1137.001"],
-  },
-  {
-    name: "Credential Access via Windows Credential Manager",
-    description: "Detects access to Windows Credential Manager to extract stored credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CredEnumerate.*credential.*manager|Windows.*Credential.*Manager.*dump|vaultcmd.*list.*extract|credential.*manager.*harvest|cmdkey.*list.*credentials)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Windows Credential Manager Credential Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1555.004"],
   },
   {
     name: "Persistence via Netlogon Script",
@@ -363,7 +331,18 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects techniques used to bypass application whitelisting controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AppLocker.*bypass.*detect|WDAC.*policy.*bypass|application.*whitelist.*bypass|applocker.*regsvr32.*bypass|rundll32.*applocker.*bypass)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(8003|8004|8006|8007|3076|3077)\\b[^\\n]{0,120}(AppLocker|Code\\s?Integrity|policy)|AppLocker[^\\n]{0,40}(was (not )?allowed to run|prevented from running|bypass)|Code Integrity determined[^\\n]{0,60}(not meet|blocked)|WDAC[^\\n]{0,24}(policy[^\\n]{0,20}bypass|blocked)|(application[\\s_-]?(whitelist|control)|allow[\\s_-]?list)[^\\n]{0,20}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -393,7 +372,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects unauthorized modifications to CloudFormation stacks that could affect infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CloudFormation.*stack.*modify.*unauth|UpdateStack.*unauthorized|CloudFormation.*template.*tamper|CFN.*stack.*delete.*unauth|CloudFormation.*rollback.*disabled)" },
+      { field: "message", operator: "regex", value: "(?i)(CloudFormation.*stack.*modify.*unauth|UpdateStack.*unauthori[sz]ed|CloudFormation.*template.*tamper|CFN.*stack.*delete.*unauth|CloudFormation.*rollback.*disabled)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -494,21 +473,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1210"],
   },
   {
-    name: "Cloud Metadata Service IMDS Abuse",
-    description: "Detects exploitation of Instance Metadata Service endpoints on various cloud providers.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254.*SSRF.*abuse|IMDS.*exploit.*cloud|instance.*metadata.*SSRF|cloud.*metadata.*service.*SSRF.*exploit|AWS.*GCP.*Azure.*IMDS.*SSRF)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Cloud Instance Metadata Service (IMDS) SSRF Abuse",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
-  },
-  {
     name: "XML Signature Wrapping Attack",
     description: "Detects XML signature wrapping attacks targeting SAML or other XML-based authentication.",
     ruleType: "pattern_match",
@@ -524,26 +488,24 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1606.002"],
   },
   {
-    name: "Container Breakout via CVE Exploit",
-    description: "Detects container breakout attempts using known CVEs (runc, containerd, podman).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*breakout.*CVE|runc.*exploit.*breakout|CVE-2019-5736.*runc|containerd.*escape.*exploit|podman.*CVE.*container.*escape)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Container Breakout via CVE Exploit Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Active Directory Object Attribute Tampering",
     description: "Detects unauthorized modification of sensitive AD object attributes (msDS-AllowedToActOnBehalfOfOtherIdentity).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msDS-AllowedToActOnBehalfOfOtherIdentity.*modify|RBCD.*resource.*based.*constrained.*delegation|AD.*object.*attribute.*tamper.*unauth|msDS.*shadow.*credentials.*add|AD.*attribute.*security.*tamper)" },
+      // Was `AD.*attribute.*tamper.*unauth` — a verdict no domain controller
+      // emits. Now reads the attributes themselves in a 5136: the RBCD attribute,
+      // the shadow-credentials attribute, an SPN or userAccountControl write, and
+      // the tools that set them. An ordinary description change stays quiet.
+      // msDS-KeyCredentialLink is NOT read on its own: Windows Hello for Business
+      // writes it on every passwordless enrolment, which the false-positive bench
+      // caught at 200 alerts. It now needs a privileged or computer target — the
+      // thing that separates Whisker from an employee registering a PIN.
+      // msDS-KeyCredentialLink and the Whisker tooling moved out to the
+      // purpose-named shadow-credentials rule; carrying them here meant two
+      // criticals for one write. What is left is what only this rule reads: the
+      // RBCD attribute, an SPN or userAccountControl write in a 5136, and
+      // unconstrained delegation.
+      { field: "message", operator: "regex", value: "(?i)(msDS-AllowedToActOnBehalfOfOtherIdentity|PrincipalsAllowedToDelegateToAccount|(^|\\D)5136\\D[^\\n]{0,160}(servicePrincipalName|userAccountControl|scriptPath)|userAccountControl[^\\n]{0,60}TRUSTED_FOR_DELEGATION)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -684,7 +646,13 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects exploitation of vulnerabilities in third-party software components (Struts, Log4j style).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(third.*party.*component.*exploit|vulnerable.*library.*RCE|open.*source.*component.*exploit|dependency.*CVE.*active.*exploit|framework.*vulnerability.*exploit)" },
+      // Was `third.*party.*component.*exploit`. Now reads the ecosystem plus a
+      // CVE or an exploit verb, a dependency described as actively exploited, and
+      // the named supply-chain incidents (xz-utils, polyfill.io, event-stream,
+      // ua-parser-js, node-ipc, colors.js). log4j and Struts are deliberately
+      // absent — their own rules own them, and duplicating here would put two
+      // criticals on one request.
+      { field: "message", operator: "regex", value: "(?i)((npm|pypi|maven|nuget|rubygems|packagist|crates\\.io)[^\\n]{0,60}(CVE-\\d{4}-\\d{4,7}|exploit|malicious)|(dependency|transitive|third[\\s_-]?party|vendored)[^\\n]{0,40}(librar|component|package|module)[^\\n]{0,60}(exploit|\\bRCE\\b|actively[\\s_-]?exploit)|(xz-utils|liblzma|polyfill\\.io|event-stream|ua-parser-js|node-ipc|colors\\.js)[^\\n]{0,60}(exploit|backdoor|malicious|compromis))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -824,21 +792,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1547.001"],
   },
   {
-    name: "Boot/Pre-OS Bootloader Persistence",
-    description: "Detects modification of bootloader to establish pre-OS persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bootloader.*modify.*persist|GRUB.*config.*malicious.*modify|bootmgr.*tamper.*detect|EFI.*bootloader.*replace|bootkit.*install.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Bootloader Modification for Pre-OS Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
-  },
-  {
     name: "Screensaver Hijacking for Persistence",
     description: "Detects modification of Windows screensaver settings for malware persistence.",
     ruleType: "pattern_match",
@@ -852,21 +805,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Windows Screensaver Hijacked for Persistence",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.002"],
-  },
-  {
-    name: "Image File Execution Options Injection",
-    description: "Detects IFEO debugger key abuse for persistence or privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IFEO.*debugger.*malicious|Image.*File.*Execution.*Options.*inject|HKLM.*IFEO.*Debugger.*new|GlobalFlag.*IFEO.*silent.*process|Image.*File.*Execution.*backdoor)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Image File Execution Options (IFEO) Injection",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.012"],
   },
   {
     name: "Browser Extension Persistence Installation",
@@ -1027,7 +965,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects system call hooking by rootkits to hide processes or files.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(syscall.*hook.*rootkit|SSDT.*hook.*detect|inline.*hook.*syscall|kernel.*hook.*hide.*process|SSDT.*tamper.*detect)" },
+      // Rewritten on real evidence. "syscall.*hook.*rootkit" waits for a product to
+      // announce a rootkit. The kernel itself is far more forthcoming: the symbol a
+      // hooking module resolves (sys_call_table, kallsyms_lookup_name), the ftrace
+      // or kprobe registration on a syscall entry point, and the taint flag the
+      // kernel prints when an out-of-tree or unsigned module is loaded.
+      { field: "message", operator: "regex", value: "(?i)(sys_call_table|kallsyms_lookup_name[^\\n]{0,60}(sys_|__x64_sys_)|register_kprobe[^\\n]{0,60}(sys_|__x64_sys_)|ftrace[^\\n]{0,40}hook[^\\n]{0,40}(sys_|syscall)|\\bSSDT\\b[^\\n]{0,40}(hook|modif|patch|tamper)|\\bIDT\\b[^\\n]{0,30}(hook|patch)|inline[\\s_-]?hook[^\\n]{0,30}(syscall|sys_|Nt[A-Z])|module[^\\n]{0,40}(taint|unsigned|out-of-tree)[^\\n]{0,60}(load|insmod)|loading out-of-tree module)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1053,21 +996,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Network Device Credential Exposure via SNMP",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552"],
-  },
-  {
-    name: "Cached Kerberos Ticket Golden Ticket Indicators",
-    description: "Detects indicators of Golden Ticket attacks via anomalous Kerberos ticket properties.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Kerberos.*ticket.*lifetime.*anomaly.*golden|KRBTGT.*ticket.*unusually.*long|Golden.*Ticket.*lifetime.*10.*years|Kerberos.*TGT.*anomalous.*expiry|KRBTGT.*golden.*ticket.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Golden Ticket Kerberos TGT Anomaly Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.001"],
   },
   {
     name: "Silver Ticket Attack Detected",
@@ -1391,7 +1319,11 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects attempts to destroy firmware on network devices or endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firmware.*destroy.*attack|flash.*firmware.*erase|device.*firmware.*wipe.*malicious|BIOS.*firmware.*destroy|firmware.*overwrite.*destroy)" },
+      // Was `firmware.*destroy.*attack`. Firmware is destroyed with specific
+      // tools — flashrom -w, afuwin, fptw64, chipsec — or through a BMC/iDRAC/iLO
+      // flash, or by clearing the EFI variable store. A firmware UPDATE completing
+      // stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bflashrom\\b[^\\n]{0,40}-w\\b|\\bafuwin|\\bfptw?64|\\bchipsec\\b[^\\n]{0,40}(write|overwrit)|(BIOS|UEFI|firmware)[^\\n]{0,40}(erase|wipe|overwrit|corrupt|brick)|(BMC|iDRAC|iLO|IPMI)[^\\n]{0,40}firmware[^\\n]{0,30}(write|flash|downgrade)[^\\n]{0,30}(unauthori[sz]|unsigned)|EFI[^\\n]{0,20}variable[^\\n]{0,30}(delet|wipe|clear))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1669,21 +1601,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.010"],
   },
-  {
-    name: "AMSI Bypass Technique Detected",
-    description: "Detects Anti-Malware Scan Interface (AMSI) bypass techniques.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AMSI.*bypass.*detect|amsiContext.*patch|amsi.*disable.*powershell|AmsiScanBuffer.*patch|AMSI.*init.*fail.*force)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AMSI Bypass Technique Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
-  },
 
   // ── Sub-technique Deep Dive - T1078 Valid Accounts ────────────────────────
   {
@@ -1775,7 +1692,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // Root's own authorized_keys is high-value enough to match on the path
       // alone; for any other account the rule wants an append or a key blob, so
       // a login that merely USES a key stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authorized_keys|authorized_keys[^\\n]{0,120}(>>|tee\\s+-a|\\bappend)|(>>|tee\\s+-a)[^\\n]{0,120}authorized_keys|ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authorized_keys|authorized_keys[^\\n]{0,200}ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,20}AAAA|authorized_keys2?[^\\n]{0,60}(\\bchmod|\\bchown)[^\\n]{0,40}(600|\\broot))" },
+      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,120}(>>|tee\\s+-a|\\bappend)|(>>|tee\\s+-a)[^\\n]{0,120}authori[sz]ed_keys|ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,200}ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,20}AAAA|authori[sz]ed_keys2?[^\\n]{0,60}(\\bchmod|\\bchown)[^\\n]{0,40}(600|\\broot))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1837,7 +1754,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects deletion of critical configuration files that would disrupt services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(config.*file.*delete.*critical|application.*config.*destroy|/etc/.*config.*delete.*unauth|critical.*config.*wipe|service.*config.*destroy.*detect)" },
+      // Was `config.*file.*delete.*critical` — a verdict, and one that needed the
+      // word "critical" in the log. Now reads the deletion itself: rm -rf, shred,
+      // truncate or Remove-Item against a config path, an auditd DELETE under
+      // /etc, or a Group Policy Object unlinked. Ansible rendering a template to
+      // the same path stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((rm\\s{1,3}-rf?|shred|truncate|Remove-Item)[^\\n]{0,60}(\\/etc\\/|nginx\\.conf|httpd\\.conf|my\\.cnf|postgresql\\.conf|web\\.config|appsettings\\.json)|nametype=DELETE[^\\n]{0,80}\\/etc\\/|(gpo|group policy object)[^\\n]{0,40}(delet|unlink)|(config|configuration)[^\\n]{0,30}(file|store|backup)[^\\n]{0,30}(delet|wip|destroy|truncat))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,

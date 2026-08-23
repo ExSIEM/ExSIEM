@@ -16,6 +16,7 @@ import { db } from "./db";
 import { alerts, securityLogs, tenants } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { createChildLogger } from "./logger";
+import { isPrivateOrReservedIp } from "./ipScope";
 
 const log = createChildLogger("attack-chain-predictor");
 
@@ -242,13 +243,12 @@ export function predictNextMoves(chain: AttackChain): PredictedMove[] {
   return predictions;
 }
 
-/** RFC1918 / loopback / link-local — an "internal" source for insider heuristics. */
+/** RFC1918 / loopback / link-local — an "internal" source for insider heuristics.
+ *  One definition, in ipScope.ts: this copy missed CGNAT, 0.0.0.0 and the
+ *  reserved ranges, so those read as external here and internal elsewhere. */
 function isInternalIp(ip?: string): boolean {
   if (!ip || ip === "unknown") return false;
-  const v = ip.toLowerCase();
-  return /^10\./.test(v) || /^192\.168\./.test(v) || /^127\./.test(v) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(v) || /^169\.254\./.test(v) ||
-    v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe80:");
+  return isPrivateOrReservedIp(ip);
 }
 
 function inferAttackerProfile(

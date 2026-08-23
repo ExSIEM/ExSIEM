@@ -36,6 +36,53 @@ const deviceRegisterSchema = z.object({
   appVersion: z.string().optional(),
 });
 
+/**
+ * What address should the Mobile App page send a phone to? (B54-UX-006)
+ *
+ * The install page used to build its QR code from window.location.origin, so
+ * an administrator opening ExSIEM at http://127.0.0.1:5003 published a QR code
+ * a phone resolves to itself. The browser cannot know the deployment's real
+ * external address; the server can be told it once, and the reverse-proxy
+ * headers are a decent second guess.
+ *
+ * Returns the configured PUBLIC_BASE_URL (the same variable the agent
+ * installer already uses for its callback URL), plus what this request itself
+ * arrived as, so the page can compare and explain. No secrets: an authenticated
+ * operator is being told the address of the instance they are already using.
+ */
+router.get('/install-config', isAuthenticated, (req: Request, res: Response) => {
+  const raw = (process.env.PUBLIC_BASE_URL || '').trim();
+  let publicBaseUrl: string | null = null;
+  let invalidReason: string | null = null;
+  if (raw) {
+    try {
+      const u = new URL(raw);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        invalidReason = `PUBLIC_BASE_URL uses ${u.protocol}, which a phone browser cannot open`;
+      } else {
+        publicBaseUrl = u.origin;
+      }
+    } catch {
+      invalidReason = `PUBLIC_BASE_URL is not a valid absolute URL (${raw})`;
+    }
+  }
+
+  // What the reverse proxy says this request came in as — the page offers it as
+  // a candidate when PUBLIC_BASE_URL is unset, and it is frequently the right
+  // answer on a proxied deployment.
+  const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const forwardedOrigin = fwdHost ? `${fwdProto || req.protocol}://${fwdHost}` : null;
+
+  res.json({
+    publicBaseUrl,
+    configured: publicBaseUrl !== null,
+    invalidReason,
+    forwardedOrigin,
+    envVar: 'PUBLIC_BASE_URL',
+  });
+});
+
 router.get('/dashboard', isAuthenticated, async (req: Request, res: Response) => {
   try {
     const user = getMobileUser(req);

@@ -7,7 +7,8 @@ const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
 import { db } from './db';
 import { aiInferenceEvents } from '@shared/schema';
-import { getAllowedModelIds } from './aiModelAcl';
+import { getModelAclState } from './aiModelAcl';
+import { aclFilter, aclIsKnownUnrestricted } from './aiAclState';
 import { isAllowedFetchUrl } from './security';
 import { guardedFetch } from './lib/ssrfGuard';
 import { isTaskAllowedForUser } from './aiTaskAcl';
@@ -383,7 +384,7 @@ export class AIModelProvider {
   async getClientForTask(
     tenantId: string,
     taskType: AiTaskType,
-    options?: { threatScore?: number; userId?: string | null }
+    options?: { threatScore?: number; userId?: string | null; allowEnvironmentFallback?: boolean }
   ): Promise<AIClientConfig | null> {
     try {
       // Derive the severity subtype from threatScore ONLY for a generic
@@ -416,7 +417,11 @@ export class AIModelProvider {
       // Tolerates a legacy null as enabled (the column defaults true).
       const assignments = (await storage.getAiTaskAssignments(tenantId, actualTask))
         .filter((a: any) => a?.isEnabled !== false);
-      const allowed = await getAllowedModelIds(options?.userId);
+      const acl = await getModelAclState(options?.userId);
+      // An unreadable ACL denies. Returning here (rather than falling through to
+      // getFallbackClient) keeps the reason precise in the log; the fallback
+      // would deny too, having its own guard.
+      if (acl.status === "unavailable") return null;
 
       if (assignments.length > 0) {
         const assignment = assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))[0];
@@ -429,7 +434,7 @@ export class AIModelProvider {
         const modelTenantOk = model && (model.tenantId == null || model.tenantId === tenantId);
         // Per-user allowlist: a restricted user can't use a model outside their
         // grant, even if it's assigned to the task — fall through to fallback.
-        const modelUserOk = !allowed || (model != null && allowed.has(model.id));
+        const modelUserOk = model != null && aclFilter(acl, [model], (m) => m.id).length === 1;
         if (model && modelTenantOk && modelUserOk && model.isEnabled && this.hasUsableCredentials(model)) {
           return {
             client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
@@ -443,21 +448,44 @@ export class AIModelProvider {
         }
       }
 
-      return this.getFallbackClient(tenantId, options?.userId);
+      return this.getFallbackClient(tenantId, options?.userId, options?.allowEnvironmentFallback);
     } catch (error) {
       aiLog.error(`Error getting AI client for task: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-      return this.getFallbackClient(tenantId, options?.userId);
+      return this.getFallbackClient(tenantId, options?.userId, options?.allowEnvironmentFallback);
     }
   }
 
-  async getFallbackClient(tenantId?: string, userId?: string | null): Promise<AIClientConfig | null> {
+  /**
+   * `allowEnvironmentFallback` (default true) decides whether a caller may end
+   * up on the PROCESS-LEVEL key — ANTHROPIC_API_KEY / OPENAI_API_KEY — when the
+   * tenant has no enabled model of its own.
+   *
+   * That fallback is right for interactive analyst features on a fresh install.
+   * It is wrong for an artifact that leaves the building on a schedule: a board
+   * PDF or an executive brief narrated by the platform key means content the
+   * tenant never approved a destination for went to a provider the tenant never
+   * chose, in a run no human watched. Those callers pass false and take the
+   * deterministic template instead.
+   */
+  async getFallbackClient(tenantId?: string, userId?: string | null, allowEnvironmentFallback = true): Promise<AIClientConfig | null> {
+    // Authorization is resolved BEFORE the try and held in scope for the catch.
+    //
+    // That placement is the fix. The `if (allowed) return null` guard further
+    // down already denied a restricted user the process-level environment keys —
+    // deliberately, with a comment saying so — but the enclosing catch returned
+    // an ANTHROPIC_API_KEY client unconditionally, and `storage.getAiModels()`
+    // sits inside the try, one line above where the ACL used to be read. A
+    // storage failure therefore reached the catch before the ACL was ever
+    // consulted, and a restricted user's prompt went to the platform key: the
+    // exact model outside their allowlist, chosen by the error path.
+    const acl = await getModelAclState(userId);
+    if (acl.status === "unavailable") {
+      aiLog.error(`AI denied: model ACL unavailable for user ${userId} (${acl.reason})`);
+      return null;
+    }
     try {
       const models = await storage.getAiModels(tenantId);
-      let enabledModels = models.filter(m => m.isEnabled && this.hasUsableCredentials(m));
-      // Per-user model allowlist (granular access control): if this user is
-      // restricted, narrow to their allowed models. No ACL → unrestricted.
-      const allowed = await getAllowedModelIds(userId);
-      if (allowed) enabledModels = enabledModels.filter(m => allowed.has(m.id));
+      let enabledModels = aclFilter(acl, models.filter(m => m.isEnabled && this.hasUsableCredentials(m)), (m) => m.id);
       // Auto-select a local model when one is installed: local runtimes (Ollama,
       // LM Studio, vLLM, llamafile, …) are auto-discovered at startup, and are
       // free, private, and offline-capable — so prefer them over remote/cloud
@@ -492,8 +520,16 @@ export class AIModelProvider {
       // disabled or have unusable credentials must be DENIED — the process-level
       // env keys below are a model OUTSIDE their allowlist. Falling through to
       // them silently upgraded a restricted user to the platform key (and burned
-      // it), defeating the ACL. Only unrestricted users reach the env fallback.
-      if (allowed) return null;
+      // it), defeating the ACL. Only a user we POSITIVELY determined to be
+      // unrestricted reaches the env fallback.
+      if (!aclIsKnownUnrestricted(acl)) return null;
+
+      // No tenant model is enabled. A caller that refuses the process-level key
+      // stops here and renders without a model.
+      if (!allowEnvironmentFallback) {
+        aiLog.info(`No enabled tenant model for ${tenantId ?? "(no tenant)"}; caller declined the environment provider`);
+        return null;
+      }
 
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
@@ -522,6 +558,17 @@ export class AIModelProvider {
       return null;
     } catch (error) {
       aiLog.error(`Error getting fallback AI client: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+
+      // The environment key is a model outside every per-user allowlist, so the
+      // failure path may not reach it for a restricted user. This block returned
+      // it unconditionally, which meant any exception above — a storage error, a
+      // client-construction error — promoted a restricted request to the platform
+      // provider. An error is not an authorization decision.
+      if (!aclIsKnownUnrestricted(acl)) {
+        aiLog.error(`AI denied on error path: user ${userId} is model-restricted; not falling back to environment provider`);
+        return null;
+      }
+      if (!allowEnvironmentFallback) return null;
 
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
@@ -700,10 +747,10 @@ export class AIModelProvider {
    */
   async listEnabledConfigs(tenantId?: string, userId?: string | null): Promise<AIClientConfig[]> {
     try {
+      const acl = await getModelAclState(userId);
+      if (acl.status === "unavailable") return [];  // an unanswered ACL offers no escalation chain
       const models = await storage.getAiModels(tenantId);
-      let enabled = models.filter(m => m.isEnabled && this.hasUsableCredentials(m));
-      const allowed = await getAllowedModelIds(userId);
-      if (allowed) enabled = enabled.filter(m => allowed.has(m.id));
+      const enabled = aclFilter(acl, models.filter(m => m.isEnabled && this.hasUsableCredentials(m)), (m) => m.id);
       const preferLocal = process.env.EXSIEM_PREFER_LOCAL_AI !== "false";
       enabled.sort((a, b) => {
         if (preferLocal) {
@@ -750,6 +797,9 @@ export class AIModelProvider {
       // and recorded as an ai_inference_events row.
       selfHeal?: boolean;
       maxAttempts?: number;
+      // Refuse the process-level ANTHROPIC_API_KEY / OPENAI_API_KEY when the
+      // tenant has no enabled model of its own. See getFallbackClient.
+      allowEnvironmentFallback?: boolean;
     }
   ): Promise<{ content: string; modelUsed: string } | null> {
     // Per-user task access control: a restricted user may not invoke AI for a
@@ -763,9 +813,10 @@ export class AIModelProvider {
       primary = await this.getClientForTask(options.tenantId, options.taskType, {
         threatScore: options.threatScore,
         userId: options.userId,
+        allowEnvironmentFallback: options.allowEnvironmentFallback,
       });
     } else {
-      primary = await this.getFallbackClient(options?.tenantId, options?.userId);
+      primary = await this.getFallbackClient(options?.tenantId, options?.userId, options?.allowEnvironmentFallback);
     }
 
     if (!primary) {
@@ -877,13 +928,16 @@ export class AIModelProvider {
       const minIdx = tierIndex(minTier);
       const maxIdx = tierIndex(maxTier);
       // Per-user model allowlist (same ACL chat() honors): a restricted user
-      // can only route to models in their grant.
-      const allowed = await getAllowedModelIds(userId);
+      // can only route to models in their grant, and an unreadable ACL routes to
+      // nothing rather than to everything.
+      const acl = await getModelAclState(userId);
+      if (acl.status === "unavailable") return [];
+      const permitted = new Set(aclFilter(acl, models, (m) => m.id).map((m) => m.id));
 
       return models
         .filter((m) => {
           if (!m.isEnabled) return false;
-          if (allowed && !allowed.has(m.id)) return false;
+          if (!permitted.has(m.id)) return false;
           const effectiveTier = m.tier ?? "remote_managed";
           // remote_managed = cloud API — always reachable regardless of local hw tier
           if (effectiveTier !== "remote_managed") {

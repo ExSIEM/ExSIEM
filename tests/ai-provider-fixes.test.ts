@@ -70,8 +70,10 @@ ok(/\["critical", "high", "medium", "low"\]\.includes\(sevRaw\)/.test(ag),
   "severity is allowlisted against the offenses enum");
 ok(/String\(params\.severity \|\| "medium"\)\.toLowerCase\(\)/.test(ag),
   "severity is case-folded before the allowlist check");
-ok(/20 ACTIONS:/.test(ag),
-  "the action-catalog header states the true count (20)");
+// 21 since draft_response_playbook joined the catalog — verified by counting
+// the distinct action names the file registers, not by trusting the header.
+ok(/21 ACTIONS:/.test(ag),
+  "the action-catalog header states the true count (21)");
 
 console.log(`\n=== ai-provider-fixes: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("FAILURES"); process.exit(1); }

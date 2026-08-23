@@ -544,10 +544,12 @@ for (const r of backendRoutes) {
   // 401s on a missing/invalid/suspended key (and enforces mTLS cert-pinning when
   // enrolled); the six /api/agents/* mutations call it as `const a = await
   // authenticateAgent(req,res); if (!a) return;`. `getLogAgentConfigsByTokenHash`
-  // / `getApiKeyByHash` are the token-hash lookups the /api/logs/ingest path uses
-  // to resolve+authenticate the caller (401 on no match). These are strong auth
-  // signals the browser-session heuristic above doesn't otherwise recognize.
-  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|\(req\.session as any\)\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|getLogAgentConfigsByTokenHash|getApiKeyByHash/.test(block);
+  // / `getApiKeyByHash` are the token-hash lookups the /api/logs/ingest path
+  // used to resolve+authenticate the caller (401 on no match) — that handler now
+  // calls the shared `resolveIngestAuth` resolver (Bearer agent token → X-API-Key
+  // with the full per-key policy), so the resolver's name is the auth signal.
+  // These are strong signals the browser-session heuristic doesn't recognize.
+  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|\(req\.session as any\)\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|getLogAgentConfigsByTokenHash|getApiKeyByHash|resolveIngestAuth/.test(block);
   // Exempt explicit "public" endpoints
   const isPublic = /\/api\/(auth\/(login|register|callback|mfa-login|logout|saml\/)|health|status|webhooks\/(ingest|callback)|ingest\/|setup-status|license\/(verify|activate)|nodes\/register|nodes\/heartbeat|cluster\/.*\/heartbeat|node-heartbeat|webhook-receivers\/|fluentbit\/|bindplane\/|cluster\/(nodes\/register|logs\/forward))/.test(r.path);
   if (!hasAuth && !isPublic) {

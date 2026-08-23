@@ -1,5 +1,100 @@
 # pnpm settings (npm ignores this file).
 #
+# ── Supply-chain release-age policy ──────────────────────────────────────────
+# The Build 52 release could not be installed under a hardened pnpm policy:
+# `pnpm install --no-frozen-lockfile` exited ERR_PNPM_MINIMUM_RELEASE_AGE_
+# VIOLATION on three entries published the day before the artifact was cut, and
+# the same preflight blocked `pnpm check` from running at all (B52-INST-001).
+# The lockfile had floated onto packages hours old because nothing in the repo
+# said not to — the policy lived in the auditor's environment, not here.
+#
+# Declaring it here makes every resolution obey it: pnpm will not pick a version
+# younger than this window when it updates the lockfile, so an artifact cannot
+# be cut with day-old dependencies again. 7 days is the window the audit
+# environment enforced; raise it freely, and lower it only with a reason.
+#
+# There are NO exclusions, deliberately. An exclusion is a hole, and a hole is
+# invisible to anyone reading the number above — Build 54 shipped a lockfile
+# with 34 entries inside this window while the file said seven days, and an
+# excluded entry would have made that report one line shorter rather than one
+# problem smaller. `electron-to-chromium` was excluded here and is no longer:
+# it publishes ~daily by design, so it is simply PINNED (below) to a release
+# that predates the window, which is what the exclusion was approximating.
+# A pinned version only gets older, so it stays compliant until bumped on purpose.
+#
+# tools/supply-chain-age-audit.mjs (pnpm audit:age) checks the resolved lockfile
+# against the registry and fails on anything inside the window, so the policy is
+# verified at release time and not only at install time.
+minimumReleaseAge: 10080          # minutes (7 days)
+
+# ── Which pnpm reads this file (B56-INST-001/002) ────────────────────────────
+# The settings below only take effect on a pnpm new enough to read them from
+# pnpm-workspace.yaml. An older pnpm ignores them, falls back to asking for
+# interactive `pnpm approve-builds`, and (in the version the Build 56 audit ran)
+# also generated a `.bin/esbuild` shim that invokes a NATIVE binary through
+# node — `SyntaxError: Invalid or unexpected token` in the middle of a
+# production build, from a file the operator never wrote.
+#
+# Neither failure is diagnosable from its own error message, and both are the
+# same root cause: the repository declared a policy without declaring which
+# tool must read it. `engines.pnpm` in package.json now states the requirement,
+# and pnpm enforces it — an operator on an older pnpm is told to upgrade
+# instead of being sent to an interactive prompt or a mangled build. The bound
+# is the version this repo's clean-install path is actually verified against in
+# CI (.github/workflows/ci.yml: pnpm-clean-install), not a guess about the
+# oldest that might work.
+
+# ── Dependency build-script policy (B55-INST-001) ────────────────────────────
+# pnpm >= 10 refuses to run a dependency's install/postinstall script unless the
+# project says which packages may run one. Undeclared, the install prints a
+# warning listing them and moves on — and under a hardened `strictDepBuilds`
+# environment (which is what the Build 55 audit ran) the documented
+# `pnpm install --no-frozen-lockfile` exits 1 with ERR_PNPM_IGNORED_BUILDS,
+# naming bcrypt, bufferutil, es5-ext, esbuild and puppeteer and directing the
+# operator to an INTERACTIVE `pnpm approve-builds`. A first-run self-hosted
+# operator should not have to learn a package manager's security model from a
+# failed install log, and an unattended deployment cannot answer a prompt.
+#
+# Same lesson as the release-age window above: the policy has to live in the
+# repo, not in whichever environment happens to install it. Declared here, the
+# install behaves identically for everyone and needs no manual approval step.
+#
+# What each of the five actually does, and why it is on the list it is on:
+#
+#   bcrypt      — password hashing. Ships prebuilds for darwin/linux/win x64,
+#                 arm64 and linux-arm, so a mainstream host works even unbuilt;
+#                 anything outside that set must compile, and there the skipped
+#                 script is a require() failure in the authentication path.
+#   bufferutil  — native frame masking for `ws`, which carries this product's
+#                 live event streams. No linux-arm64 prebuild, so an ARM server
+#                 (an ordinary self-hosted SIEM host) needs the compile.
+#   esbuild     — links the platform binary the build and `tsx` depend on.
+#
+#   es5-ext     — its postinstall prints a funding banner. Nothing depends on
+#                 it running, so it is refused rather than approved: the point
+#                 of this list is that every entry earned its place.
+#   puppeteer   — downloads a ~150MB Chromium. Only the optional browser sweeps
+#                 (tools/ui-browser-sweep.mjs, tools/page-crash-scan.mjs) use
+#                 it, and they already accept a system browser via
+#                 PUPPETEER_EXECUTABLE_PATH — which is how CI runs them. Every
+#                 operator paying 150MB for tooling they will not run is the
+#                 wrong default.
+#
+# strictDepBuilds makes the repo hold ITSELF to the auditor's standard: a NEW
+# dependency that wants to run a build script fails the install here instead of
+# going unbuilt behind a warning nobody reads. When that happens, decide — add
+# it to one of the two lists with a reason, exactly like the entries above.
+# .github/workflows/ci.yml runs the documented command in a clean workspace so
+# the repo finds that out before an operator does.
+strictDepBuilds: true
+onlyBuiltDependencies:
+  - bcrypt
+  - bufferutil
+  - esbuild
+ignoredBuiltDependencies:
+  - es5-ext
+  - puppeteer
+
 # These overrides MIRROR the "overrides" block in package.json. npm and pnpm
 # each ignore the other's mechanism, and pnpm >= 10 additionally ignores the
 # legacy "pnpm" field in package.json — so without this file a pnpm install
@@ -29,3 +124,45 @@ overrides:
   "postcss>nanoid": ^3.3.18
   axios: ^1.18.1
   body-parser: ^1.20.6
+  # ── Release-age pins (B52-INST-001) ───────────────────────────────────────
+  # read-cache 1.0.0 shipped in 2016 and the package then sat untouched for over
+  # ten years; 1.0.1 and 1.0.2 both appeared on 2026-08-19, four hours apart, and
+  # 1.0.1 is what the Build 52 lockfile had floated onto. Nothing here says those
+  # releases are bad — but a decade-dormant package waking up hours before a
+  # release artifact is cut is precisely the shape a release-age policy exists to
+  # hold at arm's length, and postcss-import asks only for ^1.0.0, so the version
+  # the ecosystem has used all along costs nothing to keep.
+  read-cache: 1.0.0
+  # is-unsafe is two months old (first published 2026-06-11) and sits in the
+  # RUNTIME graph via @google-cloud/storage > fast-xml-parser, which asks for
+  # ^2.0.0. 2.0.0 (2026-07-11) satisfies that range and clears the window; 2.0.2
+  # was published the day before the Build 52 artifact.
+  is-unsafe: 2.0.0
+  # Browserslist's Chrome-version data, build-time only, ~daily releases. Excluded
+  # from the age policy above and pinned here instead, so the version is a
+  # deliberate choice rather than whatever shipped that morning. Bump on purpose.
+  electron-to-chromium: 1.5.405
+  # ── Release-age pins, Build 54 (B54-INST-001) ─────────────────────────────
+  # The shipped lockfile carried 34 versions younger than the seven-day window
+  # this repo declares, so a clean `pnpm install` failed the project's own
+  # policy before a new user could start the product. pnpm enforces the window
+  # when it RESOLVES, and with the lockfile already naming these versions it had
+  # nothing to re-resolve — so the constraint has to be written down.
+  #
+  # Each is the newest release inside the existing package.json range that
+  # predates the window; none widens a range or crosses a major.
+  # `@aws-sdk/client-s3` is the root of 23 of the 34 (its own tree plus @smithy).
+  "@aws-sdk/client-s3": 3.1110.0
+  uuid: 13.0.2
+  openid-client: 6.8.5
+  input-otp: 1.4.2
+  # The transitive remainder. Each is the newest release in the SAME major as the
+  # version already locked, published before the window — so no range is widened
+  # and no major is crossed; they are the same packages, a few days older.
+  utilium: 3.5.0
+  "@types/pg": 8.21.0
+  baseline-browser-mapping: 2.11.14
+  get-tsconfig: 4.14.2
+  fast-xml-parser: 5.10.1
+  strnum: 2.4.1
+  fast-xml-builder: 1.3.0

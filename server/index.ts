@@ -60,6 +60,7 @@ import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEngine";
+import { startSoarScheduler, stopSoarScheduler } from "./soarScheduler";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startArtifactLifecycle } from "./artifactLifecycle";
@@ -259,6 +260,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["assetDiscovery",       () => assetDisc.stopAssetDiscovery?.()],
     ["agentHealthSweep",     () => stopAgentHealthSweep()],
     ["approvalExpirySweep",  () => stopApprovalExpirySweep()],
+    ["soarScheduler",        () => stopSoarScheduler()],
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
     ["storageTiering",       () => tiering.stopStorageTiering?.()],
@@ -343,6 +345,14 @@ async function startServer(): Promise<void> {
   // but the column was never declared — so every tag_entity step (shipped in
   // out-of-box playbooks) threw "column tags does not exist". Backfill existing
   // DBs; fresh installs get it from shared/schema.ts.
+  // Forwarder secret (audit F-003): the legacy BindPlane/Fluent Bit ingest routes
+  // authenticated on a UUID in the URL path, which was the whole credential.
+  // Fresh installs get these from shared/schema.ts; this backfills existing DBs so
+  // an upgrade can start accepting a header secret without a manual migration.
+  db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS forwarder_secret_hash TEXT"))
+    .catch((e: any) => startLog.warn(`tenants forwarder_secret_hash migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS forwarder_secret_set_at TIMESTAMP"))
+    .catch((e: any) => startLog.warn(`tenants forwarder_secret_set_at migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE alerts ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
     .catch((e: any) => startLog.warn(`alerts tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
@@ -371,6 +381,19 @@ async function startServer(): Promise<void> {
   // Custom playbook icons (data-URL, validated/size-capped at the routes).
   db.execute(sql.raw("ALTER TABLE soar_playbooks ADD COLUMN IF NOT EXISTS icon TEXT"))
     .catch((e: any) => startLog.warn(`soar_playbooks icon column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Playbook version history (snapshots for diff/revert). Fresh installs get it
+  // from shared/schema.ts; this backfills existing DBs.
+  db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS soar_playbook_versions (
+    id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+    playbook_id VARCHAR NOT NULL REFERENCES soar_playbooks(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    change_source TEXT NOT NULL,
+    snapshot JSONB NOT NULL,
+    created_by VARCHAR,
+    created_at TIMESTAMP DEFAULT now()
+  )`)).then(() =>
+    db.execute(sql.raw("CREATE INDEX IF NOT EXISTS idx_soar_pb_versions ON soar_playbook_versions (playbook_id, version)"))
+  ).catch((e: any) => startLog.warn(`soar_playbook_versions table migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Purge any plaintext agent API keys left over from before hash-only storage.
   // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so
@@ -458,6 +481,35 @@ async function startServer(): Promise<void> {
         }
       })
       .catch((e: any) => startLog.warn(`[BackupPreflight] check skipped: ${e?.message ?? String(e)}`));
+
+    // The cold-tier destination gets the same treatment, and for the same
+    // reason: its default (/var/lib/exsiem/cold) is not created for the service
+    // user by a from-source install, so an unusable directory otherwise surfaces
+    // as EACCES inside a scheduled lifecycle run days later — on the job whose
+    // whole purpose is to move data off the hot tier.
+    import("./storageTieringEngine")
+      .then((t) => t.coldStorageStartupPreflight())
+      .then((problems) => {
+        for (const p of problems) startLog.warn(`[ColdTierPreflight] ${p}`);
+        if (problems.length) {
+          startLog.warn(
+            `[ColdTierPreflight] Cold tiering will fail until the above is fixed. ` +
+            `Set COLD_STORAGE_PATH in .env or prepare the directory for the service user.`,
+          );
+        }
+      })
+      .catch((e: any) => startLog.warn(`[ColdTierPreflight] check skipped: ${e?.message ?? String(e)}`));
+
+    // Boot is the moment right after the crash or restart that strands a
+    // backup: the row says 'running', no process is running it, and nothing
+    // ever revisited it (B56-OPS-001). Reconcile expired leases to a terminal
+    // state before an operator opens the dashboard and sees a spinner for work
+    // nobody is doing. Worker 1 only — the UPDATE is atomic, but there is no
+    // reason for every worker to race it.
+    import("./backupService")
+      .then((b) => b.reconcileStaleBackups())
+      .then((n) => { if (n > 0) startLog.warn(`[BackupPreflight] marked ${n} interrupted backup run(s) as failed`); })
+      .catch((e: any) => startLog.warn(`[BackupPreflight] backup reconciliation skipped: ${e?.message ?? String(e)}`));
   }
 
   const app = express();
@@ -469,14 +521,42 @@ async function startServer(): Promise<void> {
   // X-Frame-Options, nosniff, Referrer-Policy, HSTS, etc. truly global.
   app.disable("x-powered-by");
   app.use(securityHeaders);
-  app.use(compression({
+
+  // ── Machine-ingest fast lane ────────────────────────────────────────────────
+  // Token-authenticated ingest paths that never carry a browser session. A CPU
+  // profile of a health-only load (middleware cost in isolation) put
+  // passport.initialize, express-session and compression's per-request response
+  // wrapping among the top user-code entries — pure overhead for a Panorama
+  // posting one event per request with a Splunk token. These paths resolve
+  // credentials via resolveIngestAuth / the HEC token resolver exclusively
+  // (verified per route), so session/passport are semantically inert there, and
+  // ingest responses are ~60-byte JSON far below compression's 1 KB threshold.
+  // Deliberately NOT listed: /api/siem/logs (session-authenticated isAuthenticated
+  // route) and everything else under /api — only provably token-only paths.
+  // The health endpoints ride the lane too: probes and LB checks are the other
+  // high-rate cookie-less callers.
+  const FAST_LANE_PREFIXES = [
+    "/services/collector", "/api/hec", "/api/agents/logs", "/api/logs/ingest",
+    "/api/otlp", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces",
+    "/v1/logs", "/v1/metrics", "/v1/traces",
+    "/health", "/api/health", "/ready", "/api/readiness", "/alive", "/api/liveness",
+  ];
+  const onFastLane = (p: string) => {
+    for (const x of FAST_LANE_PREFIXES) if (p.startsWith(x)) return true;
+    return false;
+  };
+  const skipOnFastLane = (mw: (req: Request, res: Response, next: NextFunction) => void) =>
+    (req: Request, res: Response, next: NextFunction) =>
+      onFastLane(req.path) ? next() : mw(req, res, next);
+
+  app.use(skipOnFastLane(compression({
     threshold: 1024,
     level: 6,
     filter: (req, res) => {
       if (req.headers['accept'] === 'text/event-stream') return false;
       return compression.filter(req, res);
     },
-  }));
+  })));
   // Splunk HEC raw-body capture — MUST precede the global parsers below. A body
   // stream is consumable once: express.json() would eat a HEC `application/json`
   // event (leaving the handler a parsed object, not the raw text it must scan for
@@ -494,13 +574,37 @@ async function startServer(): Promise<void> {
   // was a cheap memory-exhaustion DoS vector (v2.868 security audit). A prefix-
   // scoped parser runs first and marks the body handled, so the tight default
   // parser below skips those requests and applies everywhere else.
-  const LARGE_BODY_PREFIXES = [
-    "/api/logs", "/api/siem/logs", "/api/agents", "/api/otlp",
-    "/api/ingest", "/services/collector", "/api/hec",
-    "/api/soar", "/api/ioc/enrich",
+  //
+  // A route-level parser cannot RAISE a limit the global parser has already
+  // applied — the stream is consumed (or already rejected) by then. Three ingest
+  // surfaces declared limits here that they never received:
+  //
+  //   /api/fluentbit/logs/:agentId   declares express.raw 10mb → got 1mb
+  //   /v1/logs, /api/v1/logs         declare 16mb (OTLP standard aliases, the
+  //                                  paths the docs tell exporters to use) → 1mb
+  //   /api/otlp/v1/logs              declares 16mb → got 10mb
+  //
+  // So an OTel exporter pointed at the documented endpoint got a 413 above ~1 MB
+  // and retried, backed up its queue, or dropped telemetry — a data-loss path
+  // that reads as an ExSIEM outage. The prefix list is now keyed by the limit
+  // each protocol actually declares, so the global parser and the route agree by
+  // construction instead of by coincidence.
+  const BODY_LIMIT_PREFIXES: Array<[string[], string]> = [
+    // OTLP: the standard aliases and the namespaced one, at the 16mb their
+    // routes declare.
+    [["/v1/logs", "/api/v1/logs", "/api/otlp"], "16mb"],
+    // Everything else that legitimately batches.
+    [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
+      "/api/ingest", "/services/collector", "/api/hec",
+      "/api/soar", "/api/ioc/enrich"], "10mb"],
   ];
-  app.use(LARGE_BODY_PREFIXES, express.json({ limit: "10mb" }));
-  app.use(LARGE_BODY_PREFIXES, express.urlencoded({ extended: false, limit: "10mb" }));
+  for (const [prefixes, limit] of BODY_LIMIT_PREFIXES) {
+    app.use(prefixes, express.json({ limit }));
+    app.use(prefixes, express.urlencoded({ extended: false, limit }));
+  }
+  // Every OTHER endpoint (offense/case/webhook/user creates, etc.) has no reason
+  // to accept megabytes: a single request can no longer buffer 10mb of JSON on a
+  // trivial create, which was a cheap memory-exhaustion DoS vector.
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
   // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot
@@ -571,10 +675,13 @@ async function startServer(): Promise<void> {
   app.use(PerformanceMonitor.apiPerformanceMiddleware());
 
   // Initialize session + passport BEFORE any route that requires authentication
-  // (license, push, update routes all call isAuthenticated, so session must be ready first)
-  app.use(getSession());
-  app.use(passport.initialize());
-  app.use(passport.session());
+  // (license, push, update routes all call isAuthenticated, so session must be ready first).
+  // The machine-ingest fast lane (see FAST_LANE_PREFIXES above) skips all three:
+  // those paths authenticate by token on every request and never read
+  // req.session / req.user / req.isAuthenticated().
+  app.use(skipOnFastLane(getSession()));
+  app.use(skipOnFastLane(passport.initialize()));
+  app.use(skipOnFastLane(passport.session()));
 
   // Register update routes early (before catch-all /api handlers in registerRoutes)
   registerUpdateRoutes(app);
@@ -965,6 +1072,10 @@ async function startServer(): Promise<void> {
 
       // Clean up any SOAR executions orphaned by a previous crash (leader worker only)
       _stagger(() => cleanupOrphanedExecutions().catch(() => {}));
+
+      // Register enabled cron-based SOAR playbooks only on the elected leader.
+      // Reconciliation also applies playbook enable/disable and schedule edits.
+      _stagger(() => startSoarScheduler());
 
       // Expire waiting_approval SOAR executions past their playbook's
       // approvalTimeoutMinutes window (the knob was configurable + shown in the UI
@@ -1379,6 +1490,14 @@ async function startServer(): Promise<void> {
         ackedEventsLost = batchLogWriter.pendingBufferedCount();
         batchLogWriter.stop();
       } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }
+
+      // IOC detection counters are coalesced in memory between flush windows
+      // (see queueIocDetectionBump). A clean stop writes whatever is pending so
+      // a planned restart never costs an operator their hit counts.
+      try {
+        const { flushIocDetectionBumps } = await import("./realtimePipeline");
+        await flushIocDetectionBumps();
+      } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
 
       clearTimeout(shutdownTimer);
       if (ackedEventsLost > 0) {

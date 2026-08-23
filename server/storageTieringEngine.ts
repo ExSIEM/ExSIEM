@@ -84,6 +84,72 @@ const BATCH_SIZE = 5000;
 // (validator section 11 enforces it); use that as the default. Frozen falls
 // under the same parent so one chown covers both.
 const COLD_EXPORT_DIR = process.env.COLD_STORAGE_PATH || process.env.COLD_EXPORT_DIR || "/var/lib/exsiem/cold";
+
+/**
+ * Is the cold-tier destination usable by the service user? Asked at BOOT.
+ *
+ * The default is /var/lib/exsiem/cold, and on a from-source install nothing
+ * creates it for the service user — so the first indication that cold tiering
+ * cannot work is `EACCES` inside writeToLocalColdStorage, during a scheduled
+ * lifecycle run, days after go-live, on the job whose entire purpose is to move
+ * data off the hot tier. An external audit hit exactly that: its tiering test
+ * failed at the write, before it could exercise any lifecycle behaviour, and the
+ * cause was a directory permission rather than anything in the code.
+ *
+ * The backup directory already gets this treatment at boot
+ * (backupDirStartupPreflight) for the same reason. This is its counterpart.
+ *
+ * Never throws and never blocks startup — an install that does no cold tiering
+ * must still serve. It returns the problems for the caller to log loudly.
+ */
+export async function coldStorageStartupPreflight(): Promise<string[]> {
+  const fsp = await import("fs/promises");
+  const problems: string[] = [];
+  const dir = COLD_EXPORT_DIR;
+  try {
+    await fsp.mkdir(dir, { recursive: true, mode: 0o750 });
+  } catch (e: any) {
+    problems.push(
+      `Cold-tier directory '${dir}' does not exist and could not be created: ${e?.message ?? String(e)}. ` +
+      `Create it for the service user, or set COLD_STORAGE_PATH to a writable path.`,
+    );
+    return problems;   // ownership/mode checks are moot if it isn't there
+  }
+  // A create that succeeds is not a write that succeeds — a read-only mount and
+  // a root-owned parent both pass mkdir with recursive:true when the directory
+  // already exists.
+  const probe = `${dir}/.exsiem-write-probe-${process.pid}`;
+  try {
+    await fsp.writeFile(probe, "ok", { mode: 0o600 });
+    await fsp.unlink(probe);
+  } catch (e: any) {
+    problems.push(
+      `Cold-tier directory '${dir}' is not writable by the service user: ${e?.message ?? String(e)}. ` +
+      `Cold tiering will fail on every lifecycle run until this is fixed — ` +
+      `run: chown -R $(id -u) '${dir}' (or set COLD_STORAGE_PATH).`,
+    );
+    return problems;
+  }
+  try {
+    const st = await fsp.stat(dir);
+    const mode = st.mode & 0o777;
+    if (mode & 0o007) {
+      problems.push(
+        `Cold-tier directory '${dir}' is world-accessible (mode ${mode.toString(8)}). ` +
+        `It holds exported raw log data — run: chmod o-rwx '${dir}'`,
+      );
+    }
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (uid !== null && uid !== 0 && st.uid !== uid) {
+      problems.push(
+        `Cold-tier directory '${dir}' is owned by uid ${st.uid} but ExSIEM runs as uid ${uid}. ` +
+        `Writes work today via group/world permissions, but a permissions change can silently ` +
+        `break tiering — run: chown ${uid} '${dir}'.`,
+      );
+    }
+  } catch { /* an operator-managed mount may refuse stat; the write probe passed */ }
+  return problems;
+}
 const FROZEN_EXPORT_DIR = process.env.FROZEN_STORAGE_PATH || "/var/lib/exsiem/frozen";
 
 // ── Schema upkeep ────────────────────────────────────────────────────────────

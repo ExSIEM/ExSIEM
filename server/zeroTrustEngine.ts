@@ -211,14 +211,25 @@ async function countActiveSources(tenantId: string, days = 7): Promise<number> {
   }
 }
 
-/** Count active alert rules (gate rules + detection rules) */
+/**
+ * Count active alert rules — the ones an engine actually runs.
+ *
+ * This counted `detection_rules`, which nothing evaluates against logs: the
+ * realtime pipeline compiles `correlation_rules`. Every tenant is seeded with
+ * six enabled detection_rules rows, so a brand-new tenant with no correlation
+ * coverage at all scored six rules of Zero Trust detection posture — a posture
+ * score built from rules that have never examined an event.
+ *
+ * `correlation_rules` is what the pipeline loads (see refreshRules in
+ * server/realtimePipeline.ts), so it is what "active alert rules" means here.
+ */
 async function countAlertRules(tenantId: string): Promise<number> {
   const [gateResult, ruleResult] = await Promise.all([
     db.execute(sql`
       SELECT COUNT(*) AS cnt FROM gate_rules WHERE tenant_id = ${tenantId} AND is_enabled = true
     `),
     db.execute(sql`
-      SELECT COUNT(*) AS cnt FROM detection_rules WHERE tenant_id = ${tenantId} AND is_enabled = true
+      SELECT COUNT(*) AS cnt FROM correlation_rules WHERE tenant_id = ${tenantId} AND is_enabled = true
     `).catch(() => ({ rows: [{ cnt: "0" }] })),
   ]);
   return (

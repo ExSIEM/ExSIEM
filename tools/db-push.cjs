@@ -93,7 +93,10 @@ async function main() {
   // non-TTY environments — Docker, CI — and the process exits 0 having pushed
   // NOTHING). Exit codes alone therefore cannot be trusted; verify the schema
   // actually landed by probing sentinel tables before declaring success.
-  const SENTINELS = ["users", "tenants", "security_logs", "alerts", "offenses"];
+  // network_flows is a sentinel because it shipped missing once: it was defined
+  // inline in the collector module instead of shared/schema.ts, clean installs
+  // lacked the relation, and every /api/netflow endpoint 500'd (B50-UI-001).
+  const SENTINELS = ["users", "tenants", "security_logs", "alerts", "offenses", "network_flows"];
   const verify = new Client({ connectionString: url });
   try {
     await verify.connect();

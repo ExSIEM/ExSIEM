@@ -18,6 +18,7 @@ import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { executeExQL } from "../server/exqlEngine";
 import { randomUUID } from "crypto";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 const TENANT = "9a9a9a9a-1b1b-2c2c-3d3d-4e4e4e4e4e4e";
 let passed = 0, failed = 0;
@@ -76,7 +77,10 @@ async function main() {
   const n5 = await count("message in 4624,firewall");
   ok(n5 >= 1, `message in 4624,firewall (mixed) substring-matches as before (got ${n5})`);
 
-  await db.execute(sql`DELETE FROM security_logs WHERE tenant_id = ${TENANT}`);
+  // A test that creates a tenant owns removing it (B52-TEST-001): a leaked
+  // tenant carries a full out-of-box rule library and skews every later test
+  // that shares this database.
+  await purgeTenantVia((text) => db.execute(sql.raw(text)), TENANT);
 
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ExQL IN on message (numeric terms): ${passed} passed, ${failed} failed`);

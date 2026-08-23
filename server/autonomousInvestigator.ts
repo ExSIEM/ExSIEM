@@ -59,6 +59,32 @@ export interface InvestigationReport {
   investigatedAt: Date;
   durationMs: number;
   rawLogCount: number;
+  /**
+   * Which engine produced the narrative fields (summary, rootCause,
+   * blastRadius, attackerProfile, remediationSteps).
+   *
+   * The pipeline runs identically with or without a model: `runAIAnalysis`
+   * returns null when none is configured, is unreachable, or answers
+   * unparseably, and every narrative field then falls back to a rule-based
+   * string. Nothing recorded which had happened, so a report generated on an
+   * instance with zero inference-ready models was presented exactly like a
+   * model-backed one — a first administrator could not tell heuristic output
+   * from analysis, which is the whole basis for trusting it.
+   *
+   * The structured findings (attackPhases, iocMatches, mitreMapping,
+   * affectedAssets) are NOT affected by this: they are computed from the logs
+   * and IOC table either way, and remain the evidence the narrative describes.
+   */
+  analysisSource: "model" | "rule-based";
+  /** The model that answered, when one did. Null on the rule-based path. */
+  analysisModel: string | null;
+  /**
+   * The evidence the counts above were computed over. A report saying "7 IOC
+   * matches" beside an offense panel showing none is not a contradiction — the
+   * panel lists artifacts attached to the offense, these are indicators found
+   * across the related-log window — but nothing said so, and it reads as one.
+   */
+  evidenceScope: { logWindow: number; indicatorsChecked: number };
 }
 
 // ── Report store ──────────────────────────────────────────────────────────────
@@ -364,10 +390,16 @@ interface AIAnalysisOutput {
   recommendedPlaybooks: string[];
 }
 
+/**
+ * Returns null on every path where a model did not produce usable analysis —
+ * none configured, unreachable, empty answer, unparseable JSON, missing required
+ * fields. The caller records that distinction on the report (`analysisSource`)
+ * rather than silently substituting rule-based text under an AI label.
+ */
 async function runAIAnalysis(
   tenantId: string,
   contextText: string
-): Promise<AIAnalysisOutput | null> {
+): Promise<(AIAnalysisOutput & { modelUsed: string | null }) | null> {
   try {
     const result = await aiModelProvider.chat(
       [
@@ -396,7 +428,7 @@ async function runAIAnalysis(
 
     const parsed = JSON.parse(jsonMatch[0]) as AIAnalysisOutput;
     if (!parsed.summary || !parsed.rootCause) return null;
-    return parsed;
+    return { ...parsed, modelUsed: (result as any).modelUsed ?? null };
   } catch (err: any) {
     log.warn(`AI analysis failed, using rule-based fallback: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return null;
@@ -434,6 +466,12 @@ async function runInvestigation(
     investigatedAt: new Date(),
     durationMs: 0,
     rawLogCount: 0,
+    // A run in flight has not consulted anything yet. "rule-based" is the
+    // honest placeholder: it is what this report WOULD be if it stopped here,
+    // and it can only ever be upgraded to "model" by a model actually answering.
+    analysisSource: "rule-based",
+    analysisModel: null,
+    evidenceScope: { logWindow: 0, indicatorsChecked: 0 },
   };
   // Persist the running marker BEFORE the (long, expensive) pipeline below, so
   // another worker asked to investigate the same trigger can see it is already in
@@ -715,6 +753,14 @@ async function runInvestigation(
       investigatedAt: new Date(),
       durationMs,
       rawLogCount: rawLogs.length,
+      // Which engine wrote the narrative, recorded rather than inferred. Every
+      // narrative field above is `aiOutput?.x || <rule-based>`, so without this
+      // the two outcomes are indistinguishable to any consumer.
+      analysisSource: aiOutput ? "model" : "rule-based",
+      analysisModel: aiOutput?.modelUsed ?? null,
+      // What the structured counts were computed over, so they can be read
+      // against the right thing.
+      evidenceScope: { logWindow: rawLogs.length, indicatorsChecked: indicatorBatch.length },
     };
 
     // ── Step 10: Persist to aiInsights ────────────────────────────────────

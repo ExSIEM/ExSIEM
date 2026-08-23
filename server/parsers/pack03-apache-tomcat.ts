@@ -253,8 +253,20 @@ export function parseBeyondTrust(line: string): NormalizedLog | null {
   // EMPTY action — indistinguishable from one that was allowed, on the product
   // whose entire job is refusing launches.
   const verdict = action || kv.Result || kv.result || kv.status || kv.Status || "";
-  const evt = kv.EventType || kv.eventType || "";
-  const target = kv.target || kv.asset || kv.Application || kv.application || "";
+  // BeyondTrust Privileged Remote Access writes the event under the bare key
+  // `event=` — `session_start`, `session_end`, `file_transfer` — and only the
+  // two `EventType` spellings were read. With no event and no verdict the
+  // message fell through to the RAW LINE, so a contractor opening a shell
+  // session on a production database rendered as the syslog line itself, at
+  // `info`, with the jump target and the group it came from unread.
+  const evt = kv.EventType || kv.eventType || kv.event || "";
+  // `jump_item` is PRA's name for the system reached; `jump_group` is the
+  // collection it belongs to, which is what an access review is written
+  // against. Neither was read.
+  const target = kv.target || kv.asset || kv.Application || kv.application
+    || kv.jump_item || kv.jumpItem || "";
+  const jumpGroup = kv.jump_group || kv.jumpGroup;
+  const sessionType = kv.session_type || kv.sessionType;
   const user = kv.user || kv.User || kv.username;
   return {
     timestamp: new Date(),
@@ -262,7 +274,13 @@ export function parseBeyondTrust(line: string): NormalizedLog | null {
     level: /fail|error|den(?:y|ied)|unauthorized|reject|block/i.test(verdict + line) ? "warn" : "info",
     category: "iam",
     message: verdict || evt
-      ? `${evt || verdict}${evt && verdict ? ` ${verdict.toLowerCase()}` : ""} user=${user || ""} target=${target}${kv.Reason ? ` reason="${kv.Reason}"` : ""}${kv.PolicyName ? ` policy=${kv.PolicyName}` : ""}`.replace(/\s+/g, " ").trim()
+      ? [`${evt || verdict}${evt && verdict ? ` ${verdict.toLowerCase()}` : ""}`,
+         user ? `user=${user}` : "",
+         target ? `target=${target}` : "",
+         sessionType ? `session_type=${sessionType}` : "",
+         jumpGroup ? `jump_group="${jumpGroup}"` : "",
+         kv.Reason ? `reason="${kv.Reason}"` : "",
+         kv.PolicyName ? `policy=${kv.PolicyName}` : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim()
       : line.substring(0, 300),
     // The workstation is the entity a privilege-management rule groups on, and
     // it was never populated, so every threshold rule keyed on hostname was
@@ -270,8 +288,14 @@ export function parseBeyondTrust(line: string): NormalizedLog | null {
     hostname: kv.Host || kv.host || kv.hostname || kv.ComputerName || kv.computer,
     sourceIp: safeIp(kv.client_ip || kv.ClientIP || extractIPs(line)[0]),
     protocol: safeProto(kv.protocol),
-    action: verdict ? verdict.toLowerCase() : undefined,
+    action: verdict ? verdict.toLowerCase() : (evt ? String(evt).toLowerCase() : undefined),
     user: safeUser(user),
+    fields: {
+      ...(target ? { targetObject: String(target).slice(0, 200) } : {}),
+      ...(jumpGroup ? { site: String(jumpGroup).slice(0, 128) } : {}),
+      ...(sessionType ? { operation: String(sessionType).slice(0, 64) } : {}),
+      ...(kv.session_id || kv.SessionID ? { sessionId: String(kv.session_id ?? kv.SessionID).slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: "beyondtrust",
   };
@@ -815,17 +839,33 @@ export function parseArtifactory(line: string): NormalizedLog | null {
   // /repo:artifact. The old code read m[2]/m[3] from a single-group regex, so
   // both were always undefined (user — a security field — was never populated).
   const cols = line.match(/\]\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)/);
-  const user = cols ? cols[3] : "";
-  const artifact = cols ? cols[4] : "";
+  // Artifactory ships TWO access formats and only the space-delimited
+  // request.log shape was handled. `artifactory-access.log` is PIPE-delimited —
+  // `timestamp|trace|ACTION|user/ip|repo:path|size` — so on the format most
+  // deployments forward, the user and the artifact were both empty and the
+  // message rendered as "download  by ": a jar leaving the registry with
+  // neither the account that took it nor its name.
+  const pipeCols = /\|/.test(line)
+    ? line.split("|").map((c) => c.trim())
+    : undefined;
+  const pipeIdx = pipeCols ? pipeCols.findIndex((c) => /^(?:DOWNLOAD|UPLOAD|DEPLOY|DELETE|DENIED)$/i.test(c)) : -1;
+  // `user/ip` share one column; the address half is already read by extractIPs.
+  const pipeUser = pipeIdx > 0 && pipeCols ? pipeCols[pipeIdx + 1]?.split("/")[0] : undefined;
+  const pipeArtifact = pipeIdx > 0 && pipeCols ? pipeCols[pipeIdx + 2] : undefined;
+  const user = (cols ? cols[3] : "") || pipeUser || "";
+  const artifact = (cols ? cols[4] : "") || pipeArtifact || "";
   return {
     timestamp: new Date(),
     source: "artifactory",
     level: /denied|error|fail/i.test(action) ? "warn" : "info",
     category: "devops",
-    message: `${action} ${artifact} by ${user}`.substring(0, 300),
+    // Only the parts the record carried — this used to append " by " whether or
+    // not either half was known.
+    message: [action, artifact, user ? `by ${user}` : ""].filter(Boolean).join(" ").substring(0, 300),
     sourceIp: safeIp(extractIPs(line)[0]),
     action,
     user: safeUser(user),
+    fields: artifact ? { targetObject: artifact.slice(0, 300) } : undefined,
     rawLine: line,
     parserUsed: "artifactory",
   };
@@ -1500,23 +1540,93 @@ export function parseLibreNMS(line: string): NormalizedLog | null {
 // SAP Security Audit Log
 //   Syslog/text: SAP/R3 with AUW|AUF prefix, user=, tcode=, client=
 // ══════════════════════════════════════════════════════════════════════════════
+// Oracle E-Business Suite has no parser at all, so its audit records fell to
+// the generic key/value fallback — which reported `action: UPDATE` and the
+// operator, and dropped the two fields that ARE the record: the account the
+// change was made TO, and the privilege granted. Adding "Payables Super User"
+// to a user is a segregation-of-duties event; it read as an anonymous update.
+//
+// `MODULE=FND_*` identifies EBS unambiguously: FND is its applications-object
+// library, and no other product namespaces its packages that way.
+export function parseOracleEBSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bORACLE[- ]?EBS\b/i.test(line) && !/\bMODULE=FND_/i.test(line)) return null;
+  const g = (re: RegExp) => re.exec(line)?.[1];
+  const action = g(/\bACTION=([^\s,]+)/i) ?? "";
+  const actor = g(/\bUSER_NAME=([^\s,]+)/i);
+  const targetUser = g(/\bTARGET_USER=([^\s,]+)/i);
+  const change = g(/\bCHANGE=([^\s,]+)/i) ?? "";
+  const value = g(/\bVALUE="([^"]+)"/i) ?? g(/\bVALUE=([^\s,]+)/i);
+  const resp = g(/\bRESP=([^,]+?)(?=\s+[A-Z_]+=|$)/i);
+  // Granting or removing a responsibility changes what an account may do in
+  // the finance system; that is the event worth waking someone for.
+  const privileged = /RESPONSIBILITY_(?:ADDED|REMOVED)|ROLE_(?:GRANT|REVOKE)|PASSWORD_RESET|USER_(?:CREATE|DISABLE)/i
+    .test(change + " " + action);
+  return {
+    timestamp: extractTimestamp(line) ?? new Date(),
+    source: "oracle-ebs",
+    level: privileged ? "warn" : "info",
+    category: "iam",
+    message: [`Oracle EBS ${change || action || "event"}`,
+              targetUser ? `target=${targetUser}` : "",
+              value ? `value="${value}"` : "",
+              resp ? `resp=${resp.trim()}` : "",
+              g(/\bMODULE=([^\s,]+)/i) ? `module=${g(/\bMODULE=([^\s,]+)/i)}` : ""].filter(Boolean).join(" "),
+    // The OPERATOR is the actor; the account changed is named in the message,
+    // because putting it in `user` would make a groupBy-user rule attribute the
+    // change to the person it was done TO.
+    user: safeUser(actor),
+    sourceIp: safeIp(g(/\bIP=([\d.]+)/i)),
+    action: action ? action.toLowerCase() : undefined,
+    rawLine: line,
+    parserUsed: "oracle-ebs-syslog",
+  };
+}
+
 export function parseSAP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\bSAP\b|R\/3|ABAP|BASIS|SapIDS/i.test(line)) return null;
   if (!/\b(AU[A-Z]|Logon|Logoff|Failed|RFC|transaction|tcode|SU01)\b/i.test(line)) return null;
-  const user = line.match(/user[=:\s]+"?([^"',\s]+)"?/i)?.[1];
-  const tcode = line.match(/tcode[=:\s]+"?([^"',\s]+)"?/i)?.[1];
-  const client = line.match(/client[=:\s]+"?([^"',\s]+)"?/i)?.[1];
-  const ip = line.match(/(?:terminal|workstation|ip)[=:\s]+"?([0-9.]+)"?/i)?.[1];
+  // The separator class was `[=:\s]+`, so a BARE SPACE counted: any English
+  // sentence containing the word "user" handed its next word to the user
+  // column. SM20's own wording — "User master record for user JRIVERA changed"
+  // — therefore produced `user=master`, a fabricated principal that every
+  // groupBy-user rule and every UEBA baseline treats as a real account. An
+  // explicit `user=` / `user:` key is required now, plus SAP's own "for user
+  // NAME" phrasing; SAP account names are uppercase alphanumeric, max 12.
+  const user = line.match(/\buser\s*[=:]\s*"?([^"',\s]+)"?/i)?.[1]
+    ?? line.match(/\bfor\s+user\s+([A-Z0-9_.\-]{1,12})\b/)?.[1];
+  // Same trap, same fix, on the two fields either side of it.
+  const tcode = line.match(/\btcode\s*[=:]\s*"?([^"',\s]+)"?/i)?.[1];
+  const client = line.match(/\bclient\s*[=:]\s*"?([^"',\s]+)"?/i)?.[1];
+  const ip = line.match(/\b(?:terminal|workstation|ip)\s*[=:]\s*"?([0-9.]+)"?/i)?.[1];
   const isFailure = /fail|denied|locked|invalid|unauthorized/i.test(line);
+  // Granting a role or profile, and any change to a user master record, is the
+  // SAP segregation-of-duties event — SAP_ALL is total authorization — and it
+  // read at `info` with the grant itself nowhere in the record.
+  const isAuthzChange = /\buser master record\b|\brole\s+\S+\s+(?:assigned|removed)|\bprofile\s+\S+\s+(?:assigned|removed)|\bSAP_ALL\b|\bSAP_NEW\b/i.test(line);
+  // SM20's descriptive text is the tail of the line, and it was dropped
+  // entirely: the message named three fields and not the event.
+  const detail = (line.match(/\bTerminal\s*=\s*[0-9.]+\s+(.{1,300})$/i)?.[1]
+    ?? line.match(/\bSAP:\s*(.{1,300})$/)?.[1])?.trim();
   return {
     timestamp: new Date(),
     source: "sap",
-    level: isFailure ? "warn" : "info",
+    level: isFailure || isAuthzChange ? "warn" : "info",
     category: "authentication",
-    message: `SAP event user=${user || ""} tcode=${tcode || ""} client=${client || ""}`,
+    // Only the parts the record carried — `tcode= client=` used to be appended
+    // whether or not either was present.
+    message: ["SAP event",
+              user ? `user=${user}` : "",
+              tcode ? `tcode=${tcode}` : "",
+              client ? `client=${client}` : "",
+              detail ? `— ${detail}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip),
     user: safeUser(user),
+    fields: {
+      ...(tcode ? { operation: tcode.slice(0, 32) } : {}),
+      ...(isAuthzChange ? { category: "authorization_change" } : {}),
+    },
     rawLine: line,
     parserUsed: "sap",
   };
@@ -1841,6 +1951,48 @@ export function parseCiscoSDWAN(line: string): NormalizedLog | null {
 // HashiCorp Consul (service mesh / service discovery)
 //   Text log: YYYY/MM/DD HH:MM:SS [LEVEL] agent: message
 // ══════════════════════════════════════════════════════════════════════════════
+// HashiCorp's hclog JSON envelope — `@level`, `@message`, `@timestamp` — is
+// what Consul, Nomad, Vault and Boundary all emit when JSON logging is on. The
+// existing parsers for those products read the TEXT form only and decline JSON
+// outright, so the whole family reached the generic handler unparsed. The
+// record that prompted this was a Consul service-mesh INTENTION DENIED: one
+// service refused permission to reach another, which is the mesh's entire
+// authorization decision and arrived with no verdict, no principal and no
+// destination.
+export function parseHashiCorpHclogJson(obj: any): NormalizedLog | null {
+  if (!obj || typeof obj !== "object") return null;
+  const lvl = obj["@level"], msg = obj["@message"];
+  if (typeof lvl !== "string" || typeof msg !== "string") return null;
+  // Which product. `intention` and source/destination_name are Consul's mesh
+  // vocabulary; the others identify themselves by their own keys.
+  const product = obj.consul || obj.intention || obj.destination_name ? "consul"
+    : obj.nomad || obj.alloc_id ? "nomad"
+    : obj.vault || obj.mount_type ? "vault"
+    : obj.boundary || obj.session_id ? "boundary"
+    : "hashicorp";
+  const denied = /deny|denied|refus|reject/i.test(String(obj.intention ?? "") + " " + msg);
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: product,
+    level: normalizeLevel(lvl),
+    category: product === "consul" ? "service_mesh" : "infrastructure",
+    message: [msg,
+              obj.source_name ? `src=${obj.source_name}` : "",
+              obj.destination_name ? `dst=${obj.destination_name}` : "",
+              obj.intention ? `intention=${obj.intention}` : "",
+              obj.accessor_id ? `accessor=${obj.accessor_id}` : ""].filter(Boolean).join(" "),
+    // The calling service is the principal in a mesh; the remote address is
+    // "ip:port" as Envoy reports it.
+    user: safeUser(obj.source_name ?? obj.user ?? obj.username),
+    hostname: typeof obj.destination_name === "string" ? obj.destination_name : undefined,
+    sourceIp: safeIp(typeof obj.remote_addr === "string"
+      ? obj.remote_addr.split(":")[0] : obj.remote_addr),
+    action: denied ? "deny" : undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "hashicorp-hclog-json",
+  };
+}
+
 export function parseConsul(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Accept both the legacy syslog-style "YYYY/MM/DD HH:MM:SS [LEVEL] msg"
@@ -2075,7 +2227,18 @@ export function parseFMC(line: string): NormalizedLog | null {
   const dstPort = line.match(/\bDstPort[=:\s]+(\d+)/i)?.[1];
   const proto = line.match(/\bProtocol[=:\s]+(\w+)/i)?.[1];
   const sid = line.match(/\bSID[=:\s]+(\d+)/i)?.[1];
-  const sigMsg = line.match(/\bMessage[=:\s]+"([^"]+)"/i)?.[1];
+  // The SFIMS syslog form QUOTES the signature name and the FMC key-value form
+  // does not — `Message=SERVER-WEBAPP Log4j JNDI remote code execution attempt`
+  // runs unquoted to end of line. Only the quoted spelling was read, so on the
+  // KV form the Snort rule name — the entire content of an intrusion event, and
+  // the only text that says WHAT was detected — was dropped, and the record
+  // fell to a fallback that rendered a bare `Blocked src -> dst policy=`. Every
+  // rule keyed on a signature name (Log4Shell among them) was therefore dark on
+  // this source. The unquoted capture ends at the next ` Key=` pair.
+  const sigMsg = line.match(/\bMessage[=:\s]+"([^"]+)"/i)?.[1]
+    ?? line.match(/\bMessage\s*[=:]\s*([^"\n]{1,300}?)(?=\s+[A-Z][A-Za-z_]{2,}\s*[=:]|$)/)?.[1]?.trim();
+  const gid = line.match(/\bGID[=:\s]+(\d+)/i)?.[1];
+  const classification = line.match(/\bClassification[=:\s]+([^\s,]{1,64})/i)?.[1];
   const inlineResult = line.match(/\bInlineResult[=:\s]+(\w+)/i)?.[1];
   const policy = line.match(/(?:policy|rule)[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
   const action = inlineResult ?? line.match(/\b(AC_BLOCKED_BY|AC_ALLOW|BLOCKED|ALLOW|DENY)\b/i)?.[1];
@@ -2088,12 +2251,23 @@ export function parseFMC(line: string): NormalizedLog | null {
     category: isIntrusion ? "ids" : "firewall",
     message: sigMsg
       ? `${sigMsg} [SID ${sid || "?"}] ${action || ""} ${src || ""} -> ${dst || ""}`.trim()
-      : `${action || "event"} ${src || ""} -> ${dst || ""} policy=${policy || ""}`,
+      // `policy=` was appended whether or not a policy had been named, so a
+      // record without one ended in an empty assignment — read as "the policy
+      // was blank" rather than "none was stated".
+      : [action || "event",
+         src && dst ? `${src} -> ${dst}` : "",
+         policy ? `policy=${policy}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
     protocol: safeProto(proto),
     action: action?.toLowerCase(),
+    fields: {
+      ...(sigMsg ? { threatName: sigMsg.slice(0, 200) } : {}),
+      ...(sid ? { signatureId: `${gid ?? "1"}:${sid}` } : {}),
+      ...(classification ? { category: classification.slice(0, 64) } : {}),
+      ...(policy ? { policyName: policy.slice(0, 128) } : {}),
+    },
     rawLine: line,
     parserUsed: "fmc",
   };
@@ -2264,12 +2438,30 @@ export function parseGrafana(line: string): NormalizedLog | null {
   const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
   const alertname = line.match(/(?:alertname|rule)[=:\s]+"?([^"',\s]+)/i)?.[1];
   const state = line.match(/state[=:\s]+(\S+)/i)?.[1];
+  const gfLogin = line.match(/\b(?:login|username|user)\s*=\s*"?([^"\s]{1,128})/i)?.[1];
+  const gfAddr = line.match(/\b(?:remote_addr|client)\s*=\s*"?([0-9a-fA-F.:]+)/i)?.[1];
+  const gfError = line.match(/\berror\s*=\s*"([^"]{1,200})"/i)?.[1];
+  const gfAuthFail = /invalid username or password|invalid password|unauthorized|login attempt failed/i.test(line);
   return {
     timestamp: new Date(),
     source: "grafana",
     level: normalizeLevel(level),
     category: "monitoring",
-    message: `${msg || ""} ${alertname ? `alert=${alertname}` : ""} ${state ? `state=${state}` : ""}`.trim() || line.substring(0, 200),
+    // Grafana's authn logger states the account being tried in `login=` and the
+    // peer in `remote_addr=`, and neither was read — so "Invalid username or
+    // password" arrived with no principal and no address, which is every field
+    // a brute-force rule needs.
+    message: [msg || "",
+              gfLogin ? `login=${gfLogin}` : "",
+              gfError ? `error=${gfError}` : "",
+              alertname ? `alert=${alertname}` : "",
+              state ? `state=${state}` : ""].filter(Boolean).join(" ").trim() || line.substring(0, 200),
+    sourceIp: safeIp(gfAddr),
+    user: safeUser(gfLogin),
+    // Authentication is one of the few classes where allow/deny genuinely IS
+    // the outcome; anything else Grafana logs gets no verdict invented for it.
+    action: gfAuthFail ? "deny" : undefined,
+    fields: gfAuthFail ? { outcome: "failure" } : undefined,
     rawLine: line,
     parserUsed: "grafana",
   };
@@ -2305,14 +2497,33 @@ export function parseGitlabRunner(line: string): NormalizedLog | null {
   if (!/gitlab.?runner|gitlab-runner/i.test(line)) return null;
   const level = line.match(/level[=:\s]+"?(\w+)"?/i)?.[1] || "info";
   const msg = line.match(/msg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
-  const job = line.match(/job[=:\s]+(\d+)/i)?.[1];
-  const project = line.match(/project[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const job = line.match(/\bjob[=:\s]+(\d+)/i)?.[1];
+  const project = line.match(/\bproject[=:\s]+"?([^"',\s]+)/i)?.[1];
+  // The runner's own identity and the coordinator's HTTP status. A runner
+  // whose token was revoked or rotated logs `forbidden` with status=403 on
+  // every poll, and both the status and WHICH runner is locked out were
+  // dropped — leaving an untyped error string that names no CI asset.
+  const runner = line.match(/\brunner[=:\s]+"?([A-Za-z0-9_.-]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+"?(\d{3})\b/i)?.[1];
+  const fields: Record<string, string | number> = {};
+  if (job) fields.jobId = job;
+  if (project) fields.projectId = project;
+  if (runner) fields.runnerId = runner;
+  if (status) fields.status = Number(status);
   return {
     timestamp: new Date(),
     source: "gitlab-runner",
     level: normalizeLevel(level),
     category: "devops",
-    message: `${msg || "ci_event"} job=${job || ""} project=${project || ""}`,
+    // Only name the parts the line actually carried. This used to append
+    // `job= project=` unconditionally, so a poll rejection — which names
+    // neither — rendered as "forbidden job= project=", two empty assignments
+    // read by a human as "the job and project are blank" rather than absent.
+    message: [msg || "ci_event",
+              job ? `job=${job}` : null,
+              project ? `project=${project}` : null,
+              runner ? `runner=${runner}` : null].filter(Boolean).join(" "),
+    fields: Object.keys(fields).length ? fields : undefined,
     rawLine: line,
     parserUsed: "gitlab-runner",
   };
@@ -2909,20 +3120,54 @@ export function parseInsightConnect(line: string): NormalizedLog | null {
 export function parseForescout(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/forescout|Forescout|CounterACT|counteract/i.test(line)) return null;
-  const ip = line.match(/ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
-  const host = line.match(/host[=:\s]+"?([^"',\s]+)/i)?.[1];
-  const action = line.match(/action[=:\s]+"?([^"',\s]+)/i)?.[1];
-  const policy = line.match(/policy[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
-  const isBlocked = /block|isolate|quarantine|deny/i.test(action || "");
+  // Explicit `=`/`:` only. The `\s` in these separator classes meant a bare
+  // space counted, so ordinary prose containing "host" or "policy" handed over
+  // its next word — the same trap the SAP parser had.
+  const ip = line.match(/\bip\s*[=:]\s*"?([0-9a-fA-F.:]+)/i)?.[1];
+  const hostRaw = line.match(/\bhost\s*[=:]\s*"?([^"',\s]+)/i)?.[1];
+  // CounterACT writes the endpoint's ADDRESS under `Host=`, so an IP was
+  // landing in the hostname column while `sourceIp` stayed empty — the two
+  // fields inverted, and the message rendered a bare `ip=` next to it.
+  const hostIsIp = hostRaw !== undefined && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostRaw);
+  const host = hostIsIp ? undefined : hostRaw;
+  // `[^"',\s]+` stopped at the space INSIDE the quoted value, so
+  // `Action="Assign to VLAN"` came back as "Assign" — a truncated verdict that
+  // no vocabulary recognises. Read the quoted form whole.
+  const action = line.match(/\baction\s*[=:]\s*"([^"]{1,64})"/i)?.[1]
+    ?? line.match(/\baction\s*[=:]\s*([^"',\s]+)/i)?.[1];
+  const policy = line.match(/\bpolicy\s*[=:]\s*"([^"]{1,200})"/i)?.[1]
+    ?? line.match(/\bpolicy\s*[=:]\s*([^"',\n]{1,200})/i)?.[1]?.trim();
+  // The RULE is why the policy matched — "Antivirus Not Running" — and it was
+  // dropped, so every match under one policy read identically.
+  const rule = line.match(/\brule\s*[=:]\s*"([^"]{1,200})"/i)?.[1];
+  const fsUser = line.match(/\buser\s*[=:]\s*"?([^"',\s]{1,128})/i)?.[1];
+  const segment = line.match(/\bsegment\s*[=:]\s*"([^"]{1,128})"/i)?.[1];
+  // Reassigning a non-compliant endpoint to a remediation VLAN IS an
+  // enforcement action; only the explicit block words were being counted.
+  const isBlocked = /block|isolate|quarantine|deny|assign to vlan|restrict/i.test(action || "");
   return {
     timestamp: new Date(),
     source: "forescout",
     level: isBlocked ? "warn" : "info",
     category: "nac",
-    message: `${action || "event"} host=${host || ""} ip=${ip || ""} policy=${policy || ""}`,
-    sourceIp: safeIp(ip),
+    // Only what the record carried — this used to append `host= ip= policy=`
+    // whether or not any of them was known.
+    message: [action || "event",
+              rule ? `rule="${rule}"` : "",
+              policy ? `policy="${policy}"` : "",
+              host ? `host=${host}` : "",
+              ip ?? (hostIsIp ? hostRaw : undefined) ? `ip=${ip ?? hostRaw}` : "",
+              fsUser ? `user=${fsUser}` : "",
+              segment ? `segment=${segment}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(ip ?? (hostIsIp ? hostRaw : undefined)),
     hostname: host,
+    user: safeUser(fsUser),
     action: action?.toLowerCase(),
+    fields: {
+      ...(rule ? { ruleName: rule.slice(0, 200) } : {}),
+      ...(policy ? { policyName: policy.slice(0, 200) } : {}),
+      ...(segment ? { site: segment.slice(0, 128) } : {}),
+    },
     rawLine: line,
     parserUsed: "forescout",
   };
@@ -3505,6 +3750,12 @@ export function parseBlueCoatProxySG(line: string): NormalizedLog | null {
               elff?.[4] && elff[4] !== "-" ? `user=${elff[4]}` : "",
               `client=${clientIp || ""}`].filter(Boolean).join(" "),
     sourceIp: safeIp(clientIp),
+    // The authenticated proxy user was printed into the MESSAGE and never put
+    // in the user column, so a denied download of an executable from a
+    // Malicious Sources category could not be grouped or counted by the person
+    // who requested it — the field every threshold and UEBA rule keys on. ELFF
+    // writes "-" when the request was unauthenticated, which safeUser refuses.
+    user: safeUser(elff?.[4] && elff[4] !== "-" ? elff[4] : undefined),
     // ELFF main-format column order is 'cs-uri-scheme cs-host cs-uri-port'
     // — pick the port straight after the scheme+host pair.
     port: safePort(line.match(/\s(?:https?|ssl|ftp|tcp)\s+\S+\s+(\d{1,5})\s/)?.[1]),

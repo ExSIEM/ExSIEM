@@ -64,7 +64,7 @@ const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: 2,
     title: "Company Information", 
-    description: "Tell us about your MSSP business",
+    description: "Tell us about your organization",
     icon: Building,
     required: true,
   },
@@ -92,7 +92,7 @@ const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: 6,
     title: "Network Assets",
-    description: "Add your client networks and assets",
+    description: "Add the networks and assets you monitor",
     icon: Network,
     required: false,
   },
@@ -140,8 +140,19 @@ export default function OnboardingWizard() {
       if (stepNumber < ONBOARDING_STEPS.length) {
         setCurrentStep(stepNumber + 1);
       }
-      
+
       queryClient.invalidateQueries({ queryKey: ["/api/onboarding/progress"] });
+
+      // The final step is completed by launching, so leaving for the dashboard
+      // IS its success path — no "Step Completed" toast on a page the operator
+      // is already leaving. Navigating only from here, after the completion
+      // succeeded, is what makes the record say 8 of 8: the launch button used
+      // to redirect on its own and the eighth step was never recorded at all.
+      if (stepNumber >= ONBOARDING_STEPS.length) {
+        window.location.href = "/";
+        return;
+      }
+
       toast({
         title: "Step Completed",
         description: "Your progress has been saved successfully.",
@@ -334,8 +345,19 @@ function DemoDataCard() {
     mutationFn: async () => apiJson("/api/demo/seed", "POST", { scenario: "all" }),
     onSuccess: (result: any) => {
       setSeeded(true);
-      queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/siem/alerts"] });
+      // Everything, not a list of keys. Demo seeding writes logs, alerts,
+      // offenses and their artifacts at once, so essentially every data product
+      // in the app is now stale — dashboards, counts, MITRE coverage, the threat
+      // map. This enumerated three keys and missed `/api/offenses/counts`, so
+      // the first thing a new user saw after "demo data loaded" was an offense
+      // list with 28 rows above four cards reading zero (B54-UX-001): the
+      // product contradicting itself at the exact moment it is proving value.
+      // Enumerating is what produced that, and the next data product added would
+      // reintroduce it, so the seed invalidates the whole cache instead.
+      // invalidateQueries() refetches the ACTIVE queries rather than dropping
+      // data like clear() does, so the user mid-onboarding sees a refresh, not
+      // a screen of spinners.
+      queryClient.invalidateQueries();
       toast({
         title: "Demo data loaded",
         description: `${result?.totals?.logs || 0} logs, ${result?.totals?.alerts || 0} alerts, ${result?.totals?.offenses || 0} offenses created`,
@@ -412,7 +434,7 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
   const renderStepContent = () => {
     switch (step) {
       case 1:
-        return <WelcomeStep />;
+        return <WelcomeStep data={data} />;
       case 2:
         return <CompanyInfoStep data={data} onDataChange={onDataChange} />;
       case 3:
@@ -426,7 +448,12 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
       case 7:
         return <SecurityPoliciesStep data={data} onDataChange={onDataChange} />;
       case 8:
-        return <LaunchStep progress={progress} />;
+        // onFinish is the same completion path the footer's Launch button uses.
+        // The step body carries its own "Go to Dashboard" exit, and it used to
+        // redirect on its own — so an operator who left that way never recorded
+        // step 8 and onboarding sat at 7 of 8 forever, which is the defect the
+        // footer button was fixed for. Both exits complete.
+        return <LaunchStep progress={progress} onFinish={handleNext} isLoading={isLoading} />;
       default:
         return null;
     }
@@ -471,13 +498,19 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
                 <ArrowRight className="h-4 w-4 ml-2" />
               </Button>
             ) : (
-              <Button 
-                onClick={() => window.location.href = "/"}
+              // Launch is the completion of the LAST step, not an escape from
+              // it. Redirecting on its own left the eighth step unrecorded
+              // permanently — onboarding sat at 7 of 8 forever, on an account
+              // that had finished it. Same handler as Next: persist, then the
+              // mutation's success path navigates.
+              <Button
+                onClick={handleNext}
+                disabled={isLoading}
                 className="bg-green-600 hover:bg-green-700"
                 data-testid="button-launch"
               >
                 <Rocket className="h-4 w-4 mr-2" />
-                Launch ExSIEM
+                {isLoading ? "Finishing setup..." : "Launch ExSIEM"}
               </Button>
             )}
           </div>
@@ -488,7 +521,26 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
 }
 
 // Individual step components
-function WelcomeStep() {
+/**
+ * Which deployment model the operator has already told us they are.
+ *
+ * The wizard was written for one customer shape — a managed security service
+ * provider — and kept that framing after the operator selected a different one.
+ * A Build 60 first-run engineer setting up an INTERNAL SOC picked "Enterprise
+ * Security" and was still asked to set up their "MSSP business", still told the
+ * wizard would connect their "first clients", and still had to answer "Number of
+ * Clients" from a list whose smallest option is 1-10 — with no external clients
+ * at all. There was no truthful answer available, so the field could only be
+ * left blank or filled in wrongly, and either way the platform learned nothing.
+ *
+ * The industry select already carries the answer. This just reads it.
+ */
+function isServiceProvider(industry?: string): boolean {
+  return industry === "mssp" || industry === "consulting";
+}
+
+function WelcomeStep({ data }: { data: any }) {
+  const serviceProvider = isServiceProvider(data?.industry);
   return (
     <div className="text-center space-y-6">
       <div className="mx-auto w-24 h-24 bg-blue-100 dark:bg-blue-900/20 rounded-full flex items-center justify-center">
@@ -497,9 +549,10 @@ function WelcomeStep() {
       <div>
         <h3 className="text-xl font-semibold mb-2">Welcome to ExSIEM</h3>
         <p className="text-gray-600 dark:text-gray-300 max-w-2xl mx-auto">
-          Let's get your MSSP cybersecurity platform set up. This wizard will guide you through 
-          configuring your threat intelligence system, setting up your team, and connecting your 
-          first clients. The entire process takes about 10-15 minutes.
+          {serviceProvider
+            ? "Let's get your managed security platform set up. This wizard will guide you through configuring your threat intelligence system, setting up your team, and connecting your first clients."
+            : "Let's get your security operations platform set up. This wizard will guide you through configuring your threat intelligence system, setting up your team, and connecting your first log sources."}
+          {" "}The entire process takes about 10-15 minutes.
         </p>
       </div>
       <div className="grid md:grid-cols-3 gap-4 mt-8">
@@ -522,7 +575,9 @@ function WelcomeStep() {
             <Users className="h-6 w-6 text-blue-600" />
           </div>
           <h4 className="font-medium">Multi-Tenant</h4>
-          <p className="text-sm text-gray-600 dark:text-gray-300">Built for MSSPs</p>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            {serviceProvider ? "Built for MSSPs" : "Isolated business units"}
+          </p>
         </div>
       </div>
     </div>
@@ -530,23 +585,28 @@ function WelcomeStep() {
 }
 
 function CompanyInfoStep({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+  const serviceProvider = isServiceProvider(data.industry);
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-lg font-semibold mb-4">Company Information</h3>
+        <h3 className="text-lg font-semibold mb-4">
+          {serviceProvider ? "Company Information" : "Organization Information"}
+        </h3>
         <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Tell us about your MSSP business to customize your ExSIEM experience.
+          {serviceProvider
+            ? "Tell us about your managed security business to customize your ExSIEM experience."
+            : "Tell us about your organization to customize your ExSIEM experience."}
         </p>
       </div>
 
       <div className="grid md:grid-cols-2 gap-6">
         <div className="space-y-2">
-          <Label htmlFor="companyName">Company Name *</Label>
+          <Label htmlFor="companyName">{serviceProvider ? "Company Name *" : "Organization Name *"}</Label>
           <Input
             id="companyName"
             value={data.companyName || ""}
             onChange={(e) => onDataChange("companyName", e.target.value)}
-            placeholder="e.g., SecureGuard MSSP"
+            placeholder={serviceProvider ? "e.g., SecureGuard MSSP" : "e.g., Northstar Engineering"}
             data-testid="input-company-name"
           />
         </div>
@@ -579,29 +639,53 @@ function CompanyInfoStep({ data, onDataChange }: { data: any; onDataChange: (fie
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="clientCount">Number of Clients</Label>
+          {/* The same question, asked in the operator's own terms — and, for an
+              internal SOC, with an answer that is actually true of them. */}
+          <Label htmlFor="clientCount">
+            {serviceProvider ? "Number of Clients" : "Monitored Business Units"}
+          </Label>
           <Select value={data.clientCount || ""} onValueChange={(value) => onDataChange("clientCount", value)}>
             <SelectTrigger data-testid="select-client-count">
               <SelectValue placeholder="Select range" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="1-10">1-10 clients</SelectItem>
-              <SelectItem value="11-25">11-25 clients</SelectItem>
-              <SelectItem value="26-50">26-50 clients</SelectItem>
-              <SelectItem value="51-100">51-100 clients</SelectItem>
-              <SelectItem value="100+">100+ clients</SelectItem>
+              {serviceProvider ? (
+                <>
+                  <SelectItem value="1-10">1-10 clients</SelectItem>
+                  <SelectItem value="11-25">11-25 clients</SelectItem>
+                  <SelectItem value="26-50">26-50 clients</SelectItem>
+                  <SelectItem value="51-100">51-100 clients</SelectItem>
+                  <SelectItem value="100+">100+ clients</SelectItem>
+                </>
+              ) : (
+                <>
+                  <SelectItem value="internal-soc">Single organization — no external clients</SelectItem>
+                  <SelectItem value="1-10">2-10 business units</SelectItem>
+                  <SelectItem value="11-25">11-25 business units</SelectItem>
+                  <SelectItem value="26-50">26-50 business units</SelectItem>
+                  <SelectItem value="51-100">51-100 business units</SelectItem>
+                  <SelectItem value="100+">100+ business units</SelectItem>
+                </>
+              )}
             </SelectContent>
           </Select>
+          <p className="text-xs text-muted-foreground">
+            {serviceProvider
+              ? "Each client becomes an isolated tenant with its own data, rules and reporting."
+              : "Each unit becomes an isolated tenant. A single-organization SOC needs only one."}
+          </p>
         </div>
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="description">Company Description</Label>
+        <Label htmlFor="description">{serviceProvider ? "Company Description" : "Organization Description"}</Label>
         <Textarea
           id="description"
           value={data.description || ""}
           onChange={(e) => onDataChange("description", e.target.value)}
-          placeholder="Brief description of your cybersecurity services..."
+          placeholder={serviceProvider
+            ? "Brief description of your cybersecurity services..."
+            : "Brief description of your organization and what this SOC protects..."}
           rows={3}
           data-testid="textarea-description"
         />
@@ -679,14 +763,28 @@ function NotificationStep({ data, onDataChange }: { data: any; onDataChange: (fi
     <div className="space-y-6">
       <div>
         <h3 className="text-lg font-semibold mb-4">Notification Preferences</h3>
-        <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Configure how your team receives security alerts and notifications.
+        {/*
+          This said "Configure how your team receives security alerts" over four
+          checkboxes that collect no recipient, no provider and no test — and are
+          not applied to notification configuration at all. An administrator
+          could finish the step believing alerting worked. Ticking a box here is
+          a stated preference; delivery is set up on its own page, and until it
+          is, nothing is sent anywhere.
+        */}
+        <p className="text-gray-600 dark:text-gray-300 mb-2">
+          Which channels you'd like security alerts delivered through. This records a
+          preference for later setup — it does not configure delivery.
+        </p>
+        <p className="text-sm text-amber-700 dark:text-amber-300 mb-6">
+          No alert is delivered anywhere until a channel is configured and tested on{" "}
+          <a href="/notifications" className="underline">Notification Channels</a>,
+          where you add the recipient or provider and send a test.
         </p>
       </div>
 
       <div className="space-y-6">
         <div className="space-y-4">
-          <h4 className="font-medium">Alert Channels</h4>
+          <h4 className="font-medium">Preferred alert channels</h4>
           {["email", "slack", "teams", "webhook"].map((channel) => (
             <div key={channel} className="flex items-center space-x-3">
               <input
@@ -771,7 +869,7 @@ function NetworkAssetsStep({ data, onDataChange }: { data: any; onDataChange: (f
       <div>
         <h3 className="text-lg font-semibold mb-4">Network Assets</h3>
         <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Set up your initial client networks and asset monitoring (optional).
+          Set up the networks and assets this deployment will monitor (optional).
         </p>
       </div>
 
@@ -858,7 +956,11 @@ function SecurityPoliciesStep({ data, onDataChange }: { data: any; onDataChange:
   );
 }
 
-function LaunchStep({ progress }: { progress?: OnboardingProgress }) {
+function LaunchStep({ progress, onFinish, isLoading }: {
+  progress?: OnboardingProgress;
+  onFinish: () => void;
+  isLoading?: boolean;
+}) {
   const completedSteps = progress?.completedSteps?.length || 0;
   const totalSteps = ONBOARDING_STEPS.length;
   const completionPercentage = (completedSteps / totalSteps) * 100;
@@ -870,32 +972,58 @@ function LaunchStep({ progress }: { progress?: OnboardingProgress }) {
       </div>
       
       <div>
-        <h3 className="text-xl font-semibold mb-2">Ready to Launch!</h3>
+        <h3 className="text-xl font-semibold mb-2">Setup recorded</h3>
+        {/*
+          This used to read "Your ExSIEM platform is ready for production use" —
+          unconditionally, in the same box that then listed "Start uploading
+          security logs" and "Configure AI model API keys" as things still to do.
+          The wizard collects an organisation profile. It does not ingest a log,
+          deliver an alert, reach a model or take a backup, so it is not in a
+          position to certify any of them. Say what was actually done.
+        */}
         <p className="text-gray-600 dark:text-gray-300 max-w-2xl mx-auto">
-          Congratulations! You've completed {completedSteps} of {totalSteps} setup steps 
-          ({Math.round(completionPercentage)}% complete). Your ExSIEM platform is ready for production use.
+          You've completed {completedSteps} of {totalSteps} setup steps
+          ({Math.round(completionPercentage)}% complete). Your organisation profile is saved and
+          the platform is installed. Monitoring is not live yet — the checks below are what turn
+          an installed platform into one that is actually observing and able to respond.
         </p>
       </div>
 
-      <div className="bg-green-50 dark:bg-green-900/20 p-6 rounded-lg">
-        <h4 className="font-semibold text-green-900 dark:text-green-100 mb-4">What's Next?</h4>
-        <div className="grid md:grid-cols-2 gap-4 text-left">
-          <div>
-            <h5 className="font-medium text-green-800 dark:text-green-200">Immediate Actions:</h5>
-            <ul className="text-sm text-green-700 dark:text-green-300 mt-2 space-y-1">
-              <li>• Start uploading security logs</li>
-              <li>• Invite your team members</li>
-              <li>• Configure AI model API keys</li>
-            </ul>
-          </div>
-          <div>
-            <h5 className="font-medium text-green-800 dark:text-green-200">Next Steps:</h5>
-            <ul className="text-sm text-green-700 dark:text-green-300 mt-2 space-y-1">
-              <li>• Add client networks</li>
-              <li>• Set up monitoring dashboards</li>
-              <li>• Review threat intelligence</li>
-            </ul>
-          </div>
+      <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 p-6 rounded-lg text-left">
+        <h4 className="font-semibold text-amber-900 dark:text-amber-100 mb-1">
+          Before this is production monitoring
+        </h4>
+        <p className="text-sm text-amber-800/80 dark:text-amber-200/80 mb-4">
+          None of these has been verified by the setup wizard. Each links to the page that can
+          prove it.
+        </p>
+        <div className="grid md:grid-cols-2 gap-4">
+          <ul className="text-sm text-amber-800 dark:text-amber-200 space-y-2">
+            <li>
+              • <a href="/log-sources" className="underline">Send telemetry from a real source</a>
+              {" "}— a SIEM with no verified source is not observing anything
+            </li>
+            <li>
+              • <a href="/notifications" className="underline">Configure and test alert delivery</a>
+              {" "}— the preference you chose does not create a channel
+            </li>
+            <li>
+              • <a href="/ai-models" className="underline">Add an AI model and run its test</a>
+              {" "}— until one passes, AI-dependent features fall back or fail
+            </li>
+          </ul>
+          <ul className="text-sm text-amber-800 dark:text-amber-200 space-y-2">
+            <li>
+              • <a href="/users" className="underline">Invite your team and enable MFA</a>
+            </li>
+            <li>
+              • <a href="/backup-dashboard" className="underline">Take a backup and confirm it completed</a>
+            </li>
+            <li>
+              • <a href="/system-health" className="underline">Run the system health checks</a>
+              {" "}— they report what is verified, not what is configured
+            </li>
+          </ul>
         </div>
       </div>
 
@@ -903,13 +1031,14 @@ function LaunchStep({ progress }: { progress?: OnboardingProgress }) {
         <Button variant="outline" onClick={() => window.open("/docs", "_blank")}>
           View Documentation
         </Button>
-        <Button 
-          onClick={() => window.location.href = "/"}
+        <Button
+          onClick={onFinish}
+          disabled={isLoading}
           className="bg-green-600 hover:bg-green-700"
           data-testid="button-go-to-dashboard"
         >
           <Rocket className="h-4 w-4 mr-2" />
-          Go to Dashboard
+          {isLoading ? "Finishing setup..." : "Go to Dashboard"}
         </Button>
       </div>
     </div>

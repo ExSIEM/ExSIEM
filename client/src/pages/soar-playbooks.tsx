@@ -1104,6 +1104,134 @@ function AiRefinePlaybookDialog({ playbook }: { playbook: Playbook }) {
   );
 }
 
+// ── Version history ──────────────────────────────────────────────────────────
+// Snapshots recorded server-side after every meaningful mutation (create,
+// edits, step edits, AI generate/refine, revert). Revert restores a snapshot
+// verbatim and appends a new version — history is never rewritten.
+const CHANGE_SOURCE_LABEL: Record<string, string> = {
+  create: "Created",
+  edit: "Edited",
+  steps_edit: "Steps edited",
+  ai_generate: "AI generated",
+  ai_refine: "AI refined",
+  revert: "Reverted",
+};
+
+function PlaybookHistoryDialog({ playbook }: { playbook: Playbook }) {
+  const [open, setOpen] = useState(false);
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: versions = [], isLoading } = useQuery<Array<{
+    version: number; changeSource: string; createdAt: string | null; name: string; stepCount: number; isEnabled: boolean;
+  }>>({
+    queryKey: ["/api/soar/playbooks", playbook.id, "versions"],
+    enabled: open,
+  });
+
+  const revertMutation = useMutation({
+    mutationFn: (version: number) => apiJson(`/api/soar/playbooks/${playbook.id}/revert`, "POST", { version }),
+    onSuccess: (_d, version) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks", playbook.id, "steps"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks", playbook.id, "versions"] });
+      toast({ title: `Reverted to version ${version}`, description: "The restored state was recorded as a new version." });
+    },
+    onError: (e: any) => toast({ title: "Revert failed", description: e?.message || "Operation failed", variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button size="sm" variant="ghost" aria-label={`Version history for ${playbook.name}`} title="Version history — every edit and AI refinement, revertible">
+          <History className="h-4 w-4" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <History className="h-5 w-5" />
+            Version History — {playbook.name}
+          </DialogTitle>
+        </DialogHeader>
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground py-4">Loading history…</p>
+        ) : versions.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4">
+            No versions recorded yet — history starts with the next edit.
+          </p>
+        ) : (
+          <div className="space-y-2 mt-2">
+            {versions.map((v, i) => (
+              <div key={v.version} className="flex items-center justify-between border rounded-md px-3 py-2 text-sm">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="font-mono text-xs text-muted-foreground shrink-0">v{v.version}</span>
+                  <Badge variant="secondary" className="text-xs shrink-0">{CHANGE_SOURCE_LABEL[v.changeSource] ?? v.changeSource}</Badge>
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{v.name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {v.stepCount} step{v.stepCount === 1 ? "" : "s"} · {v.isEnabled ? "enabled" : "disabled"}
+                      {v.createdAt && !isNaN(new Date(v.createdAt).getTime()) ? ` · ${new Date(v.createdAt).toLocaleString()}` : ""}
+                    </p>
+                  </div>
+                </div>
+                {i === 0 ? (
+                  <Badge variant="outline" className="text-xs shrink-0">Current</Badge>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    disabled={revertMutation.isPending}
+                    onClick={() => revertMutation.mutate(v.version)}
+                    title={`Restore version ${v.version} exactly as it was (including its enabled state)`}
+                  >
+                    Revert
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ── AI run summary ───────────────────────────────────────────────────────────
+function ExecutionSummaryButton({ executionId }: { executionId: string }) {
+  const [summary, setSummary] = useState<{ text: string; modelUsed?: string } | null>(null);
+  const [open, setOpen] = useState(false);
+  const { toast } = useToast();
+  const summarizeMutation = useMutation({
+    mutationFn: () => apiJson<{ summary: string; modelUsed?: string }>(`/api/soar/executions/${executionId}/summarize`, "POST", {}),
+    onSuccess: (d) => { setSummary({ text: d.summary, modelUsed: d.modelUsed }); setOpen(true); },
+    onError: (e: any) => toast({ title: "Summary failed", description: e?.message || "Check the incident_response model assignment.", variant: "destructive" }),
+  });
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={summarizeMutation.isPending}
+        onClick={() => (summary ? setOpen(true) : summarizeMutation.mutate())}
+        title="AI summary of this run — what happened, what was enforced, recommended follow-up"
+      >
+        {summarizeMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Sparkles className="h-5 w-5" /> Run Summary</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm whitespace-pre-wrap">{summary?.text}</p>
+          {summary?.modelUsed && <p className="text-[11px] text-muted-foreground">Generated by {summary.modelUsed}</p>}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 export default function SoarPlaybooksPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -1916,6 +2044,7 @@ export default function SoarPlaybooksPage() {
                             Visual Builder
                           </Button>
                           <AiRefinePlaybookDialog playbook={playbook} />
+                          <PlaybookHistoryDialog playbook={playbook} />
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1999,6 +2128,9 @@ export default function SoarPlaybooksPage() {
                             </div>
                           </div>
                           <div className="flex items-center gap-4">
+                            {["completed", "completed_with_errors", "failed"].includes(execution.status) && (
+                              <ExecutionSummaryButton executionId={execution.id} />
+                            )}
                             {execution.status === "waiting_approval" && (
                               <div className="flex items-center gap-2">
                                 <Button
