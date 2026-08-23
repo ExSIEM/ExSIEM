@@ -6072,7 +6072,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 173. Claroty / Dragos ICS/OT syslog
-  if ((NG.has(6515809)||NG.has(6582881)) && /*lit:claroty,dragos*/ /claroty|Claroty|dragos|Dragos/i.test(trimmed) && /alert|threat|anomaly|policy/i.test(trimmed)) {
+  // The second test must stay in step with parseClarotyDragosSyslog's own
+  // guard — widening the parser alone is dead code, because this pre-filter
+  // decides whether it is ever called.
+  if ((NG.has(6515809)||NG.has(6582881)) && /*lit:claroty,dragos*/ /claroty|Claroty|dragos|Dragos/i.test(trimmed) && /alert|threat|anomaly|policy|detection|\bquad=|\balert.?type=|\basset=/i.test(trimmed)) {
     const parsed = parseClarotyDragosSyslog(trimmed);
     if (parsed) return _memoHit(parseClarotyDragosSyslog, parsed);
   }

@@ -1486,6 +1486,54 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "guardduty-syslog-asserted-a-block-it-has-no-data-path-to-make",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "claroty-dragos-span-port-monitor-asserted-it-prevented-the-ot-write",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "dragos-detection-records-fell-to-kv-generic-critical-filed-as-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "claroty-dragos-never-read-src-or-dst-ip-from-the-ot-record",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "ironnet-numeric-severity-unread-every-scored-alert-rendered-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "ironnet-asserted-a-verdict-and-never-named-the-analytic-that-fired",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "lookout-asserted-the-malicious-app-was-stopped-when-it-was-only-found",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "guardduty-dropped-its-finding-title-and-repeat-count",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

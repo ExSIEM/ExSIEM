@@ -3085,7 +3085,17 @@ export function parseLookout(obj: any): NormalizedLog | null {
     message: `[Lookout] device=${obj.deviceFriendlyName || obj.deviceId} platform=${obj.platform} threat="${threat.name}" severity=${threat.severity} type=${threat.type || ""}`,
     hostname: obj.deviceFriendlyName || obj.deviceId,
     user: safeUser(obj.userEmail || obj.userName),
-    action: "deny",
+    // Lookout is a mobile threat DETECTION service. It classifies an app or a
+    // device state and reports it; any actual containment is a separate MDM
+    // action taken elsewhere. `deny` claimed the malicious app had been
+    // stopped when the record only says it was found — and it is still
+    // installed and still running.
+    fields: {
+      ...(threat.type ? { threatType: String(threat.type).slice(0, 64) } : {}),
+      ...(threat.name ? { threatName: String(threat.name).slice(0, 128) } : {}),
+      ...(threat.severity ? { vendorSeverity: String(threat.severity).slice(0, 16) } : {}),
+      ...(obj.platform ? { devicePlatform: String(obj.platform).slice(0, 32) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "lookout",
   };

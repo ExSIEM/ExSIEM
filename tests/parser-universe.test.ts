@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 224;    // may only grow
+  const FIXED_FLOOR = 232;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7216,6 +7216,103 @@ const covered = new Set<string>();
     ok(g?.fields?.attackType === "rfi",
       `3cm: Glastopf ${label} keys the attack class (got ${g?.fields?.attackType})`);
   }
+}
+
+// ── 3cn. Detectors crediting themselves with a block, and a score never read ─
+// Continuing the sweep 3cm started. Every product here observes and reports:
+// GuardDuty reads CloudTrail, VPC flow and DNS logs and has no data path;
+// Claroty and Dragos sit on a span port precisely because an ICS network
+// cannot tolerate an inline device; IronDefense analyses a tap; Lookout
+// classifies an app. None of them can stop anything, and all four asserted
+// that they had.
+{
+  // AWS GuardDuty — an SSH brute force it only watched, reported as stopped.
+  const gd: any = parseLogLine(
+    `2026-08-22T06:00:00Z host guardduty: severity=8 type=UnauthorizedAccess:EC2/SSHBruteForce accountId=123456789012 region=us-east-1 resourceType=Instance instanceId=i-0abc123 title="SSH brute force" count=42`);
+  ok(gd?.parserUsed === "guardduty-syslog",
+    `3cn: the GuardDuty finding still routes to its own parser (got ${gd?.parserUsed})`);
+  ok(!gd?.action,
+    `3cn: GuardDuty detects and has no data path — it blocks nothing (got ${gd?.action})`);
+  ok(gd?.level === "error",
+    `3cn: severity 8 is not routine (got ${gd?.level})`);
+  ok(gd?.fields?.findingCount === 42,
+    `3cn: one failed SSH login and forty-two are not the same finding (got ${gd?.fields?.findingCount})`);
+  ok(/SSH brute force/.test(String(gd?.message)),
+    `3cn: the finding's own title reaches the message (got ${gd?.message})`);
+  ok(gd?.fields?.findingType === "UnauthorizedAccess:EC2/SSHBruteForce"
+     && gd?.fields?.accountId === "123456789012" && gd?.fields?.cloudRegion === "us-east-1",
+    `3cn: finding type, account and region are columns (got ${JSON.stringify(gd?.fields)})`);
+
+  // Claroty — a passive OT monitor reporting an unauthorized write to a PLC.
+  const cl: any = parseLogLine(
+    `2026-08-22T06:10:00Z host claroty: alert_type=UnauthorizedWrite severity=high src_ip=10.20.1.5 dst_ip=10.20.9.9 protocol=modbus site=Plant1 asset=PLC-3 description="Write to holding register"`);
+  ok(cl?.parserUsed === "ot-security-syslog",
+    `3cn: the Claroty record routes to the OT parser (got ${cl?.parserUsed})`);
+  ok(!cl?.action,
+    `3cn: a span-port OT monitor observes the write, it does not prevent it (got ${cl?.action})`);
+  // The addresses were never read at all — which station wrote to which
+  // controller is the entire finding on a plant floor.
+  ok(cl?.sourceIp === "10.20.1.5" && cl?.destinationIp === "10.20.9.9",
+    `3cn: both ends of the OT write (got ${cl?.sourceIp} → ${cl?.destinationIp})`);
+  ok(cl?.fields?.otProtocol === "modbus" && cl?.fields?.targetObject === "PLC-3",
+    `3cn: the controller and the protocol are columns (got ${JSON.stringify(cl?.fields)})`);
+  ok(/Write to holding register/.test(String(cl?.message)),
+    `3cn: the vendor's own description survives (got ${cl?.message})`);
+
+  // Dragos names its records `detection_id` and classes them by `quad` —
+  // neither word was in the parser's second gate, so a CRITICAL OT detection
+  // matched the vendor test, failed that one, and fell through to the generic
+  // key=value parser, which filed it as info/general.
+  const dg: any = parseLogLine(
+    `2026-08-22T06:11:00Z host dragos: detection_id=DRG-991 severity=critical src_ip=10.20.1.6 dst_ip=10.20.9.10 protocol=dnp3 asset=RTU-2 quad=CONFIGURATION`);
+  ok(dg?.parserUsed === "ot-security-syslog",
+    `3cn: a Dragos detection reaches the OT parser, not the generic one (got ${dg?.parserUsed})`);
+  ok(dg?.level === "error" && dg?.category === "ot-security",
+    `3cn: a critical OT detection is not info/general (got ${dg?.level}/${dg?.category})`);
+  ok(dg?.fields?.detectionId === "DRG-991" && dg?.fields?.otProtocol === "dnp3",
+    `3cn: the detection id and protocol are columns (got ${JSON.stringify(dg?.fields)})`);
+
+  // IronNet IronDefense — the ladder only ever matched the WORDS
+  // critical/high/medium, and IronDefense scores numerically, so `severity=90`
+  // matched nothing and rendered `info`, below every alerting threshold.
+  const irn: any = parseLogLine(
+    "2026-08-22T06:20:00Z host ironnet: alert_id=IN-5521 severity=90 src_ip=192.0.2.55 dst_ip=10.1.1.9 analytic=BeaconDetection confidence=0.93");
+  ok(irn?.parserUsed === "ironnet",
+    `3cn: the IronNet alert routes to its own parser (got ${irn?.parserUsed})`);
+  ok(irn?.level === "error",
+    `3cn: a numeric severity of 90 is not informational (got ${irn?.level})`);
+  ok(!irn?.action,
+    `3cn: IronDefense analyses a tap — it renders no verdict (got ${irn?.action})`);
+  ok(irn?.fields?.alertType === "BeaconDetection" && /BeaconDetection/.test(String(irn?.message)),
+    `3cn: the analytic that fired is named, not "alert" (got ${irn?.message})`);
+  ok(irn?.fields?.confidence === "0.93",
+    `3cn: IronDefense's own confidence is a column (got ${irn?.fields?.confidence})`);
+  // A scale this parser does not recognise must still never come out
+  // informational — an NDR alert is by construction not routine.
+  const irnLow: any = parseLogLine(
+    "2026-08-22T06:21:00Z host ironnet: alert_id=IN-5522 severity=12 src_ip=192.0.2.56 dst_ip=10.1.1.9 analytic=DomainGeneration");
+  ok(irnLow?.level === "warn",
+    `3cn: an unrecognised numeric band floors at warn, never info (got ${irnLow?.level})`);
+  // The word ladder it always had must keep working.
+  const irnWord: any = parseLogLine(
+    "2026-08-22T06:22:00Z host ironnet: alert_name=Exfil severity=critical src_ip=192.0.2.57 dst_ip=10.1.1.9");
+  ok(irnWord?.level === "error",
+    `3cn: the word ladder still reads critical (got ${irnWord?.level})`);
+
+  // Lookout — a malicious app that was FOUND, reported as stopped. It is still
+  // installed and still running; containment is a separate MDM action.
+  const lk: any = parseLogLine(JSON.stringify({ deviceId: "dev-77",
+    deviceFriendlyName: "sam-iphone", platform: "iOS", userEmail: "sam@corp.example",
+    detectedAt: "2026-08-22T06:30:00Z",
+    threat: { name: "Pegasus", severity: "Critical", type: "MALWARE" } }));
+  ok(lk?.parserUsed === "lookout",
+    `3cn: the Lookout alert routes to its own parser (got ${lk?.parserUsed})`);
+  ok(!lk?.action,
+    `3cn: Lookout classifies the app, it does not remove it (got ${lk?.action})`);
+  ok(lk?.user === "sam@corp.example" && lk?.level === "error",
+    `3cn: whose device, and a critical mobile threat is not warn (got ${lk?.user}/${lk?.level})`);
+  ok(lk?.fields?.threatName === "Pegasus" && lk?.fields?.threatType === "MALWARE",
+    `3cn: the threat is a column, not only prose (got ${JSON.stringify(lk?.fields)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
