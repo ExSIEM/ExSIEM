@@ -152,6 +152,14 @@ function buildSchema(compression: ParquetCompression) {
     // Optional enrichment fields
     iocs:             { type: "UTF8",             optional: true, compression: c },
     storage_tier:     { type: "UTF8",             optional: true, compression: c },
+    // Original unparsed line + parser ECS tree, stored as JSON text. Appending
+    // columns is forward-compatible (readers of older files just see them
+    // absent), and these two are what make a cold-tier hit an actual piece of
+    // evidence rather than the parser's summary of one. Both are highly
+    // repetitive within a batch, so the dictionary/RLE encoding this writer
+    // pre-sorts for absorbs them cheaply.
+    raw_payload:        { type: "UTF8",           optional: true, compression: c },
+    normalized_payload: { type: "UTF8",           optional: true, compression: c },
   });
 }
 
@@ -186,6 +194,15 @@ function coerceRow(r: any): Record<string, unknown> {
   // complexity for a column that's almost always empty in real corpora.
   if (Array.isArray(r.iocs) && r.iocs.length > 0) out.iocs = r.iocs.join(",");
   put("storage_tier", r.storageTier ?? r.storage_tier);
+  // jsonb arrives as an object from pg and as a string from a re-read file;
+  // normalise to text either way so the column round-trips identically.
+  const asJsonText = (v: unknown): string | undefined => {
+    if (v == null) return undefined;
+    if (typeof v === "string") return v;
+    try { return JSON.stringify(v); } catch { return undefined; }
+  };
+  put("raw_payload",        asJsonText(r.rawPayload        ?? r.raw_payload));
+  put("normalized_payload", asJsonText(r.normalizedPayload ?? r.normalized_payload));
   return out;
 }
 

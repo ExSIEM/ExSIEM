@@ -46,6 +46,7 @@ import {
 import { eq, and, desc, sql, gte, or, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
+import { probe, takeCapped } from "./sweepCoverage";
 
 const log = createChildLogger("causality");
 
@@ -595,7 +596,10 @@ export async function runCausalityAnalysis(tenantId?: string): Promise<{
       ? [{ id: tenantId }]
       // Cap the sweep like the sibling engines (attackChainPredictor 100,
       // breachLikelihood 200) so one very large fleet can't run unbounded.
-      : await db.select({ id: tenants.id }).from(tenants).limit(500);
+      : takeCapped(
+          await db.select({ id: tenants.id }).from(tenants).limit(probe(500)),
+          500, "causality:tenants", "tenant",
+        );
 
     for (const tenant of targetTenants) {
       tenantsProcessed++;

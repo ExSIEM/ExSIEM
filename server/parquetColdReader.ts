@@ -70,6 +70,12 @@ export interface ColdRow {
   message?: string;
   iocs?: string[];
   storage_tier?: string;
+  /** Original unparsed log line + parser ECS tree, as JSON text. Written by
+   *  parquetColdWriter but NOT in FAST_COLUMNS — same trade-off as `iocs`:
+   *  it is the widest column in the schema and a row-detail concern, so the
+   *  table-listing scan skips it. Ask for it explicitly via `columns`. */
+  raw_payload?: string;
+  normalized_payload?: string;
   [k: string]: any;
 }
 

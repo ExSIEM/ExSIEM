@@ -1108,7 +1108,14 @@ export const logObjectReferences = pgTable("log_object_references", {
 
   // Compression telemetry — bytes of the source NDJSON-equivalent. Populated
   // for parquet writes; used to render the per-bucket compression ratio.
-  uncompressedBytes: integer("uncompressed_bytes"),
+  // bigint, matching the `ADD COLUMN IF NOT EXISTS uncompressed_bytes BIGINT`
+  // in storageTieringEngine.ensureLogObjectReferencesUncompressedColumn: that
+  // ALTER is a no-op once drizzle has already created the column, so declaring
+  // integer here is what the DB actually got, and the widening the code asks
+  // for never happened. Modeled as a JS number (mode:"number") because every
+  // reader treats it as one; a cold object is bounded by BATCH_SIZE=5000 rows,
+  // far below Number.MAX_SAFE_INTEGER.
+  uncompressedBytes: bigint("uncompressed_bytes", { mode: "number" }),
 
   // Column stats sidecar for SQL file pruning + bloom-filter substring
   // probe. Shape: { source: [...], level: [...], ..., _msg_bloom: "<b64>" }.

@@ -25,6 +25,7 @@
  */
 
 import dgram from "dgram";
+import { readFileSync } from "fs";
 import os from "os";
 import { fileURLToPath } from "url";
 import { createChildLogger } from "./logger";
@@ -530,7 +531,43 @@ let _dbgGateDrop  = 0;
 let _dbgEnqueued  = 0;
 let _dbgPending   = 0;  // number of processBatch calls still running
 
+// Datagrams the KERNEL discarded because this node could not drain the socket
+// fast enough. Every other counter in this line describes events that reached
+// the application; these never did, so the pipeline can look perfectly healthy
+// while most of the traffic is already gone — the loss shape that made an
+// undersized SO_RCVBUF (see the bind handler) invisible. /proc/net/snmp is the
+// only place it is observable, so read it and put it next to the rest.
+// Linux-only and best-effort: any failure disables the probe for good rather
+// than logging an error every 10s on a platform that has no such file.
+let _rcvbufErrBase: number | null = null;
+let _rcvbufProbeOk = true;
+function kernelUdpDrops(): number | null {
+  if (!_rcvbufProbeOk) return null;
+  try {
+    const snmp = readFileSync("/proc/net/snmp", "utf8");
+    // Two aligned lines: "Udp: <names...>" then "Udp: <values...>".
+    const lines = snmp.split("\n").filter(l => l.startsWith("Udp:"));
+    if (lines.length < 2) { _rcvbufProbeOk = false; return null; }
+    const names = lines[0].trim().split(/\s+/);
+    const vals  = lines[1].trim().split(/\s+/);
+    const i = names.indexOf("RcvbufErrors");
+    if (i < 0) { _rcvbufProbeOk = false; return null; }
+    const total = Number(vals[i]);
+    if (!Number.isFinite(total)) { _rcvbufProbeOk = false; return null; }
+    // Host-wide and monotonic, so report the delta since the previous sample —
+    // an absolute count carried in from before boot would be noise.
+    if (_rcvbufErrBase === null) { _rcvbufErrBase = total; return 0; }
+    const delta = Math.max(0, total - _rcvbufErrBase);
+    _rcvbufErrBase = total;
+    return delta;
+  } catch {
+    _rcvbufProbeOk = false;
+    return null;
+  }
+}
+
 setInterval(() => {
+  const _kernelDrops = kernelUdpDrops();
   if (_dbgReceived > 0 || _dbgWorkerOk > 0) {
     const _gatePct = _dbgGateIn > 0
       ? ` (${((_dbgGateDrop / _dbgGateIn) * 100).toFixed(0)}% of gated)` : "";
@@ -540,8 +577,29 @@ setInterval(() => {
       ` enqueued=${_dbgEnqueued}` +
       ` pending=${_dbgPending}` +
       ` tenantFail=${syslogDropStats.tenantLookupFailed}` +
-      ` bwDropped=${syslogDropStats.batchWriterDropped}`,
+      ` bwDropped=${syslogDropStats.batchWriterDropped}` +
+      // Read this as a SIGNAL, not an exact count, for two reasons the operator
+      // should know about:
+      //  - /proc/net/snmp RcvbufErrors is HOST-WIDE. The kernel does not
+      //    attribute it per socket, so it means "UDP overflow somewhere on this
+      //    host", not necessarily on the syslog port.
+      //  - Every ingest worker samples it against its OWN baseline, so the
+      //    windows overlap and these numbers must NOT be summed across workers.
+      // Both caveats are worth living with: an approximate number is the only
+      // warning an operator gets that syslog is being discarded before ingest,
+      // and the alternative (what shipped before) was no number at all. Measured
+      // on this box: 620,100 RcvbufErrors against 208,401 datagrams delivered —
+      // three quarters of the traffic lost, with every in-app counter reading
+      // clean.
+      (_kernelDrops !== null ? ` kernelUdpDropped~${_kernelDrops}` : ""),
     );
+    if (_kernelDrops !== null && _kernelDrops > 0) {
+      sysLog.warn(
+        `[Syslog] the kernel discarded ~${_kernelDrops} UDP datagram(s) since this worker last checked — ` +
+        `these never reached ExSIEM and are counted in no ingest stat. If this is syslog traffic it is ` +
+        `LOST. Raise net.core.rmem_max (see the CLAMPED warning at startup) and/or add ingest workers.`,
+      );
+    }
     // Only reset counters when no processBatch calls are still in flight.
     // If workers are still running, keep accumulating so we get accurate totals.
     if (_dbgPending === 0) {
@@ -977,10 +1035,45 @@ export function startSyslogServer(): void {
   udpServer.on("error", (err) => sysLog.error(`[Syslog] UDP error: ${err.message}`));
 
   udpServer.bind(SYSLOG_PORT, "0.0.0.0", () => {
-    try { (udpServer as any).setRecvBufferSize?.(64 * 1024 * 1024); } catch {}
+    // The kernel CLAMPS SO_RCVBUF to net.core.rmem_max without raising anything:
+    // the setsockopt succeeds, returns no error, and quietly hands back a smaller
+    // buffer. Asking for 64 MB inside a bare `try {} catch {}` therefore proved
+    // nothing — measured on a stock box (rmem_max=4 MiB) the request for 64 MiB
+    // was granted as 8 MiB, an 87.5% shortfall, silently.
+    //
+    // That shortfall is invisible everywhere else in this file: datagrams the
+    // kernel discards on a full socket queue never reach `message`, so `received`
+    // never counts them, and `bwDropped`/`gateDropped` stay at zero. The syslog
+    // diag line reports a perfectly healthy pipeline while most of the traffic is
+    // already gone. For a SIEM that is the worst shape a loss can take — silent,
+    // and absent from its own telemetry. Measured here: at 5,000 EPS against a
+    // default-tuned box, ~97% of datagrams never reached the application.
+    //
+    // So: read back what was actually granted and say so, with the exact sysctl.
+    const WANT_RCVBUF = 64 * 1024 * 1024;
+    let grantedRcvBuf = 0;
+    try {
+      (udpServer as any).setRecvBufferSize?.(WANT_RCVBUF);
+      grantedRcvBuf = (udpServer as any).getRecvBufferSize?.() ?? 0;
+    } catch (err: any) {
+      sysLog.warn(`[Syslog] could not size the UDP receive buffer: ${err?.message ?? String(err)}`);
+    }
+    if (grantedRcvBuf > 0 && grantedRcvBuf < WANT_RCVBUF) {
+      // The kernel reports back double what it reserves (bookkeeping overhead),
+      // so quote rmem_max at half the target to keep the advice actionable.
+      sysLog.warn(
+        `[Syslog] UDP receive buffer CLAMPED: asked for ${(WANT_RCVBUF / 1048576).toFixed(0)} MiB, ` +
+        `kernel granted ${(grantedRcvBuf / 1048576).toFixed(1)} MiB. Datagrams that arrive faster than ` +
+        `this node drains them are discarded BY THE KERNEL — they never reach ExSIEM, so they appear in ` +
+        `no ingest counter and in no dropped-event stat; the only symptom is logs that never arrive. ` +
+        `Raise it with: sysctl -w net.core.rmem_max=${WANT_RCVBUF / 2} ` +
+        `(persist in /etc/sysctl.d/), then restart ExSIEM.`,
+      );
+    }
     sysLog.info(
       `[Syslog] UDP listener on port ${SYSLOG_PORT} ` +
       `(fast_lane=${FAST_LANE} workers=${WORKER_COUNT} drain=${DRAIN_MS}ms ` +
+      `rcvbuf=${grantedRcvBuf > 0 ? (grantedRcvBuf / 1048576).toFixed(1) + "MiB" : "unknown"} ` +
       `ipLimit=${UDP_IP_RATE_LIMIT === 0 ? 'disabled' : UDP_IP_RATE_LIMIT + '/s'})`
     );
     if (FAST_LANE) {

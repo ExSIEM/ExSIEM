@@ -34,6 +34,13 @@ import { RULES_PACK11 } from "./rules/pack11-cryptocurrency-blockchain-security"
 import { RULES_PACK12 } from "./rules/pack12-insider-threat-advanced";
 import { RULES_PACK13 } from "./rules/pack13-kubernetes-container-advanced";
 import { RULES_PACK14 } from "./rules/pack14-batch-88-vpn-and-remote-access-threats";
+import { probe, takeCapped } from "./sweepCoverage";
+
+// Same knob as the retention and tiering sweeps: one number an MSSP raises once.
+// Resolved per call, not at module load — see storageTieringEngine.tenantSweepCap.
+function tenantSeedCap(): number {
+  return Math.max(100, parseInt(process.env.RETENTION_TENANT_CAP ?? "5000", 10) || 5000);
+}
 
 // ── Out-of-Box Correlation Rules ─────────────────────────────────────────────
 
@@ -1172,7 +1179,15 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
     }
 
     try {
-      const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
+      // A tenant past this cap is not seeded with a single correlation rule, so
+      // it detects NOTHING — and the only symptom is an empty alerts list that
+      // looks like a quiet network. takeCapped turns that silence into a logged
+      // coverage gap the operator can act on (see server/sweepCoverage.ts).
+      const _seedCap = tenantSeedCap();
+      const allTenants = takeCapped(
+        await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(probe(_seedCap)),
+        _seedCap, "out-of-box-rules:tenants", "tenant",
+      );
 
       if (allTenants.length === 0) {
         rulesLog.info("[Seed] No tenants found — rules will be seeded when first tenant is created");
