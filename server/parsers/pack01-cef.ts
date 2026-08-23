@@ -2343,6 +2343,22 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
 // 13. Cisco IOS/ASA/Firepower Syslog
 // ══════════════════════════════════════════════════════════════════════════════
 
+// `failed` in Cisco's verdict column means an ATTEMPT BY A PRINCIPAL was
+// refused. Cisco also uses the same word for hardware and link state — a fan
+// module, an optic, a supervisor, an interface going down — and those matched
+// too, so every flapping port and dead PSU landed in the column an analyst
+// counts to find rejected credentials. The noun and the verb are often several
+// words apart ("Fan module 2 failed", "Interface Ethernet1/12 is down (Link
+// failure)"), so this looks for a hardware noun near a fail token in either
+// order rather than requiring them adjacent.
+const _CISCO_HW_NOUN = "link|interface|ethernet|port-channel|fan|fanmod|power|psu|supply|module|linecard|sensor|temperature|thermal|disk|flash|memory|hardware|transceiver|sfp|qsfp|optic|card|supervisor|fabric|stack|crc|checksum|clock|oir";
+const _CISCO_HW_NEAR_FAIL = new RegExp(
+  `\\b(?:${_CISCO_HW_NOUN})\\b[^.;]{0,32}?\\bfail(?:ed|ure|s)?\\b`
+  + `|\\bfail(?:ed|ure|s)?\\b[^.;]{0,32}?\\b(?:${_CISCO_HW_NOUN})\\b`, "i");
+export function _ciscoHardwareFailure(msg: string): boolean {
+  return _CISCO_HW_NEAR_FAIL.test(msg);
+}
+
 export function parseCiscoSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Real format is %FACILITY-SEVERITY-MNEMONIC: ... where MNEMONIC is a
@@ -2430,7 +2446,16 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
   const action = /\bden(?:y|ied)\b|\bdrop|\breject|\bblock(?:ed)?\b/i.test(msg) ? "blocked"
     : /\bteardown\b|\bterminat/i.test(msg) ? "teardown"
     : /\bpermit|\ballow(?:ed)?\b|\bbuilt\b|\bbuild\b|\baccept/i.test(msg) ? "allowed"
-    : /\bfail(?:ed|ure)?\b/i.test(msg) ? "failed"
+    // `failed` is a verdict about an ATTEMPT BY A PRINCIPAL. A bare `fail`
+    // token is not: NX-OS reports an interface going down as
+    // `%ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/12 is down (Link
+    // failure)`, and that matched, so every flapping optic, dead fan and
+    // reloaded module landed in the same verdict column as a rejected
+    // credential. An analyst counting `action=failed` to find authentication
+    // failures counted the cabling. Hardware and link state are excluded by
+    // name; everything else the branch used to catch is unchanged.
+    : (/\bfail(?:ed|ure|s)?\b/i.test(msg) && !_ciscoHardwareFailure(msg))
+      ? "failed"
     : undefined;
 
   return {
@@ -4068,7 +4093,45 @@ export function parseGCPAuditLog(obj: any): NormalizedLog | null {
     // jsonPayload.disposition (ALLOWED/DENIED); Cloud Armor puts it in
     // jsonPayload.enforcedSecurityPolicy.outcome (ACCEPT/DENY) on the load-balancer
     // request log.
-    action: _gcpVerdict(obj) ?? payload.methodName,
+    // `?? payload.methodName` used to fill the verdict column with the
+    // OPERATION when GCP stated no verdict — `storage.buckets.setIamPolicy`
+    // as an `action`. An operation is not a verdict: grouping by action for a
+    // GCP project returned thousands of distinct method names instead of
+    // allow/deny, and an IAM change that was *denied* read the same as one
+    // that succeeded. Nothing depended on it — the shipped rules that key
+    // GCP operations match the message text, and the only rule keying
+    // `action` matches `^(block|quarantine)` — so the operation moves to a
+    // typed field, where it is more pivotable than it ever was as free text.
+    // …but the column must not simply empty, either: an audit record DOES
+    // carry a real authorization decision, in two places nothing was reading.
+    // `authorizationInfo[].granted` is GCP's own answer to "was this caller
+    // permitted", and `status.code` says whether the call was refused
+    // (7 PERMISSION_DENIED) or completed. Both are verdicts the record states;
+    // the method name never was. So a DENIED IAM change and a successful one
+    // are finally distinguishable on `action`, which is what the fallback
+    // made impossible.
+    action: _gcpVerdict(obj)
+      ?? (Array.isArray(payload.authorizationInfo) && payload.authorizationInfo.length
+            ? (payload.authorizationInfo.some((a: any) => a?.granted) ? "allow" : "deny")
+            : payload.status?.code !== undefined && payload.status?.code !== 0 ? "deny"
+            : payload.methodName ? "allow"
+            : undefined),
+    fields: {
+      ...(payload.methodName ? { operation: String(payload.methodName).slice(0, 128) } : {}),
+      // The resource is the OBJECT of the action — which bucket, which key,
+      // which service account — and it was dropped entirely, so a record
+      // saying an IAM policy was rewritten did not say on what.
+      ...(payload.resourceName ? { targetObject: String(payload.resourceName).slice(0, 256) } : {}),
+      ...(payload.serviceName ? { cloudService: String(payload.serviceName).slice(0, 96) } : {}),
+      ...(obj?.resource?.labels?.project_id
+        ? { accountId: String(obj.resource.labels.project_id).slice(0, 64) } : {}),
+      // `authorizationInfo[].granted` is GCP's own statement of whether the
+      // caller was permitted — the nearest thing to an outcome an audit record
+      // carries, and it was read by nothing.
+      ...(Array.isArray(payload.authorizationInfo) && payload.authorizationInfo.length
+        ? { outcome: payload.authorizationInfo.some((a: any) => a?.granted) ? "success" : "failure" }
+        : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "gcp",
   };
