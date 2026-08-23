@@ -1304,4 +1304,41 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 23 09:5{i}:00 ot-fw01 fortigate: session denied from Level 4 corporate 10.4.1.{i} to Level 2 control network 192.168.10.5, policy DENY-IT-TO-OT` },
   { id: "hl7-normal-tls", bucket: "clean", why: "HL7 feeds carry PHI by design; the finding is the transport. This one is TLS 1.3.",
     line: `<134>Aug 23 09:5{i}:00 integ01 mirth: HL7 ADT feed to partner endpoint https://partner.example.net:8443/hl7 — TLS 1.3, certificate pinned, {i}20 messages` },
+  // ── 2.1118.0 — decoys for the twelve rewrites ────────────────────────────
+  { id: "debugger-normal-alloc", bucket: "clean", why: "Debuggers and installers allocate memory in other processes. The injection rule needs the allocate-write-thread sequence or unbacked executable memory.",
+    line: `<134>Aug 23 11:0{i}:00 ws-447{i} edr: VirtualAllocEx into acme-app.exe by C:\\Program Files\\WinDbg\\windbg.exe, debugger attached, no write followed` },
+  { id: "thread-suspend-normal", bucket: "clean", why: "Profilers suspend threads routinely. The hijack rule needs SetThreadContext, which almost nothing legitimate calls on another thread.",
+    line: `<134>Aug 23 11:0{i}:00 ws-447{i} edr: SuspendThread on acme-app.exe tid 88{i}2 by dotnet-counters.exe, resumed after sampling` },
+  { id: "iis-normal-restart", bucket: "clean", why: "IIS is restarted and reconfigured constantly. The backdoor rule needs a module install or a globalModules edit.",
+    line: `<134>Aug 23 11:1{i}:00 web01 Sysmon: Process Create: CommandLine: iisreset.exe /restart, User: CORP\\svc-web{i}` },
+  { id: "custody-normal-withdraw", bucket: "clean", why: "Exchanges process withdrawals continuously. The drain rule needs an anomalous outflow verdict, a freshly created destination, or a threshold change.",
+    line: `<134>Aug 23 11:1{i}:00 custody01 fireblocks: withdraw from hot wallet 0x9f2b to whitelisted address 0x88{i}c — 1.{i} ETH, within policy, approved` },
+  { id: "goose-normal-publish", bucket: "clean", why: "GOOSE messages publish continuously on a substation bus with an increasing state number. The rule reads a REGRESSION.",
+    line: `<134>Aug 23 11:2{i}:00 sub-ids01 nozomi: GOOSE stNum incremented to 41{i}0 on IED bay-{i}, sqNum 0, publisher healthy` },
+  { id: "profinet-normal-cycle", bucket: "clean", why: "PROFINET IO data cycles every few milliseconds. The rule reads a DCP set, an AR abort, or an unauthorised verdict.",
+    line: `<134>Aug 23 11:2{i}:00 ics-ids01 nozomi: PROFINET cyclic IO data exchange controller to rack-{i}, {i}20 frames, AR established and healthy` },
+  { id: "entra-normal-signin", bucket: "clean", why: "Entra writes a risk assessment on every sign-in, most of them clean. The rule reads the impossibleTravel risk event specifically.",
+    line: `<134>Aug 23 11:3{i}:00 entra-risk AAD: riskEventType=none for jdoe{i}@acme.com, riskLevel=low, London, familiar device` },
+  { id: "usb-archive-no-password", bucket: "clean", why: "Copying an ordinary archive to a USB drive is routine. The rule needs the archive to be encrypted, which is what defeats the DLP on the drive.",
+    line: `<134>Aug 23 11:3{i}:00 ws-447{i} Sysmon: Process Create: CommandLine: 7z.exe a E:\\photos-{i}.7z D:\\pictures\\ — removable USB volume E:` },
+  { id: "ec2-normal-internal", bucket: "clean", why: "Cloud workloads talk to on-prem services over Direct Connect by design. The rule needs an unexpected or first-time verdict.",
+    line: `<134>Aug 23 11:4{i}:00 aws-vpcflow flowlogs: EC2 i-0a1b2c3d session to on-prem 10.20.30.4{i}:1433 over Direct Connect, established route, {i}20 flows today` },
+  { id: "qbot-word-collision", bucket: "clean", why: "Three letters and a word are not a fact — \\bqbot\\b is qualified. Qakbot and Pinkslipbot are matched bare because nothing else is called that.",
+    line: `<134>Aug 23 11:4{i}:00 chat01 slack: channel #qbot-project created by jdoe{i}@acme.com for the quarterly bot rollout` },
+  { id: "turbine-normal-curtail", bucket: "clean", why: "Wind farms curtail turbines on grid instruction every day. The rule needs the monitor to say the source was unauthorised.",
+    line: `<134>Aug 23 11:5{i}:00 wf-ids01 nozomi: IEC 61400-25 WTUR ctlVal write to turbine T-4{i} from the approved SCADA master 10.4.1.2, grid curtailment` },
+  // Reshaped. This started as an IPS line reporting a BLOCKED exploit attempt
+  // against a patched host, and "CVE Exploit Attempt" fired on it — correctly.
+  // An attempt is an attempt whether or not it lands, and that rule is named for
+  // exactly what it saw. A decoy has to be benign for every rule that reads it,
+  // so the attempt framing is gone and what remains tests the thing it was aimed
+  // at: a scanner reporting a host is NOT vulnerable, where `vulnerable` is a
+  // substring of `not vulnerable` and the not_regex is what tells them apart.
+  // The CVE number here is deliberately not a real one. A first version templated
+  // over CVE-2023-3436{i}, which produces CVE-2023-34362 on one of its ten
+  // variants -- the MOVEit CVE, which a shipped rule matches by name. Worth
+  // recording as a lead rather than a fix: rules keyed on a bare CVE number will
+  // fire on a scanner reporting that CVE REMEDIATED, and there are dozens of them.
+  { id: "vuln-scan-patched-host", bucket: "clean", why: "A scanner confirming remediation names the CVE and the word vulnerable. The rule's not_regex separates 'not vulnerable' from 'vulnerable'.",
+    line: `<134>Aug 23 11:5{i}:00 vuln01 tenable: scan of web0{i} — CVE-2019-1{i}234 remediated, patch KB5028166 present, host not vulnerable` },
 ];

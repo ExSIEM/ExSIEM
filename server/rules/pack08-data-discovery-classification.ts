@@ -872,7 +872,18 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects lateral movement from cloud workloads into on-premise network via VPN or ExpressRoute.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*to.*on-prem.*lateral|cloud.*workload.*VPN.*pivot|ExpressRoute.*lateral.*from.*cloud|Azure.*VPN.*lateral.*on-prem|cloud.*egress.*internal.*pivot)" },
+      // Rewritten on real evidence, and the opposite direction from "On-Premise to Cloud
+      // Pivot via Hybrid Identity" -- kept separate because the remediation differs:
+      // one revokes a sync account, the other severs a network path. The observables
+      // are the private links themselves, and the cloud management agents that can
+      // run a command on a machine sitting in a data centre.
+      //
+      // The Arc branch does NOT also require a verb after the target noun. A first
+      // draft did, and Azure writes "Run Command invoked script on hybrid server" --
+      // verb first, noun second. Arc or SSM naming an on-premises target is specific
+      // enough on its own; demanding the words in one order was the whole reason the
+      // prose chains this release is replacing could never fire.
+      { field: "message", operator: "regex", value: "(?i)((ExpressRoute|Direct[\\s_-]?Connect|site-to-site[\\s_-]?VPN|Cloud[\\s_-]?Interconnect)[^\\n]{0,70}(lateral|pivot|unexpected|unauthori[sz]ed|scan)|(Azure[\\s_-]?Arc|Systems[\\s_-]?Manager|\\bSSM\\b|Run[\\s_-]?Command)[^\\n]{0,90}(on-?prem|hybrid[\\s_-]?(server|machine)|non-?cloud)|(cloud[\\s_-]?workload|\\bEC2\\b|Lambda)[^\\n]{0,60}(connect|session)[^\\n]{0,50}(on-?prem|corporate|internal[\\s_-]?subnet)[^\\n]{0,40}(unexpected|first[\\s_-]?time|unauthori[sz]ed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

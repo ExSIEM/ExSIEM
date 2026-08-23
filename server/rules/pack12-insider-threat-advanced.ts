@@ -1223,11 +1223,16 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Triggers SOAR emergency patching playbook when critical vulnerabilities are actively exploited in production.",
     ruleType: "pattern_match",
     conditions: [
-      // Most branches waited for a product to state a conclusion, so the rule's
-      // real coverage was a fraction of its name. Rewritten on what the system
-      // records; the verdict branches stay, because a product that genuinely
-      // does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)((CISA[\\s_-]?)?\\bKEV\\b|known[\\s_-]?exploited[\\s_-]?vulnerabilit)[^\\n]{0,80}CVE-\\d{4}-\\d{4,7}|CVE-\\d{4}-\\d{4,7}[^\\n]{0,60}((CISA[\\s_-]?)?\\bKEV\\b|known[\\s_-]?exploited)|EPSS[^\\n]{0,20}(0\\.[89]|score[^\\n]{0,10}high)|CVSS[^\\n]{0,20}(9\\.\\d|10(\\.0)?)[^\\n]{0,60}(exploit|active|weaponiz)|CVE-\\d{4}-\\d{4,7}[^\\n]{0,60}(actively[\\s_-]?exploit|in[\\s_-]?the[\\s_-]?wild|weaponiz|exploit[\\s_-]?attempt)" },
+      // `exploit attempt` removed from the last branch. The rule is named for a
+      // vulnerability being EXPLOITED and fired on an attempt that an IPS had blocked
+      // against a host that was not vulnerable to it -- an attempt is not an
+      // exploitation, and "CVE Exploit Attempt" already owns attempts.
+      //
+      // What remains says something about the VULNERABILITY rather than about one
+      // packet: on CISA's KEV list, actively exploited in the wild, weaponised, or
+      // carrying an EPSS score that says the same thing numerically. Those are the
+      // facts that make a CVE worth waking someone for.
+      { field: "message", operator: "regex", value: "(?i)((CISA[\\s_-]?)?\\bKEV\\b|known[\\s_-]?exploited[\\s_-]?vulnerabilit)[^\\n]{0,80}CVE-\\d{4}-\\d{4,7}|CVE-\\d{4}-\\d{4,7}[^\\n]{0,60}((CISA[\\s_-]?)?\\bKEV\\b|known[\\s_-]?exploited)|EPSS[^\\n]{0,20}(0\\.[89]|score[^\\n]{0,10}high)|CVSS[^\\n]{0,20}(9\\.\\d|10(\\.0)?)[^\\n]{0,60}(exploit|active|weaponiz)|CVE-\\d{4}-\\d{4,7}[^\\n]{0,60}(actively[\\s_-]?exploit|in[\\s_-]?the[\\s_-]?wild|weaponiz)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1709,7 +1714,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects installation of malicious IIS modules or handlers for web server persistence and credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IIS.*module.*malicious.*install|IIS.*native.*module.*backdoor|appcmd.*module.*add.*suspicious|IIS.*ManagedModule.*malicious|IIS.*module.*credential.*harvest|IIS.*handler.*backdoor.*install)" },
+      // Rewritten on real evidence. A native IIS module runs inside w3wp for every
+      // request and survives reboots, which is why it is a favourite web-server
+      // backdoor. Installing one is an appcmd invocation or an edit to
+      // applicationHost.config's globalModules section, and both are logged.
+      { field: "message", operator: "regex", value: "(?i)(appcmd(\\.exe)?[^\\n]{0,60}(install|add)[^\\n]{0,30}module|applicationHost\\.config[^\\n]{0,80}(globalModules|<modules)[^\\n]{0,60}(add|image)|(gacutil|regsvr32)[^\\n]{0,60}inetsrv|IIS[^\\n]{0,40}(native[\\s_-]?module|handler)[^\\n]{0,50}(unsigned|unexpected|unknown|backdoor)|web\\.config[^\\n]{0,60}(httpHandler|add[^\\n]{0,20}verb)[^\\n]{0,60}(\\.asmx|\\.ashx|assembly))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

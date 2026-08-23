@@ -1911,7 +1911,19 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Suspicious process injection techniques detected including hollowing, doppelgänging, or reflective DLL loading",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CreateRemoteThread|NtCreateThreadEx|RtlCreateUserThread|QueueUserAPC|SetWindowsHookEx|process[^\\n]{0,10}hollow|hollow[^\\n]{0,10}process|WriteProcessMemory|VirtualAllocEx|NtMapViewOfSection|SetThreadContext|reflective[^\\n]{0,10}(\\bdll|\\bload|\\binject))" },
+      // Four bare API names removed: WriteProcessMemory, VirtualAllocEx, SetThreadContext
+      // and QueueUserAPC. Each was matched ALONE, and each is called by software that
+      // is not injecting anything -- a debugger allocating in the process it is
+      // attached to fired this at CRITICAL on 100 of 100 samples, which is what a
+      // decoy demonstrated.
+      //
+      // Those four are meaningful in SEQUENCE, and the sequences are now read by two
+      // rules that were rewritten in this release: allocate-write-thread by
+      // "Virtualalloc/WriteProcessMemory Injection", and suspend-setcontext-resume by
+      // "Thread Hijacking Code Injection". What stays here is the set that is rarely
+      // benign on its own -- starting a thread in another process, a global hook,
+      // hollowing, and reflective loading.
+      { field: "message", operator: "regex", value: "(?i)(CreateRemoteThread|NtCreateThreadEx|RtlCreateUserThread|SetWindowsHookEx|process[^\\n]{0,10}hollow|hollow[^\\n]{0,10}process|NtMapViewOfSection|reflective[^\\n]{0,10}(\\bdll|\\bload|\\binject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

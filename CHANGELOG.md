@@ -3,6 +3,77 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1118.0] - 2026-08-23
+
+### One line, three rules, three different defects
+
+A decoy carrying an IPS report — *blocked exploit attempt against a patched
+host* — lit up three critical rules, each wrong for its own reason:
+
+| rule | why it fired | fix |
+| --- | --- | --- |
+| Unpatched System Targeted by Known Exploit | `vulnerable` is a substring of **not** `vulnerable` | a `not_regex` for remediated / not affected / patch present |
+| Critical Vulnerability Exploited in Production | matched `exploit attempt` — an attempt is not an exploitation | branch removed; "CVE Exploit Attempt" owns attempts |
+| Fileless Malware - Process Injection | matched a bare `VirtualAllocEx` | four single API names removed |
+
+The third is the interesting one. `WriteProcessMemory`, `VirtualAllocEx`,
+`SetThreadContext` and `QueueUserAPC` were each matched **alone**, and each is
+called by software that is not injecting anything — a debugger allocating in the
+process it is attached to fired a critical. Those calls are meaningful in
+SEQUENCE, and the sequences are now read by two rules rewritten in this release:
+allocate → write → thread, and suspend → set-context → resume. What stays behind
+is the set that is rarely benign on its own.
+
+### Sector-flavoured duplicates
+
+Worth naming as a class, because the library has several. A rule that differs
+from a generic one only by an industry adjective cannot fire on that difference:
+**a log line does not say which sector it came from.** The sector is context a
+human supplies.
+
+"Energy SCADA HMI Lateral Movement" was retired into "IT-to-OT Network Lateral
+Movement" for exactly that. **"Wind Farm SCADA Unauthorized Access" was not** —
+wind turbines have a real communication standard, IEC 61400-25, whose logical
+nodes are named `WTUR`, `WROT`, `WNAC` and `WGEN`. Those *are* in the data, and
+that rule now reads them instead of the words "wind farm".
+
+### Twelve criticals rewritten
+
+`VirtualAllocEx → WriteProcessMemory → CreateRemoteThread`, and the thread-hijack
+sequence beside it — the rule named for two API calls was reading neither.
+`appcmd install module` and edits to `applicationHost.config`, because a native
+IIS module runs inside w3wp for every request and survives reboots. A **GOOSE
+stNum regression**: the state number only ever increases on a substation bus, so
+a decrease means somebody replayed or forged a message, and that is how a breaker
+gets tripped by a packet. PROFINET **DCP Set** renaming a field device off the
+bus with an unauthenticated broadcast. And Entra's own
+`riskEventType=impossibleTravel` — a SIEM cannot compute impossible travel from
+one line, but the identity provider already has, and that is the only place the
+computation exists.
+
+### Two more things the corpus caught
+
+- **The PROFINET rule had no branch of its own.** Every alternative waited for an
+  ICS monitor to reach a conclusion, which makes a rule a relay of someone else's
+  alert. A DCP Set and an AR abort are protocol events — facts the capture
+  contains whether or not anyone has judged them — and one branch now reads them.
+- **A decoy templated over a real CVE number.** `CVE-2023-3436{i}` produces
+  `CVE-2023-34362` on one of its ten variants, which is the MOVEit CVE a shipped
+  rule matches by name. De-collided, and left as a recorded lead rather than a
+  fix: rules keyed on a bare CVE number will fire on a scanner reporting that CVE
+  **remediated**, and there are dozens of them.
+
+### Gates
+
+**efficacy 804/804** (floor 636, was 784) · **false positives 0.00%** ·
+**multiplicity 1.48, worst case 4** with detected coverage 737 → 757 · every
+shipped rule reachable · no rule fires on the state it protects · no rule needs a
+verdict word on every branch · security regression **3,113** · repo-integrity 14
+· README claims 21 · tsc clean.
+
+PROVEN 562 → 576, UNTESTED 950 → 934, **critical UNTESTED 176 → 162**.
+Prose-chain ratchet 929 → 914.
+
 ## [2.1117.0] - 2026-08-23
 
 **one page asked the server 79 times to paint one screen, and the server was never the slow part.** Every backing API on /tenants answered in under 50ms; the page still took 572–686ms of main-thread blocking with a single 318ms freeze before a card could be touched. The existing perf tooling measured the SERVER — API latency and time-to-content — so it reported the page as healthy. Booting a production build against a seeded database (79 tenants, 3,073 alerts, 1,218 offenses, 60k logs) and measuring the BROWSER found three defects. **PERF-01:** each tenant card ran its own `useQuery` against `/api/retention-policies/tenant/:id` — **79 of the page's 87 requests**, up to two database queries apiece, for one screen. Replaced with `GET /api/retention-policies/effective`, resolving every visible tenant in a single query: measured **87 → 9 requests**. The risk there is correctness, not speed: a bulk reader that ranked policy rows differently from the single-tenant reader is precisely what `retentionPolicyResolution.ts` exists to prevent — the console showing a tenant under legal hold while the retention engine is cleared to delete that tenant's logs — so the batch delegates to the shared `pickPolicyPerTenant` helper and the same default fallback rather than ordering rows itself. Verified live: **79 tenants, 79/79 agreement** with the single-tenant route. **PERF-02:** /tenants rendered every tenant at full detail — a threshold slider, switches, badges, the retention section, ~10 inline SVGs, ~89 DOM nodes per card, against an endpoint that returns up to 500. Windowed at 24 with Show more and a search box that filters the whole list, so no tenant becomes unreachable: median of 5 runs **628ms → 225ms blocking (−64%), 7,917 → 3,027 DOM nodes (−62%)**. **PERF-03:** /siem-alerts mapped all 200 fetched alerts, each an expanding card with action buttons, an AI-investigate control and a SOAR panel. Windowed at 50 — median **253ms → 130ms (−49%), 6,399 → 2,435 nodes (−62%)** — while deliberately preserving the two things a cap must not change: "Select all" still selects every FILTERED alert and still says how many, and the KPI cards still read global totals from `/metrics/realtime`, not the list. Ships `tools/ui-cpu-scan.mjs`, the measurement the repo lacked: per route it records long-task blocking, CDP scripting/layout/style counters, DOM volume and the widest rendered list, and flags a page that blocks the main thread or overruns a node budget — that is how all three were found and how a regression would be. `tests/b48-ui-perf.test.ts` (30 assertions) pins the shared-resolver requirement, the route's registration ahead of `/:id`, both render windows and their escape hatches, and the two alert invariants. Endpoint documented in `docs/API.md` and `docs/openapi-spec.yaml`. Gate 3,113; repo-integrity 14/0; tsc clean; client build green.

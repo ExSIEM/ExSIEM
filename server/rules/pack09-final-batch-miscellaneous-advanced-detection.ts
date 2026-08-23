@@ -1256,8 +1256,13 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects data being encrypted then copied to removable media for exfiltration.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sensitive.*file.*encrypt.*local|7zip.*encrypt.*password.*sensitive|AES.*encrypt.*file.*removable)" },
-      { field: "message", operator: "regex", value: "(?i)(removable.*media.*copy|USB.*drive.*write.*large|removable.*storage.*transfer)" },
+      // Rewritten on real evidence, as two conditions. Copying files to a USB stick is
+      // ordinary; ENCRYPTING them on the way is what turns it into exfiltration that
+      // the DLP inspecting the drive cannot read. So the archiver-with-a-password is
+      // condition one and the removable destination is condition two, and neither
+      // alone raises anything.
+      { field: "message", operator: "regex", value: "(?i)((\\brar\\b|\\b7z[agr]?\\b|\\bzip\\b|Compress-Archive|veracrypt|truecrypt|bitlocker[\\s_-]?to[\\s_-]?go)[^\\n]{0,80}(-hp\\S{0,30}|-p\\S{4,30}|--password|encrypt)|encrypted[\\s_-]?(archive|container|volume)[^\\n]{0,60}(creat|writ|copi))" },
+      { field: "message", operator: "regex", value: "(?i)(removable|\\bUSB\\b|mass[\\s_-]?storage|external[\\s_-]?(drive|disk)|\\/media\\/|\\/mnt\\/usb|\\b[E-H]:\\\\)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
@@ -1514,7 +1519,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects classic shellcode injection via VirtualAllocEx and WriteProcessMemory API calls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VirtualAllocEx.*WriteProcessMemory.*inject|classic.*shellcode.*inject|VirtualAllocEx.*remote.*process|WriteProcessMemory.*shellcode.*inject|inject.*VirtualAlloc.*remote)" },
+      // Rewritten on real evidence. The rule is NAMED for two API calls and did not read
+      // either of them. Classic remote injection is a sequence -- allocate in the
+      // target, write the payload, start a thread on it -- and EDR telemetry records
+      // those call names. The unbacked-RX branch is the same fact seen from the other
+      // end: executable memory with no file behind it is what the sequence produces.
+      { field: "message", operator: "regex", value: "(?i)((VirtualAllocEx|NtAllocateVirtualMemory)[^\\n]{0,90}(WriteProcessMemory|NtWriteVirtualMemory)|(WriteProcessMemory|NtWriteVirtualMemory)[^\\n]{0,90}(CreateRemoteThread|NtCreateThreadEx|RtlCreateUserThread|QueueUserAPC)|VirtualProtectEx[^\\n]{0,70}PAGE_EXECUTE_READ?WRITE|(PAGE_EXECUTE_READWRITE|\\bRWX\\b)[^\\n]{0,60}(remote|cross-?process|unbacked)|unbacked[^\\n]{0,30}(executable|\\bRX\\b)[^\\n]{0,30}(memory|region))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1529,7 +1539,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects thread context manipulation for code injection (SuspendThread, SetThreadContext).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SuspendThread.*SetThreadContext.*inject|thread.*hijack.*code.*inject|GetThreadContext.*SetThreadContext.*malicious|thread.*context.*inject.*detect|thread.*hijack.*payload)" },
+      // Rewritten on real evidence. Thread execution hijacking is three calls in order:
+      // suspend a thread in the target, point its instruction pointer at the payload
+      // with SetThreadContext, resume it. SetThreadContext is the one that matters --
+      // almost nothing legitimate rewrites another thread's registers -- and it is in
+      // the telemetry by name.
+      { field: "message", operator: "regex", value: "(?i)((SuspendThread|NtSuspendThread)[^\\n]{0,90}(SetThreadContext|NtSetContextThread)|(SetThreadContext|NtSetContextThread)[^\\n]{0,90}(ResumeThread|NtResumeThread)|thread[\\s_-]?(execution[\\s_-]?)?hijack|GetThreadContext[^\\n]{0,60}SetThreadContext)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1772,26 +1787,18 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Industry Vertical - Energy Sector ────────────────────────────────────
   {
-    name: "Energy SCADA HMI Lateral Movement",
-    description: "Detects lateral movement targeting energy sector SCADA/HMI workstations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(energy.*SCADA.*lateral.*move|HMI.*energy.*workstation.*lateral|ICS.*energy.*pivot.*detect|power.*plant.*SCADA.*lateral|utility.*OT.*lateral.*move)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Energy Sector SCADA HMI Lateral Movement",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T0812"],
-  },
-  {
     name: "Wind Farm SCADA Unauthorized Access",
     description: "Detects unauthorized access to wind farm management and SCADA systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wind.*farm.*SCADA.*unauth|wind.*turbine.*control.*unauth|renewable.*energy.*SCADA.*attack|wind.*farm.*control.*system.*unauth|turbine.*management.*unauth.*access)" },
+      // Rewritten on real evidence, and given something a log can actually contain. A
+      // SCADA record does not say "wind farm" -- the sector is context a human
+      // supplies. What IS in the data is IEC 61400-25, the wind-turbine
+      // communication standard, whose logical nodes are named WTUR, WROT, WNAC and
+      // WGEN. A control write to one of those, judged unauthorised by the monitor,
+      // is the finding; the turbine verbs beside them are the same thing in a
+      // vendor's own words.
+      { field: "message", operator: "regex", value: "(?i)((IEC[\\s_-]?61400|\\bWTUR\\b|\\bWROT\\b|\\bWNAC\\b|\\bWGEN\\b|\\bWCNV\\b|\\bWYAW\\b)[^\\n]{0,60}(setVal|ctlVal|Oper|command|write)[^\\n]{0,50}(unauthori[sz]ed|unexpected|denied|rogue)|(turbine|wind[\\s_-]?farm)[^\\n]{0,50}(curtail|\\byaw\\b|pitch|shutdown|derate)[^\\n]{0,40}(command|setpoint)[^\\n]{0,40}(unauthori[sz]ed|unexpected|not[\\s_-]in)|(wind[\\s_-]?farm|turbine)[^\\n]{0,40}(SCADA|controller)[^\\n]{0,40}(unauthori[sz]ed|rogue|unapproved))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

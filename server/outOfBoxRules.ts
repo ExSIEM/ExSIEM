@@ -129,6 +129,20 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1118.0 ─────────────────────────────────────────────────────────────
+  // A strict-weaker duplicate of a rule rewritten one release earlier. Every
+  // alternative it held is a subset of that rule's first branch.
+  "HIPAA PHI Transmitted Without Encryption": "Unencrypted PHI Transmission",
+  // A SECTOR-FLAVOURED duplicate, which is a class worth naming. This rule
+  // differed from "IT-to-OT Network Lateral Movement" only by the word "energy",
+  // and a log line does not say which industry it came from — the sector is
+  // context a human supplies, never a token a rule can read. Verticalised copies
+  // of a generic rule fire together forever or, as here, never fire at all.
+  //
+  // "Wind Farm SCADA Unauthorized Access" was NOT retired for the same reason:
+  // wind has an actual protocol standard, IEC 61400-25, whose logical nodes
+  // (WTUR, WROT, WNAC) do appear in the data. That rule was given those instead.
+  "Energy SCADA HMI Lateral Movement": "IT-to-OT Network Lateral Movement",
   // ── 2.1114.0 ─────────────────────────────────────────────────────────────
   // Four duplicates. Three were found by their NAMES and one by the evidence
   // audit, which is the split the two tools keep producing: all eight rules here

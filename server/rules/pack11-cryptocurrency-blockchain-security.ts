@@ -16,7 +16,12 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects suspicious bulk transfers from cryptocurrency exchange hot wallets indicating theft or insider attack.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hot.*wallet.*bulk.*transfer|crypto.*exchange.*drain|wallet.*unauthori[sz]ed.*transfer.*large|exchange.*hot.*wallet.*anomaly|crypto.*withdrawal.*anomaly.*large|wallet.*drain.*detected)" },
+      // Rewritten on real evidence. A hot wallet is drained by ordinary-looking
+      // transactions, so the observables are the ones a custody platform computes:
+      // an outflow it calls anomalous, a destination address created minutes ago, or
+      // the multisig threshold being lowered first -- which is the step that makes
+      // the drain possible and the one worth catching.
+      { field: "message", operator: "regex", value: "(?i)((hot[\\s_-]?wallet|treasury|exchange[\\s_-]?wallet)[^\\n]{0,60}(drain|swept|emptied|outflow)[^\\n]{0,50}(unusual|anomal|unexpected|[0-9,.]{5,})|(withdraw|transfer)[^\\n]{0,50}hot[\\s_-]?wallet[^\\n]{0,60}(newly[\\s_-]?created|fresh|unknown)[^\\n]{0,30}address|(multisig|multi-?sig)[^\\n]{0,40}(threshold|signer)[^\\n]{0,40}(lower|remov|chang)|private[\\s_-]?key[^\\n]{0,40}(hot[\\s_-]?wallet|custody)[^\\n]{0,40}(export|extract|compromis))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

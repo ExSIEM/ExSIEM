@@ -410,7 +410,17 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects active exploitation of unpatched vulnerabilities on tracked unpatched systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unpatched.*system.*exploit.*active|known.*CVE.*exploit.*unpatched.*host|vulnerability.*scan.*target.*unpatched|asset.*unpatched.*CVE.*exploit|patch.*overdue.*exploit.*attempt)" },
+      // Rewritten on real evidence. This rule's value is the CONJUNCTION -- an exploit
+      // attempt against a host that is actually vulnerable to it -- and the products
+      // that can state both do: an IPS naming the CVE and a scanner or EDR saying the
+      // host is missing the patch. Either half alone is already covered elsewhere.
+      //
+      // The not_regex is the whole difference between this rule and noise. `vulnerable`
+      // is a substring of `not vulnerable`, so a first draft fired on an IPS line
+      // reporting a blocked attempt against a PATCHED host -- the exact opposite of
+      // what the rule is for, on 100 of 100 samples.
+      { field: "message", operator: "regex", value: "(?i)((IPS|IDS|\\bWAF\\b|signature)[^\\n]{0,60}CVE-[0-9]{4}-[0-9]{4,7}[^\\n]{0,80}(vulnerab|unpatch|missing[\\s_-]?(patch|KB))|CVE-[0-9]{4}-[0-9]{4,7}[^\\n]{0,70}(exploit|attempt)[^\\n]{0,70}(unpatch|missing[\\s_-]?(patch|KB)|vulnerable[\\s_-]?host|no[\\s_-]?mitigation))" },
+      { field: "message", operator: "not_regex", value: "(?i)(not[\\s_-]vulnerable|non-?vulnerable|host[\\s_-]patched|already[\\s_-]patch|not[\\s_-]affected|remediated|patch[^\\n]{0,20}present|no[\\s_-]longer[\\s_-]vulnerable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -987,7 +997,13 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects QakBot (QBot) malware activity including email thread hijacking delivery and worm propagation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(qakbot.*detect|qbot.*malware|qakbot.*email.*thread.*hijack|qbot.*C2.*check-in|qakbot.*lateral.*move|qbot.*worm.*propagat|qakbot.*scheduled.*task|qbot.*dll.*side)" },
+      // Rewritten on real evidence. The family names are matched bare because nothing
+      // else is called Qakbot or Pinkslipbot; \bqbot\b is qualified because three
+      // letters and a word are not a fact. The generic LOLBin branch a first draft
+      // carried -- regsvr32 loading a DLL out of AppData -- was dropped: "Living-off-
+      // the-Land Binary (LOLBin) Abuse" owns that, and duplicating it would have put
+      // two alerts on one line for a technique this family does not have to itself.
+      { field: "message", operator: "regex", value: "(?i)(\\bqakbot\\b|\\bpinkslipbot\\b|\\bqbot\\b[^\\n]{0,50}(malware|c2|check-?in|implant|loader|campaign|banking)|(qakbot|qbot)[^\\n]{0,50}(thread[\\s_-]?hijack|lateral|propagat)|email[\\s_-]?thread[\\s_-]?hijack\\w{0,3}[^\\n]{0,50}(malware|attach|payload))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1611,7 +1627,17 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized manipulation of PROFINET IO communications used in Siemens and other industrial systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PROFINET.*IO.*unauthori[sz]ed|PROFINET.*packet.*inject|Siemens.*PROFINET.*anomaly|PROFINET.*RT.*manipulate|PN-IO.*unauthori[sz]ed.*write|profinet.*DCP.*spoof)" },
+      // Rewritten on real evidence. PROFINET's discovery protocol, DCP, can rename a
+      // device or change its address with an unauthenticated broadcast -- which is how
+      // an attacker knocks a field device off the bus. An AR abort is the same outcome
+      // by another route: the controller loses its connection and the process stops.
+      //
+      // The first branch carries NO verdict word, deliberately. Every other branch
+      // here waits for an ICS monitor to reach a conclusion, which makes the rule a
+      // relay of someone else's alert -- the dead-branch audit failed it outright for
+      // having no branch of its own. A DCP Set and an AR abort are protocol events,
+      // facts the capture contains whether or not anyone has judged them.
+      { field: "message", operator: "regex", value: "(?i)(profinet[^\\n]{0,40}(\\bDCP\\b[^\\n]{0,24}(set|flash)|AR[\\s_-]?abort)|profinet[^\\n]{0,60}(IO[\\s_-]?data[^\\n]{0,30}(manipulat|inject|spoof)|alarm[^\\n]{0,20}flood)|\\bDCP\\b[^\\n]{0,30}(set|identify)[^\\n]{0,50}(unauthori[sz]ed|unexpected|rogue)|(PN-?IO|PROFINET)[^\\n]{0,50}(device[\\s_-]?name|station)[^\\n]{0,40}(chang|overwrit)[^\\n]{0,40}(unauthori[sz]ed|unexpected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1652,7 +1678,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects attacks against IEC 61850 GOOSE and SV protocol communications used in electrical substation automation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IEC.*61850.*GOOSE.*inject|IEC.*61850.*SV.*spoof|substation.*automation.*attack|GOOSE.*message.*replay|IEC61850.*MMS.*unauthori[sz]ed|substation.*protection.*relay.*tamper)" },
+      // Rewritten on real evidence. GOOSE messages carry a state number that only ever
+      // increases; a REGRESSION means somebody replayed or forged one, and that is
+      // the canonical substation attack -- it is how a breaker is tripped by a
+      // packet. Substation IDS products report stNum by name, which is why this can
+      // be matched at all.
+      { field: "message", operator: "regex", value: "(?i)(\\bGOOSE\\b[^\\n]{0,60}(stNum|sqNum)[^\\n]{0,50}(regress|decreas|replay|spoof|mismatch|unexpected)|\\bGOOSE\\b[^\\n]{0,40}(inject|spoof|forged|flood)|(\\bMMS\\b|IEC[\\s_-]?61850)[^\\n]{0,60}(SelectWithValue|Operate|setVal|ctlVal)[^\\n]{0,50}(unauthori[sz]ed|unexpected|denied)|sampled[\\s_-]?value[^\\n]{0,40}(inject|spoof|forged)|\\bXCBR\\b[^\\n]{0,40}(oper|ctlVal))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1853,21 +1884,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "PCI DSS - Cardholder Data Found in Logs",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1213"],
-  },
-  {
-    name: "HIPAA PHI Transmitted Without Encryption",
-    description: "Detects Protected Health Information transmitted without encryption, violating HIPAA Security Rule requirements.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PHI.*unencrypted.*transmit|HIPAA.*plain.*text.*health.*data|protected.*health.*info.*HTTP.*not.*HTTPS|medical.*record.*unencrypted.*send|ePHI.*insecure.*channel|health.*data.*ftp.*cleartext)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Compliance",
-    alertTitle: "HIPAA PHI Transmitted Without Encryption",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
   },
 
   // ── Zero-Day & Unknown Threat Hunting ────────────────────────────────────────

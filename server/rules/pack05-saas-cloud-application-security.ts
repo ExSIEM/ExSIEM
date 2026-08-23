@@ -489,7 +489,12 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects sequential logins from geographically distant locations within a timeframe impossible for physical travel.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(login.*velocity.*impossible|authentication.*impossible.*travel|concurrent.*auth.*different.*continent|geo.*velocity.*exceed)" },
+      // Rewritten on real evidence. A SIEM cannot compute this from one line -- it needs
+      // two sign-ins and a distance -- but the identity provider ALREADY DOES, and
+      // publishes the verdict as a named risk event. Reading Entra's
+      // riskEventType=impossibleTravel is not relaying someone's opinion; it is the
+      // only place the computation exists.
+      { field: "message", operator: "regex", value: "(?i)(impossible[\\s_-]?travel|(atypical|unfamiliar|anomalous)[\\s_-]?travel|travel[\\s_-]?velocity[^\\n]{0,40}(exceed|impossible|implausible)|riskEventType[\\s:=\\\"]{1,4}(impossibleTravel|unfamiliarFeatures)|geo[\\s_-]?velocity[^\\n]{0,40}(violation|exceed|impossible)|(sign[\\s_-]?in|login)[^\\n]{0,60}(two|2)[\\s_-]?(countries|continents)[^\\n]{0,40}(minute|hour))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
