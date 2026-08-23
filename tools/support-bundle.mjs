@@ -1,7 +1,7 @@
 // ExSIEM support bundle — everything needed to diagnose any part of the platform.
 //
 //     ./logs_collect --note="alerts stopped after the upgrade"
-//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.xz  (6.4MB)
+//     → ~/Downloads/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.xz  (6.4MB)
 //
 // BUILT TO TRAVEL
 // A client runs this and sends the bundle to their MSSP; the MSSP forwards it to
@@ -171,6 +171,184 @@ function safeRead(file, maxBytes = 256 * 1024) {
   } catch { return null; }
 }
 
+// ── Where the bundle lands ───────────────────────────────────────────────────
+// The bundle exists to be picked up and sent onward, so it is written where the
+// person who ran the command will actually find it: their Downloads directory.
+// It used to land in /var/log/exsiem, which is root-owned, is not a place anyone
+// browses, and — because log discovery walks /var/log — meant every bundle got
+// swept into the next one.
+//
+// The person is not always the process. `sudo ./logs_collect` runs as root while
+// the human is $SUDO_USER, so the destination is resolved against THEIR home and
+// the finished file is handed back to them. A root-owned bundle sitting in a
+// user's Downloads that they cannot scp or delete is the same failure in a new
+// place.
+//
+// Ubuntu localises the directory name (~/Téléchargements on a French desktop),
+// so ~/.config/user-dirs.dirs and $XDG_DOWNLOAD_DIR are honoured when present.
+// Everything here degrades: a system account with no real home, an unwritable or
+// full home, a container running as an anonymous uid — each falls back to the
+// caller's fallback directory, and the reason is reported rather than swallowed.
+
+// Conservative on purpose: this name is only ever used to look an account up,
+// never interpolated into a shell, and a value that does not look like a POSIX
+// user name is far more likely to be junk in the environment than a real login.
+const USERNAME_OK = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
+
+// A passwd entry by name, for the sudo case where the process cannot ask the OS
+// about itself and get the right answer. /etc/passwd first because it needs no
+// subprocess; `getent` after it, because directory-backed accounts (LDAP, SSSD,
+// AD) are not in /etc/passwd at all and those are exactly the fleets that run
+// everything through sudo.
+export function accountByName(user) {
+  if (!user || !USERNAME_OK.test(user)) return null;
+  const parse = (line) => {
+    const f = line.split(":");
+    if (f.length < 7 || f[0] !== user) return null;
+    const uid = Number(f[2]), gid = Number(f[3]);
+    if (!Number.isFinite(uid) || !Number.isFinite(gid)) return null;
+    return { name: f[0], uid, gid, home: f[5] || null };
+  };
+  for (const line of (safeRead("/etc/passwd", 4 * MB) ?? "").split("\n")) {
+    const hit = parse(line);
+    if (hit) return hit;
+  }
+  try {
+    const out = execFileSync("getent", ["passwd", user],
+      { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"] });
+    for (const line of out.split("\n")) {
+      const hit = parse(line);
+      if (hit) return hit;
+    }
+  } catch { /* no getent, or no such account */ }
+  return null;
+}
+
+// Who is this bundle for? Under sudo, the human — not root.
+export function invokingAccount(env = process.env) {
+  const sudoUser = (env.SUDO_USER ?? "").trim();
+  if (sudoUser && sudoUser !== "root") {
+    const entry = accountByName(sudoUser);
+    if (entry) return { ...entry, viaSudo: true };
+  }
+  let self = null;
+  try { self = os.userInfo(); } catch { /* uid with no passwd entry (container) */ }
+  return {
+    name: self?.username ?? env.USER ?? env.LOGNAME ?? null,
+    uid: typeof self?.uid === "number" ? self.uid : null,
+    gid: typeof self?.gid === "number" ? self.gid : null,
+    // $HOME first: it is what the shell that ran this command means by "home",
+    // and os.userInfo() is the fallback for the environments that have no $HOME.
+    home: (env.HOME ?? "").trim() || self?.homedir || null,
+    viaSudo: false,
+  };
+}
+
+function expandHome(value, home) {
+  const v = String(value).replace(/^\$HOME(?=\/|$)/, home ?? "").replace(/^~(?=\/|$)/, home ?? "");
+  if (path.isAbsolute(v)) return path.resolve(v);
+  return home ? path.resolve(home, v) : path.resolve(v);
+}
+
+// XDG's answer to "where do downloads go", which is not always ~/Downloads: the
+// desktop installer localises it, and an operator may have moved it onto the
+// volume with the free space.
+export function downloadsDirFor(home, env = process.env) {
+  if (!home) return null;
+  const fromEnv = (env.XDG_DOWNLOAD_DIR ?? "").trim();
+  if (fromEnv) return expandHome(fromEnv, home);
+  const dirs = safeRead(path.join(home, ".config", "user-dirs.dirs"), 64 * 1024);
+  const m = dirs && dirs.match(/^\s*XDG_DOWNLOAD_DIR\s*=\s*"?([^"\n]+?)"?\s*$/m);
+  if (m && m[1].trim()) return expandHome(m[1].trim(), home);
+  return path.join(home, "Downloads");
+}
+
+// Create it if needed and prove it can be written to. A directory that exists
+// and rejects the write is the failure mode that matters here: a full disk or a
+// root-squashed NFS home would otherwise be discovered 200MB into the archive.
+function ensureUsableDir(dir, account) {
+  let created = false;
+  try {
+    if (!fs.existsSync(dir)) { fs.mkdirSync(dir, { recursive: true }); created = true; }
+    const probe = path.join(dir, `.exsiem-bundle-write-test-${process.pid}`);
+    fs.writeFileSync(probe, "");
+    fs.unlinkSync(probe);
+  } catch (e) {
+    return e?.code ?? String(e?.message ?? e);
+  }
+  // We may have just created a directory inside someone else's home as root.
+  if (created) giveTo(dir, account);
+  return null;
+}
+
+// Hand a path we created back to the human who asked for it. No-op unless we
+// are root and they are not — chown is the one call here that needs privilege,
+// and failing it must never cost the bundle.
+export function giveTo(target, account, { recursive = false } = {}) {
+  if (!account || typeof account.uid !== "number" || typeof account.gid !== "number") return false;
+  if (typeof process.getuid !== "function" || process.getuid() !== 0 || account.uid === 0) return false;
+  const chown = (p) => { try { fs.chownSync(p, account.uid, account.gid); return true; } catch { return false; } };
+  if (!recursive) return chown(target);
+  let ok = chown(target);
+  const walk = (dir, depth) => {
+    if (depth > 12) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      ok = chown(p) && ok;
+      if (e.isDirectory() && !e.isSymbolicLink()) walk(p, depth + 1);
+    }
+  };
+  try { if (fs.statSync(target).isDirectory()) walk(target, 0); } catch { /* gone */ }
+  return ok;
+}
+
+/**
+ * Resolve where a support bundle should be written.
+ *
+ * Order: EXSIEM_SUPPORT_DIR (an operator who has said where these go), then the
+ * invoking human's Downloads directory, then the caller's fallback. Returns the
+ * account too, so the caller can hand the finished file over.
+ */
+export function resolveBundleDir({ env = process.env, fallbackDir = null } = {}) {
+  const account = invokingAccount(env);
+  const rejected = [];
+  const attempts = [];
+
+  const explicit = (env.EXSIEM_SUPPORT_DIR ?? "").trim();
+  if (explicit) attempts.push({ dir: expandHome(explicit, account.home), source: "EXSIEM_SUPPORT_DIR" });
+
+  // Only a home that actually exists. Creating /home/<name> ourselves would
+  // invent a home directory for a system account that deliberately has none.
+  let home = null;
+  try { if (account.home && fs.statSync(account.home).isDirectory()) home = account.home; } catch { /* no home */ }
+  const downloads = downloadsDirFor(home, env);
+  if (downloads) {
+    attempts.push({
+      dir: downloads,
+      source: account.viaSudo ? `${account.name}'s Downloads (via sudo)` : "Downloads",
+    });
+  } else {
+    rejected.push(`no home directory for ${account.name ?? "this account"}`);
+  }
+
+  for (const attempt of attempts) {
+    const err = ensureUsableDir(attempt.dir, account);
+    if (!err) return { ...attempt, account, ok: true, rejected };
+    rejected.push(`${attempt.dir} (${err})`);
+  }
+
+  return {
+    dir: fallbackDir,
+    source: "log directory",
+    account,
+    ok: false,
+    rejected,
+    why: rejected.length ? rejected.join("; ") : "no writable Downloads directory",
+  };
+}
+
 // ── Log discovery ────────────────────────────────────────────────────────────
 // Walk /var/log rather than enumerate it. The log you need is always the one
 // that was not on the hardcoded list — a service someone installed last month, a
@@ -281,6 +459,10 @@ export function extraLogLocations(logDir) {
   for (const [name, value] of Object.entries(process.env)) {
     if (!/^(EXSIEM_|INGEST_|LOG_|COLD_|FROZEN_|OTLP_)/.test(name)) continue;
     if (!/_(FILE|PATH|DIR)$/.test(name)) continue;
+    // Where bundles are WRITTEN, not where logs are. It matches the shape above,
+    // and sweeping it would pull whatever else lives in the operator's Downloads
+    // into an archive that is built to leave the machine.
+    if (name === "EXSIEM_SUPPORT_DIR") continue;
     if (/KEY|SECRET|TOKEN|PASSWORD|CERT/i.test(name)) continue;   // never read secret material
     if (!value) continue;
     try {

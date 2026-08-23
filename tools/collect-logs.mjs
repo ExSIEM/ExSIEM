@@ -1,7 +1,16 @@
 // ExSIEM support bundle collector — one command, one uploadable file.
 //
 //     ./logs_collect --note="alerts stopped after the upgrade"
-//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.xz
+//     → ~/Downloads/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.xz
+//
+// WHERE IT LANDS
+// The Downloads directory of whoever ran the command — under `sudo`, the human
+// in $SUDO_USER rather than root, and the finished file is chowned back to them.
+// A bundle is written to be picked up and sent onward, so it goes somewhere the
+// operator can find and scp it, not into root-owned /var/log where every bundle
+// also got swept into the next one by log discovery. `--out=` still wins,
+// EXSIEM_SUPPORT_DIR sets a different default, and a host with no usable home
+// falls back to the log directory and says so. See resolveBundleDir().
 //
 // A client runs this and sends the bundle onward — to their MSSP, to whoever
 // maintains the platform. It passes through hands that were not there when the
@@ -66,6 +75,7 @@ import { resolveLogDir } from "./service-health-recorder.mjs";
 import {
   BUNDLE_SCHEMA_VERSION, buildInventory, collectDatabaseInventory,
   commandRegistry, runCommand, discoverLogFiles, extraLogLocations, pickCompressor,
+  resolveBundleDir, invokingAccount, giveTo,
 } from "./support-bundle.mjs";
 
 const MB = 1024 * 1024;
@@ -284,6 +294,11 @@ ExSIEM support bundle collector
   ./logs_collect --compress=max                 smallest possible (xz -9e, slow)
   ./logs_collect --compress=fast                fastest (gzip, ~4.6x larger)
 
+Writes to your Downloads directory by default (~/Downloads, or the XDG one if
+your desktop moved it). Under sudo that is $SUDO_USER's Downloads, not root's,
+and the bundle is chowned back to you. Set EXSIEM_SUPPORT_DIR to change the
+default; a host with no usable home falls back to the log directory.
+
   -a, --all   Complete archive for your own use: no time window, no per-file cap,
               rotated and .gz archives included (decompressed so they are still
               redacted), binary logs rendered via last/lastb, every journald boot,
@@ -312,11 +327,21 @@ See docs/DIAGNOSTICS.md.
   const logDir = resolveLogDir();
   const sinceMs = Date.now() - hours * 3600_000;
 
+  // The bundle lands in the Downloads directory of whoever ran the command —
+  // under sudo, the human rather than root — with the log directory as the
+  // fallback when there is no usable home. See resolveBundleDir(). An explicit
+  // --out skips the resolution entirely rather than creating a Downloads
+  // directory the caller just said they did not want; the account is still
+  // resolved, because the file still has to end up owned by the human.
+  const outGiven = value("out", null);
+  const dest = outGiven
+    ? { dir: null, source: "--out", account: invokingAccount(), ok: true, rejected: [] }
+    : resolveBundleDir({ fallbackDir: logDir });
+
   const inventory = await buildInventory({ hours });
   const depId = inventory.deployment.deploymentId;
   // If --out names a known archive extension, honour it — the caller has told
   // us what the recipient can open. Otherwise pick the best available.
-  const outGiven = value("out", null);
   const extMatch = outGiven && outGiven.match(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/);
   const byExt = { xz: "xz", zst: "zstd", bz2: "bzip2", gz: "gzip" };
   const comp = pickCompressor(
@@ -324,7 +349,7 @@ See docs/DIAGNOSTICS.md.
   );
   // `let`: the gzip compressor-fallback renames the output to .tar.gz so the
   // extension always matches the actual format (B42-P3-06).
-  let outPath = path.resolve(outGiven ?? path.join(logDir, `exsiem-support-${depId}-${stamp()}.${comp.ext}`));
+  let outPath = path.resolve(outGiven ?? path.join(dest.dir ?? logDir, `exsiem-support-${depId}-${stamp()}.${comp.ext}`));
 
   const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-bundle-"));
   const bundleName = path.basename(outPath).replace(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/, "");
@@ -333,6 +358,14 @@ See docs/DIAGNOSTICS.md.
 
   console.log(`\nExSIEM support bundle`);
   console.log(`  version ${inventory.platform.version ?? "unknown"} · build ${inventory.platform.build.shortCommit ?? "unknown"} · deployment ${depId}`);
+  // Say where it is going BEFORE spending minutes collecting. On a box where
+  // the home is missing or full, the fallback is something the operator wants
+  // to know now, not after the archive has been written somewhere else.
+  console.log(`  writing to     ${path.dirname(outPath)}${outGiven ? "  (--out)" : `  (${dest.source})`}`);
+  if (!outGiven && !dest.ok) {
+    console.log(`  ! Downloads is not usable here (${dest.why}).`);
+    console.log(`    Falling back to the log directory. Set EXSIEM_SUPPORT_DIR or pass --out= to choose.`);
+  }
   if (all) {
     console.log(`  MODE: --all — complete archive, no time window, no per-file cap.`);
     console.log(`        Rotated and compressed archives are included and decompressed so`);
@@ -571,6 +604,9 @@ See docs/DIAGNOSTICS.md.
     }
   }
   if (packed) {
+    // Under sudo the archive was written by root into the human's Downloads.
+    // Hand it back, or they cannot scp, mail or delete their own bundle.
+    giveTo(outPath, dest.account);
     const packedBytes = fs.statSync(outPath).size;
     const ratio = rawBytes > 0 ? (rawBytes / packedBytes) : 0;
     console.log(`✓ ${fmtSize(rawBytes)} → ${fmtSize(packedBytes)}${ratio ? ` (${ratio.toFixed(1)}x)` : ""} in ${((Date.now() - packStarted) / 1000).toFixed(1)}s`);
@@ -596,6 +632,7 @@ See docs/DIAGNOSTICS.md.
   try {
     fs.rmSync(dirDest, { recursive: true, force: true });
     fs.renameSync(work, dirDest);
+    giveTo(dirDest, dest.account, { recursive: true });
     fs.rmSync(workRoot, { recursive: true, force: true });
     console.log(`\n✓ Bundle collected to a directory (tar unavailable)\n    ${dirDest}\n`);
     return 0;

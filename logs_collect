@@ -2,7 +2,7 @@
 # logs_collect — collect every ExSIEM-relevant log into one uploadable archive.
 #
 #     ./logs_collect
-#     → /var/log/exsiem/exsiem-logs-2026-08-07T23-55-02Z.tar.gz  (2.1MB)
+#     → ~/Downloads/exsiem-support-3f9a1c-2026-08-07T23-55-02Z.tar.gz  (2.1MB)
 #
 # Upload that file. It opens with a generated issue report summarising what is
 # wrong, then the actual logs from every service: ExSIEM, PostgreSQL, Redis,
@@ -14,6 +14,10 @@
 #   ./logs_collect --max-file-mb=100          # keep more of each file
 #   ./logs_collect --out=/tmp/bundle.tar.gz   # somewhere specific
 #   ./logs_collect --raw                      # NO redaction, local use only
+#
+# The bundle is written to your Downloads directory. Run under sudo and it still
+# goes to YOUR Downloads (not root's) and is chowned back to you, so it is ready
+# to scp off the box.
 #
 # See docs/DIAGNOSTICS.md. Equivalent to `npm run logs:collect --`, but runnable
 # without npm — which matters, because the times you need this are the times the

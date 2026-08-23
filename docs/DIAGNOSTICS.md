@@ -8,11 +8,16 @@
 
 ```
 ✓ Support bundle written
-    /var/log/exsiem/exsiem-support-104af3d4-2026-08-08T00-14-52Z.tar.gz  (1.5MB)
+    /home/ubuntu/Downloads/exsiem-support-104af3d4-2026-08-08T00-14-52Z.tar.gz  (1.5MB)
 
   ExSIEM 2.840.0 · 29 logs · 46 diagnostics · full inventory
   Redacted by name and by shape. Safe to upload.
 ```
+
+It lands in your **Downloads** directory, because the next thing that happens to
+it is that someone picks it up and sends it. Run it under `sudo` and it still
+goes to *your* Downloads rather than root's, chowned back to you, so it is ready
+to `scp` off the box.
 
 That one file carries everything needed to diagnose any part of the platform:
 the version and build, every dependency, the full configuration shape, the
@@ -104,6 +109,24 @@ once with first/last-seen timestamps.
 ./logs_collect --raw                      # NO redaction, local use only
 ./logs_collect --help                     # all options
 ```
+
+### Where the bundle is written
+
+| | |
+| --- | --- |
+| Default | `~/Downloads` — the invoking user's, resolved from `$XDG_DOWNLOAD_DIR` or `~/.config/user-dirs.dirs` if the desktop moved or localised it (`~/Téléchargements`) |
+| Under `sudo` | `$SUDO_USER`'s Downloads, **not** root's, and the finished file is chowned back to them |
+| `EXSIEM_SUPPORT_DIR=/srv/bundles` | A different default, for a fleet that collects bundles somewhere central |
+| `--out=/tmp/bundle.tar.gz` | This one bundle, this one path |
+| No usable home | Falls back to the log directory (`/var/log/exsiem`, or `./logs`) and says on stdout why |
+
+The destination is printed **before** collection starts, not only after, because
+on a box with a full or missing home that is something to know before spending a
+few minutes building an archive.
+
+Bundles used to land in `/var/log/exsiem`: root-owned, not a directory anyone
+browses, and — since log discovery walks `/var/log` — every bundle was swept
+into the next one.
 
 ### `-a` — the complete archive
 
@@ -420,7 +443,7 @@ somewhere the application does not.
 | `/var/log/exsiem/ExSIEM-<date>-w<N>.log` | Per-worker files in a **clustered** deployment (see below) |
 | `/var/log/exsiem/ExSIEM-health.jsonl` | Every raw health snapshot (self-rotating) |
 | `/var/log/exsiem/exsiem-issue-*.md` | Generated issue reports |
-| `/var/log/exsiem/exsiem-support-*.tar.gz` | Generated support bundles |
+| `~/Downloads/exsiem-support-*.tar.gz` | Generated support bundles (**not** under `/var/log` — see [Where the bundle is written](#where-the-bundle-is-written)) |
 
 ### Why clustered deployments write one file per worker
 

@@ -388,6 +388,7 @@ dependency actually answered — a configured-but-unreachable Redis reads
 |---|---|---|
 | `BACKUP_DIR` | `/var/lib/exsiem/backups` | Where database backups are written. Checked at boot: exists, writable by the service user, not world-accessible, owned by the running uid. |
 | `COLD_STORAGE_PATH` | `/var/lib/exsiem/cold` | Cold-tier export destination. Checked at boot the same way. Both checks warn loudly and never block startup — an install that does neither must still serve. |
+| `EXSIEM_SUPPORT_DIR` | the invoking user's Downloads | Where `./logs_collect` writes support bundles. Unset, they go to `~/Downloads` — under `sudo`, `$SUDO_USER`'s rather than root's, chowned back to them — resolved through `$XDG_DOWNLOAD_DIR` / `~/.config/user-dirs.dirs` for a desktop that moved or localised the directory. Set this for a fleet that collects bundles somewhere central. Either way `--out=` overrides a single run, and a host with no usable home falls back to the log directory and says why on stdout. |
 
 A from-source install does not create either directory for the service user. The
 cold-tier check exists because an unusable path otherwise surfaces as `EACCES`

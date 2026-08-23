@@ -20,10 +20,12 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { spawnSync } from "child_process";
+import { fileURLToPath } from "url";
 import {
   runCommand, discoverLogFiles, extraLogLocations, commandRegistry,
   buildInventory, collectDatabaseInventory, BUNDLE_SCHEMA_VERSION, DB_QUERIES,
-  pickCompressor, COMPRESSORS,
+  pickCompressor, COMPRESSORS, resolveBundleDir, accountByName, invokingAccount,
 } from "../tools/support-bundle.mjs";
 import { SECRET_NAME_PATTERN } from "../tools/exsiem-issue-report.mjs";
 
@@ -571,6 +573,115 @@ console.log("\n═══ support bundle ═══\n");
     JSON.stringify(withSecret.map((f: any) => f.file)));
 
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── 8. Where the bundle lands ────────────────────────────────────────────────
+// A bundle nobody can find is a bundle nobody sends. The default destination is
+// the Downloads directory of the person who ran the command — including under
+// sudo, where the process is root and the person is not — with the log
+// directory as the fallback when there is no usable home.
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-dest-home-"));
+  const fallbackDir = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-dest-fallback-"));
+  // A bare env: the process running this test may itself be under sudo, or have
+  // EXSIEM_SUPPORT_DIR set, and either would decide the answer for us.
+  const baseEnv = { HOME: home };
+
+  const plain = resolveBundleDir({ env: { ...baseEnv }, fallbackDir });
+  eq("8a it defaults to ~/Downloads", plain.dir, path.join(home, "Downloads"));
+  check("8b and creates it", fs.statSync(path.join(home, "Downloads")).isDirectory());
+  check("8c reporting success", plain.ok === true);
+
+  // Ubuntu localises the name at install time; the operator may also have moved
+  // it onto the volume with the space. Both live in user-dirs.dirs.
+  fs.mkdirSync(path.join(home, ".config"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".config", "user-dirs.dirs"),
+    `XDG_DESKTOP_DIR="$HOME/Bureau"\nXDG_DOWNLOAD_DIR="$HOME/Téléchargements"\n`);
+  eq("8d XDG_DOWNLOAD_DIR from user-dirs.dirs is honoured",
+    resolveBundleDir({ env: { ...baseEnv }, fallbackDir }).dir, path.join(home, "Téléchargements"));
+
+  eq("8e an exported XDG_DOWNLOAD_DIR wins over the file",
+    resolveBundleDir({ env: { ...baseEnv, XDG_DOWNLOAD_DIR: path.join(home, "dl") }, fallbackDir }).dir,
+    path.join(home, "dl"));
+
+  const opDir = path.join(fallbackDir, "operator-choice");
+  eq("8f EXSIEM_SUPPORT_DIR wins over Downloads",
+    resolveBundleDir({ env: { ...baseEnv, EXSIEM_SUPPORT_DIR: opDir }, fallbackDir }).dir, opDir);
+
+  // A service account whose home does not exist. Inventing /home/<name> for it
+  // would be worse than falling back.
+  const noHome = resolveBundleDir({ env: { HOME: path.join(home, "does-not-exist") }, fallbackDir });
+  eq("8g a missing home falls back to the log directory", noHome.dir, fallbackDir);
+  check("8h saying why", noHome.ok === false && typeof noHome.why === "string" && noHome.why.length > 0, noHome.why);
+
+  // Unwritable destination: a plain file where the directory should be. This
+  // fails for root too, which matters — the check must not pass just because
+  // the collector often runs privileged.
+  const blockedHome = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-dest-blocked-"));
+  fs.writeFileSync(path.join(blockedHome, "Downloads"), "not a directory");
+  const blocked = resolveBundleDir({ env: { HOME: blockedHome }, fallbackDir });
+  eq("8i an unusable Downloads falls back rather than failing", blocked.dir, fallbackDir);
+  check("8j naming the path that was rejected",
+    blocked.rejected.some((r: string) => r.includes(path.join(blockedHome, "Downloads"))),
+    JSON.stringify(blocked.rejected));
+
+  // Under sudo the process is root and the human is SUDO_USER. root is the one
+  // account guaranteed to exist, so it is what the lookup is checked against.
+  const rootEntry = accountByName("root");
+  check("8k an account is resolved by name", rootEntry?.uid === 0 && rootEntry?.gid === 0, JSON.stringify(rootEntry));
+  check("8l a name that is not a POSIX login is rejected outright",
+    accountByName("root; rm -rf /") === null && accountByName("-x") === null);
+  check("8m SUDO_USER=root is not treated as a sudo hand-back",
+    invokingAccount({ SUDO_USER: "root", HOME: home }).viaSudo === false);
+  const sudoed = invokingAccount({ SUDO_USER: "root-does-not-exist-here", HOME: home });
+  check("8n an unresolvable SUDO_USER degrades to the current account", sudoed.viaSudo === false && sudoed.home === home);
+
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(blockedHome, { recursive: true, force: true });
+  fs.rmSync(fallbackDir, { recursive: true, force: true });
+}
+
+// ── 8b. End to end: the collector actually writes there ──────────────────────
+// Section 8 pins the resolver; this pins the WIRING. The defect being gated is
+// a bundle written to /var/log/exsiem, and only running the command can show
+// that it is not.
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-dest-e2e-"));
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (typeof v === "string") env[k] = v;
+  delete env.EXSIEM_SUPPORT_DIR;
+  delete env.XDG_DOWNLOAD_DIR;
+  delete env.SUDO_USER;
+  env.HOME = home;
+
+  const collector = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "tools", "collect-logs.mjs");
+  const run = spawnSync(process.execPath, [collector, "--no-db", "--no-commands", "--hours=1"],
+    { encoding: "utf8", env, timeout: 300_000 });
+
+  check("8o the collector exits 0", run.status === 0, `status ${run.status}: ${(run.stderr ?? "").slice(0, 400)}`);
+  let written: string[] = [];
+  try { written = fs.readdirSync(path.join(home, "Downloads")); } catch { /* asserted below */ }
+  check("8p and the bundle is in ~/Downloads",
+    written.some((f) => /^exsiem-support-.*\.(tar\.(xz|zst|bz2|gz)|tgz)$/.test(f)),
+    `${path.join(home, "Downloads")} contains ${JSON.stringify(written)}`);
+  check("8q and it says where it went",
+    (run.stdout ?? "").includes(path.join(home, "Downloads")),
+    (run.stdout ?? "").slice(0, 600));
+
+  // --out is the caller saying where this one goes. Honouring it AND creating a
+  // Downloads directory they did not ask for is a side effect, not a default.
+  const explicitHome = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-dest-out-"));
+  const explicitOut = path.join(explicitHome, "bundle.tar.gz");
+  const outRun = spawnSync(process.execPath,
+    [collector, "--no-db", "--no-commands", "--hours=1", `--out=${explicitOut}`],
+    { encoding: "utf8", env: { ...env, HOME: explicitHome }, timeout: 300_000 });
+  check("8r --out is still honoured", outRun.status === 0 && fs.existsSync(explicitOut),
+    `status ${outRun.status}: ${(outRun.stderr ?? "").slice(0, 400)}`);
+  check("8s and no Downloads directory is created behind the caller's back",
+    !fs.existsSync(path.join(explicitHome, "Downloads")));
+
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(explicitHome, { recursive: true, force: true });
 }
 
 // ── Result ───────────────────────────────────────────────────────────────────

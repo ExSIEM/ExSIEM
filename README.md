@@ -6969,6 +6969,27 @@ Replacing the server certificate is normally an SSH-and-edit-nginx ordeal. On th
 
 Because the service runs as a non-root user, install either applies directly (when permitted) or returns **one copy-paste command** to finish as root. Run the installer with **`--enable-cert-ui`** to drop a tightly-scoped sudoers helper (one fixed, root-owned command — no wildcards) so the **Install** button becomes a true one-click action.
 
+### Support bundle — `./logs_collect`
+
+Hit a problem? One command collects everything needed to diagnose it — platform
+inventory, the PostgreSQL state, ~46 read-only diagnostics and every log on the
+box — into a single redacted archive that is safe to send onward.
+
+```bash
+./logs_collect --note="alerts stopped after the upgrade"
+→ /home/ubuntu/Downloads/exsiem-support-104af3d4-2026-08-08T00-14-52Z.tar.gz  (1.5MB)
+```
+
+It lands in your **Downloads** directory, because the next thing that happens to
+a support bundle is that someone picks it up and sends it. Run it under `sudo`
+on the Ubuntu server and it still goes to *your* Downloads rather than root's,
+chowned back to you, so it is ready to `scp` off the box. `EXSIEM_SUPPORT_DIR`
+sets a different default and `--out=` overrides one run; a host with no usable
+home falls back to the log directory and says so.
+
+Full options, what is inside the bundle, and what redaction does and does not
+cover: **[docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)**.
+
 ---
 
 ## API Reference
