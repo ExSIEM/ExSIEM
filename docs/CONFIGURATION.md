@@ -331,6 +331,57 @@ deployed forwarders — and logs a deprecation warning hourly until one is set.
 > bundles — and it was returned in ordinary tenant API reads besides. Guessing
 > was never the threat; disclosure and replay were.
 
+## Reverse Proxy and TLS
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_HTTP_BIND` | `127.0.0.1` | Host interface the base stack's bundled **HTTP-only** nginx publishes on. Loopback by default because that proxy has no active TLS listener — publishing it on `0.0.0.0` served logins, session cookies and every API call in plaintext to whatever network the host sits on. Set it to `0.0.0.0` only when you are deliberately putting your own TLS terminator in front. |
+| `EXSIEM_DOMAIN` | `localhost` | FQDN for the Caddy TLS overlay. |
+| `EXSIEM_TLS_MODE` | `internal` | `internal` serves a locally-trusted self-signed certificate; **any email address** switches Caddy to automatic Let's Encrypt for `EXSIEM_DOMAIN`. |
+
+**The production deployment is base + TLS overlay:**
+
+```bash
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d
+```
+
+Exactly one process must terminate TLS and own ports 80/443. The overlay's
+`ports: !reset []` releases the bundled proxy's ports so Caddy owns them — a
+plain `ports: []` would *merge* with the base list and collide. If you prefer to
+terminate TLS on the host, stop the container proxy first and point your own at
+`127.0.0.1:5000`; `deploy/nginx.conf` is written for the Docker network
+(`exsiem`, `ai-service`) and is not a drop-in for `/etc/nginx/nginx.conf`.
+
+## Optional AI Microservice (`deploy/ai-service`)
+
+An optional FastAPI service, **not used by the application** — ExSIEM's own AI
+plane is `server/aiModelProvider.ts`, where tenant model enablement, per-user
+model and task ACLs, the token budget and the inference log live. Nothing in the
+product calls this service; it ships for operators who want a standalone
+inference endpoint, and it is no longer reverse-proxied at `/ai/*`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AI_SERVICE_TOKEN` | *(unset)* | **Required to enable the service.** Sent as `X-AI-Service-Token`, compared in constant time. Unset means the service answers `/health` and refuses everything else — it fails closed rather than defaulting to open. |
+| `AI_SERVICE_ALLOWED_MODELS` | *(empty)* | Comma-separated models this service may spend `OPENAI_API_KEY` on. `model` arrives in the request body, so an empty list means nothing is callable. |
+| `AI_SERVICE_CORS_ORIGINS` | *(empty)* | Comma-separated browser origins. Empty means none; credentials are only allowed when an origin is configured. |
+| `AI_SERVICE_MAX_LOG_LINES` | `50` | Log lines accepted per request. |
+| `AI_SERVICE_MAX_LOG_LINE_CHARS` | `4000` | Characters kept per log line. |
+| `AI_SERVICE_REDIS_TIMEOUT_S` | `1.0` | Bound on every Redis call. A cache is an optimisation and must never be why a request hangs. |
+| `AI_SERVICE_CACHE_TTL_S` | `3600` | Analysis cache lifetime. |
+
+`GET /health` is liveness and unauthenticated, so an orchestrator can probe it
+without a credential. `GET /ready` is authenticated and reports what each
+dependency actually answered — a configured-but-unreachable Redis reads
+`degraded`, not `healthy`.
+
+> Why the token is required rather than optional: this service applies none of
+> the application's trust boundary — no session, no API-key scope, no tenant
+> authorization, no RBAC. The base deployment used to publish it through nginx at
+> `/ai/*`, so anyone who could reach the host could spend the operator's provider
+> quota and choose the model it was spent on. The proxy is gone, but "not routed
+> publicly" is a property of one config file, and config files get edited.
+
 ## Storage Directories
 
 | Variable | Default | Description |

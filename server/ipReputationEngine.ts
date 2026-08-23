@@ -10,6 +10,7 @@ import { sql, eq, and } from 'drizzle-orm';
 import { iocEntries, securityLogs, alerts } from '@shared/schema';
 import { createChildLogger } from './logger';
 import * as maxmind from './maxmindService';
+import { isPrivateOrReservedIp } from "./ipScope";
 
 const log = createChildLogger('ip-reputation');
 
@@ -260,19 +261,11 @@ async function geoIpNonBlocking(ip: string): Promise<{ geo: GeoData | null; defe
   return { geo: null, deferred: true };
 }
 
-function isPrivateIp(ipRaw: string): boolean {
-  // IPv6 is case-insensitive and legally upper/mixed-case; lowercase once so
-  // FE80::1 / FC00::1 aren't misclassified as public and leaked to ip-api.com.
-  const ip = String(ipRaw || "").toLowerCase();
-  // IPv6 loopback / link-local (fe80::/10 = fe8/fe9/fea/feb) / unique-local (fc00::/7)
-  if (ip === '::1' || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith('fc') || ip.startsWith('fd')) return true;
-  return ip.startsWith('10.') || ip.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||   // 172.16.0.0/12
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || // CGNAT 100.64.0.0/10
-    ip.startsWith('169.254.') ||   // link-local
-    ip.startsWith('127.') ||       // loopback /8 (was 127.0.0.1 only)
-    ip === '0.0.0.0' || ip === '255.255.255.255';
-}
+// Delegates to the single definition in ipScope.ts. This file used to carry
+// its own copy with a comment reading "must match the hardened siblings" —
+// three files kept in step by hand, and a note asking the next person to keep
+// doing it. Five other copies had drifted. (EX63-006)
+const isPrivateIp = (ipRaw: string): boolean => isPrivateOrReservedIp(ipRaw);
 
 export async function getIpReputation(ip: string, tenantId: string): Promise<IpReputationScore> {
   const sources: IpReputationSource[] = [];

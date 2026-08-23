@@ -39,7 +39,41 @@ export interface IngestSpoolOptions {
   fsync?: FsyncPolicy;
 }
 
-export interface SpoolAppendResult { appended: number; dropped: number; }
+export interface SpoolAppendResult {
+  /** Events written to disk and durably held. */
+  appended: number;
+  /** Events lost because the disk cap evicted whole OLD segments. The only
+   *  sanctioned loss, and counted so it can be surfaced. */
+  dropped: number;
+  /**
+   * Events this call could not serialize, and therefore never wrote. (EX63-009)
+   *
+   * These used to vanish: `JSON.stringify` threw, the catch skipped the event,
+   * and the result reported `appended: lines.length` with `dropped: 0` — so a
+   * 3-event batch containing one unserializable value returned {appended:2,
+   * dropped:0} and replayed two events, while every caller that read
+   * `appended > 0` as "the batch is durable" cleared its buffer.
+   *
+   * `appended + dropped + unserializable` is not necessarily the input length —
+   * `dropped` counts evictions of OLDER events, not these — but
+   * `appended + unserializable === events.length` always holds for a call that
+   * reached the disk, and `unserializable` alone is the number this call lost.
+   */
+  unserializable: number;
+  /**
+   * How many INPUT events, counting from index 0, this call finished with —
+   * whether by writing them or by determining they can never be written.
+   *
+   * Callers that re-buffer a remainder need a prefix, not a count. `appended`
+   * is not one: skipped-unserializable events are removed before the write, so
+   * with a mixed batch `events.slice(appended)` keeps an event that was already
+   * spooled and silently discards the one that was not. `events.slice(consumed)`
+   * is exactly what remains to be retried. (EX63-009)
+   *
+   * `consumed === events.length` means the whole batch is accounted for.
+   */
+  consumed: number;
+}
 export interface SpoolBatch<T = unknown> { events: T[]; ack: () => void; }
 
 export interface IngestSpool<T = unknown> {
@@ -162,15 +196,28 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
 
     append(events: T[]): SpoolAppendResult {
       if (maxDiskBytes <= 0 || !Array.isArray(events) || events.length === 0) {
-        return { appended: 0, dropped: 0 };
+        return { appended: 0, dropped: 0, unserializable: 0, consumed: 0 };
       }
+      // `srcIndex[k]` is the input position of `lines[k]`, so a partial write can
+      // be reported as a prefix of the INPUT rather than of the serialized list.
       const lines: string[] = [];
-      for (const event of events) {
-        try { lines.push(JSON.stringify(event)); } catch { /* unserializable — skip */ }
+      const srcIndex: number[] = [];
+      let unserializable = 0;
+      for (let e = 0; e < events.length; e++) {
+        const event = events[e];
+        // A value JSON cannot represent (BigInt, a circular reference) is
+        // genuinely lost — but it is COUNTED, so the caller can decide what that
+        // means instead of being told the whole batch is durable. (EX63-009)
+        try {
+          const line = JSON.stringify(event);
+          if (typeof line !== "string") { unserializable++; continue; } // undefined / a function
+          lines.push(line);
+          srcIndex.push(e);
+        } catch { unserializable++; }
       }
-      if (lines.length === 0) return { appended: 0, dropped: 0 };
-      const chunk = lines.join("\n") + "\n";
-      const chunkBytes = Buffer.byteLength(chunk);
+      // Nothing serializable: the whole input is accounted for (all of it was
+      // unserializable), so there is no remainder to retry.
+      if (lines.length === 0) return { appended: 0, dropped: 0, unserializable, consumed: events.length };
 
       // append() is a TOTAL function — it must NEVER throw. A physically full or
       // read-only disk (ENOSPC/EROFS/EDQUOT/EACCES) makes mkdir/write throw, and
@@ -184,29 +231,85 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
       // OLD segments — these NEW events are not counted as `dropped` here, because
       // the caller still holds them and decides their fate (keep in the in-memory
       // lane for a later flush, or count a genuine drop).
-      let rolledThisCall = false;
+      const openedThisCall: string[] = [];
+      let written = 0;
       try {
         // 0o700 dir / 0o600 files: spooled events can contain secrets (raw syslog,
         // auth logs, detection payloads) — never world-readable on a multi-user host.
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         const cap = Math.min(segmentMaxBytes, maxDiskBytes);
-        if (!activeSegment || ((sizes.get(activeSegment) || 0) > 0 && (sizes.get(activeSegment) || 0) + chunkBytes > cap)) {
-          rollSegment();
-          rolledThisCall = true;
+
+        // Write in cap-aware runs, splitting at EVENT boundaries. (EX63-010)
+        //
+        // This used to serialize the whole array into one chunk, roll to a new
+        // segment once, and then write that chunk whole regardless of size — so
+        // a single append larger than the cap produced a single segment larger
+        // than the cap. Measured: segmentMaxBytes=256 with ten ~90-byte events
+        // produced one 980-byte segment. The "segments capped in size" invariant
+        // at the top of this file is what the disk bound is enforced against
+        // (enforceBound deletes WHOLE segments), and replay readFileSync()s a
+        // segment entirely into memory before slicing events out of it, so an
+        // unbounded segment is an unbounded read.
+        let i = 0;
+        while (i < lines.length) {
+          const nextBytes = Buffer.byteLength(lines[i]) + 1; // + "\n"
+          const used = activeSegment ? (sizes.get(activeSegment) || 0) : 0;
+          // Roll when there is no segment, or when this event will not fit in
+          // the one we have. `used > 0` so a freshly rolled segment is never
+          // rolled again for an event larger than the cap — that event gets a
+          // segment to itself instead of an endless roll loop.
+          if (!activeSegment || (used > 0 && used + nextBytes > cap)) {
+            rollSegment();
+            openedThisCall.push(activeSegment as string);
+          }
+          const room = cap - (sizes.get(activeSegment as string) || 0);
+
+          // Take as many WHOLE events as fit in the remaining room. At least one
+          // is always taken: an event that alone exceeds the cap gets its own
+          // oversize segment rather than being split (splitting would corrupt
+          // the NDJSON) or dropped (it is valid, and losing it is not a
+          // sanctioned loss).
+          const run: string[] = [];
+          let runBytes = 0;
+          while (i < lines.length) {
+            const lineBytes = Buffer.byteLength(lines[i]) + 1;
+            if (run.length > 0 && runBytes + lineBytes > room) break;
+            run.push(lines[i]);
+            runBytes += lineBytes;
+            i++;
+          }
+
+          const runChunk = run.join("\n") + "\n";
+          const runBytesActual = Buffer.byteLength(runChunk);
+          const segPath = path.join(dir, activeSegment as string);
+          const existedBefore = fs.existsSync(segPath);
+          writeChunk(segPath, runChunk);
+          if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch { /* best effort */ } }
+          sizes.set(activeSegment as string, (sizes.get(activeSegment as string) || 0) + runBytesActual);
+          written += run.length;
         }
-        const segPath = path.join(dir, activeSegment as string);
-        const existedBefore = fs.existsSync(segPath);
-        writeChunk(segPath, chunk);
-        if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch { /* best effort */ } }
-        sizes.set(activeSegment as string, (sizes.get(activeSegment as string) || 0) + chunkBytes);
-        return { appended: lines.length, dropped: enforceBound() };
+
+        return { appended: written, dropped: enforceBound(), unserializable, consumed: events.length };
       } catch {
-        // Roll back a segment we opened this call but never wrote to, so it does
-        // not linger as a phantom 0-byte entry in the in-memory view.
-        if (rolledThisCall && activeSegment && !fs.existsSync(path.join(dir, activeSegment))) {
-          removeSegment(activeSegment);
+        // Roll back any segment we opened this call but never wrote to, so it
+        // does not linger as a phantom 0-byte entry in the in-memory view.
+        for (const seg of openedThisCall) {
+          if (!fs.existsSync(path.join(dir, seg))) removeSegment(seg);
         }
-        return { appended: 0, dropped: 0 };
+        // A partial write is still durable for what reached the disk: report it
+        // honestly rather than claiming nothing was accepted, which would make
+        // the caller re-queue events that are already spooled. `consumed` is the
+        // input prefix that is finished with — everything up to and including
+        // the last written event, so the caller retries exactly the rest.
+        const consumed = written > 0 ? srcIndex[written - 1] + 1 : 0;
+        // When NOTHING was written, nothing is resolved: the caller still holds
+        // the whole batch and will re-attempt it, so reporting `unserializable`
+        // here would count the same loss again on the next try. Report it only
+        // for the prefix this call actually finished with.
+        const unserializableInPrefix = written === 0
+          ? 0
+          : consumed - written; // input events in [0, consumed) that were not written
+        return { appended: written, dropped: 0, unserializable: unserializableInPrefix, consumed };
       }
     },
 

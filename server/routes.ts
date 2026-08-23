@@ -210,6 +210,7 @@ import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
 import * as maxmind from './maxmindService';
 import { applySecurityMiddleware } from './securityHardening';
+import { isPublicRoutableIp, nonPublicReason } from './ipScope';
 import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport, ReportDataUnavailable, clampPromptField } from './reportGenerator';
@@ -3270,13 +3271,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         debug: "low",
       };
 
-      const isPrivate = (ip: string) =>
-        ip.startsWith("10.") ||
-        ip.startsWith("192.168.") ||
-        ip.startsWith("127.") ||
-        ip.startsWith("172.1") ||
-        ip.startsWith("172.2") ||
-        ip.startsWith("172.3");
+      // Was a local spelling whose `startsWith("172.1")` also swallowed
+      // 172.1.x.x and 172.10–172.15.x.x — public space treated as internal, so
+      // those rows were silently never geolocated — while missing link-local,
+      // CGNAT and all of IPv6, which are the ones that must not be sent out.
+      // (EX63-006)
+      const isPrivate = (ip: string) => !isPublicRoutableIp(ip);
 
       const rowList = ((rows as any).rows ?? rows) as any[];
 
@@ -21960,14 +21960,28 @@ ${briefCtx}
           geo = { country: m.countryName, countryCode: m.countryCode, city: m.city, lat: m.latitude, lon: m.longitude, source: "maxmind" };
         }
       }
-      if (!geo) try {
+      // Classify BEFORE the external call, not after it. (EX63-006)
+      //
+      // This used to fetch ip-api.com first and compute `isPrivate` from the
+      // line below afterwards — so an RFC1918 address had already been sent to
+      // a third party by the time anything decided it was internal. The check
+      // itself was also 10./192.168./172.16-31./127.0.0.1 only: loopback beyond
+      // .1, link-local (including the 169.254.169.254 cloud-metadata address),
+      // CGNAT, every reserved range and all of IPv6 read as public.
+      //
+      // The local MaxMind lookup above is unaffected — it never leaves the host,
+      // so an internal address may still be geolocated against it.
+      const nonPublic = nonPublicReason(ip);
+      const isPrivate = nonPublic !== null;
+      if (!geo && !isPrivate) try {
         // http, not https: ip-api.com's free tier serves /json over plain HTTP
         // only — the https form 403s and this fallback never worked (see
         // ipReputationEngine / alertEnrichmentPipeline, same deliberate choice).
+        // Plaintext is the second reason an internal address must never reach
+        // it: the query itself is observable on the wire.
         const gr = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
         if (gr.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
       } catch { /* geo unavailable */ }
-      const isPrivate = /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip === "127.0.0.1";
       const ioc = iocHits.rows[0] as any; const aRow2 = alertHits.rows[0] as any;
       res.json({ ip, isPrivate, geo, iocMatch: ioc ? { severity: ioc.severity, tags: ioc.tags, lastSeen: ioc.last_seen } : null, recentAlerts: { count: parseInt(aRow2?.cnt ?? 0), lastSeen: aRow2?.last_seen }, recentLogs: (recentLogs.rows as any[]).slice(0,5).map((r: any) => ({ timestamp: r.timestamp, level: r.level, category: r.category, source: r.source, messageSnippet: String(r.message ?? "").slice(0,120) })), enrichedAt: new Date() });
     } catch (error: any) { routeLog.error(`IP enrich error: ${error?.message ?? String(error)}`, { stack: error?.stack }); return res.status(500).json({ error: "Enrichment failed" }); }

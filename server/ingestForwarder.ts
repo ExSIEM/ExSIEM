@@ -117,16 +117,20 @@ function shedOverflow(tid: string, overflow: any[], why: string): void {
   if (overflow.length <= 0) return;
   const spool = getForwardSpool();
   if (spool) {
-    const { appended, dropped } = spool.append(overflow.map((l) => ({ t: tid, l })));
+    const { appended, dropped, unserializable } = spool.append(overflow.map((l) => ({ t: tid, l })));
     // `dropped` is the disk cap evicting WHOLE oldest segments — the only
     // sanctioned loss, and the reason it is still counted rather than hidden.
     if (dropped > 0) noteForwardDrop(tid, dropped, "Forward spool disk cap reached");
     if (appended > 0) {
       forwardSpooledTotal += appended;
-      // append() skips events it cannot JSON-serialize; those are genuinely lost.
-      if (appended < overflow.length) {
-        noteForwardDrop(tid, overflow.length - appended, "Unserializable event could not be spooled");
+      // This path already did the right accounting by inference
+      // (`appended < overflow.length`); append() now reports the count directly,
+      // which also separates an unserializable event from a partial write.
+      if (unserializable > 0) {
+        noteForwardDrop(tid, unserializable, "Unserializable event could not be spooled");
       }
+      const notSpooled = overflow.length - appended - unserializable;
+      if (notSpooled > 0) noteForwardDrop(tid, notSpooled, why);
       return;
     }
     // appended === 0: the write itself failed (ENOSPC/EROFS/EDQUOT). Nothing was
@@ -488,13 +492,16 @@ function flushBufferToSpool(): void {
   let flushed = 0;
   for (const [tid, buf] of Array.from(logBufferByTenant.entries())) {
     if (buf.length === 0) { logBufferByTenant.delete(tid); continue; }
-    const { appended, dropped } = spool.append(buf.map((l) => ({ t: tid, l })));
+    const { appended, dropped, unserializable, consumed } = spool.append(buf.map((l) => ({ t: tid, l })));
     if (dropped > 0) noteForwardDrop(tid, dropped, "Forward spool disk cap reached during shutdown flush");
+    if (unserializable > 0) noteForwardDrop(tid, unserializable, "Unserializable event could not be spooled");
     if (appended > 0) { forwardSpooledTotal += appended; flushed += appended; }
-    // Only clear what disk actually accepted; anything else stays buffered so an
-    // in-process caller (tests, a restart that never happens) can still see it.
-    if (appended >= buf.length) logBufferByTenant.delete(tid);
-    else logBufferByTenant.set(tid, buf.slice(appended));
+    // Re-buffer by the INPUT prefix, not by `appended`. Unserializable events are
+    // removed before the write, so with a mixed batch `buf.slice(appended)` keeps
+    // an event that WAS spooled and silently discards the one that was not.
+    // `consumed` is the prefix this call finished with. (EX63-009)
+    if (consumed >= buf.length) logBufferByTenant.delete(tid);
+    else logBufferByTenant.set(tid, buf.slice(consumed));
   }
   if (flushed > 0) fwdLog.info(`Flushed ${flushed} buffered logs to the durable forward spool for replay after restart`);
 }

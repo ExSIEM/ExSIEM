@@ -31,6 +31,8 @@
  * but "does its presence in a chat discriminate".
  */
 
+import { isPrivateOrReservedIp } from "./ipScope";
+
 /** One finding class, with the count of distinct matches that supported it. */
 export interface DlpFinding {
   kind: string;
@@ -77,13 +79,10 @@ function redact(v: string): string {
 
 /** RFC1918 / CGNAT — the addresses that describe an internal network plan. */
 function isInternalIp(ip: string): boolean {
-  const p = ip.split(".").map(Number);
-  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  if (p[0] === 10) return true;
-  if (p[0] === 192 && p[1] === 168) return true;
-  if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
-  if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true;
-  return false;
+  // One definition, in ipScope.ts. This copy was IPv4-only with no loopback
+  // and no link-local, so a pasted 169.254.169.254 or fd00:: address did not
+  // count toward the internal-network-plan finding this function exists for.
+  return isPrivateOrReservedIp(ip);
 }
 
 /**

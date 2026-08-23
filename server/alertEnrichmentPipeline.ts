@@ -17,6 +17,7 @@ import { sql, eq, and, desc } from "drizzle-orm";
 import { alerts, iocEntries, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import * as maxmind from "./maxmindService";
+import { isPrivateOrReservedIp } from "./ipScope";
 
 const log = createChildLogger("alert-enrichment");
 
@@ -82,19 +83,11 @@ async function geoLookup(ip: string): Promise<any | null> {
   }
 }
 
-function isPrivateIp(ipRaw: string): boolean {
-  // IPv6 lowercased for case-insensitive matching (FE80::1 must classify private
-  // so it isn't enriched via a third party). Covers full fe80::/10 + fc00::/7 ULA.
-  const ip = String(ipRaw || "").toLowerCase();
-  if (ip === "::1" || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith("fc") || ip.startsWith("fd")) return true;
-  return ip.startsWith("10.") || ip.startsWith("192.168.") ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
-    ip === "127.0.0.1" || ip.startsWith("127.") || ip === "0.0.0.0" || ip === "255.255.255.255" ||
-    ip.startsWith("169.254.") ||
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || // full CGNAT 100.64.0.0/10
-    ip.startsWith("224.") ||
-    ip.startsWith("240.");
-}
+// Delegates to the single definition in ipScope.ts. This file used to carry
+// its own copy with a comment reading "must match the hardened siblings" —
+// three files kept in step by hand, and a note asking the next person to keep
+// doing it. Five other copies had drifted. (EX63-006)
+const isPrivateIp = (ipRaw: string): boolean => isPrivateOrReservedIp(ipRaw);
 
 // High-risk country codes for geolocation checks
 const HIGH_RISK_COUNTRIES = new Set(["KP", "IR", "RU", "CN", "SY"]);

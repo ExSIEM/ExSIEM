@@ -134,6 +134,16 @@ jobs:
         run: npx tsx tests/forwarder-credential.test.ts
       - name: Read-scope inventory (every GET route is classified under a scope or baselined with a reason)
         run: npx tsx tests/read-scope-inventory.test.ts
+      - name: AI microservice trust boundary (no public /ai/ proxy, service token, model allowlist, typed schemas, sha256 cache key)
+        run: npx tsx tests/ai-service-boundary.test.ts
+      - name: Deployment terminates TLS exactly once (no plaintext default, no double-nginx)
+        run: npx tsx tests/deployment-tls-topology.test.ts
+      - name: Private/reserved IPs never reach an external provider (one predicate, checked before the fetch)
+        run: npx tsx tests/ip-scope-centralized.test.ts
+      - name: A policy-store outage keeps enforcing the last known IP/session policy
+        run: npx tsx tests/policy-store-outage-keeps-enforcing.test.ts
+      - name: Ingest spool reports exact durability and honours segmentMaxBytes
+        run: npx tsx tests/ingest-spool-accounting.test.ts
       - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
         run: npx tsx tests/offense-triage-context.test.ts
       - name: Search fallback is a result mode (no "0 matches" beside rendered rows)

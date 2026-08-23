@@ -4,6 +4,12 @@ import cors from "cors";
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { tenantQuotaMiddleware } from "./tenantQuotas";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { createChildLogger as _ipGateChildLogger } from "./logger";
+
+// Declared up here because the IP access gate below runs on every tenant-scoped
+// route; the file's other logger imports sit ~700 lines further down, beside the
+// audit and field-encryption sections they belong to.
+const ipGateLog = _ipGateChildLogger("ip-access-gate");
 
 // Rate limiting configuration with proper IPv6 support
 export const createRateLimiter = (windowMs: number, max: number, message: string) => {
@@ -270,24 +276,84 @@ export function configTenantId(req: any): string | null {
 const ipRulesCache = new Map<string, { rules: any[]; exp: number }>();
 const IP_RULES_TTL_MS = 30_000;
 
-async function getCachedActiveIpRules(tenantId: string): Promise<any[]> {
+// The last rule set successfully READ for a tenant, kept past the TTL. (EX63-007)
+//
+// The gate below fails open on any exception, which is right for the case it was
+// written for — an IP-rules bug must never lock a tenant out of their own SIEM.
+// But "allow everything" is the wrong answer to "I could not read the policy"
+// when the tenant HAS a policy: a partial policy-store failure silently widened
+// access at exactly the moment the control was supposed to hold. Keeping the
+// last known rules turns that into "keep enforcing what we last knew", which
+// preserves the availability guarantee (a tenant with no rules still gets no
+// gate, and /api/ip-access-rules is still never gated, so self-recovery works)
+// without the widening.
+const ipRulesLastKnown = new Map<string, any[]>();
+const ipRulesDegraded = new Map<string, { since: number; reason: string }>();
+
+/** Tenants whose IP policy is being enforced from a stale read. */
+export function degradedIpPolicyTenants(): Array<{ tenantId: string; since: number; reason: string }> {
+  return [...ipRulesDegraded.entries()].map(([tenantId, d]) => ({ tenantId, ...d }));
+}
+
+/** Test hook: forget cached, last-known and degraded IP-rule state. */
+export function _resetIpRulesState(): void {
+  ipRulesCache.clear();
+  ipRulesLastKnown.clear();
+  ipRulesDegraded.clear();
+}
+
+/**
+ * Test hook: expire the 30s TTL cache WITHOUT dropping the last-known rules.
+ *
+ * That distinction is the whole invariant. Clearing everything would test a
+ * cold process; what must be proven is that a tenant whose rules we HAVE read
+ * keeps having them enforced once the short cache lapses and the refresh fails.
+ */
+export function _expireIpRulesCache(): void {
+  ipRulesCache.clear();
+}
+
+/** Distinguishes "the store answered" from "the store could not be read". */
+type IpRulesRead =
+  | { status: "fresh"; rules: any[] }
+  | { status: "stale"; rules: any[]; reason: string }
+  | { status: "unavailable"; reason: string };
+
+async function readActiveIpRules(tenantId: string): Promise<IpRulesRead> {
   const c = ipRulesCache.get(tenantId);
-  if (c && c.exp > Date.now()) return c.rules;
-  const { storage } = await import("./storage"); // lazy — storage imports this module
-  const rules = await storage.getActiveIpAccessRules(tenantId);
-  ipRulesCache.set(tenantId, { rules, exp: Date.now() + IP_RULES_TTL_MS });
-  return rules;
+  if (c && c.exp > Date.now()) return { status: "fresh", rules: c.rules };
+  try {
+    const { storage } = await import("./storage"); // lazy — storage imports this module
+    const rules = await storage.getActiveIpAccessRules(tenantId);
+    ipRulesCache.set(tenantId, { rules, exp: Date.now() + IP_RULES_TTL_MS });
+    ipRulesLastKnown.set(tenantId, rules);
+    if (ipRulesDegraded.delete(tenantId)) {
+      ipGateLog.info(`IP access rules for ${tenantId} refreshed; enforcement is current again`);
+    }
+    return { status: "fresh", rules };
+  } catch (err: any) {
+    const reason = err?.message ?? String(err);
+    const stale = ipRulesLastKnown.get(tenantId);
+    if (stale) return { status: "stale", rules: stale, reason };
+    return { status: "unavailable", reason };
+  }
 }
 
 function isLoopbackOrPrivateIp(ip: string): boolean {
-  const a = ip.replace(/^::ffff:/i, "");
-  if (a === "127.0.0.1" || a === "::1" || a === "0.0.0.0" || a === "localhost") return true;
-  if (/^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(a) || /^169\.254\./.test(a)) return true;
-  if (/^f[cd][0-9a-f]{2}:/i.test(a) || /^fe[89ab][0-9a-f]:/i.test(a)) return true;
-  return false;
+  // One definition, in ipScope.ts (EX63-006). Same predicate, seventh
+  // spelling: this one missed CGNAT and the reserved ranges, so an operator
+  // opting into IP_ACCESS_EXEMPT_PRIVATE=1 got a different notion of
+  // "private" here than the enrichment paths use.
+  return isPrivateOrReservedIp(ip.replace(/^::ffff:/i, ""));
 }
 
-async function passesIpAccessGate(req: Request, tenantId: string | null | undefined): Promise<boolean> {
+/**
+ * Exported for tests/policy-store-outage-keeps-enforcing.test.ts. The decision
+ * this makes — whether a configured IP policy still holds when its store cannot
+ * be read — is exactly the kind that must be asserted behaviourally rather than
+ * by reading the source for the shape of a catch block.
+ */
+export async function passesIpAccessGate(req: Request, tenantId: string | null | undefined): Promise<boolean> {
   try {
     if (process.env.IP_ACCESS_RULES_ENFORCE === "0") return true; // kill switch
     if (!tenantId) return true;
@@ -306,12 +372,41 @@ async function passesIpAccessGate(req: Request, tenantId: string | null | undefi
     // blanket private exemption is required. Operators who truly want the legacy
     // lenient behavior can opt back in explicitly.
     if (process.env.IP_ACCESS_EXEMPT_PRIVATE === "1" && isLoopbackOrPrivateIp(ip)) return true;
-    const rules = await getCachedActiveIpRules(tenantId);
+
+    const read = await readActiveIpRules(tenantId);
+    if (read.status === "unavailable") {
+      // The store could not be read and this process has never read a policy for
+      // this tenant, so there is nothing to keep enforcing. Allow — a tenant
+      // whose rules we have never seen is indistinguishable from one that has
+      // none — but say so, once per outage, at error level.
+      if (!ipRulesDegraded.has(tenantId)) {
+        ipGateLog.error(
+          `IP access rules for ${tenantId} could not be read and none are cached in this process; ` +
+          `allowing (no policy is known). If this tenant has configured IP rules, they are NOT being ` +
+          `enforced right now: ${read.reason}`,
+        );
+        ipRulesDegraded.set(tenantId, { since: Date.now(), reason: read.reason });
+      }
+      return true;
+    }
+    if (read.status === "stale" && !ipRulesDegraded.has(tenantId)) {
+      ipGateLog.error(
+        `IP access rules for ${tenantId} could not be refreshed — ENFORCING THE LAST KNOWN ` +
+        `${read.rules.length} rule(s). Enforcement is degraded until the store recovers: ${read.reason}`,
+      );
+      ipRulesDegraded.set(tenantId, { since: Date.now(), reason: read.reason });
+    }
+
+    const rules = read.rules;
     if (rules.length === 0) return true; // no policy → allow (common case)
     const { evaluateIpAccessRules } = await import("./storage");
     return evaluateIpAccessRules(rules, ip).allowed;
-  } catch {
-    return true; // fail OPEN — never let an IP-rules error lock out a tenant
+  } catch (err: any) {
+    // The evaluation itself threw (not the read — that is handled above with
+    // last-known rules). Still fail OPEN: a bug in rule evaluation must not lock
+    // a tenant out. It is an error, not a shrug.
+    ipGateLog.error(`IP access gate errored for ${tenantId}; allowing: ${err?.message ?? String(err)}`);
+    return true;
   }
 }
 
@@ -873,6 +968,7 @@ export const SecurityEvents = {
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
 import { createChildLogger as _secLog } from './logger';
+import { isPrivateOrReservedIp } from "./ipScope";
 const _fieldLog = _secLog('field-encryption');
 
 // Resolve the field-encryption key lazily. We must NOT throw at module load:

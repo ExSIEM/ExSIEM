@@ -250,33 +250,76 @@ sed -i "s/YOUR_SUPER_SECURE_SESSION_SECRET_HERE/$SESSION_SECRET/g" .env
 sed -i "s/YOUR_REDIS_PASSWORD/$REDIS_PASSWORD/g" .env
 ```
 
-### Step 4: Deploy with Docker Compose
+### Step 4: Deploy with Docker Compose (with TLS)
+
+**Always include the TLS overlay.** The base compose file's bundled nginx is
+HTTP-only — it listens on port 80, its TLS listener is commented out, and so is
+its HTTP→HTTPS redirect. Starting the base file alone therefore serves logins,
+session cookies and every API call in plaintext. The overlay adds Caddy, which
+terminates TLS on 80/443 and proxies to the app over the internal Docker
+network, and releases the base nginx's public ports so exactly one process owns
+them.
 
 ```bash
-# Build and start services
-docker compose -f deploy/docker-compose.yml up -d --build
+# Build and start services — base + TLS overlay
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d --build
 
 # Wait for services to start
 sleep 30
 
 # Check service status
-docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml ps
 ```
 
-### Step 5: Install and Configure Nginx
+TLS is turnkey. With nothing configured, Caddy serves a locally-trusted
+self-signed certificate — good for a lab or an internal host. For a public
+deployment, set these in `deploy/.env` **before** the command above, point DNS
+at this host, and Caddy provisions and renews a real certificate automatically:
 
 ```bash
-# Install Nginx
-sudo apt install -y nginx
-
-# Copy Nginx configuration
-sudo cp deploy/nginx.conf /etc/nginx/nginx.conf
-
-# Test and restart Nginx
-sudo nginx -t
-sudo systemctl restart nginx
-sudo systemctl enable nginx
+EXSIEM_DOMAIN=siem.example.com
+EXSIEM_TLS_MODE=you@example.com     # any email address enables Let's Encrypt
 ```
+
+Verify you have exactly one TLS terminator and no plaintext path:
+
+```bash
+# Port 443 answers with TLS, and 80 redirects to it
+curl -skI https://localhost/api/health | head -1
+curl -sI  http://localhost/api/health  | head -1     # expect a 3xx redirect
+
+# Exactly one container publishes 80/443 — Caddy
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml ps --format '{{.Service}} {{.Ports}}'
+```
+
+### Step 5: Choose ONE reverse proxy
+
+The Compose stack above already runs its own reverse proxy and publishes ports
+80 and 443. **Do not also install a host nginx** — a previous version of this
+guide told you to `apt install nginx` and copy `deploy/nginx.conf` to
+`/etc/nginx/nginx.conf`, which cannot work: the host nginx competes with the
+container for port 80, and the copied config proxies to `exsiem` and
+`ai-service`, names that resolve only inside the Compose network.
+
+If you *want* to terminate TLS at the host instead — because you already run
+nginx there, or you need a config the overlay does not cover — then run the
+base stack **without** the TLS overlay and take the container proxy out of the
+way first:
+
+```bash
+# 1. Stop the bundled proxy so it does not hold 80/443
+docker compose -f deploy/docker-compose.yml stop nginx
+
+# 2. Publish the app on loopback only, then point your host proxy at
+#    127.0.0.1:5000. deploy/nginx.conf is written for the Docker network and is
+#    NOT a drop-in for /etc/nginx/nginx.conf — write your own server block, or
+#    copy deploy/nginx.conf and replace every `exsiem`/`ai-service` upstream
+#    with the loopback address.
+```
+
+Whichever you choose, the invariant is the same: **one** process terminates TLS,
+**one** process owns 80/443, and no path serves the application over plaintext
+HTTP to an untrusted network.
 
 ## Docker Deployment
 
@@ -288,19 +331,24 @@ The application includes a comprehensive Docker Compose configuration for produc
 # Navigate to deployment directory
 cd exsiem
 
-# Start all services
-docker compose -f deploy/docker-compose.yml up -d
+# Start all services. The TLS overlay is part of the production command, not an
+# optional extra: without it the bundled nginx serves plaintext HTTP on port 80.
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d
 
 # View logs
-docker compose -f deploy/docker-compose.yml logs -f
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml logs -f
 
 # Stop services
-docker compose -f deploy/docker-compose.yml down
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml down
 
 # Update and restart
 git pull origin main
-docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d --build
 ```
+
+> The base `deploy/docker-compose.yml` on its own is a **development/lab**
+> topology: HTTP only, and the app reachable without TLS. It is not a production
+> deployment and this guide no longer presents it as one.
 
 ### Individual Container Management
 
@@ -346,23 +394,39 @@ sudo bash install.sh \
   --tls-server-name your-domain.com
 ```
 
-### Manual SSL Setup
+### Certificates
 
-For custom SSL certificates:
+**With the documented deployment (base + TLS overlay), there is nothing to do.**
+Caddy obtains and renews the certificate itself — set `EXSIEM_DOMAIN` to your
+FQDN and `EXSIEM_TLS_MODE` to an email address in `deploy/.env`, point DNS at
+this host, and open 80/443. No certbot, no cron renewal, no nginx plugin.
 
 ```bash
-# Install Certbot
+# deploy/.env
+EXSIEM_DOMAIN=siem.example.com
+EXSIEM_TLS_MODE=you@example.com
+```
+
+Leave `EXSIEM_TLS_MODE` at its `internal` default for a lab or internal host and
+Caddy serves a locally-trusted self-signed certificate immediately.
+
+<details>
+<summary>Only if you chose the host-proxy alternative in Step 5</summary>
+
+Certbot's nginx plugin edits a **host** nginx, so it applies only when you have
+deliberately taken the container proxy out of the way (see Step 5) and are
+terminating TLS on the host yourself. It is not part of the documented
+deployment, and running it alongside the Caddy overlay gives you two processes
+competing for port 80 and for the ACME challenge.
+
+```bash
 sudo apt install -y certbot python3-certbot-nginx
-
-# Obtain certificate
 sudo certbot --nginx -d your-domain.com -d www.your-domain.com
-
-# Verify automatic renewal
 sudo certbot renew --dry-run
-
-# Set up automatic renewal
 echo "0 12 * * * /usr/bin/certbot renew --quiet" | sudo crontab -
 ```
+
+</details>
 
 ### Custom SSL Certificates
 
