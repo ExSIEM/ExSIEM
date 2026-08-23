@@ -1534,6 +1534,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "postgres-csvlog-prefilter-demanded-a-product-word-the-format-never-carries",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cisco-hardware-and-link-failures-filed-as-authentication-verdicts",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "gcp-audit-put-the-method-name-in-the-verdict-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "gcp-audit-dropped-resourcename-the-object-of-the-action",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cloudflare-gateway-http-never-read-destinationport",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

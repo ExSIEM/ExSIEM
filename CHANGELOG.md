@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1121.0] - 2026-08-23
+
+### Fixed
+- **PostgreSQL csvlog is parsed for ordinary traffic.** The dispatch pre-filter required the literal word `postgres`/`psql`, which a csvlog row carries only by coincidence of naming — so a `FATAL 28P01` authentication failure from a normally-named application user fell through to `raw`. The pre-filter now admits the row on column layout; the parser's own column-count, quoting and severity checks are unchanged.
+- **Cisco hardware and link failures are no longer filed as authentication verdicts.** `Link failure`, `Fan module 2 failed` and their kin matched the bare `fail` token and rendered `action="failed"`. Every authentication failure the branch caught before is still caught.
+- **GCP audit records state a real verdict instead of their own method name.** `action` now reads `authorizationInfo[].granted` and `status.code`, so a denied IAM change is distinguishable from one that succeeded; the operation moves to a typed field.
+- **GCP `resourceName` is kept** — the object of the action — with the service and project beside it.
+- **Cloudflare Gateway now reads `DestinationPort`.**
+
+### Changed
+- 12 realistic vendor records added to the parser corpus (GCP audit / Cloud Armor / firewall, PostgreSQL csvlog, Cisco NX-OS / IOS-XE / ASA, ESXi hostd, Azure AD, Oracle AVDF, Cloudflare Gateway). Identities proven against a real record 767 → 769; the never-run gap list 1290 → 1288.
+
 ## [2.1120.0] - 2026-08-23
 
 ### Routine cluster maintenance was a critical alert

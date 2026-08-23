@@ -1,0 +1,50 @@
+[
+  {
+    "label": "gcp-audit-setiampolicy",
+    "line": "{\"protoPayload\":{\"@type\":\"type.googleapis.com/google.cloud.audit.AuditLog\",\"authenticationInfo\":{\"principalEmail\":\"deployer@acme.iam.gserviceaccount.com\"},\"requestMetadata\":{\"callerIp\":\"203.0.113.77\",\"callerSuppliedUserAgent\":\"google-cloud-sdk/458.0.1\"},\"serviceName\":\"storage.googleapis.com\",\"methodName\":\"storage.buckets.setIamPolicy\",\"resourceName\":\"projects/_/buckets/acme-prod-backups\",\"authorizationInfo\":[{\"permission\":\"storage.buckets.setIamPolicy\",\"granted\":true}]},\"insertId\":\"1a2b3c4d\",\"resource\":{\"type\":\"gcs_bucket\",\"labels\":{\"bucket_name\":\"acme-prod-backups\",\"project_id\":\"acme-prod\",\"location\":\"us\"}},\"timestamp\":\"2026-08-23T10:15:00.412Z\",\"severity\":\"NOTICE\",\"logName\":\"projects/acme-prod/logs/cloudaudit.googleapis.com%2Factivity\"}"
+  },
+  {
+    "label": "gcp-cloud-armor-deny",
+    "line": "{\"httpRequest\":{\"requestMethod\":\"GET\",\"requestUrl\":\"https://shop.acme.com/search?q=1'+or+'1'='1\",\"status\":403,\"remoteIp\":\"203.0.113.200\",\"userAgent\":\"sqlmap/1.7\"},\"jsonPayload\":{\"enforcedSecurityPolicy\":{\"name\":\"acme-waf\",\"outcome\":\"DENY\",\"priority\":1000,\"configuredAction\":\"DENY\"},\"statusDetails\":\"denied_by_security_policy\"},\"resource\":{\"type\":\"http_load_balancer\",\"labels\":{\"project_id\":\"acme-prod\",\"backend_service_name\":\"shop-be\"}},\"timestamp\":\"2026-08-23T10:40:00Z\",\"severity\":\"WARNING\",\"logName\":\"projects/acme-prod/logs/requests\"}"
+  },
+  {
+    "label": "gcp-firewall-denied",
+    "line": "{\"jsonPayload\":{\"connection\":{\"src_ip\":\"203.0.113.9\",\"src_port\":51515,\"dest_ip\":\"10.128.0.4\",\"dest_port\":22,\"protocol\":6},\"disposition\":\"DENIED\",\"rule_details\":{\"reference\":\"network:default/firewall:deny-ssh-from-internet\",\"action\":\"DENY\",\"priority\":1000}},\"resource\":{\"type\":\"gce_subnetwork\",\"labels\":{\"project_id\":\"acme-prod\",\"subnetwork_name\":\"default\"}},\"timestamp\":\"2026-08-23T10:41:00Z\",\"logName\":\"projects/acme-prod/logs/compute.googleapis.com%2Ffirewall\"}"
+  },
+  {
+    "label": "postgresql-csvlog-auth-fail",
+    "line": "2026-08-23 10:23:44.555 UTC,\"app_rw\",\"acmedb\",44231,\"10.4.9.5:52344\",68a1b2c3.acd7,3,\"authentication\",2026-08-23 10:23:44 UTC,5/12,0,FATAL,28P01,\"password authentication failed for user \"\"app_rw\"\"\",,,,,,,,,\"\",\"client backend\",,0"
+  },
+  {
+    "label": "postgresql-csvlog-statement",
+    "line": "2026-08-23 10:24:10.101 UTC,\"reporting\",\"acmedb\",44290,\"10.4.9.6:52401\",68a1b2c4.ad12,7,\"SELECT\",2026-08-23 10:24:09 UTC,6/44,0,LOG,00000,\"statement: SELECT id, pan, expiry FROM billing.cardholder WHERE region = ''EU''\",,,,,,,,,\"\",\"client backend\",,0"
+  },
+  {
+    "label": "cisco-nxos-link-down",
+    "line": "<190>2026 Aug 23 10:21:00 sw-core-01 %ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/12 is down (Link failure)"
+  },
+  {
+    "label": "cisco-ios-xe-login-failed",
+    "line": "<189>2026 Aug 23 10:20:11.123 UTC: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 10:20:11 UTC Sun Aug 23 2026"
+  },
+  {
+    "label": "cisco-asa-auth-failed",
+    "line": "<166>Aug 23 2026 10:30:00 fw-01 : %ASA-6-611102: User authentication failed: IP address: 203.0.113.5, Uname: jdoe"
+  },
+  {
+    "label": "vmware-esxi-hostd-login",
+    "line": "2026-08-23T10:22:33.444Z esxi-07.acme.local Hostd: info hostd[2099470] [Originator@6876 sub=Vimsvc.ha-eventmgr opID=esxui-1a2b user=root] Event 4471 : User root@10.4.2.30 logged in as VMware vSphere Client/8.0.2"
+  },
+  {
+    "label": "azure-ad-signin-failure-invalid-credentials-ru",
+    "line": "{\"time\":\"2026-08-23T10:24:00Z\",\"category\":\"SignInLogs\",\"operationName\":\"Sign-in activity\",\"tenantId\":\"11111111-2222-3333-4444-555555555555\",\"properties\":{\"id\":\"aa11bb22\",\"userPrincipalName\":\"dana@acme.com\",\"userDisplayName\":\"Dana R\",\"appDisplayName\":\"Office 365 Exchange Online\",\"ipAddress\":\"185.220.101.9\",\"clientAppUsed\":\"Other clients\",\"conditionalAccessStatus\":\"failure\",\"status\":{\"errorCode\":50126,\"failureReason\":\"Error validating credentials due to invalid username or password.\"},\"location\":{\"city\":\"Moscow\",\"countryOrRegion\":\"RU\"}}}"
+  },
+  {
+    "label": "oracle-avdf-blocked-cardholder",
+    "line": "2026-08-23T10:25:00Z avdf01 Oracle AVDF: EVENT_NAME=SELECT DB_USER=APPUSER OS_USER=oracle CLIENT_HOST=10.4.7.7 TARGET_OWNER=FIN TARGET_OBJECT=CARDHOLDER ACTION_TAKEN=BLOCKED POLICY_NAME=PCI_PROTECT SQL_TEXT=\"select pan from fin.cardholder\""
+  },
+  {
+    "label": "cloudflare-gateway-http-block",
+    "line": "{\"AccountID\":\"acc-1\",\"Action\":\"block\",\"Datetime\":\"2026-08-23T10:26:00Z\",\"DestinationIP\":\"104.18.2.9\",\"DestinationPort\":443,\"Email\":\"sam@acme.com\",\"HTTPHost\":\"malware.example\",\"HTTPMethod\":\"GET\",\"PolicyID\":\"pol-77\",\"PolicyName\":\"Block Malware\",\"SourceIP\":\"10.4.4.4\",\"URL\":\"https://malware.example/payload.exe\",\"UserID\":\"u-9\",\"DeviceID\":\"dev-3\"}"
+  }
+]

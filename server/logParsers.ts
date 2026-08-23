@@ -6605,9 +6605,28 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 258. PostgreSQL pgAudit / postgresql.log
-  if ((NG.has(7368563)||NG.has(7369585)) && /*lit:postgres,postgresql,psql*/ /postgres|PostgreSQL|psql/i.test(trimmed)
+  // A csvlog ROW DOES NOT NAME ITS PRODUCT. The format is defined by its column
+  // layout, and the string "postgres" appears in one only when the database
+  // user or the database happens to be called that, or `application_name` is
+  // `psql`. Requiring the product word meant the parser was never called for
+  // ordinary traffic — an `app_rw` user on `acmedb` with no application_name
+  // set — so a `FATAL 28P01` password-authentication failure fell through to
+  // `raw`: no user, no database, no SQLSTATE, nothing for a brute-force rule
+  // to count. A client that sets no application_name is exactly what a
+  // credential-stuffing tool looks like, and the one fixture guarding this
+  // used the `postgres` superuser AND `psql`, so it passed throughout.
+  //
+  // The shape test admits the row on layout alone. It is deliberately allowed
+  // to be loose: parsePostgreSQLCsvlog re-checks the column count, requires a
+  // quoted field and requires a PostgreSQL severity in column 11, and the
+  // audit branch below it still requires the product word — so a non-csvlog
+  // CSV line costs one call that returns null and claims nothing.
+  const pgCsvShape = /^\d{4}-\d{2}-\d{2} [\d:.]+ \w+,/.test(trimmed)
+    && trimmed.split(",").length >= 12 && trimmed.includes('"');
+  if (((NG.has(7368563)||NG.has(7369585)) && /*lit:postgres,postgresql,psql*/ /postgres|PostgreSQL|psql/i.test(trimmed)
       && (/AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(trimmed)
-          || /^\d{4}-\d{2}-\d{2} [\d:.]+ \w+,/.test(trimmed))) {
+          || /^\d{4}-\d{2}-\d{2} [\d:.]+ \w+,/.test(trimmed)))
+      || pgCsvShape) {
     const parsed = parsePostgreSQLAudit(trimmed);
     if (parsed) return _memoHit(parsePostgreSQLAudit, parsed);
   }
