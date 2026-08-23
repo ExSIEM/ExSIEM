@@ -5,74 +5,14 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.1118.0] - 2026-08-23
 
-### One line, three rules, three different defects
-
-A decoy carrying an IPS report — *blocked exploit attempt against a patched
-host* — lit up three critical rules, each wrong for its own reason:
-
-| rule | why it fired | fix |
-| --- | --- | --- |
-| Unpatched System Targeted by Known Exploit | `vulnerable` is a substring of **not** `vulnerable` | a `not_regex` for remediated / not affected / patch present |
-| Critical Vulnerability Exploited in Production | matched `exploit attempt` — an attempt is not an exploitation | branch removed; "CVE Exploit Attempt" owns attempts |
-| Fileless Malware - Process Injection | matched a bare `VirtualAllocEx` | four single API names removed |
-
-The third is the interesting one. `WriteProcessMemory`, `VirtualAllocEx`,
-`SetThreadContext` and `QueueUserAPC` were each matched **alone**, and each is
-called by software that is not injecting anything — a debugger allocating in the
-process it is attached to fired a critical. Those calls are meaningful in
-SEQUENCE, and the sequences are now read by two rules rewritten in this release:
-allocate → write → thread, and suspend → set-context → resume. What stays behind
-is the set that is rarely benign on its own.
-
-### Sector-flavoured duplicates
-
-Worth naming as a class, because the library has several. A rule that differs
-from a generic one only by an industry adjective cannot fire on that difference:
-**a log line does not say which sector it came from.** The sector is context a
-human supplies.
-
-"Energy SCADA HMI Lateral Movement" was retired into "IT-to-OT Network Lateral
-Movement" for exactly that. **"Wind Farm SCADA Unauthorized Access" was not** —
-wind turbines have a real communication standard, IEC 61400-25, whose logical
-nodes are named `WTUR`, `WROT`, `WNAC` and `WGEN`. Those *are* in the data, and
-that rule now reads them instead of the words "wind farm".
-
-### Twelve criticals rewritten
-
-`VirtualAllocEx → WriteProcessMemory → CreateRemoteThread`, and the thread-hijack
-sequence beside it — the rule named for two API calls was reading neither.
-`appcmd install module` and edits to `applicationHost.config`, because a native
-IIS module runs inside w3wp for every request and survives reboots. A **GOOSE
-stNum regression**: the state number only ever increases on a substation bus, so
-a decrease means somebody replayed or forged a message, and that is how a breaker
-gets tripped by a packet. PROFINET **DCP Set** renaming a field device off the
-bus with an unauthenticated broadcast. And Entra's own
-`riskEventType=impossibleTravel` — a SIEM cannot compute impossible travel from
-one line, but the identity provider already has, and that is the only place the
-computation exists.
-
-### Two more things the corpus caught
-
-- **The PROFINET rule had no branch of its own.** Every alternative waited for an
-  ICS monitor to reach a conclusion, which makes a rule a relay of someone else's
-  alert. A DCP Set and an AR abort are protocol events — facts the capture
-  contains whether or not anyone has judged them — and one branch now reads them.
-- **A decoy templated over a real CVE number.** `CVE-2023-3436{i}` produces
-  `CVE-2023-34362` on one of its ten variants, which is the MOVEit CVE a shipped
-  rule matches by name. De-collided, and left as a recorded lead rather than a
-  fix: rules keyed on a bare CVE number will fire on a scanner reporting that CVE
-  **remediated**, and there are dozens of them.
-
-### Gates
-
-**efficacy 804/804** (floor 636, was 784) · **false positives 0.00%** ·
-**multiplicity 1.48, worst case 4** with detected coverage 737 → 757 · every
-shipped rule reachable · no rule fires on the state it protects · no rule needs a
-verdict word on every branch · security regression **3,113** · repo-integrity 14
-· README claims 21 · tsc clean.
-
-PROVEN 562 → 576, UNTESTED 950 → 934, **critical UNTESTED 176 → 162**.
-Prose-chain ratchet 929 → 914.
+### Fixed
+- **GuardDuty, Claroty/Dragos, IronNet and Lookout no longer assert a block.** All four are detection-only — no data path, a span port, a tap, a classifier — and all four hardcoded `action: "deny"`.
+- **IronNet now reads a numeric severity.** Only the words critical/high/medium were matched, so every numerically scored IronDefense alert rendered `info`. Numerics band on 0-100 and floor at `warn`.
+- **Dragos detections now reach the OT parser.** `detection_id=` and `quad=` were absent from the gate, so a critical OT detection fell through to the generic key=value parser as info/general. Widened in the parser and in its dispatch pre-filter together.
+- **Claroty/Dragos now read `src_ip` and `dst_ip`,** plus the vendor description, site and detection id.
+- **IronNet now reads `analytic=`,** its own name for what fired, instead of rendering "alert".
+- **GuardDuty now keeps its finding title and repeat count.**
+- All four emit typed fields instead of message prose only.
 
 ## [2.1117.0] - 2026-08-23
 

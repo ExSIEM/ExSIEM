@@ -926,19 +926,47 @@ export function parseTelos(line: string): NormalizedLog | null {
 export function parseIronNet(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/ironnet|IronNet|IronDefense/i.test(line)) return null;
-  const alertName = line.match(/\balert_name=([^\s,]+)/i)?.[1] || line.match(/\balert="?([^"\n]+)"?/i)?.[1];
+  // `analytic=` is IronDefense's own name for what fired — BeaconDetection,
+  // DomainGeneration — and it was not in the name chain at all, so a record
+  // that says exactly which behaviour was detected rendered as "alert".
+  const alertName = line.match(/\balert_name=([^\s,]+)/i)?.[1]
+    || line.match(/\banalytic=([^\s,]+)/i)?.[1]
+    || line.match(/\balert="?([^"\n]+)"?/i)?.[1];
   const sev = line.match(/\bseverity=(\S+)/i)?.[1];
   const src = line.match(/\bsrc_ip=([0-9a-fA-F.:]+)/)?.[1];
   const dst = line.match(/\bdst_ip=([0-9a-fA-F.:]+)/)?.[1];
+  const confidence = line.match(/\bconfidence=([0-9.]+)/i)?.[1];
+  const alertId = line.match(/\balert_id=([^\s,]+)/i)?.[1];
+  // The ladder only ever matched the WORDS critical/high/medium, and
+  // IronDefense scores its alerts as a NUMBER — so `severity=90` matched
+  // nothing and every numeric alert, however severe, rendered `info`, below
+  // every alerting threshold. A number is banded on a 0-100 reading, which is
+  // the scale a value of 90 alongside `confidence=0.93` implies; a scale this
+  // parser does not recognise must still never come out informational, because
+  // an NDR alert is by construction not routine, so the numeric branch floors
+  // at `warn` rather than falling through.
+  const sevNum = sev !== undefined && /^\d+(?:\.\d+)?$/.test(sev) ? Number(sev) : undefined;
+  const level: "error" | "warn" | "info" = sevNum !== undefined
+    ? (sevNum >= 70 ? "error" : "warn")
+    : /critical|high/i.test(sev || "") ? "error"
+    : /medium/i.test(sev || "") ? "warn" : "info";
   return {
     timestamp: new Date(),
     source: "ironnet",
-    level: /critical|high/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
+    level,
     category: "ndr",
-    message: `[IronNet] ${alertName || "alert"} sev=${sev || "?"} src=${src || ""} dst=${dst || ""}`,
+    message: `[IronNet] ${alertName || "alert"} sev=${sev || "?"} src=${src || ""} dst=${dst || ""}`
+      + (confidence ? ` confidence=${confidence}` : ""),
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
-    action: "deny",
+    // IronDefense is an out-of-band NDR — it analyses a network tap and
+    // detects. It has no enforcement path, so it renders no verdict.
+    fields: {
+      ...(alertName ? { alertType: alertName.slice(0, 128) } : {}),
+      ...(sev ? { vendorSeverity: sev.slice(0, 8) } : {}),
+      ...(confidence ? { confidence: confidence.slice(0, 8) } : {}),
+      ...(alertId ? { detectionId: alertId.slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: "ironnet",
   };
@@ -1048,15 +1076,33 @@ export function parseGuardDutySyslog(line: string): NormalizedLog | null {
   const sevNum = parseFloat(sev || "0");
   // Infer severity from inline-text alert keywords when severity= absent
   const inferredHigh = !sev && /\b(critical|high|exfiltration|backdoor|cryptocurrency|tor|c2|command.and.control)\b/i.test(line);
+  // A finding's own title and its repeat count were both dropped. The count is
+  // GuardDuty's own aggregation of how many times the behaviour recurred —
+  // one failed SSH login and forty-two are not the same finding.
+  const title = line.match(/\btitle=["']([^"']+)["']/i)?.[1];
+  const count = line.match(/\bcount=(\d+)\b/i)?.[1];
 
   return {
     timestamp: new Date(),
     source: "guardduty",
     level: sevNum >= 7 || inferredHigh ? "error" : sevNum >= 4 ? "warn" : "info",
     category: "cloud-security",
-    message: `[GuardDuty] ${type || "finding"}${sev ? ` sev=${sev}` : ""}${account ? ` account=${account}` : ""}${region ? ` region=${region}` : ""}${instance ? ` instance=${instance}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    message: `[GuardDuty] ${type || "finding"}${sev ? ` sev=${sev}` : ""}${account ? ` account=${account}` : ""}${region ? ` region=${region}` : ""}${instance ? ` instance=${instance}` : ""}${ip ? ` ip=${ip}` : ""}`
+      + (title ? ` — ${title}` : "") + (count ? ` count=${count}` : ""),
     sourceIp: safeIp(ip),
-    action: "deny",
+    // GuardDuty is a DETECTION service. It reads CloudTrail, VPC flow logs and
+    // DNS logs and produces findings; it has no data path and blocks nothing.
+    // `deny` credited AWS with stopping an SSH brute force it only watched,
+    // and the instance is still being brute-forced while the record says the
+    // matter is closed.
+    fields: {
+      ...(type ? { findingType: type.slice(0, 128) } : {}),
+      ...(sev ? { vendorSeverity: sev.slice(0, 8) } : {}),
+      ...(account ? { accountId: account.slice(0, 32) } : {}),
+      ...(region ? { cloudRegion: region.slice(0, 32) } : {}),
+      ...(instance ? { targetObject: instance.slice(0, 64) } : {}),
+      ...(count ? { findingCount: parseInt(count) } : {}),
+    },
     rawLine: line,
     parserUsed: "guardduty-syslog",
   };
@@ -1350,19 +1396,48 @@ export function parseQRadarSyslog(line: string): NormalizedLog | null {
 //   claroty: asset=... protocol=... alert_type=... severity=...
 export function parseClarotyDragosSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/claroty|Claroty|dragos|Dragos/i.test(line)) return null;
-  if (!/alert|threat|anomaly|policy/i.test(line)) return null;
+  // Dragos names its records `detection_id=` and classes them by `quad=`, and
+  // neither word appears in the old alert|threat|anomaly|policy list — so a
+  // Dragos detection carrying `severity=critical` matched the vendor gate,
+  // failed this one, and fell through to the generic key=value parser, which
+  // filed a critical OT detection as `info`/`general`. Widened with Dragos's
+  // and Claroty's own record-shape keys; still ANDed with the vendor test
+  // above, so nothing else can reach this parser.
+  if (!/alert|threat|anomaly|policy|detection|\bquad=|\balert.?type=|\basset=/i.test(line)) return null;
   const asset = line.match(/\basset[=:]\s*([^\s,]+)/i)?.[1] || line.match(/\bdevice[=:]\s*([^\s,]+)/i)?.[1];
   const proto = line.match(/\bprotocol[=:]\s*([^\s,]+)/i)?.[1];
-  const alertType = line.match(/\balert.?type[=:]\s*"?([^"\s,]+)"?/i)?.[1];
+  const alertType = line.match(/\balert.?type[=:]\s*"?([^"\s,]+)"?/i)?.[1]
+    || line.match(/\bquad[=:]\s*"?([^"\s,]+)"?/i)?.[1];
   const sev = line.match(/\bseverity[=:]\s*"?(\w+)"?/i)?.[1];
+  // The addresses were never read at all — an OT record naming which station
+  // wrote to which controller is the whole finding, and both ends were dropped.
+  const src = line.match(/\bsrc_ip[=:]\s*([0-9a-fA-F.:]+)/i)?.[1];
+  const dst = line.match(/\bdst_ip[=:]\s*([0-9a-fA-F.:]+)/i)?.[1];
+  const site = line.match(/\bsite[=:]\s*"?([^"\s,]+)"?/i)?.[1];
+  const detId = line.match(/\bdetection_id[=:]\s*"?([^"\s,]+)"?/i)?.[1];
+  const desc = line.match(/\bdescription[=:]\s*"([^"]+)"/i)?.[1];
   return {
     timestamp: new Date(),
     source: "ot-security",
     level: /critical|high/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
     category: "ot-security",
-    message: `[OT] ${alertType || "alert"} asset=${asset || ""} protocol=${proto || ""} sev=${sev || "?"}`,
-    action: "deny",
+    message: `[OT] ${alertType || "alert"} asset=${asset || ""} protocol=${proto || ""} sev=${sev || "?"}`
+      + (desc ? ` — ${desc}` : ""),
+    sourceIp: safeIp(src),
+    destinationIp: safeIp(dst),
+    // Claroty CTD and Dragos Platform are PASSIVE OT monitors. They sit on a
+    // span port precisely because an ICS network cannot tolerate an inline
+    // device, so they observe an unauthorized write — they do not stop it.
+    // `deny` said the write was prevented. On a plant floor that is the
+    // difference between an incident closed and a controller still holding an
+    // attacker's value.
+    fields: {
+      ...(alertType ? { alertType: alertType.slice(0, 64) } : {}),
+      ...(asset ? { targetObject: asset.slice(0, 64) } : {}),
+      ...(proto ? { otProtocol: proto.slice(0, 32) } : {}),
+      ...(site ? { site: site.slice(0, 64) } : {}),
+      ...(detId ? { detectionId: detId.slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: "ot-security-syslog",
   };
