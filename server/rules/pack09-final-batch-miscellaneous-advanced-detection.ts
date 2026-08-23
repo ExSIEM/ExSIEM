@@ -1309,7 +1309,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects remote system shutdown commands used for disruption.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shutdown.*remote.*multiple.*hosts|psshutdown.*force.*remote|WMI.*shutdown.*remote.*bulk|shutdown.*command.*mass.*host|remote.*shutdown.*disruption)" },
+      // Rewritten on real evidence. Windows writes 1074 with the process and the user
+      // that asked, and a REMOTE request names the initiating host with a UNC prefix.
+      // The command-line forms are the same act seen a moment earlier -- shutdown
+      // /m, Restart-Computer -ComputerName -- and both are ordinary admin tools,
+      // which is exactly why the remote qualifier has to be there.
+      { field: "message", operator: "regex", value: "(?i)((^|\\D)1074\\D[^\\n]{0,200}(remote|\\\\\\\\[A-Za-z0-9_-]{2,})|shutdown(\\.exe)?[^\\n]{0,60}[\\/-]m\\s{0,2}\\\\\\\\|(Restart|Stop)-Computer[^\\n]{0,60}-ComputerName|(shutdown|reboot|restart)[^\\n]{0,50}(initiat|request)\\w{0,3}[^\\n]{0,50}(remote|by[^\\n]{0,20}\\\\\\\\)|wmic[^\\n]{0,60}\\bos\\b[^\\n]{0,30}(shutdown|reboot))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 5,

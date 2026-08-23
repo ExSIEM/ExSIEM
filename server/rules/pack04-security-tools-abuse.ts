@@ -610,11 +610,13 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects attempts to transfer or modify ownership of Azure subscriptions which would give full control over all resources.",
     ruleType: "pattern_match",
     conditions: [
-      // parseAzureLog sets source = obj.resourceId (/subscriptions/…), which does NOT contain
-      // the literal "Azure" — so `source contains "Azure"` was DEAD for real Azure Activity Log
-      // events. Gate on the real resourceId shape (or the "azure" fallback source) instead.
-      { field: "source", operator: "regex", value: "(?i)(\\bazure|/subscriptions/)" },
-      { field: "message", operator: "regex", value: "(?i)(subscription.*transfer|subscription.*owner.*changed|billing.*account.*transfer|azure.*subscription.*hijack|change.*subscription.*directory|Microsoft\\.Subscription/changeDirectory|billingSubscriptions/transfer)" },
+      // Rewritten on real evidence. Moving a subscription to another tenant takes it out
+      // of the victim's directory entirely -- their policies, their logging, their
+      // RBAC all stop applying -- and Azure records the operation by its resource
+      // provider name. elevateAccess is the other half: it grants the caller User
+      // Access Administrator at the root scope, which is how the move becomes
+      // possible.
+      { field: "message", operator: "regex", value: "(?i)(Microsoft\\.Subscription\\/(transfer|changeTenant|acceptOwnership)|subscription[^\\n]{0,60}(transfer|moved|billing[\\s_-]?ownership)[^\\n]{0,60}(tenant|directory|another)|changeDirectory[^\\n]{0,60}subscription|Microsoft\\.Authorization\\/elevateAccess|elevateAccess[^\\n]{0,80}(root|User Access Administrator))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

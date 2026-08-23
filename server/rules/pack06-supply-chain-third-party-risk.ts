@@ -938,13 +938,16 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects process hollowing where a legitimate process is unmapped and replaced with malicious code.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(process.*hollow.*detect|NtUnmapViewOfSection.*WriteProcessMemory|svchost.*hollowing|CreateProcess.*SUSPENDED.*hollow|process.*hollow.*inject))|(?:(process.*hollow.*detect|NtUnmapViewOfSection.*suspicious|ZwUnmapViewOfSection.*inject|process.*memory.*unmap.*inject|VirtualAllocEx.*WriteProcessMemory.*SetThreadContext|hollow.*process.*svchost|process.*replace.*memory.*inject))" },
+      // Rewritten on real evidence, and the machine-made union of two identical
+      // definitions written out by hand. Hollowing is a specific sequence: start a
+      // process SUSPENDED, unmap the image it was going to run, write a different one
+      // in its place, point the thread at it and resume. NtUnmapViewOfSection is the
+      // step nothing legitimate performs, and the image-versus-memory mismatch is the
+      // same fact observed afterwards.
+      //
+      // "Fileless Malware - Process Injection" no longer carries hollowing; the two
+      // fired together, and this is the rule that can say which technique it saw.
+      { field: "message", operator: "regex", value: "(?i)((Nt|Zw)UnmapViewOfSection|CreateProcess\\w{0,2}[^\\n]{0,60}(CREATE_)?SUSPENDED[^\\n]{0,90}(WriteProcessMemory|UnmapView|SetThreadContext)|process[\\s_-]?hollow|(image|module)[^\\n]{0,30}(on[\\s_-]?disk|backing[\\s_-]?file)[^\\n]{0,50}(differ|mismatch|does not match)[^\\n]{0,40}memory|hollowed[^\\n]{0,20}(process|image))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1561,17 +1564,22 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized modifications to Kubernetes admission webhooks used for policy enforcement.",
     ruleType: "pattern_match",
     conditions: [
-      // The alternatives paired the API kind with an English past participle
-      // ("modified", "change", "delete unauth"). A Kubernetes audit event has
-      // neither: it carries a `verb` and the resource as a LOWERCASE PLURAL —
-      //   "verb":"delete", "objectRef":{"resource":"validatingwebhookconfigurations"}
-      // Probed against that exact shape the rule did not fire, and nothing else
-      // covered it — so deleting the admission webhook that enforces pod security
-      // was invisible, which is the point of deleting it.
+      // Split into two conditions. The verb-plus-resource keying stays -- that is what a
+      // Kubernetes audit event carries, and invariant 842 pins it -- but keying on it
+      // ALONE made every Helm upgrade a critical alert, because installing a chart
+      // creates its webhook and upgrading one updates it. Measured at 100 of 100
+      // samples on a routine `verb=update ... failurePolicy=Fail`.
       //
-      // `get`/`list`/`watch` are deliberately excluded: reading a webhook config is
-      // what every controller and `kubectl get` does.
-      { field: "message", operator: "regex", value: "(?i)((?:\\bcreate|\\bdelete|\\bupdate|\\bpatch|\\breplace)[^\\n]{0,200}(?:\\bvalidating|\\bmutating)webhookconfiguration|(?:\\bvalidating|\\bmutating)webhookconfigurations?[^\\n]{0,120}(?:\\bdeleted|\\bremoved|\\bupdated|\\bpatched)|admission.*webhook.*delete.*unauth|admission.*controller.*webhook.*tamper)" },
+      // The second condition is the WEAKENING: the policy set to Ignore so the
+      // cluster fails open, the configuration deleted outright, or a selector added
+      // that exempts a namespace from inspection. A webhook changed in a way that
+      // leaves it enforcing is the chart doing its job.
+      //
+      // Run-time fail-open -- gatekeeper unavailable, OPA timing out -- is NOT here:
+      // that is "Kubernetes Admission Controller Bypass", which reads the controller
+      // rather than its configuration. Config-time and run-time, one rule each.
+      { field: "message", operator: "regex", value: "(?i)((\\bcreate|\\bdelete|\\bupdate|\\bpatch|\\breplace)[^\\n]{0,200}(\\bvalidating|\\bmutating)webhookconfiguration|(\\bvalidating|\\bmutating)webhookconfigurations?[^\\n]{0,120}(\\bdeleted|\\bremoved|\\bupdated|\\bpatched))" },
+      { field: "message", operator: "regex", value: "(?i)(failurePolicy[\\s:=\\\"]{1,4}Ignore|\\bdelete\\b|\\bdeleted\\b|\\bremoved\\b|namespaceSelector|objectSelector|\\bexempt|rules[\\s:=\\\"]{1,4}\\[\\s*\\])" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

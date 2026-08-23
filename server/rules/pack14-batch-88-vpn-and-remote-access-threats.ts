@@ -306,7 +306,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects BEC-related fraudulent wire transfer instructions",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wire.*transfer.*fraud|fraudulent.*wire.*instruction|bec.*wire.*transfer|account.*change.*wire.*request|vendor.*payment.*redirect|cfo.*impersonat.*wire|urgent.*wire.*transfer.*ceo|payment.*reroute.*detect)" },
+      // Rewritten on real evidence. Banks do not log "fraudulent" -- they log the
+      // CONTROL that caught it, or the one that was skipped. Confirmation of Payee
+      // returning a mismatch, a beneficiary changed minutes before the payment that
+      // uses it, and dual control being overridden are the three shapes that appear
+      // in a payment system's own records.
+      { field: "message", operator: "regex", value: "(?i)((wire|payment|\\bACH\\b|SEPA|faster[\\s_-]?payment)[^\\n]{0,60}(flag|hold|block|reject)\\w{0,3}[^\\n]{0,50}(fraud|confirmation[\\s_-]?of[\\s_-]?payee|mismatch)|beneficiary[^\\n]{0,50}(chang|updat|add)\\w{0,3}[^\\n]{0,70}(payment|transfer|wire)[^\\n]{0,40}(same[\\s_-]?day|immediat|minute)|(dual[\\s_-]?control|maker[\\s_-]?checker|four[\\s_-]?eyes)[^\\n]{0,50}(bypass|overrid|single[\\s_-]?approv)|confirmation[\\s_-]?of[\\s_-]?payee[^\\n]{0,40}(mismatch|fail|no[\\s_-]?match))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -423,7 +428,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects TTPs of Scattered Spider social engineering-focused group",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(scattered.*spider|\\bUNC3944|sim.*swap.*social.*engineer|mfa.*fatigue.*attack|okta.*cross.*tenant.*impersonat|help.*desk.*vishing|identity.*provider.*pivot|scattered.*spider.*TTP|\\boktapus|help.*desk.*reset.*sim.*swap|Okta.*MFA.*bypass.*social|Azure.*AD.*MFA.*help.*desk.*bypass|UNC3944.*activity|octo.*tempest.*TTP|sim.*swap.*corporate|help.*desk.*MFA.*social.*engineer|vishing.*IT.*support.*MFA.*reset)" },
+      // Rewritten on real evidence. This group's signature move is not malware -- it is
+      // a phone call to the service desk that ends in an MFA factor being reset for
+      // someone else. The observable is the identity system's own record of that
+      // reset arriving without verification, alongside the names the group is
+      // tracked under by the vendors who name it.
+      { field: "message", operator: "regex", value: "(?i)(\\bScattered\\s?Spider\\b|\\bUNC3944\\b|\\bOcto\\s?Tempest\\b|\\bMuddled\\s?Libra\\b|\\b0ktapus\\b|help[\\s_-]?desk[^\\n]{0,60}(MFA|2FA|password)[^\\n]{0,40}reset[^\\n]{0,60}(unverified|no[\\s_-]?verif|social)|(MFA|2FA)[^\\n]{0,40}reset[^\\n]{0,60}(vishing|phone|help[\\s_-]?desk)[^\\n]{0,40}(unverified|no[\\s_-]?callback))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

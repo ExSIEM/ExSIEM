@@ -129,6 +129,15 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1120.0 ─────────────────────────────────────────────────────────────
+  // A strict duplicate of a rule rewritten three releases ago, which carries the
+  // directory role GUID and so survives a display-name change.
+  "Azure AD Global Administrator Addition": "Azure Global Administrator Role Assigned",
+  // Two prose chains for one thing: a threat-intel platform reporting a hash hit.
+  // The survivor stays distinct from "Known Malware Hash Executed", which reads an
+  // EDR's verdict on a file that RAN — a different sensor and a different
+  // confidence, so a responder wants to know which one spoke.
+  "STIX/TAXII Indicator Match - File Hash": "Hash Match Against Known Malware Samples",
   // ── 2.1118.0 ─────────────────────────────────────────────────────────────
   // A strict-weaker duplicate of a rule rewritten one release earlier. Every
   // alternative it held is a subset of that rule's first branch.

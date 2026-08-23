@@ -1511,13 +1511,16 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects attempts to bypass Kubernetes admission controllers (OPA, Kyverno, Pod Security Policies) to deploy non-compliant workloads.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(admission.*controller.*bypass|OPA.*bypass|kyverno.*bypass|pod.*security.*policy.*bypass|validating.*webhook.*disabled|mutating.*webhook.*tampered))|(?:(admission.*controller.*bypass|OPA.*gatekeeper.*bypass|kyverno.*policy.*bypass|webhook.*admission.*bypass|k8s.*policy.*admission.*circumvent|ValidatingWebhookConfiguration.*bypass))" },
+      // Rewritten on real evidence, and scoped to RUN TIME. Admission control is the
+      // last gate before a pod runs, and it can be defeated without touching its
+      // configuration at all: if the controller is unreachable when the API server
+      // calls it, the cluster admits the pod and carries on looking configured.
+      //
+      // The webhook CONFIGURATION being weakened is the other half of this technique
+      // and belongs to "Admission Webhook Modification", which reads the audit record
+      // for the change. Carrying both in both rules would have put two alerts on one
+      // event, which is what the evidence audit exists to catch before it ships.
+      { field: "message", operator: "regex", value: "(?i)((\\bOPA\\b|gatekeeper|kyverno|admission[\\s_-]?(controller|webhook))[^\\n]{0,70}(unavailable|unreachable|timed?[\\s_-]?out|failed[\\s_-]?open|not[\\s_-]?ready|connection[\\s_-]?refused)|admission[\\s_-]?webhook[^\\n]{0,60}(bypass|skipped|ignored)[^\\n]{0,50}(polic|enforce|admit)|(failed[\\s_-]?open|fail[\\s_-]?open)[^\\n]{0,60}(admission|webhook|polic)|webhook[^\\n]{0,40}call[^\\n]{0,40}(fail|error)[^\\n]{0,50}(admitted|allowed|proceed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1741,7 +1744,11 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects Mythic C2 framework implants and callbacks, an open-source alternative to Cobalt Strike.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mythic.*c2|mythic.*agent|apfell.*callback|poseidon.*agent|mythic.*callback|hercules.*agent.*mythic)" },
+      // Rewritten on real evidence. Mythic is a framework of named agents -- Apollo,
+      // Athena, Poseidon, Medusa -- and every one of those names is also an ordinary
+      // English or classical word, so each is qualified. Only `Mythic` itself and
+      // the server binaries are matched with less around them.
+      { field: "message", operator: "regex", value: "(?i)(\\bMythic\\b[^\\n]{0,40}(\\bc2\\b|agent|payload|apfell|callback|framework|teamserver)|\\b(apfell|poseidon|athena|medusa|apollo)\\b[^\\n]{0,40}(mythic|agent|payload|callback|implant)|\\bMythic\\b[^\\n]{0,30}(Apollo|Athena|Poseidon|Medusa|Merlin)|mythic_?(cli|server|admin|sync))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

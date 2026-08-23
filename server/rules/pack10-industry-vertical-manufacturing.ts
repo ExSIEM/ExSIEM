@@ -452,7 +452,13 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects intrusion attempts against railway SCADA systems controlling signaling, switching, or traction power.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rail.*SCADA.*intrusion|railway.*signaling.*unauthori[sz]ed|train.*control.*system.*anomaly|CBTC.*unauthori[sz]ed.*command|signaling.*PLC.*tamper|traction.*SCADA.*alert|switch.*control.*unauthori[sz]ed)" },
+      // Rewritten on real evidence, and given something a log can contain. As with the
+      // wind-farm rule, a SCADA record does not say "railway" -- but rail signalling
+      // has its own standards, and their names are in the data: CBTC for metro train
+      // control, ERTMS/ETCS for mainline, EULYNX for interfaces, RaSTA for the
+      // safety protocol underneath. A command to a point machine or an interlocking,
+      // judged unauthorised, is the finding.
+      { field: "message", operator: "regex", value: "(?i)((CBTC|ERTMS|\\bETCS\\b|EULYNX|RaSTA|interlocking|axle[\\s_-]?counter|\\bbalise\\b)[^\\n]{0,60}(unauthori[sz]ed|tamper|inject|spoof|manipulat|rogue)|(railway|\\brail\\b)[^\\n]{0,40}(signall?ing|traction|SCADA)[^\\n]{0,50}(unauthori[sz]ed|intrusion|tamper|rogue)|(point|switch)[\\s_-]?machine[^\\n]{0,40}(command|throw)[^\\n]{0,40}(unauthori[sz]ed|unexpected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1554,7 +1560,13 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects access by orphaned or unmanaged accounts with high-privilege permissions that should have been deprovisioned.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(orphaned.*account.*access|unmanaged.*account.*privileged|deprovisioned.*account.*active|terminated.*employee.*login|service.*account.*owner.*departed|orphaned.*service.*account.*active|ghost.*account.*privileged)" },
+      // Rewritten on real evidence, as two conditions. An orphaned account is one whose
+      // owner has gone -- the identity system knows that and says so -- and the
+      // finding is that it is STILL BEING USED, and used for something privileged.
+      // Neither half alone is a finding: dormant accounts exist in every directory,
+      // and privileged access is what admins do.
+      { field: "message", operator: "regex", value: "(?i)(orphan\\w{0,3}[^\\n]{0,40}account|no[\\s_-]?(owner|manager)[^\\n]{0,30}(account|identity)|account[^\\n]{0,30}(owner|manager)[^\\n]{0,20}(left|terminated|departed|null|unknown)|unowned[\\s_-]?(account|identity)|dormant[^\\n]{0,30}account)" },
+      { field: "message", operator: "regex", value: "(?i)(\\badmin|privileg|domain[\\s_-]?admin|\\broot\\b|elevated|\\bsudo\\b|global[\\s_-]?administrator|owner[\\s_-]?role)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

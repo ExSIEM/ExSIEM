@@ -1241,21 +1241,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTechniqueIds: ["T1071"],
   },
   {
-    name: "STIX/TAXII Indicator Match - File Hash",
-    description: "Detects execution of files matching STIX threat intelligence file hash indicators.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(STIX.*hash.*indicator.*match|TIP.*file.*hash.*hit|TAXII.*file.*hash.*IOC|MISP.*hash.*indicator.*exec|threat.*intel.*hash.*match.*execute)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Threat Intelligence File Hash IOC Match - Malware Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1204"],
-  },
-  {
     name: "STIX/TAXII Indicator Match - Domain",
     description: "Detects DNS queries to domains matching STIX threat intelligence domain indicators.",
     ruleType: "pattern_match",

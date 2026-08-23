@@ -1356,7 +1356,18 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects file execution where file hash matches known malware signatures from threat feeds.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file.*hash.*IOC.*match|SHA256.*malware.*TI.*match|MD5.*known.*malware.*exec|hash.*threat.*intel.*positive|antivirus.*hash.*known.*malware)" },
+      // Rewritten on real evidence, and absorbs "STIX/TAXII Indicator Match - File
+      // Hash" -- two prose chains for one thing. A threat-intel platform names itself
+      // and reports a hit; VirusTotal reports a detection ratio. Kept distinct from
+      // "Known Malware Hash Executed", which reads an EDR's verdict on a file that
+      // RAN: this rule is a feed match on an observed hash, a different sensor and a
+      // different confidence.
+      //
+      // The not_regex is the same one that rule carries. A feed being LOADED lists
+      // thousands of hashes beside the word malware, and a catalogue is not a
+      // sighting -- the confusion that made a MISP feed update raise two criticals.
+      { field: "message", operator: "regex", value: "(?i)((STIX|TAXII|\\bMISP\\b|OpenCTI|ThreatConnect|Anomali|\\bTIP\\b|threat[\\s_-]?intel\\w{0,8})[^\\n]{0,80}(hash|sha-?256|sha-?1|md5)[^\\n]{0,60}(match|\\bhit\\b|indicator)|(hash|sha-?256|sha-?1|md5)[^\\n]{0,40}(\\bIOC\\b|indicator)[^\\n]{0,40}(match|\\bhit\\b|positive)|(VirusTotal|\\bVT\\b)[^\\n]{0,40}([0-9]{1,2}\\/[0-9]{2,3}|detection[\\s_-]?ratio)|reputation[^\\n]{0,30}(hash|file)[^\\n]{0,40}(known[\\s_-]?(bad|malware)|blocklist))" },
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|\\bIOC\\b|signature|ruleset|hashset)[^\\n]{0,40}(updat|load|import|sync|refresh|publish|ingest)|(updat|load|import|sync|ingest)\\w{0,3}[^\\n]{0,30}(indicator|\\bIOC\\b|hash)e?s\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

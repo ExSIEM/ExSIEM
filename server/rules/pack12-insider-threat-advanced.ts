@@ -867,21 +867,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Cloud Identity & Access Advanced ─────────────────────────────────────────
   {
-    name: "Azure AD Global Administrator Addition",
-    description: "Detects when accounts are added to the Azure AD Global Administrator role, one of the highest privilege roles.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(azure.*AD.*global.*admin.*add|Add.*member.*Global.*Administrators|azure.*AD.*role.*assign.*global.*admin|AAD.*global.*administrator.*new.*member|entra.*ID.*global.*admin.*assign)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Azure AD Global Administrator Role Assigned",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.003"],
-  },
-  {
     name: "Federated Identity Provider Hijacking",
     description: "Detects unauthorized changes to federated identity provider configurations that could enable account takeover.",
     ruleType: "pattern_match",
@@ -1170,7 +1155,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects unauthorized access to Elasticsearch or OpenSearch clusters exposing sensitive indexed data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(elasticsearch.*unauthori[sz]ed.*access|opensearch.*no.*auth.*access|elastic.*cluster.*exposed.*no.*auth|elasticsearch.*data.*dump|elasticsearch.*index.*download.*unauthori[sz]ed|kibana.*unauthori[sz]ed.*access)" },
+      // Rewritten on real evidence. The recurring incident is not a clever exploit -- it
+      // is a cluster listening on every interface with security switched off, which
+      // the node itself announces at startup. The other half is the security
+      // exception the cluster logs when a request arrives with no credentials.
+      { field: "message", operator: "regex", value: "(?i)((elasticsearch|opensearch)[^\\n]{0,70}(security_exception|authentication[\\s_-]?(failed|missing)|unauthenticated|anonymous[\\s_-]?access)|(_search|_msearch|_cat\\/indices)[^\\n]{0,70}(unauthori[sz]ed|anonymous|no[\\s_-]?credential|\\b40[13]\\b)|(elasticsearch|opensearch|kibana)[^\\n]{0,60}(cluster|index|node)[^\\n]{0,50}(exposed|public|0\\.0\\.0\\.0)[^\\n]{0,50}(no[\\s_-]?auth|xpack[^\\n]{0,20}disabled|security[^\\n]{0,14}disabled))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1662,7 +1651,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects malicious code injection into Infrastructure-as-Code pipelines (Terraform, CloudFormation, Pulumi).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(terraform.*code.*inject|IaC.*pipeline.*tamper|cloudformation.*template.*inject|pulumi.*code.*malicious|IaC.*supply.*chain.*attack|terraform.*provider.*malicious|ansible.*playbook.*inject)" },
+      // Rewritten on real evidence. Infrastructure-as-code is code, and Terraform has
+      // two features that run it: a local-exec provisioner and an external data
+      // source. Both appear verbatim in a plan or an apply log, and a module sourced
+      // from an arbitrary GitHub account is how someone else's code gets in.
+      { field: "message", operator: "regex", value: "(?i)((terraform|opentofu)[^\\n]{0,70}(provisioner[^\\n]{0,10}local-exec|remote-exec|external[\\s_-]?data[\\s_-]?source)|provisioner[^\\n]{0,14}local-exec[^\\n]{0,80}(curl|wget|\\bbash\\b|sh\\s-c|powershell|base64)|(data[\\s_.]external|external[\\s_-]?program)[^\\n]{0,60}(curl|\\bbash\\b|python|\\bsh\\b)|module[^\\n]{0,14}source[^\\n]{0,60}(github\\.com\\/[^\\n\\/]{1,30}\\/|http:\\/\\/)|(pulumi|cloudformation|\\bARM\\b[\\s_-]?template)[^\\n]{0,60}(inject|arbitrary[\\s_-]?command))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

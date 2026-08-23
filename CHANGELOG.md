@@ -3,6 +3,76 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1120.0] - 2026-08-23
+
+### Routine cluster maintenance was a critical alert
+
+"Admission Webhook Modification" matched a Kubernetes verb beside the webhook
+resource — `create|delete|update|patch|replace` next to
+`validatingwebhookconfigurations`. That keying is correct and an invariant pins
+it, because it is what an audit event actually carries. Keying on it **alone** is
+what went wrong: installing a Helm chart creates its webhook and upgrading one
+updates it, so a `verb=update … failurePolicy=Fail` raised a critical on 100 of
+100 samples.
+
+A webhook changed in a way that leaves it **enforcing** is the chart doing its
+job. The finding is the weakening, and it is now a second condition:
+`failurePolicy=Ignore` so the cluster fails open, the configuration deleted
+outright, or a namespace selector added that exempts workloads from inspection.
+
+The run-time half of the same technique moved to **"Kubernetes Admission
+Controller Bypass"** — gatekeeper unreachable, the webhook call timing out and
+the API server admitting the pod anyway. Config-time and run-time, one rule each.
+Carrying both in both would have put two alerts on one event, which is what the
+evidence audit exists to catch before it ships.
+
+### Twelve criticals rewritten
+
+A Terraform `local-exec` provisioner piping curl into bash, and a module sourced
+from an arbitrary GitHub account — infrastructure-as-code is code, and those are
+the two features that run it. `Microsoft.Subscription/transfer`, which moves a
+subscription out of the victim's directory entirely so their policies, logging
+and RBAC all stop applying. An Elasticsearch node announcing at startup that it
+bound to `0.0.0.0` with security disabled, which is the recurring incident rather
+than any clever exploit. `NtUnmapViewOfSection` — the step nothing legitimate
+performs — for process hollowing. Confirmation of Payee returning a mismatch, and
+dual control being overridden, because a bank does not log "fraudulent": it logs
+the control that caught it or the one that was skipped.
+
+### Rail joins wind
+
+Last release named **sector-flavoured duplicates**: rules differing from a
+generic one only by an industry adjective a log never writes. "Rail SCADA Network
+Intrusion Detected" looked like one — and is not, for the same reason the wind
+rule was not. Rail signalling has standards, and their names are in the data:
+**CBTC** for metro train control, **ERTMS/ETCS** for mainline, **EULYNX** for
+interfaces, **RaSTA** for the safety protocol underneath. A point-machine or
+interlocking command judged unauthorised is the finding; "railway" never was.
+
+### Two duplicates retired
+
+"Azure AD Global Administrator Addition" was a strict duplicate of a rule
+rewritten three releases ago, which carries the directory role GUID and so keeps
+matching after a display-name change. "STIX/TAXII Indicator Match - File Hash"
+and "Hash Match Against Known Malware Samples" were two prose chains for one
+thing; the survivor stays distinct from "Known Malware Hash Executed", which
+reads an EDR's verdict on a file that **ran** — a different sensor and a
+different confidence, so a responder wants to know which one spoke.
+
+Hollowing also left "Fileless Malware - Process Injection", which had carried it
+as a bare token. It now belongs to the rule that can say which technique it saw.
+
+### Gates
+
+**efficacy 824/824** (floor 636, was 804) · **false positives 0.00%** ·
+**multiplicity 1.48, worst case 4** with detected coverage 737 → 775 · every
+shipped rule reachable · no rule fires on the state it protects · no rule needs a
+verdict word on every branch · security regression **3,113** · repo-integrity 14
+· README claims 21 · tsc clean.
+
+PROVEN 576 → 588, UNTESTED 934 → 920, **critical UNTESTED 162 → 149**.
+Prose-chain ratchet 914 → 899.
+
 ## [2.1119.0] - 2026-08-23
 
 ### One line, three rules, three different defects

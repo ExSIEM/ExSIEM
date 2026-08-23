@@ -1923,7 +1923,7 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
       // "Thread Hijacking Code Injection". What stays here is the set that is rarely
       // benign on its own -- starting a thread in another process, a global hook,
       // hollowing, and reflective loading.
-      { field: "message", operator: "regex", value: "(?i)(CreateRemoteThread|NtCreateThreadEx|RtlCreateUserThread|SetWindowsHookEx|process[^\\n]{0,10}hollow|hollow[^\\n]{0,10}process|NtMapViewOfSection|reflective[^\\n]{0,10}(\\bdll|\\bload|\\binject))" },
+      { field: "message", operator: "regex", value: "(?i)(CreateRemoteThread|NtCreateThreadEx|RtlCreateUserThread|SetWindowsHookEx|NtMapViewOfSection|reflective[^\\n]{0,10}(\\bdll|\\bload|\\binject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
