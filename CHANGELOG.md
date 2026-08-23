@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1116.0] - 2026-08-23
+
+### Fixed
+- **Six honeypot parsers no longer claim a block.** OpenCanary, T-Pot and Glastopf, JSON and syslog, all hardcoded `action: "deny"` — inverting the meaning of every decoy interaction. A decoy accepts and records; it enforces nothing, so it renders no verdict.
+- **OpenCanary syslog now reads `logdata`.** The account an attacker tried against the decoy was dropped by the syslog form while the JSON form read it. The supplied password is recorded as `credentialSupplied`, never stored — it is frequently a real credential sprayed from elsewhere.
+- **T-Pot's JSON message now carries `attacks`,** the count that decides its own level.
+- **Glastopf's syslog form now reads `response`,** the status the decoy returned.
+- **All six honeypots emit typed fields** — decoy service, sensor, attack class, HTTP status, source country, attack count — instead of message prose only.
+
+### Changed
+- The parser dead-code check "declines a JSON document AND parses JSON internally" now looks at *what* is decoded rather than *that* decoding occurs. Vendors embed JSON blobs in key=value syslog records routinely; the hazard is decoding the line already declined, and reintroducing `JSON.parse(line)` still fails the gate.
+
 ## [2.1115.0] - 2026-08-23
 
 ### One implant, the wrong framework's name on the alert
