@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1110.0] - 2026-08-23
+
+### Fixed
+
+- **A blocked request graded `debug`.** Forcepoint stamps CEF severity 0 on every web transaction, permitted and blocked alike, so a blocked download from a Malicious Web Sites category sat below info while `act=blocked` was one field over. This is the mirror of the Check Point note already in that file: there the action keyword alone under-alerted and reading the severity field was the fix; here the severity field alone under-alerts and reading the action is. The level is now the worst of the two, so a vendor that *does* grade its severity is never lowered.
+- **The same record said the opposite of what happened.** Forcepoint's CEF Name is the generic label "Transaction permitted", and the verdict never reached the message: `labelledVerdict` reads only the labelled `cs<N>Label`/`cs<N>` pairs, and CEF's own standard `act=` key was not in that chain. A message that states the opposite of the event is worse than a thin one.
+- **Vectra's Detect v2 shape was declined by both its parsers.** The detection object has no top-level `src_ip` — the source is nested under `src_host: { id, ip, name }`, with `dst_ips` an array beside it. A COMMAND & CONTROL detection at threat 88 / certainty 92 reached the generic JSON handler at `info` with neither endpoint. Its two scores are now columns, and `src_account` is read as the principal when Vectra attributes a detection to an account rather than a host.
+- **ProxySG's user was in the message, not the column.** The authenticated proxy user was printed into the text and never put in `user`, so a denied download of an executable could not be grouped or counted by the person who requested it — the field every threshold and UEBA rule keys on. ELFF's `-` for an unauthenticated request is already refused by `safeUser`.
+- **OneLogin's `event_type_name` was not in the action chain.** The API populates it on every record, and a record carrying it still fell through to the opaque `event_24` — a numbered action matches no rule and reads as nothing. Removing a user's MFA device is the step an account takeover takes before it uses the account, and it graded `info` because the level looked only for failure words. The admin who did it and the account it was done TO are different principals, and only the actor was named.
+
+### Gates
+
+- parser-universe block **3ck**, thirteen assertions. Each fix fails on revert and none crashes. The block pins what the changes must not cost: a CEF severity of 9 still outranks the new action floor, a permitted transaction at severity 0 is not raised, ELFF's `-` is still not a username, and an ordinary OneLogin login stays at `info`.
+- Ledger: **214 fixed, 2 open**.
+
 ## [2.1109.0] - 2026-08-22
 
 ### Finding duplicates before the work, not after
