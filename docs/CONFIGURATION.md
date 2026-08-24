@@ -152,6 +152,26 @@ Eager flush triggers when any lane reaches **50% of max size**.
 
 ---
 
+## Go Processor (enterprise firehose lane)
+
+The Go processor (`go-processor/`) consumes `exsiem.raw-logs` from Redpanda/Kafka,
+parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PROCESSOR_WORKERS` | *(number of CPU cores)* | Consumer/parser goroutines, each with its own Kafka reader. Defaults to the machine's core count (GOMAXPROCS) so a 2-vCPU box isn't oversubscribed and a 16-core box isn't half idle; set explicitly to pin. Malformed or `< 1` values clamp to 1 (never 0 — a zero-worker processor reports healthy while ingesting nothing). |
+| `PROCESSOR_BATCH_SIZE` | `5000` | Rows per ClickHouse insert batch. Larger batches amortize insert overhead at the cost of flush latency and memory (in-flight memory is bounded at ~7× this many rows). |
+| `PROCESSOR_BATCH_FLUSH_MS` | `100` | Max time a partial batch waits before flushing, so low-volume tenants still get sub-second writes. |
+| `KAFKA_BROKERS` | `localhost:9092` | Comma-separated broker list. |
+| `KAFKA_GROUP_ID` | `exsiem-processor` | Consumer group for the raw-logs topic. |
+| `CLICKHOUSE_URL` | `clickhouse://localhost:9000` | Native-protocol DSN. May embed `user:pass@` and `/db`, which win over the discrete vars below. |
+| `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` / `CLICKHOUSE_DB` | `default` / *(empty)* / `exsiem` | Auth for credential-free DSNs. |
+| `PUNT_TOPIC` | *(unset = off)* | When set, lines the firehose parsers can't claim are forwarded to this topic for the Node full-fidelity chain instead of being stored raw. |
+| `CUSTOM_PARSERS_TOPIC` | `exsiem.custom-parsers` | Compacted control topic carrying tenant custom parsers. `off` disables. |
+| `AI_SAMPLE_RATE` | `0.05` | Fraction of logs sampled for AI classification. |
+
+---
+
 ## AI Models
 
 | Variable | Default | Description |

@@ -2239,7 +2239,7 @@ EXSIEM_LICENSE_KEY=
 # KAFKA_BROKERS=localhost:9092
 # KAFKA_GROUP_ID=exsiem-processor
 # KAFKA_TOPIC=exsiem.raw-logs
-# PROCESSOR_WORKERS=8
+# PROCESSOR_WORKERS=8            # default: number of CPU cores
 # AI_SAMPLE_RATE=0.05
 # OLLAMA_CLASSIFIER_MODEL=llama3.2:3b
 EOF

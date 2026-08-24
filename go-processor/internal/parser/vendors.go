@@ -151,6 +151,10 @@ func parseVendorLine(line string) *ParsedLog {
 
 // ── Cisco IOS/ASA/FTD (%FACILITY-SEV-MNEMONIC) ───────────────────────────────
 func parseCiscoIOS(line string) *ParsedLog {
+	// reCiscoFac requires a literal '%'; IndexByte gates the unanchored scan.
+	if strings.IndexByte(line, '%') < 0 {
+		return nil
+	}
 	m := reCiscoFac.FindStringSubmatch(line)
 	if m == nil {
 		return nil
@@ -506,6 +510,10 @@ func parseSonicWallKV(line string) *ParsedLog {
 
 // ── Juniper RT_FLOW (SESSION_CREATE/DENY/CLOSE) + Junos UI auth events ───────
 func parseJuniperFlow(line string) *ParsedLog {
+	// reRtFlow requires "RT_FLOW", reJunosUI requires "UI_" — gate both scans.
+	if !strings.Contains(line, "RT_FLOW") && !strings.Contains(line, "UI_") {
+		return nil
+	}
 	m := reRtFlow.FindStringSubmatch(line)
 	if m == nil {
 		// Junos management-plane auth events (UI_LOGIN_EVENT etc.)

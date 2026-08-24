@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -43,7 +44,13 @@ func Load() *Config {
 	// Clamp to sane minimums. A discarded parse error previously let a malformed
 	// PROCESSOR_WORKERS (e.g. "eight", "0", "-1") yield 0 workers — main.go then
 	// starts no consumers, the processor reports healthy, and ingests nothing.
-	workerCount := atoiClamp(getEnvDefault("PROCESSOR_WORKERS", "8"), 1)
+	//
+	// Default is the machine's CPU count, not a hardcoded 8: on a 2-vCPU box 8
+	// workers just thrash the scheduler (each worker also owns a Kafka reader
+	// with its own fetch buffers), and on a 16-core box 8 leaves half the
+	// machine idle. GOMAXPROCS-aware so container CPU limits are respected when
+	// the runtime knows about them.
+	workerCount := atoiClamp(getEnvDefault("PROCESSOR_WORKERS", strconv.Itoa(runtime.GOMAXPROCS(0))), 1)
 	batchSize := atoiClamp(getEnvDefault("PROCESSOR_BATCH_SIZE", "5000"), 1)
 	batchFlushMs := atoiClamp(getEnvDefault("PROCESSOR_BATCH_FLUSH_MS", "100"), 1)
 	aiBatchSize := atoiClamp(getEnvDefault("AI_BATCH_SIZE", "200"), 1)
