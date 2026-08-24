@@ -336,7 +336,39 @@ async function main(): Promise<void> {
       level: "error",
       user: "alice@corp.com",
       sourceIp: "203.0.113.50",
-      action: /SetIamPolicy/,
+      // `action` is the VERDICT, not the operation. This used to assert
+      // /SetIamPolicy/, pinning a behaviour the parser deliberately dropped: an
+      // operation in the verdict column meant grouping by action over a GCP
+      // project returned thousands of distinct method names instead of
+      // allow/deny, and — worse — an IAM change that was DENIED read identically
+      // to one that succeeded. The operation moved to a typed field, which is
+      // strictly more pivotable than it ever was as free text.
+      action: /^(allow|permit)$/,
+      fieldsHave: { operation: /SetIamPolicy/ },
+    }, parseLogLine);
+
+  // The other half of that redesign, which nothing covered: a REFUSED call must
+  // not look like a successful one. Same record, `authorizationInfo.granted:
+  // false` — the verdict flips and the outcome says so, while the operation
+  // stays put. Without this the field could quietly go back to being a constant.
+  await check("GCP audit log (IAM) — permission denied",
+    JSON.stringify({
+      timestamp: "2024-06-08T12:00:00Z",
+      severity: "ERROR",
+      logName: "projects/p/logs/cloudaudit.googleapis.com%2Factivity",
+      protoPayload: {
+        methodName: "google.iam.SetIamPolicy",
+        authorizationInfo: [{ granted: false }],
+        authenticationInfo: { principalEmail: "mallory@corp.com" },
+        requestMetadata: { callerIp: "203.0.113.99" },
+      },
+    }),
+    {
+      parserUsed: /gcp/,
+      user: "mallory@corp.com",
+      sourceIp: "203.0.113.99",
+      action: /^(deny|block)$/,
+      fieldsHave: { operation: /SetIamPolicy/, outcome: "failure" },
     }, parseLogLine);
 
   await check("Okta system log — failed admin access",

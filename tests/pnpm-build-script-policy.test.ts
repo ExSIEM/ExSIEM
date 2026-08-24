@@ -92,25 +92,65 @@ console.log("\n=== every build script in the installed tree is accounted for ===
     // Only install/preinstall/postinstall are what a package manager blocks;
     // `prepare` runs for git/link dependencies, not for a registry install.
     const withBuildScripts = new Set<string>();
+
+    // `e.isDirectory()` is false for a SYMLINK, and pnpm — the package manager
+    // this repo ships a lockfile for, and runs a dedicated CI job for — builds
+    // node_modules almost entirely out of symlinks into node_modules/.pnpm.
+    // Measured here: 77 of 100 top-level entries are links, so the old walk
+    // skipped them and found ZERO packages with build scripts. That did not just
+    // make the count assertion fail; it made the `undeclared` check below
+    // VACUOUS, because an empty set has nothing undeclared in it. The one gate
+    // meant to catch an unapproved package smuggling in a postinstall script
+    // could not fail under the repo's own package manager. stat() follows the
+    // link, so the entry is judged by what it points at.
+    const isDir = (p: string): boolean => {
+      try { return statSync(p).isDirectory(); } catch { return false; }
+    };
+    const record = (pkgDir: string) => {
+      try {
+        const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+        const s = pkg.scripts ?? {};
+        if (s.install || s.preinstall || s.postinstall) withBuildScripts.add(pkg.name);
+      } catch { /* not a package directory */ }
+    };
     const walk = (dir: string, depth: number) => {
       if (depth > 3) return;
       let entries;
       try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
       for (const e of entries) {
-        if (!e.isDirectory()) continue;
         const p = join(dir, e.name);
+        if (e.name === ".bin" || e.name === ".pnpm" || !isDir(p)) continue;
         if (e.name.startsWith("@")) { walk(p, depth); continue; }
-        if (e.name === ".bin") continue;
-        try {
-          const pkg = JSON.parse(readFileSync(join(p, "package.json"), "utf8"));
-          const s = pkg.scripts ?? {};
-          if (s.install || s.preinstall || s.postinstall) withBuildScripts.add(pkg.name);
-        } catch { /* not a package directory */ }
+        record(p);
         const nested = join(p, "node_modules");
-        try { if (statSync(nested).isDirectory()) walk(nested, depth + 1); } catch { /* none */ }
+        if (isDir(nested)) walk(nested, depth + 1);
       }
     };
     walk(nm, 0);
+
+    // Under pnpm's isolated layout only DIRECT dependencies are linked at the
+    // top level; every transitive package lives solely under .pnpm/. A build
+    // script arriving through a transitive dependency is the more dangerous half
+    // of this policy — nobody chose that package — so scan the store too when it
+    // exists. On an npm/hoisted tree there is no .pnpm and this is a no-op.
+    const store = join(nm, ".pnpm");
+    if (isDir(store)) {
+      for (const dir of readdirSync(store)) {
+        const inner = join(store, dir, "node_modules");
+        if (!isDir(inner)) continue;
+        let entries;
+        try { entries = readdirSync(inner, { withFileTypes: true }); } catch { continue; }
+        for (const e of entries) {
+          const p = join(inner, e.name);
+          if (e.name === ".bin" || !isDir(p)) continue;
+          if (e.name.startsWith("@")) {
+            for (const scoped of readdirSync(p)) record(join(p, scoped));
+            continue;
+          }
+          record(p);
+        }
+      }
+    }
 
     const undeclared = [...withBuildScripts].filter((p) => !approved.includes(p) && !refused.includes(p));
     ok(withBuildScripts.size > 0, `found ${withBuildScripts.size} package(s) carrying a build script  [${[...withBuildScripts].sort().join(", ")}]`);
