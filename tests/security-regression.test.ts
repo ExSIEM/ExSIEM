@@ -3578,7 +3578,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // log whose request path contains them was misrouted to the firewall parser (client
   // IP/user/status dropped). reWebLog is strongly anchored, so it must be dispatched
   // FIRST. And normalizeLevel dropped alert/panic/emergency to info; they must map to error.
-  ok(/reWebLog\.MatchString\(line\)[\s\S]{0,120}?parseWebLog\(line\)[\s\S]{0,120}?reIPTables\.MatchString\(line\)/.test(gp) &&
+  // Asserted as an ORDERING, not as character proximity. This used to require the
+  // three tokens within 120 characters of each other, and went red the moment
+  // someone inserted a `strings.Contains` prefilter plus its comment between the
+  // web-log branch and the iptables branch — an improvement (it skips the regex
+  // entirely on lines that cannot match) that the gate read as a regression. What
+  // actually matters is that reWebLog is DISPATCHED FIRST; how much correct code
+  // sits between them is not the invariant. Compare positions instead, so the gate
+  // fails when the order flips and only then.
+  // FIRST occurrence of each, searched from 0 — not from the web-log index. Both
+  // tokens appear exactly once, and anchoring the iptables search after the web-log
+  // one would make the check blind to precisely the regression it exists for: an
+  // iptables dispatch inserted ABOVE the web-log branch is invisible to a forward
+  // search that starts below it, so the gate would stay green while the shadowing
+  // bug was back. Verified by reintroducing that exact defect.
+  const iWebMatch  = gp.indexOf("reWebLog.MatchString(line)");
+  const iWebParse  = gp.indexOf("parseWebLog(line)", iWebMatch);
+  const iIPTables  = gp.indexOf("reIPTables.MatchString(line)");
+  ok(iWebMatch >= 0 && iWebParse > iWebMatch && iIPTables > iWebParse &&
      /case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":/.test(gp),
     "parser.go: reWebLog must be dispatched before reIPTables (bare-word over-match shadows web logs), and normalizeLevel must map alert/panic/emergency → error");
 }
@@ -6911,7 +6928,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // reBlocked (reject|deny|drop|…) co-occurs with real errors ("ERROR: token rejected").
   // The override must be gated on `level == "info"` so it escalates info→warn but never
   // clobbers an error/warn inferLevel already derived (which would silently under-alert).
-  ok(/if level == "info" && reBlocked\.MatchString\(strings\.ToLower\(line\)\) \{/.test(gp),
+  // The invariant is the `level == "info" &&` GATE, not how the lowercased line is
+  // spelled at the call site. This required the literal `strings.ToLower(line)`
+  // inline, and went red when that was hoisted into a `lower` variable — which is
+  // strictly better, since inferLevelLower(lower) on the line above needs the same
+  // value and was computing ToLower twice. Accept either spelling; keep requiring
+  // the gate, which is the thing that stops an error being clobbered down to warn.
+  ok(/if level == "info" && reBlocked\.MatchString\((?:strings\.ToLower\(line\)|\w+)\) \{/.test(gp),
     "go parseRaw: block-keyword escalation must be gated on level=='info' (never downgrade error→warn)");
 }
 

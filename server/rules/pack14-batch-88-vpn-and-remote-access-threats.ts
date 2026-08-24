@@ -1474,7 +1474,16 @@ export const RULES_PACK14: SeedRule[] = [
       // matching them would alert on the operating system doing its job. `mojo_7###`
       // comes across from the retired rule and is safe for the same reason it is
       // specific -- Chrome's own IPC pipes are `mojo.<pid>.<n>`, with a dot.
-      { field: "message", operator: "regex", value: "(?i)(pipe\\\\?(msagent_[0-9a-f]{2,8}|postex_(ssh_)?[0-9a-f]{2,8}|status_[0-9a-f]{2,8}|MSSE-[0-9]+-server|mypipe-[fh]\\b|mojo_7\\d{3})|PipeName:?\\s*\\\\{1,2}(msagent_|postex_|status_|MSSE-)|cobalt\\s?strike[^\\n]{0,40}(pipe|beacon)|beacon[^\\n]{0,24}named[\\s_-]?pipe|\\bsmb[^\\n]{0,10}beacon\\b)" },
+      //
+      // `cobalt strike … (pipe|beacon)` used to end in that alternation, and the
+      // `beacon` half undid the consolidation the paragraph above describes: an
+      // ordinary EDR line reading `name="Cobalt Strike Beacon"` contains no pipe
+      // of any kind, yet matched here AND at "Cobalt Strike Beacon Indicator" --
+      // one artefact, two criticals, which is the duplicate this rule was rewritten
+      // to stop. A beacon named without a pipe is the beacon rule's evidence, not
+      // this rule's; the two pipe-bearing forms that follow (`beacon … named pipe`,
+      // `smb beacon`) already keep the genuinely pipe-based beacons here.
+      { field: "message", operator: "regex", value: "(?i)(pipe\\\\?(msagent_[0-9a-f]{2,8}|postex_(ssh_)?[0-9a-f]{2,8}|status_[0-9a-f]{2,8}|MSSE-[0-9]+-server|mypipe-[fh]\\b|mojo_7\\d{3})|PipeName:?\\s*\\\\{1,2}(msagent_|postex_|status_|MSSE-)|cobalt\\s?strike[^\\n]{0,40}pipe|beacon[^\\n]{0,24}named[\\s_-]?pipe|\\bsmb[^\\n]{0,10}beacon\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
