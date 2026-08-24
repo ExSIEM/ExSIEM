@@ -78,10 +78,12 @@ func (c *fakeConn) Close() error { return nil }
 
 // newTestWriter builds a BatchWriter over a fake conn (no ClickHouse) via the
 // same constructor NewBatchWriter uses minus the dial — flusher goroutines
-// included, so these tests exercise the real async flush path.
+// included, so these tests exercise the real async flush path. Uses the
+// default flusher count (2); tests probing the concurrency knob call
+// newBatchWriter directly.
 func newTestWriter(flushSize, flushTimeoutMs int) (*BatchWriter, *fakeConn) {
 	conn := &fakeConn{}
-	return newBatchWriter(conn, flushSize, flushTimeoutMs), conn
+	return newBatchWriter(conn, flushSize, flushTimeoutMs, 2), conn
 }
 
 // TestBatchWriterConcurrentNoLoss: N goroutines each Write M rows concurrently; after
@@ -164,7 +166,7 @@ func TestWriteNotBlockedBySlowInsert(t *testing.T) {
 		batches   = 3
 	)
 	conn := &fakeConn{sendDelay: 300 * time.Millisecond}
-	w := newBatchWriter(conn, flushSize, 60_000) // 60s timer: only size flushes
+	w := newBatchWriter(conn, flushSize, 60_000, 2) // 60s timer: only size flushes
 
 	start := time.Now()
 	for i := 0; i < flushSize*batches; i++ {
@@ -182,5 +184,41 @@ func TestWriteNotBlockedBySlowInsert(t *testing.T) {
 	}
 	if got := conn.sentTotal.Load(); got != flushSize*batches {
 		t.Fatalf("row loss under async flush: sent %d, wrote %d", got, flushSize*batches)
+	}
+}
+
+// TestFlusherCountScalesConcurrency pins the PROCESSOR_FLUSHERS contract:
+// sustained insert throughput is flushers × batchSize ÷ insert-latency, so N
+// flushers must actually run N inserts in parallel. With 4 flushers and a
+// 250ms insert, 4 queued batches must drain in roughly ONE latency wave
+// (~250ms), not serialized (~1s). If the knob stops reaching the goroutine
+// pool (hardcoded count, dropped parameter), the drain takes ≥2 waves and
+// this fails — that regression is invisible to every other test, which only
+// checks rows arrive eventually.
+func TestFlusherCountScalesConcurrency(t *testing.T) {
+	const (
+		flushSize = 50
+		flushers  = 4
+		delay     = 250 * time.Millisecond
+	)
+	conn := &fakeConn{sendDelay: delay}
+	w := newBatchWriter(conn, flushSize, 60_000, flushers)
+
+	for i := 0; i < flushSize*flushers; i++ {
+		w.Write(LogRow{ID: "row"})
+	}
+	start := time.Now()
+	if err := w.Close(); err != nil { // Close waits for all in-flight inserts
+		t.Fatalf("Close: %v", err)
+	}
+	drain := time.Since(start)
+
+	if got := conn.sentTotal.Load(); got != flushSize*flushers {
+		t.Fatalf("row loss: sent %d, wrote %d", got, flushSize*flushers)
+	}
+	// One parallel wave ≈ delay; serialized would be flushers × delay = 1s.
+	// Allow generous scheduling slack but stay well under two waves.
+	if drain > delay+200*time.Millisecond {
+		t.Fatalf("%d batches with %d flushers drained in %v — inserts are serializing (expected ~one %v wave)", flushers, flushers, drain, delay)
 	}
 }

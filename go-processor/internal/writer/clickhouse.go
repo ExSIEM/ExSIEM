@@ -80,13 +80,14 @@ type BatchWriter struct {
 	lastFlush time.Time
 }
 
-const (
-	// flusherCount inserts run concurrently; ClickHouse coalesces them
-	// server-side (async_insert), and the conn pool has MaxOpenConns 8.
-	flusherCount = 2
-	// pendingBatches bounds the queue of full batches awaiting insert.
-	pendingBatches = 4
-)
+// Sustained throughput ≈ flushers × flushSize ÷ insert-latency, because each
+// durable insert (wait_for_async_insert=1) waits out the server-side async
+// flush. flushers is env-tunable (PROCESSOR_FLUSHERS via config): 2 is right
+// for a small box with a local ClickHouse; a 500K+ EPS chassis or a remote
+// ClickHouse (latency multiplies straight into the formula) needs more. The
+// pending queue scales with it so backpressure engages at the same multiple
+// of in-flight work regardless of the setting.
+func pendingBatchesFor(flushers int) int { return 2 * flushers }
 
 // insertSettings are the ClickHouse session settings for the ingest connection.
 //
@@ -120,7 +121,7 @@ var insertSettings = clickhouse.Settings{
 	"async_insert_deduplicate": 1,
 }
 
-func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTimeoutMs int) (*BatchWriter, error) {
+func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize, flushTimeoutMs, flushers int) (*BatchWriter, error) {
 	// Resolve auth from the dedicated CLICKHOUSE_USER/PASSWORD/DB config (a common
 	// pattern when the DSN is kept credential-free), but let a DSN that actually
 	// embeds credentials / a database path win. Previously these config fields were
@@ -142,10 +143,13 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTim
 			Username: user,
 			Password: pass,
 		},
-		Settings:        insertSettings,
-		Compression:     &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
-		MaxOpenConns:    8,
-		MaxIdleConns:    4,
+		Settings:    insertSettings,
+		Compression: &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
+		// Every flusher needs a connection of its own or the pool serializes
+		// the very concurrency PROCESSOR_FLUSHERS asks for; keep headroom for
+		// the Ping and stragglers.
+		MaxOpenConns:    maxInt(8, flushers+2),
+		MaxIdleConns:    maxInt(4, flushers),
 		ConnMaxLifetime: time.Hour,
 	})
 	if err != nil {
@@ -155,21 +159,24 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTim
 		return nil, fmt.Errorf("clickhouse ping: %w", err)
 	}
 
-	return newBatchWriter(conn, flushSize, flushTimeoutMs), nil
+	return newBatchWriter(conn, flushSize, flushTimeoutMs, flushers), nil
 }
 
 // newBatchWriter wires a BatchWriter over an established conn — shared by
 // NewBatchWriter and the unit tests (which substitute a fake conn).
-func newBatchWriter(conn driver.Conn, flushSize, flushTimeoutMs int) *BatchWriter {
+func newBatchWriter(conn driver.Conn, flushSize, flushTimeoutMs, flushers int) *BatchWriter {
+	if flushers < 1 {
+		flushers = 1
+	}
 	w := &BatchWriter{
 		conn:         conn,
 		batch:        make([]LogRow, 0, flushSize),
 		flushSize:    flushSize,
 		flushTimeout: time.Duration(flushTimeoutMs) * time.Millisecond,
 		lastFlush:    time.Now(),
-		pending:      make(chan []LogRow, pendingBatches),
+		pending:      make(chan []LogRow, pendingBatchesFor(flushers)),
 	}
-	for i := 0; i < flusherCount; i++ {
+	for i := 0; i < flushers; i++ {
 		w.flusherWG.Add(1)
 		go w.flushLoop()
 	}
@@ -450,6 +457,13 @@ func parseDSNPass(dsn string) string {
 		return userinfo[cidx+1:]
 	}
 	return ""
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func indexOf(s, sub string) int {

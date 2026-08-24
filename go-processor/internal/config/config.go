@@ -19,9 +19,12 @@ type Config struct {
 	WorkerCount    int
 	BatchSize      int
 	BatchFlushMs   int
-	AIBatchSize    int
-	AISampleRate   float64
-	LogLevel       string
+	// Flushers is the number of concurrent ClickHouse insert goroutines in
+	// the batch writer (PROCESSOR_FLUSHERS). See Load for the sizing formula.
+	Flushers     int
+	AIBatchSize  int
+	AISampleRate float64
+	LogLevel     string
 	// PuntTopic, when non-empty, enables the fidelity-preserving punt lane:
 	// lines this processor's format parsers cannot claim (ParserUsed=="raw")
 	// are forwarded to this Kafka topic for the Node side's full vendor chain
@@ -53,6 +56,13 @@ func Load() *Config {
 	workerCount := atoiClamp(getEnvDefault("PROCESSOR_WORKERS", strconv.Itoa(runtime.GOMAXPROCS(0))), 1)
 	batchSize := atoiClamp(getEnvDefault("PROCESSOR_BATCH_SIZE", "5000"), 1)
 	batchFlushMs := atoiClamp(getEnvDefault("PROCESSOR_BATCH_FLUSH_MS", "100"), 1)
+	// Sustained writer throughput ≈ Flushers × BatchSize ÷ insert-latency
+	// (each durable insert waits for the server-side async flush,
+	// wait_for_async_insert=1). The default (2 × 5000 rows ÷ ~50ms) clears
+	// ~200K EPS against a local ClickHouse; for a 500K+ EPS box raise
+	// PROCESSOR_FLUSHERS and/or PROCESSOR_BATCH_SIZE. Memory is bounded at
+	// ~(3×Flushers + 1) × BatchSize rows resident worst case.
+	flushers := atoiClamp(getEnvDefault("PROCESSOR_FLUSHERS", "2"), 1)
 	aiBatchSize := atoiClamp(getEnvDefault("AI_BATCH_SIZE", "200"), 1)
 	aiSampleRate, _ := strconv.ParseFloat(getEnvDefault("AI_SAMPLE_RATE", "0.05"), 64)
 
@@ -68,6 +78,7 @@ func Load() *Config {
 		WorkerCount:    workerCount,
 		BatchSize:      batchSize,
 		BatchFlushMs:   batchFlushMs,
+		Flushers:       flushers,
 		AIBatchSize:    aiBatchSize,
 		AISampleRate:   aiSampleRate,
 		LogLevel:       getEnvDefault("LOG_LEVEL", "info"),

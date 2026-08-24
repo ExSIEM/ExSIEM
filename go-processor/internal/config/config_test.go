@@ -29,3 +29,21 @@ func TestWorkerCountExplicitAndClamped(t *testing.T) {
 		t.Fatalf("malformed PROCESSOR_WORKERS clamped to %d, want 1", got)
 	}
 }
+
+// PROCESSOR_FLUSHERS: default 2, explicit wins, malformed/zero clamps to 1 (a
+// zero-flusher writer would enqueue batches nothing ever drains — a stall that
+// looks exactly like a ClickHouse outage).
+func TestFlushersDefaultExplicitClamp(t *testing.T) {
+	t.Setenv("PROCESSOR_FLUSHERS", "")
+	if got := Load().Flushers; got != 2 {
+		t.Fatalf("default Flushers = %d, want 2", got)
+	}
+	t.Setenv("PROCESSOR_FLUSHERS", "8")
+	if got := Load().Flushers; got != 8 {
+		t.Fatalf("explicit PROCESSOR_FLUSHERS=8 gave %d", got)
+	}
+	t.Setenv("PROCESSOR_FLUSHERS", "0")
+	if got := Load().Flushers; got != 1 {
+		t.Fatalf("PROCESSOR_FLUSHERS=0 clamped to %d, want 1", got)
+	}
+}

@@ -288,12 +288,12 @@ func main() {
 	fmt.Printf("  Workers:    %d\n", cfg.WorkerCount)
 	fmt.Printf("  Kafka:      %v\n", cfg.KafkaBrokers)
 	fmt.Printf("  ClickHouse: %s\n", cfg.ClickHouseURL)
-	fmt.Printf("  Batch size: %d rows, flush every %dms\n", cfg.BatchSize, cfg.BatchFlushMs)
+	fmt.Printf("  Batch size: %d rows, flush every %dms, %d concurrent inserters\n", cfg.BatchSize, cfg.BatchFlushMs, cfg.Flushers)
 	fmt.Printf("  AI sample:  %.1f%%\n", cfg.AISampleRate*100)
 	fmt.Printf("  GOMAXPROCS: %d\n", runtime.GOMAXPROCS(0))
 
 	// Initialize ClickHouse batch writer
-	chWriter, err := writer.NewBatchWriter(cfg.ClickHouseURL, cfg.ClickHouseUser, cfg.ClickHousePass, cfg.ClickHouseDB, cfg.BatchSize, cfg.BatchFlushMs)
+	chWriter, err := writer.NewBatchWriter(cfg.ClickHouseURL, cfg.ClickHouseUser, cfg.ClickHousePass, cfg.ClickHouseDB, cfg.BatchSize, cfg.BatchFlushMs, cfg.Flushers)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ClickHouse init failed: %v\n", err)
 		os.Exit(1)

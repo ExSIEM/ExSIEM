@@ -160,8 +160,9 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PROCESSOR_WORKERS` | *(number of CPU cores)* | Consumer/parser goroutines, each with its own Kafka reader. Defaults to the machine's core count (GOMAXPROCS) so a 2-vCPU box isn't oversubscribed and a 16-core box isn't half idle; set explicitly to pin. Malformed or `< 1` values clamp to 1 (never 0 — a zero-worker processor reports healthy while ingesting nothing). |
-| `PROCESSOR_BATCH_SIZE` | `5000` | Rows per ClickHouse insert batch. Larger batches amortize insert overhead at the cost of flush latency and memory (in-flight memory is bounded at ~7× this many rows). |
+| `PROCESSOR_BATCH_SIZE` | `5000` | Rows per ClickHouse insert batch. Larger batches amortize insert overhead at the cost of flush latency and memory (in-flight memory is bounded at ~(3×`PROCESSOR_FLUSHERS`+1) × this many rows). |
 | `PROCESSOR_BATCH_FLUSH_MS` | `100` | Max time a partial batch waits before flushing, so low-volume tenants still get sub-second writes. |
+| `PROCESSOR_FLUSHERS` | `2` | Concurrent ClickHouse insert goroutines. Sustained write throughput ≈ flushers × batch size ÷ insert latency (inserts wait for the durable server-side flush), so the default clears ~200K EPS against a local ClickHouse; raise this (with `PROCESSOR_BATCH_SIZE`) for 500K+ EPS targets or a remote/high-latency ClickHouse. Malformed or `< 1` clamps to 1. |
 | `KAFKA_BROKERS` | `localhost:9092` | Comma-separated broker list. |
 | `KAFKA_GROUP_ID` | `exsiem-processor` | Consumer group for the raw-logs topic. |
 | `CLICKHOUSE_URL` | `clickhouse://localhost:9000` | Native-protocol DSN. May embed `user:pass@` and `/db`, which win over the discrete vars below. |
