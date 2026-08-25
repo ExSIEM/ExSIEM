@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
+import { useWebSocket } from "@/hooks/use-websocket";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -889,6 +890,24 @@ export default function CaseDetailPage() {
     refetchInterval: 30000,
     enabled: !!caseId,
   });
+
+  // Live updates: an event naming THIS case refreshes the page immediately —
+  // a SOAR run finishing, a teammate's comment, the SLA sweeper latching a
+  // breach. Polling stays as the dropped-socket fallback.
+  const ws = useWebSocket();
+  useEffect(() => {
+    if (!caseId) return;
+    const onEvent = (payload: any) => {
+      if (payload?.id && payload.id !== caseId) return;
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}/soar`] });
+    };
+    const unsubs = [
+      ws.subscribe("case:updated", onEvent),
+      ws.subscribe("case:sla-breached", onEvent),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [ws, caseId, queryClient]);
 
   // What SOAR did to this case: every playbook run carrying this case's id or
   // triggered by the case / its linked offense. Refreshes faster than the case

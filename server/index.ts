@@ -61,6 +61,7 @@ import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEngine";
 import { startSoarScheduler, stopSoarScheduler } from "./soarScheduler";
+import { startCaseSlaSweeper, stopCaseSlaSweeper } from "./caseSlaSweeper";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startUnknownSourceReattribution, stopUnknownSourceReattribution } from "./unknownSourceReattribution";
@@ -262,6 +263,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["agentHealthSweep",     () => stopAgentHealthSweep()],
     ["approvalExpirySweep",  () => stopApprovalExpirySweep()],
     ["soarScheduler",        () => stopSoarScheduler()],
+    ["caseSlaSweeper",       () => stopCaseSlaSweeper()],
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
     ["storageTiering",       () => tiering.stopStorageTiering?.()],
@@ -1087,6 +1089,12 @@ async function startServer(): Promise<void> {
       // Register enabled cron-based SOAR playbooks only on the elected leader.
       // Reconciliation also applies playbook enable/disable and schedule edits.
       _stagger(() => startSoarScheduler());
+
+      // Latch newly SLA-breached cases once a minute (durable timeline entry,
+      // live case:sla-breached event, per-tenant digest notification) — before
+      // this, a breach on an untouched case was invisible until someone opened
+      // it. Leader-gated like every other shared-table writer.
+      _stagger(() => startCaseSlaSweeper());
 
       // Expire waiting_approval SOAR executions past their playbook's
       // approvalTimeoutMinutes window (the knob was configurable + shown in the UI

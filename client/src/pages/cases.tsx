@@ -26,9 +26,13 @@ import {
   XCircle,
   Filter,
   Zap,
+  Settings2,
+  ExternalLink as ExternalLinkIcon,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { useAuth } from "@/hooks/useAuth";
+import { useRole } from "@/hooks/useRole";
+import { useWebSocket } from "@/hooks/use-websocket";
 import { cn } from "@/lib/utils";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -184,6 +188,134 @@ function SoarCell({ count, lastStatus }: { count?: number; lastStatus?: string |
       <Zap className="h-3.5 w-3.5 shrink-0" />
       {count}
     </span>
+  );
+}
+
+// ─── Case SLA Settings ────────────────────────────────────────────────────────
+
+interface SlaConfigRow {
+  id: string;
+  name: string;
+  isDefault?: boolean | null;
+  criticalResolutionMinutes?: number | null;
+  highResolutionMinutes?: number | null;
+  mediumResolutionMinutes?: number | null;
+  lowResolutionMinutes?: number | null;
+}
+
+/** The platform fallbacks (hours) shown when the tenant has no policy yet. */
+const SLA_FALLBACK_HOURS: Record<string, number> = { critical: 4, high: 24, medium: 72, low: 72 };
+const SLA_SEVERITIES = ["critical", "high", "medium", "low"] as const;
+
+/**
+ * Edits the per-severity case deadlines behind the SLA queue: the hours a new
+ * case of each severity gets before its SLA deadline. Backed by the tenant's
+ * default /api/siem/sla-configs row (resolution minutes) — the same policy the
+ * full /sla-config page manages; changes apply to cases created from then on.
+ */
+function CaseSlaSettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [, setLocation] = useLocation();
+  const [hours, setHours] = useState<Record<string, string>>({});
+
+  const { data: configs = [], isLoading } = useQuery<SlaConfigRow[]>({
+    queryKey: ["/api/siem/sla-configs"],
+    queryFn: () => apiJson<SlaConfigRow[]>("/api/siem/sla-configs"),
+    enabled: open,
+  });
+  const policy = configs.find((c) => c.isDefault) ?? configs[0];
+
+  // Seed the form from the live policy (or the fallbacks) each time it opens.
+  useEffect(() => {
+    if (!open) return;
+    const minutes: Record<string, number | null | undefined> = {
+      critical: policy?.criticalResolutionMinutes,
+      high: policy?.highResolutionMinutes,
+      medium: policy?.mediumResolutionMinutes,
+      low: policy?.lowResolutionMinutes,
+    };
+    setHours(Object.fromEntries(SLA_SEVERITIES.map((sev) => [
+      sev,
+      String(minutes[sev] != null ? Math.round((minutes[sev] as number) / 6) / 10 : SLA_FALLBACK_HOURS[sev]),
+    ])));
+  }, [open, policy?.id]);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body: Record<string, unknown> = {};
+      for (const sev of SLA_SEVERITIES) {
+        const h = parseFloat(hours[sev]);
+        if (!Number.isFinite(h) || h <= 0) throw new Error(`${sev}: enter a positive number of hours`);
+        body[`${sev}ResolutionMinutes`] = Math.max(1, Math.round(h * 60));
+      }
+      return policy
+        ? apiJson(`/api/siem/sla-configs/${policy.id}`, "PATCH", body)
+        : apiJson("/api/siem/sla-configs", "POST", { name: "Case SLA Policy", isDefault: true, ...body });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/sla-configs"] });
+      toast({ title: "Case SLA policy saved", description: "New deadlines apply to cases created from now on." });
+      onClose();
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to save SLA policy", description: err?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Settings2 className="h-5 w-5" />
+            Case SLA Policy
+          </DialogTitle>
+        </DialogHeader>
+        {isLoading ? (
+          <div className="flex justify-center py-6"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+        ) : (
+          <div className="space-y-3 py-2">
+            <p className="text-xs text-muted-foreground">
+              Hours a new case has until its SLA deadline, by severity. The SLA At Risk /
+              Breached queue tabs, countdowns, and the breach sweeper all run off these.
+            </p>
+            {SLA_SEVERITIES.map((sev) => (
+              <div key={sev} className="flex items-center justify-between gap-3">
+                <Label className="capitalize w-24">{sev}</Label>
+                <div className="flex items-center gap-2 flex-1">
+                  <Input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={hours[sev] ?? ""}
+                    onChange={(e) => setHours((prev) => ({ ...prev, [sev]: e.target.value }))}
+                    className="h-8"
+                    aria-label={`${sev} case SLA hours`}
+                    data-testid={`input-sla-hours-${sev}`}
+                  />
+                  <span className="text-xs text-muted-foreground shrink-0">hours</span>
+                </div>
+              </div>
+            ))}
+            <button
+              className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+              onClick={() => setLocation("/sla-config")}
+            >
+              <ExternalLinkIcon className="h-3 w-3" />
+              Full SLA policy (response targets, business hours, multiple policies)
+            </button>
+          </div>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={save.isPending}>Cancel</Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending || isLoading} data-testid="button-save-sla-policy">
+            {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Save Policy
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -507,6 +639,7 @@ export default function Cases() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const { canAccess } = useRole();
   const myUserId: string | undefined =
     (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
 
@@ -516,7 +649,24 @@ export default function Cases() {
   const [search, setSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [slaSettingsOpen, setSlaSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  // Live queue: any case event for this tenant refreshes the list and stats
+  // immediately — the 30s poll stays as the fallback for a dropped socket.
+  const ws = useWebSocket();
+  useEffect(() => {
+    const invalidate = () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/cases/stats/summary"] });
+    };
+    const unsubs = [
+      ws.subscribe("case:created", invalidate),
+      ws.subscribe("case:updated", invalidate),
+      ws.subscribe("case:sla-breached", invalidate),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [ws, queryClient]);
 
   // Debounce the search box so typing doesn't fire a request per keystroke.
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -679,6 +829,19 @@ export default function Cases() {
                     >
                       <UserCheck className="mr-1 h-4 w-4" />
                       Bulk Actions ({selected.size})
+                    </Button>
+                  )}
+                  {canAccess("admin") && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSlaSettingsOpen(true)}
+                      aria-label="Case SLA settings"
+                      title="Case SLA settings"
+                      data-testid="button-sla-settings"
+                    >
+                      <Settings2 className="mr-1 h-4 w-4" />
+                      SLA
                     </Button>
                   )}
                   <Button size="sm" onClick={() => setCreateOpen(true)}>
@@ -938,6 +1101,11 @@ export default function Cases() {
           selectedIds={Array.from(selected)}
           users={usersData}
           onDone={() => setSelected(new Set())}
+        />
+
+        <CaseSlaSettingsDialog
+          open={slaSettingsOpen}
+          onClose={() => setSlaSettingsOpen(false)}
         />
       </div>
     </RoleGuard>
