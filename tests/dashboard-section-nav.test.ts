@@ -9,7 +9,7 @@
  * had been filed. The complaint that triggered the reorganisation was exactly
  * that: far too confusing to find anything.
  *
- * Three contracts pinned here, read from the live catalog (navigation.ts
+ * Four contracts pinned here, read from the live catalog (navigation.ts
  * exports) and the shell's source, not from a copy:
  *
  * 1. ONE SECTION, HUB FIRST. "DASHBOARD HUB" leads with the landing zone
@@ -18,12 +18,19 @@
  *    anywhere else. A new dashboard page added to any other section fails
  *    here — the scatter cannot quietly return.
  *
- * 2. TABS ON EVERY DASHBOARD. DASHBOARD_TABS is the hub plus DASHBOARD_CATALOG
+ * 2. PERSONA ORDER. After the hub, the sidebar reads in persona priority:
+ *    the ANALYST sections first (their day job), then CONTENT DEVELOPMENT
+ *    (detection authoring), then the ENGINEERING sections (data & fleet,
+ *    platform), with GENERAL utilities last. The old topic labels
+ *    (OPERATIONS, DETECTION, INFRASTRUCTURE, …) are gone — a first-time
+ *    user meets their own work at the top, not a taxonomy.
+ *
+ * 3. TABS ON EVERY DASHBOARD. DASHBOARD_TABS is the hub plus DASHBOARD_CATALOG
  *    in catalog order, AppShell renders the strip shell-wide, and the strip
  *    gates each tab on the same effectiveRole contract as the sidebar (viewer
  *    exempt) and renders nothing off dashboard routes.
  *
- * 3. SECTIONS FOLD. Each sidebar section header is a collapse/expand toggle,
+ * 4. SECTIONS FOLD. Each sidebar section header is a collapse/expand toggle,
  *    persisted per browser, announced via aria-expanded, and a folded section
  *    that contains the active page still says so.
  *
@@ -50,8 +57,7 @@ console.log("\n1. Every dashboard lives under the single DASHBOARD HUB section, 
 {
   const hubSection = NAV_SECTIONS.find((s) => s.label === "DASHBOARD HUB");
   ok(!!hubSection, 'a sidebar section labelled "DASHBOARD HUB" exists');
-  ok(!NAV_SECTIONS.some((s) => s.label === "DASHBOARDS" || s.label === "MONITORING"),
-    "no separate DASHBOARDS or MONITORING section survives — one home, not three");
+  ok(NAV_SECTIONS[0]?.label === "DASHBOARD HUB", "…and it leads the sidebar");
 
   const visible = (hubSection?.items ?? []).filter((i) => !i.hidden);
   ok(visible[0]?.href === "/custom-dashboards",
@@ -74,16 +80,39 @@ console.log("\n1. Every dashboard lives under the single DASHBOARD HUB section, 
   ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)),
     `the section and DASHBOARD_CATALOG agree (${inSection.size} dashboards)`);
   ok(inCatalog.size >= 10, `the family is complete — ${inCatalog.size} dashboards carried over`);
-
-  // The old arrangement buried four dashboards and the hub inside OPERATIONS;
-  // operations is operational work again.
-  const ops = NAV_SECTIONS.find((s) => s.label === "OPERATIONS");
-  ok(!!ops, "OPERATIONS is still its own section");
-  ok((ops?.items ?? []).every((i) => !i.dashboard && i.href !== "/custom-dashboards"),
-    "OPERATIONS carries no dashboards and not the hub");
 }
 
-console.log("\n2. The tab strip covers hub + every dashboard, shell-wide, role-gated");
+console.log("\n2. Sections read in persona priority: analyst, then content, then engineering");
+{
+  const labels = NAV_SECTIONS.map((s) => s.label);
+  const first = (p: string) => labels.findIndex((l) => l.startsWith(p));
+  const last = (p: string) => labels.reduce((acc, l, i) => (l.startsWith(p) ? i : acc), -1);
+
+  ok(first("ANALYST") === 1, "the analyst's sections come straight after the hub");
+  ok(last("ANALYST") < first("CONTENT DEVELOPMENT"),
+    "every ANALYST section precedes CONTENT DEVELOPMENT");
+  ok(first("CONTENT DEVELOPMENT") < first("ENGINEERING"),
+    "CONTENT DEVELOPMENT precedes the ENGINEERING sections");
+  ok(labels[labels.length - 1] === "GENERAL", "GENERAL utilities close the list");
+
+  // The ten old topic labels must not quietly return alongside the personas.
+  const oldTopics = ["OPERATIONS", "MONITORING", "DETECTION", "INVESTIGATION",
+    "INTELLIGENCE", "INFRASTRUCTURE", "INTEGRATIONS", "REPORTING", "SYSTEM", "PLATFORM", "DASHBOARDS"];
+  const survivors = labels.filter((l) => oldTopics.includes(l));
+  ok(survivors.length === 0,
+    `no old topic section survives${survivors.length ? ` — found: ${survivors.join(", ")}` : ""}`);
+
+  // Keystones sit in the bucket their persona would look in.
+  const sectionOf = (href: string) =>
+    NAV_SECTIONS.find((s) => s.items.some((i) => i.href === href))?.label;
+  ok(sectionOf("/offenses") === "ANALYST · TRIAGE", "/offenses is analyst triage work");
+  ok(sectionOf("/threat-hunting")?.startsWith("ANALYST") === true, "/threat-hunting is analyst work");
+  ok(sectionOf("/correlation-rules") === "CONTENT DEVELOPMENT", "/correlation-rules is content development");
+  ok(sectionOf("/log-sources")?.startsWith("ENGINEERING") === true, "/log-sources is engineering");
+  ok(sectionOf("/users") === "ENGINEERING · PLATFORM", "/users is platform engineering");
+}
+
+console.log("\n3. The tab strip covers hub + every dashboard, shell-wide, role-gated");
 {
   ok(DASHBOARD_TABS[0]?.href === "/custom-dashboards", "the hub is the first tab");
   const rest = DASHBOARD_TABS.slice(1).map((t) => t.href);
@@ -106,7 +135,7 @@ console.log("\n2. The tab strip covers hub + every dashboard, shell-wide, role-g
     "the /dashboards alias route lights the hub tab");
 }
 
-console.log("\n3. Every sidebar section collapses, and remembers");
+console.log("\n4. Every sidebar section collapses, and remembers");
 {
   const shell = read("client/src/components/AppShell.tsx");
   ok(/onClick=\{\(\) => toggleSection\(section\.label\)\}/.test(shell),

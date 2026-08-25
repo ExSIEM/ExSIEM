@@ -7176,7 +7176,7 @@ ExSIEM enforces a four-tier role hierarchy on both the backend (Express middlewa
 <ContentDevOnly>                      {/* hides UI elements below content_developer */}
 ```
 
-**Sidebar navigation** is automatically filtered by role — analysts see only operational pages; the `PLATFORM` section (users, tenants, billing, audit) is hidden from analysts and content developers. Every built-in dashboard lives under the single `DASHBOARD HUB` section, led by the hub itself (the landing page for built-in and custom views); a role-gated tab strip across the top of every dashboard page switches between them without a trip back to the sidebar; and every sidebar section header is a collapse/expand toggle, remembered per browser.
+**Sidebar navigation** is automatically filtered by role — analysts see only the pages their role can open; the `ENGINEERING · PLATFORM` section (users, tenants, billing, audit) disappears entirely for analysts and content developers because every item in it is admin-gated. Sections are organised by persona, in priority order: `DASHBOARD HUB` first (the hub plus every built-in dashboard), then the `ANALYST` sections (triage, hunt & search, intel & exposure), then `CONTENT DEVELOPMENT` (rule and playbook authoring), then the `ENGINEERING` sections (data & fleet, platform), with `GENERAL` utilities last. A role-gated tab strip across the top of every dashboard page switches between dashboards without a trip back to the sidebar, and every sidebar section header is a collapse/expand toggle, remembered per browser.
 
 #### Users (`/api/users/...`)
 
