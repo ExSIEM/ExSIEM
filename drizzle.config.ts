@@ -38,6 +38,7 @@ const BOOT_CREATED_TABLES = [
   "breach_likelihood_scores",
   "case_activities",
   "case_deletions",
+  "case_attachments",
   "case_evidence",
   "cases",
   "cloudtrail_collectors",

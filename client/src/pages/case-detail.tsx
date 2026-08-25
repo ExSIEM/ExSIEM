@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiUpload } from "@/lib/queryClient";
 import {
   MessageSquare,
   RefreshCw,
@@ -37,6 +37,8 @@ import {
   Zap,
   Play,
   Bot,
+  Download,
+  Sparkles,
   ChevronDown,
   ChevronRight,
   Ban,
@@ -71,6 +73,8 @@ interface CaseEvidence {
   collectedBy?: string;
   collectedAt: string;
   createdAt: string;
+  /** Present on file evidence — the downloadable attachment behind it. */
+  attachment?: { id: string; originalName: string; mimeType?: string; fileSize?: number };
 }
 
 interface CaseDetail {
@@ -220,6 +224,8 @@ function activityIcon(type: string) {
       return <StickyNote className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
     case "playbook_run":
       return <Zap className="h-4 w-4 text-amber-500" />;
+    case "ai_summary":
+      return <Bot className="h-4 w-4 text-purple-500" />;
     default:
       return <FileText className="h-4 w-4 text-gray-400" />;
   }
@@ -349,14 +355,25 @@ function AddEvidenceDialog({
     content: "",
     source: "",
   });
+  const [file, setFile] = useState<File | null>(null);
 
   const mutation = useMutation({
-    mutationFn: (data: typeof form) =>
-      apiJson(`/api/cases/${caseId}/evidence`, "POST", data),
+    // With a file chosen, the upload endpoint stores the bytes AND creates the
+    // linked evidence row; otherwise the classic typed-evidence JSON path.
+    mutationFn: (data: typeof form) => {
+      if (file) {
+        const fd = new FormData();
+        fd.append("file", file);
+        if (data.description) fd.append("description", data.description);
+        return apiUpload(`/api/cases/${caseId}/attachments`, fd);
+      }
+      return apiJson(`/api/cases/${caseId}/evidence`, "POST", data);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
-      toast({ title: "Evidence added" });
+      toast({ title: file ? "File attached as evidence" : "Evidence added" });
       setForm({ evidenceType: "note", title: "", description: "", content: "", source: "" });
+      setFile(null);
       onAdded();
       onClose();
     },
@@ -379,6 +396,21 @@ function AddEvidenceDialog({
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          <div className="space-y-1">
+            <Label htmlFor="evidence-file">Attach a file (optional)</Label>
+            <Input
+              id="evidence-file"
+              type="file"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              data-testid="input-evidence-file"
+            />
+            {file && (
+              <p className="text-xs text-muted-foreground">
+                {file.name} ({(file.size / 1024).toFixed(1)} KB) — stored as file evidence; the fields below are ignored except Description.
+              </p>
+            )}
+          </div>
+
           <div className="space-y-1">
             <Label>Evidence Type</Label>
             <Select value={form.evidenceType} onValueChange={(v) => set("evidenceType", v)}>
@@ -444,7 +476,7 @@ function AddEvidenceDialog({
           </Button>
           <Button
             onClick={() => {
-              if (!form.title.trim()) {
+              if (!file && !form.title.trim()) {
                 toast({ title: "Title is required", variant: "destructive" });
                 return;
               }
@@ -867,6 +899,70 @@ function LinkedOffenseCard({ offenseId }: { offenseId: string }) {
   );
 }
 
+// ─── AI case briefing ─────────────────────────────────────────────────────────
+
+function AiBriefingCard({ caseId, activities }: { caseId: string; activities: CaseActivity[] }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  // The latest persisted briefing — it lives on the timeline (engine-only
+  // "ai_summary" activity), so it survives reloads and is part of the record.
+  const latest = activities.find((a) => a.activityType === "ai_summary");
+
+  const generate = useMutation({
+    mutationFn: () => apiJson<{ summary: string }>(`/api/cases/${caseId}/ai-summary`, "POST"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+      toast({ title: "Briefing generated" });
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to generate briefing", description: err?.message || "Is an AI model configured?", variant: "destructive" });
+    },
+  });
+
+  return (
+    <Card data-testid="panel-ai-briefing">
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Bot className="h-4 w-4 text-purple-500" />
+            AI Briefing
+          </CardTitle>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7"
+            onClick={() => generate.mutate()}
+            disabled={generate.isPending}
+            data-testid="button-generate-briefing"
+          >
+            {generate.isPending
+              ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
+              : <Sparkles className="h-3.5 w-3.5 mr-1" />}
+            {latest ? "Refresh" : "Brief me"}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {latest ? (
+          <div>
+            <p className="text-xs whitespace-pre-wrap max-h-56 overflow-y-auto">{latest.content}</p>
+            <p className="text-[10px] text-muted-foreground mt-1">
+              {latest.newValue ? `${latest.newValue} · ` : ""}
+              {latest.createdAt && !isNaN(new Date(latest.createdAt).getTime()) ? new Date(latest.createdAt).toLocaleString() : ""}
+            </p>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Summarizes the timeline, evidence, and automation runs into a hand-off
+            briefing, saved to the case record.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 // ─── Case Detail Page ─────────────────────────────────────────────────────────
 
 export default function CaseDetailPage() {
@@ -1127,8 +1223,11 @@ export default function CaseDetailPage() {
               </Card>
             </div>
 
-            {/* Right column: Offense, Info, Evidence, Quick Actions (1/3) */}
+            {/* Right column: Briefing, Offense, Info, Evidence, Quick Actions (1/3) */}
             <div className="space-y-4">
+              {/* AI hand-off briefing, persisted to the timeline */}
+              <AiBriefingCard caseId={caseData.id} activities={activities} />
+
               {/* Linked offense — severity, live status, AI narrative, deep link */}
               {caseData.offenseId && <LinkedOffenseCard offenseId={caseData.offenseId} />}
 
@@ -1346,7 +1445,30 @@ export default function CaseDetailPage() {
                             {ev.source && (
                               <p className="text-xs text-muted-foreground">src: {ev.source}</p>
                             )}
+                            {/* The captured value itself (log lines, an IP, a hash) —
+                                previously write-only: stored but never rendered. */}
+                            {ev.content && (
+                              <details className="mt-1">
+                                <summary className="text-xs text-blue-600 dark:text-blue-400 cursor-pointer select-none">
+                                  view content
+                                </summary>
+                                <pre className="text-[11px] font-mono whitespace-pre-wrap break-all bg-muted/50 rounded p-1.5 mt-1 max-h-40 overflow-y-auto">
+                                  {ev.content}
+                                </pre>
+                              </details>
+                            )}
                           </div>
+                          {ev.attachment && (
+                            <a
+                              href={`/api/cases/${caseData.id}/attachments/${ev.attachment.id}/download`}
+                              className="text-muted-foreground hover:text-blue-500 shrink-0 mt-0.5"
+                              aria-label={`Download ${ev.attachment.originalName}`}
+                              title={`Download ${ev.attachment.originalName}${ev.attachment.fileSize ? ` (${(ev.attachment.fileSize / 1024).toFixed(1)} KB)` : ""}`}
+                              download
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          )}
                           <button
                             className="text-muted-foreground hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-1"
                             onClick={() => {
