@@ -369,7 +369,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["pipeline", "parse", "transform", "route", "drop", "enrich", "normalise", "normalize", "regex", "grok"],
       },
       {
-        icon: Workflow, label: "SOAR Playbooks", href: "/soar-playbooks", minRole: "analyst", requires: "content_developer",
+        icon: Workflow, label: "SOAR Playbooks", href: "/soar-playbooks", minRole: "content_developer", requires: "content_developer",
         description: "Automated response playbooks and their runs",
         keywords: ["soar", "playbook", "automation", "response", "workflow", "orchestration", "action", "runbook"],
       },
@@ -424,7 +424,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["agent", "endpoint", "install", "deploy", "enrol", "enroll", "offline", "heartbeat", "version"],
       },
       {
-        icon: Layers, label: "Agent Groups", href: "/agent-groups", minRole: "content_developer", requires: "admin",
+        icon: Layers, label: "Agent Groups", href: "/agent-groups", minRole: "admin", requires: "admin",
         description: "Group agents for policy and rollout targeting",
         keywords: ["group", "policy", "targeting", "rollout", "tag", "fleet group"],
       },
@@ -479,7 +479,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["notification", "email", "slack", "teams", "webhook", "pagerduty", "push", "smtp", "alerting channel"],
       },
       {
-        icon: CalendarClock, label: "Scheduled Reports", href: "/scheduled-reports", minRole: "analyst", requires: "admin",
+        icon: CalendarClock, label: "Scheduled Reports", href: "/scheduled-reports", minRole: "admin", requires: "admin",
         description: "Recurring reports and their delivery schedule",
         keywords: ["report", "schedule", "cron", "email report", "pdf", "recurring", "digest", "export"],
       },
@@ -499,7 +499,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["sso", "saml", "oidc", "oauth", "ldap", "active directory", "okta", "azure ad", "entra", "login", "identity provider"],
       },
       {
-        icon: KeyRound, label: "API Keys", href: "/api-keys", minRole: "admin", requires: "analyst",
+        icon: KeyRound, label: "API Keys", href: "/api-keys", minRole: "analyst", requires: "analyst",
         description: "Issue and revoke API keys and their scopes",
         keywords: ["api key", "token", "secret", "credential", "scope", "revoke", "rotate", "service account"],
       },
@@ -529,7 +529,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["ai task", "assignment", "routing", "model mapping", "triage model"],
       },
       {
-        icon: Cpu, label: "AI Harness", href: "/ai-harness", minRole: "admin", requires: "content_developer",
+        icon: Cpu, label: "AI Harness", href: "/ai-harness", minRole: "content_developer", requires: "content_developer",
         description: "Benchmark and profile AI performance",
         keywords: ["harness", "benchmark", "profiling", "evaluation", "latency", "tokens", "throughput"],
       },

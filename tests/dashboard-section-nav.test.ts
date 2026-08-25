@@ -110,6 +110,21 @@ console.log("\n2. Sections read in persona priority: analyst, then content, then
   ok(sectionOf("/correlation-rules") === "CONTENT DEVELOPMENT", "/correlation-rules is content development");
   ok(sectionOf("/log-sources")?.startsWith("ENGINEERING") === true, "/log-sources is engineering");
   ok(sectionOf("/users") === "ENGINEERING · PLATFORM", "/users is platform engineering");
+
+  // Where an item declares BOTH role fields, they must agree. Five entries
+  // carried a minRole that contradicted the page's actual RoleGuard: three
+  // sidebar gates weaker than the page (vestiges of the old topic sections,
+  // masked by effectiveMinRole) and two stronger (AI Harness and API Keys
+  // hidden behind admin while their pages open for content_developer and
+  // analyst) — navigation hiding pages the user could already use. Items
+  // declaring only one field are untouched: a bare `requires` keeps the
+  // viewer exemption working, a bare `minRole` is a deliberate sidebar gate
+  // for a page with no RoleGuard of its own.
+  const misaligned = NAV_SECTIONS.flatMap((s) => s.items)
+    .filter((i) => i.minRole && i.requires && i.minRole !== i.requires)
+    .map((i) => `${i.href} (sidebar ${i.minRole} vs page ${i.requires})`);
+  ok(misaligned.length === 0,
+    `every dual-declared item has minRole aligned with the page's RoleGuard${misaligned.length ? ` — misaligned: ${misaligned.join(", ")}` : ""}`);
 }
 
 console.log("\n3. The tab strip covers hub + every dashboard, shell-wide, role-gated");
