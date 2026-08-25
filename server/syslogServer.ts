@@ -36,6 +36,7 @@ import { batchLogWriter } from "./batchLogWriter";
 import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
 import { storage } from "./storage";
 import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
+import { autoDiscoverSyslogSource, noteSyslogProtocol } from "./sourceAutoDiscovery";
 import { isSafeRegex } from "./customParserEngine";
 import Piscina from "piscina";
 import type { WorkerEntry } from "./syslogWorker";
@@ -698,6 +699,14 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
     return;
   }
 
+  // First event from a device no Log Sources row covers: register it, the way
+  // an analyst expects a SIEM to behave. Fire-and-forget — one DB attempt per
+  // (tenant, ip) per process, never blocking the batch. A device a configured
+  // row already matches (srcCfg) is represented and is skipped; in strict mode
+  // (SYSLOG_REQUIRE_SOURCE_MATCH=1) unmatched traffic was dropped above, so
+  // explicit-config deployments never auto-register anything.
+  if (!srcCfg) autoDiscoverSyslogSource(tenantId, sourceIp);
+
   // Per-tenant EPS gate — fairness across tenants. A misconfigured log source
   // for one tenant shouldn't be able to starve the whole pipeline.
   const _admittedCount = admitTenantBatch(tenantId, rawLines.length);
@@ -1031,7 +1040,12 @@ export function startSyslogServer(): void {
   // ── UDP ──────────────────────────────────────────────────────────────────
   udpServer = dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
 
-  udpServer.on("message", (msg, rinfo) => handleRawMessage(msg, rinfo.address));
+  udpServer.on("message", (msg, rinfo) => {
+    // Remember which socket this sender used, for source auto-discovery —
+    // by the time processBatch resolves the tenant, the protocol is gone.
+    noteSyslogProtocol(rinfo.address, "syslog_udp");
+    handleRawMessage(msg, rinfo.address);
+  });
   udpServer.on("error", (err) => sysLog.error(`[Syslog] UDP error: ${err.message}`));
 
   udpServer.bind(SYSLOG_PORT, "0.0.0.0", () => {
@@ -1088,6 +1102,7 @@ export function startSyslogServer(): void {
   tcpServer = net.createServer({ allowHalfOpen: false }, (socket) => {
     const clientIp = socket.remoteAddress ?? "unknown";
     if (!acquireTcpIpSlot(clientIp)) { socket.destroy(); return; }
+    noteSyslogProtocol(clientIp, "syslog_tcp");
     socket.on("close", () => releaseTcpIpSlot(clientIp));
     socket.setNoDelay(true);
     let buf = "";

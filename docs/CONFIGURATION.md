@@ -105,6 +105,8 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | Variable | Default | Description |
 |---|---|---|
 | `SYSLOG_PORT` | `5514` | UDP and TCP port for syslog ingestion. Note: ports below 1024 require root. Default 5514 works without root. |
+| `EXSIEM_SYSLOG_AUTODISCOVER` | `true` | First event from a syslog sender no Log Sources row covers registers one automatically (named by the sender's socket address, typed by listener protocol, marked auto-discovered). Set `false` to disable. Rows an admin disabled are never re-created or re-enabled by traffic, and strict deployments (`SYSLOG_REQUIRE_SOURCE_MATCH=1`) drop unmatched traffic before discovery can run, so nothing auto-registers there. |
+| `EXSIEM_SYSLOG_AUTODISCOVER_MAX` | `200` | Per-tenant cap on auto-discovered syslog source rows (UDP sender addresses are spoofable, so row creation is bounded; events past the cap still ingest, they just aren't registered). Max 10000. |
 | `ENABLE_OTLP_GRPC` | `false` | Set `true` to bind the OTLP/gRPC receiver (native OpenTelemetry `otlp` exporter). OTLP/HTTP (`/v1/logs`, `/v1/metrics`, `/v1/traces`) is always available on the main port; this is the separate gRPC listener. |
 | `OTLP_GRPC_PORT` | `4317` | Port for the OTLP/gRPC receiver (the OTLP gRPC standard). |
 | `OTLP_GRPC_BIND` | `0.0.0.0` | Bind address for the OTLP/gRPC receiver. |

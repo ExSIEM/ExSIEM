@@ -43,7 +43,9 @@ process-wide `SAML_*`/`OIDC_*` env config — see CHANGELOG 2.741.0) ·
 Sigma import · AES-256-GCM encryption at rest · a 1,609-invariant
 security-regression gate run on every change.
 
-**Ingest surfaces:** syslog (UDP/TCP/TLS) · OTLP over HTTP **and** gRPC · NetFlow
+**Ingest surfaces:** syslog (UDP/TCP/TLS, with log sources auto-discovered on a
+device's first event — point a firewall at the port and it registers itself) ·
+OTLP over HTTP **and** gRPC · NetFlow
 v5/v9 + IPFIX · Kafka/Redpanda · a zero-dependency endpoint agent (Windows/Linux/
 macOS/AIX, with eBPF and ETW add-ons) · **Splunk HEC receiver** · **Elastic Beats /
 Lumberjack v2** · **server-side file tailing** · 18 EDR/SaaS pull integrations
