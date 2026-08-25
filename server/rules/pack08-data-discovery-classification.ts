@@ -77,10 +77,11 @@ export const RULES_PACK08: SeedRule[] = [
   // ── Incident Response Triggers ────────────────────────────────────────────
   {
     name: "Multiple High-Severity Alerts Same Host",
-    description: "Detects when multiple high-severity alerts fire against the same host within a short window.",
+    description: "Detects three or more high-severity endpoint-security verdicts against one host inside 30 minutes. The condition matches a single vendor alert; the threshold is what turns a stream of them into the finding.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(high.*severity.*alert.*same.*host|critical.*alert.*cluster.*host|multiple.*security.*event.*same.*machine|alert.*correlation.*same.*host|host.*multiple.*critical.*alert)" },
+      // A meta-rule: it must match ONE vendor alert so the threshold of 3 per host has something to count. The old pattern described the cluster instead of the member, so nothing ever reached the counter. Bounded to detection/prevention verdicts rather than any 'severity: high' line, because a vulnerability scan report would otherwise trip the threshold on its own.
+      { field: "message", operator: "regex", value: "(?i)((?:AlertSeverity|SeverityName|ThreatSeverity|threat_severity)[\"'\\s:=]{1,4}\"?(?:critical|high|severe)\\b|\\b(?:Defender|CrowdStrike|SentinelOne|Cortex XDR|Carbon Black|Falcon|Trellix|Sophos)\\b[^\\n]{0,70}\\b(?:critical|high)[\\s_-]?severity\\b[^\\n]{0,60}(?:detect|prevent|block|quarantin|alert)|CEF:[^\\n]{0,140}\\|(?:9|10)\\|)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 30,
@@ -203,36 +204,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Cloud Storage Security ─────────────────────────────────────────────────
-  {
-    name: "Azure Blob Storage Made Publicly Accessible",
-    description: "Detects Azure Blob containers changed to allow public access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Azure.*Blob.*public.*access.*enable|Azure.*storage.*container.*public|blob.*container.*anonymous.*read|Azure.*storage.*public.*blob.*expose|storage.*account.*public.*blob.*allow)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "Azure Blob Storage Container Made Publicly Accessible",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
-  {
-    name: "GCS Bucket Public Access Granted",
-    description: "Detects GCP Cloud Storage buckets with public allUsers or allAuthenticatedUsers access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GCS.*bucket.*allUsers.*public|Google.*Cloud.*Storage.*public.*access|GCP.*bucket.*ACL.*allUsers|Cloud.*Storage.*public.*readable|GCS.*bucket.*expose.*internet)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "GCP Cloud Storage Bucket Made Publicly Accessible",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
 
   // ── Privileged Command Execution ──────────────────────────────────────────
   {

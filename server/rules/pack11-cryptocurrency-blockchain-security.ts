@@ -203,7 +203,8 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects disabling of the Windows Event Log service (wevtsvs/EventLog) to impair security monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wevtsvc.*disabled|EventLog.*service.*stop|event.*log.*service.*disabled|sc.*stop.*EventLog|net.*stop.*EventLog|service.*wevtsvc.*stop.*cmd|windows.*event.*log.*impair)" },
+      // Disabling the service, not clearing the log -- 'Log Clearing Detected' already owns event IDs 104/1100/1102, so none of them appear here or the two rules would be one. What is left is service control (sc/net/Set-Service against eventlog or wevtsvc), the start type going to 4, and event 7040 naming the Windows Event Log service. Event 7040 is matched as a bare number rather than behind an "Event ID" prefix, because the Service Control Manager line that carries it does not write one; requiring the service name within 90 characters is what keeps a four-digit number from matching anything else.
+      { field: "message", operator: "regex", value: "(?i)((?:sc(?:\\.exe)?[^\\n]{0,20}(?:config|stop|delete)|net(?:\\.exe)?[^\\n]{0,10}stop|Stop-Service|Set-Service)[^\\n]{0,60}\\b(?:eventlog|wevtsvc|Windows Event Log)\\b|\\b(?:eventlog|wevtsvc)\\b[^\\n]{0,50}start(?:up)?[\\s_=-]{0,4}(?:type[\\s_=-]{0,4})?(?:disabled|\\b4\\b)|Services\\\\EventLog[^\\n]{0,40}\\bStart\\b[^\\n]{0,30}(?:0x4|\\b4\\b)|\\b704[05]\\b[^\\n]{0,90}(?:Windows Event Log|EventLog|wevtsvc))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1322,7 +1323,8 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects access to Redis or Memcached instances exposed without authentication, enabling data theft or RCE.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redis.*no.*auth.*access|redis.*unauthori[sz]ed.*access|memcached.*exposed.*no.*auth|redis.*FLUSHALL.*unauthori[sz]ed|redis.*config.*set.*unauthori[sz]ed|redis.*slaveof.*C2|redis.*exposed.*internet)" },
+      // Redis reports its own exposure. "Possible SECURITY ATTACK detected" is the literal line it logs on a cross-protocol request, and DENIED ... protected mode means a non-loopback client reached an instance with no password. A bare NOAUTH is deliberately NOT here: an application with a stale Redis password produces it all day, and this rule is critical.
+      { field: "message", operator: "regex", value: "(?i)(Possible SECURITY ATTACK detected[^\\n]{0,90}(?:POST|Host:)[^\\n]{0,60}Redis|\\bDENIED\\b[^\\n]{0,80}protected mode|(?:redis|memcached)[^\\n]{0,50}\\b(?:6379|11211)\\b[^\\n]{0,60}(?:exposed to the internet|publicly (?:exposed|reachable|accessible)|unauthenticated|open to 0\\.0\\.0\\.0|amplif|reflect)|memcached[^\\n]{0,50}\\b(?:stats|get)\\b[^\\n]{0,40}\\bUDP\\b[^\\n]{0,40}amplif)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

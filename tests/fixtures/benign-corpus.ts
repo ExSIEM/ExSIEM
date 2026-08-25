@@ -1366,4 +1366,33 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 23 13:5{i}:00 ws-447{i} Sysmon: Process Create: acme-installer.exe created child setup.exe with CREATE_SUSPENDED, resumed after configuration` },
   { id: "ti-feed-hash-import", bucket: "clean", why: "A feed being loaded lists thousands of hashes. The rule's not_regex separates a catalogue from a sighting.",
     line: `<134>Aug 23 13:5{i}:00 ti01 opencti: MISP feed import completed — 41{i}0 file hash indicators ingested from the community collection` },
+
+  // ── 2.1122.0 ──────────────────────────────────────────────────────────────
+  // Decoys for the cluster release. Several are deliberately one word away from
+  // the attack: CONFIG SET is routine until the key is `dir`, MODULE LOAD is
+  // routine until the path is world-writable, and a Clarity extract is routine
+  // until the row count has four digits. A rule that cannot tell those apart is
+  // not a detection, it is a page at 3am.
+  { id: "redis-config-set-normal", bucket: "clean", why: "Operators tune Redis with CONFIG SET constantly. The rule needs the key to be dir or dbfilename AND the value to be a cron, ssh or webroot path.",
+    line: `<134>Aug 25 09:0{i}:00 redis0{i} redis: MONITOR 1756112460.{i}23456 [0 10.4.1.{i}:44312] "CONFIG" "SET" "maxmemory-policy" "allkeys-lru"` },
+  { id: "redis-module-startup", bucket: "clean", why: "RedisJSON and RediSearch are loaded from /usr/lib at start-up by the loadmodule directive. The rule is bounded to world-writable paths for exactly this reason.",
+    line: `<134>Aug 25 09:0{i}:00 redis0{i} redis: Module 'ReJSON' v20{i}00 loaded from /usr/lib/redis/modules/rejson.so by the loadmodule directive` },
+  { id: "redis-startup-secured", bucket: "clean", why: "A correctly configured Redis says protected mode is ON. The rule reads DENIED — the refusal, not the setting.",
+    line: `<134>Aug 25 09:0{i}:00 redis0{i} redis: Ready to accept connections tcp, bound to 10.4.1.{i}:6379, protected mode enabled and requirepass configured` },
+  { id: "rmm-agent-scheduled-patch", bucket: "clean", why: "Managed service providers run Atera and ScreenConnect legitimately. The APT rule needs a delivery context — a file-share lure, or an unapproved verdict.",
+    line: `<134>Aug 25 09:1{i}:00 ws-447{i} edr: AteraAgent service started for the scheduled patch window, agent enrolled to the acme MSP tenant` },
+  { id: "pwnkit-remediated-report", bucket: "clean", why: "A scanner reporting CVE-2021-4034 writes the same number an intrusion does. This line exists to hold the not_regex that separates a remediation report from an exploit.",
+    line: `<134>Aug 25 09:1{i}:00 vulnmgmt tenable: host lnx0{i} — CVE-2021-4034 PwnKit privilege escalation remediated by polkit-0.115-13.el8_5.2, no longer vulnerable` },
+  { id: "sap-su01-password-reset", bucket: "policy", why: "The service desk resets SAP passwords through SU01 every day. The rule needs a wide profile (SAP_ALL, S_A.SYSTEM) or the user master table itself.",
+    line: `<134>Aug 25 09:2{i}:00 sap-prd sapsec: SU01 password reset for user MMUELLER{i} by the service desk, authorisation profile unchanged, client 100` },
+  { id: "clarity-small-dim-extract", bucket: "clean", why: "Epic Clarity runs extracts nightly and most of them move a handful of dimension rows. The rule needs four digits of row count.",
+    line: `<134>Aug 25 09:2{i}:00 ehr-etl epic: Epic Clarity extract job CLARITY_DIM_NIGHTLY finished — table ZC_DEPARTMENT unloaded rows=482 to the reporting warehouse` },
+  { id: "scm-7040-other-service", bucket: "clean", why: "Event 7040 fires whenever any service start type changes, which is most patch Tuesdays. The rule requires the Windows Event Log service to be the one named.",
+    line: `<13>Aug 25 09:3{i}:00 srv-1{i} Service Control Manager: 7040 The start type of the Background Intelligent Transfer Service was changed from demand start to auto start.` },
+  { id: "sc-query-eventlog", bucket: "clean", why: "Querying a service is read-only and monitoring agents do it on a schedule. The rule reads config, stop and delete.",
+    line: `<13>Aug 25 09:3{i}:00 srv-1{i} Sysmon: Process Create: CommandLine: sc.exe query eventlog` },
+  { id: "edr-informational-heartbeat", bucket: "clean", why: "An EDR emits far more informational lines than detections. The alert-cluster rule reads the severity, so a low one must not reach the counter.",
+    line: `<134>Aug 25 09:3{i}:00 ws-447{i} crowdstrike: SeverityName: Informational — Falcon sensor heartbeat received from host ws-447{i}, sensor 7.1{i}` },
+  { id: "vulnscan-high-finding", bucket: "clean", why: "A vulnerability scan reports dozens of high-severity findings per host and would trip a three-per-host threshold on its own. The rule is bounded to detection and prevention verdicts.",
+    line: `<134>Aug 25 09:3{i}:00 vulnmgmt qualys: QID 3801{i} severity High — TLS 1.0 enabled on 10.4.1.{i}:443, remediation available in the patch catalogue` },
 ];

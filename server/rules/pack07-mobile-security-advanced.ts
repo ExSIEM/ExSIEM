@@ -309,7 +309,8 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized changes to SAP user master records for privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SAP.*SU01.*user.*modify.*unauth|SAP.*profile.*SAP_ALL.*assign|SAP.*user.*master.*change.*critical|SAP.*privilege.*escalation.*user|SAP.*SU10.*mass.*user.*change)" },
+      // SAP writes transaction codes and table names, not prose. SU01/SU10/PFCG next to SAP_ALL is the privilege grant; USR02 is the user master table itself; and an interactive logon as SAP*, DDIC or TMSADM is a finding on its own, because those accounts are not supposed to be used by people. The logon branch is written BOTH ways round on purpose -- SAP writes "logon successful for user SAP*" and other collectors write "SAP* logon", and a one-way regex would have matched neither reliably.
+      { field: "message", operator: "regex", value: "(?i)((?:\\bSU01\\b|\\bSU10\\b|\\bPFCG\\b|\\bSU12\\b)[^\\n]{0,80}(?:SAP_ALL|SAP_NEW|S_A\\.SYSTEM|S_A\\.ADMIN|\\bDDIC\\b|\\bSAP\\*)|(?:SAP_ALL|SAP_NEW|S_A\\.SYSTEM)[^\\n]{0,60}(?:assign|grant|added|profile[\\s_-]?chang)|user master (?:record|data)[^\\n]{0,40}(?:chang|creat|modif|delet)|\\bUSR02\\b[^\\n]{0,60}(?:updat|modif|chang|insert|delete)|(?:logon|login)[^\\n]{0,60}(?:\\bSAP\\*|\\bDDIC\\b|\\bTMSADM\\b|\\bEARLYWATCH\\b)|(?:\\bSAP\\*|\\bDDIC\\b)[^\\n]{0,40}logon)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1291,21 +1292,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Geopolitical & Nation-State TTPs ─────────────────────────────────────
-  {
-    name: "MuddyWater Spear Phishing Campaign",
-    description: "Detects MuddyWater (Iranian APT) spear phishing using macro-laden Office documents.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MuddyWater.*spear.*phish|TEMP.*ZAGROS.*TTP|STATIC.*KITTEN.*detect|MuddyWater.*POWERSTATS.*backdoor|Iranian.*APT.*MuddyWater|\\bpowerstats|\\bmori\\s?agent\\b|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "MuddyWater Iranian APT Spear Phishing Activity",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
 
   // ── Deception Technology Integration ──────────────────────────────────────
   {

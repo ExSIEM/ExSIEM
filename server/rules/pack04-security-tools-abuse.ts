@@ -1391,21 +1391,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Redis Unauthorized Access and RCE",
-    description: "Detects unauthenticated Redis access and remote code execution via CONFIG SET dir and SLAVEOF commands.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redis.*no.*auth.*command|CONFIG.*SET.*dir.*redis|SLAVEOF.*redis.*rce|redis.*unauthori[sz]ed.*config|redis.*crontab.*inject|redis-cli.*no.*password)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Redis Unauthorized Access and Possible RCE",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Cassandra / Elasticsearch Unauthenticated Access",
     description: "Detects access to unprotected Cassandra or Elasticsearch instances, a common misconfiguration leading to data exposure.",
     ruleType: "pattern_match",

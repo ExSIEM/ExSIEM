@@ -839,21 +839,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1548.003"],
   },
   {
-    name: "Kernel Exploit for Local Privilege Escalation",
-    description: "Detects kernel exploitation attempts for local privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kernel.*exploit.*local.*privesc|DirtyPipe.*exploit.*CVE-2022-0847|DirtyCow.*CVE-2016-5195|kernel.*LPE.*exploit|local.*kernel.*exploit.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Kernel Exploit for Local Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1068"],
-  },
-  {
     name: "Group Policy Preferences Password Exposure",
     description: "Detects access to GPP files containing reversibly encrypted passwords.",
     ruleType: "pattern_match",

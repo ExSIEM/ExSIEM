@@ -3,6 +3,167 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1123.0] - 2026-08-25
+
+### Four rules for one open Redis, and all four were dead
+
+`Redis Unauthorized Access and RCE`, `Redis Unauthenticated Remote Code
+Execution`, `Redis Unauthorized Command Execution` and `Redis/Memcached
+Unauthorized Exposure` sat in four different packs and described one technique:
+an unauthenticated Redis turned into code execution through `CONFIG SET dir`.
+Every one of them was a prose chain — `redis.*unauth.*RCE`,
+`redis.*crontab.*inject`, `redis.*no.*password.*exploit` — and the verification
+ledger had all four as UNTESTED.
+
+Two survive, scoped so they cannot restate each other:
+
+- **Redis Unauthenticated Remote Code Execution** reads the commands. Redis
+  MONITOR and the slowlog quote every argument, so the line is
+  `"CONFIG" "SET" "dir" "/var/spool/cron"` and each verb had to tolerate the
+  quotes. `MODULE LOAD` is bounded to `/tmp`, `/dev/shm` and `/var/tmp`, because
+  RedisJSON and RediSearch load legitimately from `/usr/lib` and a rule that
+  cannot tell those apart is a page every time a cache restarts.
+- **Redis/Memcached Unauthorized Exposure** reads Redis reporting itself.
+  `Possible SECURITY ATTACK detected … sending POST or Host: commands to Redis`
+  is the literal line the server writes on a cross-protocol request, and
+  `-DENIED Redis is running in protected mode` means a non-loopback client
+  reached an instance with no password.
+
+A bare `NOAUTH Authentication required` is deliberately **not** in either. An
+application holding a stale Redis password emits it all day, and these rules are
+critical.
+
+### The same shape, five more times
+
+Once the Redis cluster was on screen the pattern was easy to look for: when a
+technique is popular enough to be written up four times, four authors reach for
+four different English descriptions and none of them reach for the log line.
+Bounded duplicates collide and get noticed; prose-chain duplicates sit quietly,
+because nothing they do is visible.
+
+- **GCP object storage — three rules.** Two already read
+  `storage.buckets.setIamPolicy` next to `allUsers`, and one of those is PROVEN.
+  `GCS Bucket Public Access Granted` was the third, in prose.
+- **Azure object storage — three rules.** Two bounded survivors read
+  `SetContainerACL` and `x-ms-blob-public-access`. `Azure Blob Storage Made
+  Publicly Accessible` read adjectives.
+- **Healthcare bulk access — three rules.** Two are PROVEN threshold rules
+  counting per-user record access. `EHR System Unauthorized Bulk Export` was a
+  third with a threshold of 50 whose condition could never match, so the counter
+  never saw an event.
+- **MuddyWater — two rules.** An earlier session gave both the same bounded
+  tokens, at which point they had become literal co-fires. The survivor keeps the
+  accurate name: what this detects is post-compromise RMM abuse, not the mail
+  that delivered it.
+- **Package registries — eight rules.** Two are PROVEN and bounded, on
+  `postinstall` scripts and on a private package name resolving against a public
+  registry. `Malicious Package Installation Detected` was an eighth, and its
+  branches were the *names of the other seven* strung together with `.*` —
+  `dependency.*confusion.*attack` is the description of a rule, not the content
+  of a log line.
+
+`Critical Security Event` was withdrawn rather than merged. `CEF.*severity.*10`
+and `ArcSight.*critical` say a product called something critical, which every
+vendor rule already reports with the detail of *what*, and the name on an
+analyst's queue conveys nothing they can act on.
+
+### The one that was caught late, and how
+
+`Kernel Exploit for Local Privilege Escalation` was rewritten first in this
+batch, on PwnKit's own auth.log line and on the `GLIBC_TUNABLES` execve record.
+The neighbourhood was checked by name for six other rewrites and not for this
+one — and the multiplicity check afterwards showed `Linux Kernel Exploit
+Detected` sitting beside it: PROVEN, bounded, already holding half the same
+branches.
+
+The rewrite was not wasted, because the gap it found was real. The survivor knew
+both exploits only by **name**, and neither name appears in the evidence:
+
+- PwnKit writes `The value for the SHELL variable was not found the /etc/shells
+  file` to auth.log and never writes "PwnKit".
+- Looney Tunables travels as `GLIBC_TUNABLES=glibc.malloc.tcache_count=…` on an
+  suid `execve` and never writes "Looney Tunables".
+
+Both were measured missing before the fold and detected after it. `io_uring` and
+`ksmbd` joined `nf_tables` as the modules a 2023–2025 LPE lands in, and the
+rewrite was retired into the survivor rather than shipped beside it.
+
+The CVE branches on that rule also picked up an exclusion, which closes a lead
+that had been recorded and not acted on: a scanner reporting `CVE-2021-4034`
+writes the same number an intrusion does, and calling a *remediated* host
+compromised costs an analyst more than a missed alert on a patched box would.
+A benign template now holds that line open.
+
+### A decoy found a live false positive somewhere else
+
+The new benign corpus entry for event 7040 — *"the start type of the Background
+Intelligent Transfer Service was changed from demand start to auto start"* —
+fired `Windows Service Installed` on 100 of 100 samples. The cause was
+`service.*start.*auto`, an unbounded bridge that matches that sentence exactly,
+and 7040 is a start-type **change**, not an installation. It now reads the 7045
+field name, `Service Start Type: auto`, where those three words are adjacent
+because the event puts them there.
+
+Six trailing branches went with it. Every one — `event.*7045.*new.*service`,
+`windows.*new.*service.*7045`, `7045.*service.*name.*suspicious` and three more
+— was a strict subset of the `7045|4697` alternative at the front, so none could
+ever have been the reason the rule fired.
+
+### The rest of the rewrites
+
+- **SAP User Master Record Manipulation** — SAP writes transaction codes and
+  table names. `SU01`/`SU10`/`PFCG` next to `SAP_ALL` is the privilege grant,
+  `USR02` is the user master table itself, and a logon as `SAP*`, `DDIC` or
+  `TMSADM` is a finding on its own because those accounts are not meant to be
+  used by people. The logon branch is written **both ways round** on purpose: SAP
+  writes "logon successful for user SAP\*" and other collectors write
+  "SAP\* logon", and a one-way regex would have caught neither reliably.
+- **Healthcare PHI Data Exfiltration** — rescoped rather than retired, to the one
+  thing its two PROVEN neighbours structurally cannot see. They count many small
+  accesses per user; a bulk export is **one line** reporting thousands of
+  records, so no threshold ever reaches it. FHIR `$export`,
+  `application/fhir+ndjson`, and an Epic Clarity extract naming its row count are
+  what that line says.
+- **Windows Event Log Service Disabled** — disabling the service, not clearing
+  the log. `Log Clearing Detected` already owns event IDs 104, 1100 and 1102, so
+  none of them appear here or the two rules would be one. What is left is service
+  control against `eventlog`/`wevtsvc`, the start type going to 4, and event 7040
+  naming the Windows Event Log service specifically.
+- **Multiple High-Severity Alerts Same Host** — a meta-rule whose condition has
+  to match **one** vendor alert so the threshold of three per host has something
+  to count; the old pattern described the cluster instead of the member. Bounded
+  to detection and prevention verdicts rather than any `severity: high` line,
+  because a vulnerability scan reports dozens per host and would trip the
+  threshold on its own. A benign template holds that distinction open too.
+- **Iranian APT MuddyWater Activity** — tool names first, because POWERSTATS,
+  MORIAGENT, SmallSieve, PhonyC2 and MuddyC2Go are this group's and nobody
+  else's. Actor aliases only count next to evidence of a sighting: a threat
+  bulletin naming MERCURY is not an intrusion.
+
+### Measured
+
+Reverting the rule changes and replaying the sixteen new scenarios turns **nine**
+of them red, which is the only way to know a gate is load-bearing.
+
+| | before | after |
+|---|---|---|
+| detection efficacy | 824/824 | **840/840** (floor 636) |
+| false positives, clean corpus | 0.00% | **0.00%** |
+| alert multiplicity (mean / worst / covered) | 1.48 / 4 / 775 | **1.48 / 4 / 790** |
+| rules PROVEN | 588 | **595** |
+| rules UNTESTED | 920 | **904** |
+| critical + UNTESTED | 149 | **133** |
+| prose-chain conditions (ratchet) | 899 | **882** |
+| shipped rules | 1,531 | **1,522** |
+
+The shipped count went **down**, and that is the honest direction: nine rules
+that never matched anything are not nine detections. Every gate was run on a
+reseeded database — `test:gate` (3,113 invariants), efficacy, both benches,
+`rules:healthy`, `rules:reachable`, `rules:deadbranch`, `rules:collide`,
+`rules:verify`, `parsers:claims` and `repo-integrity` — all green. Nothing here
+was exercised against a live customer estate; the corpora are curated, and the
+false-positive rate is a lower bound on noise rather than a guarantee.
+
 ## [2.1122.0] - 2026-08-25
 
 ### Fixed

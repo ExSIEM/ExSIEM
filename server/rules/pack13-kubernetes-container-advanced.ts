@@ -556,21 +556,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Batch 61: Supply Chain Attacks ────────────────────────────────────────
   {
-    name: "Malicious Package Installation Detected",
-    description: "Detects installation of known malicious packages from PyPI, npm, or other registries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malicious.*package.*install|typosquat.*package.*detect|npm.*install.*malware|pip.*install.*suspicious|package.*poison.*detect|dependency.*confusion.*attack|npm.*audit.*critical.*vuln.*install|pypi.*malware.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Supply Chain",
-    alertTitle: "Malicious Package Installation Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.001"],
-  },
-  {
     name: "Software Build Pipeline Tampering",
     description: "Detects modifications to CI/CD build pipelines that could indicate supply chain compromise.",
     ruleType: "pattern_match",
@@ -816,7 +801,8 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of unauthenticated Redis instances for remote code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redis.*unauth.*RCE|redis.*config.*set.*dir.*cron|redis.*slaveof.*malicious|redis.*port.*6379.*unauth|redis.*no.*password.*exploit|redis.*SLAVEOF.*attack|redis.*config.*rewrite.*cron|redis.*SAVE.*shell)" },
+      // The commands that turn an open Redis into code execution, not the words an analyst would use to describe one. Redis MONITOR and slowlog quote every argument ("CONFIG" "SET" "dir" "/var/spool/cron"), so each verb tolerates surrounding quotes. MODULE LOAD is bounded to world-writable paths because RedisJSON and RediSearch load legitimately from /usr/lib.
+      { field: "message", operator: "regex", value: "(?i)(\"?CONFIG\"?[^\\n]{0,10}\"?SET\"?[^\\n]{0,10}\"?(?:dir|dbfilename)\"?[^\\n]{0,50}(?:/var/spool/cron|/etc/cron|cron\\.d|\\.ssh|authorized_keys|/var/www|htdocs|wwwroot|\\.so\\b|\\.php\\b|\\.jsp\\b)|\"?MODULE\"?[^\\n]{0,8}\"?LOAD\"?[^\\n]{0,60}(?:/tmp/|/dev/shm/|/var/tmp/|exp\\.so|module\\.so|system\\.so)|\"?(?:SLAVEOF|REPLICAOF)\"?[^\\n]{0,80}\"?MODULE\"?[^\\n]{0,8}\"?LOAD\"?|\"?EVAL\"?[^\\n]{0,140}(?:package\\.loadlib|io\\.popen|os\\.execute|ffi\\.load))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

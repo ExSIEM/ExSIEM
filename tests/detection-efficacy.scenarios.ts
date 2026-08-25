@@ -1137,4 +1137,28 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1055.012", desc: "Process hollowing via an unmapped image", line: "<134>Aug 23 13:50:00 ws-4471 edr: CreateProcessW svchost.exe CREATE_SUSPENDED then NtUnmapViewOfSection then WriteProcessMemory by pid 4412" },
   { technique: "T1055.012", desc: "Running image does not match the file on disk", line: "<134>Aug 23 13:51:00 ws-4471 edr: module in memory differs from its backing file on disk for explorer.exe — hollowed process" },
   { technique: "T1587.001", desc: "Threat-intel platform reports a hash hit", line: "<134>Aug 23 13:55:00 ti01 opencti: MISP indicator match — sha256 9f2b4a1c8e7d3f60a5b1c9e8d7f6a5b4c3d2e1f009a8b7c6d5e4f3a2b1c0d9e8 hit on host ws-4471" },
+
+  // ── 2.1122.0 — a CLUSTER release ─────────────────────────────────────────
+  // Eight prose-chain criticals rewritten and eight more retired outright, all
+  // of the retirements being third or fourth copies of a detection the library
+  // already held. What is below covers the eight survivors. Note how little
+  // English these lines contain: Redis MONITOR quotes every argument, SAP
+  // writes transaction codes, and PwnKit announces itself with its own error
+  // message. That is the whole difference between these and what they replace.
+  { technique: "T1190", desc: "Redis CONFIG SET aims the dump file at the cron directory", line: "<134>Aug 25 09:01:00 redis01 redis: MONITOR 1756112460.123456 [0 10.9.9.9:44312] \"CONFIG\" \"SET\" \"dir\" \"/var/spool/cron\"" },
+  { technique: "T1190", desc: "Redis loads a module from a world-writable path", line: "<134>Aug 25 09:02:00 redis01 redis: MONITOR 1756112520.441280 [0 10.9.9.9:44318] \"MODULE\" \"LOAD\" \"/tmp/exp.so\"" },
+  { technique: "T1190", desc: "Redis reports a cross-protocol request against itself", line: "<134>Aug 25 09:05:00 redis01 redis: Possible SECURITY ATTACK detected. It looks like somebody is sending POST or Host: commands to Redis. This is likely due to an attacker attempting Cross Protocol Scripting." },
+  { technique: "T1190", desc: "Redis refuses a remote client because no password is set", line: "<134>Aug 25 09:06:00 redis01 redis: -DENIED Redis is running in protected mode because protected mode is enabled and no password is set, connection from 10.9.9.9 rejected" },
+  { technique: "T1071.001", desc: "POWERSTATS backdoor identified on a workstation", line: "<134>Aug 25 09:10:00 ws-4471 edr: POWERSTATS backdoor variant identified at %APPDATA%\\Microsoft\\Windows\\Templates\\ps.ps1, C2 check-in to 10.9.9.9:443" },
+  { technique: "T1219", desc: "Remote-management agent installed from a file-share lure", line: "<134>Aug 25 09:11:00 ws-4471 edr: AteraAgent setup.msi fetched from a onehub file-share link and installed by winword.exe — unapproved remote management agent" },
+  { technique: "T1068", desc: "PwnKit leaves its own error in auth.log", line: "<85>Aug 25 09:15:00 web01 pkexec[4412]: The value for the SHELL variable was not found the /etc/shells file" },
+  { technique: "T1068", desc: "Looney Tunables tunable string on an suid execve", line: "<85>Aug 25 09:16:00 web01 audit: type=EXECVE msg=audit(1756112160.4:912): argc=2 a0=\"/usr/bin/su\" GLIBC_TUNABLES=glibc.malloc.tcache_count=0x00000000000000e0 comm=\"su\"" },
+  { technique: "T1068", desc: "Kernel oops in nf_tables during an LPE attempt", line: "<85>Aug 25 09:17:00 web01 kernel: BUG: unable to handle kernel NULL pointer dereference at 0000000000000010, RIP: nft_immediate_destroy+0x2a1/0x9c0 [nf_tables]" },
+  { technique: "T1078", desc: "SAP_ALL assigned through SU01", line: "<134>Aug 25 09:20:00 sap-prd sapsec: SU01 user master change by MMUELLER — profile SAP_ALL assigned to user BATCHADM, client 100" },
+  { technique: "T1078", desc: "Interactive logon as the SAP* standard account", line: "<134>Aug 25 09:21:00 sap-prd sapsec: AU1 logon successful for user SAP* from terminal 10.9.9.9, client 000, transaction SE38" },
+  { technique: "T1530", desc: "FHIR bulk export kicked off against the whole patient group", line: "<14>Aug 25 09:25:00 ehr-api nginx: 10.9.9.9 - svc-report [25/Aug/2026:09:25:00 +0000] \"POST /fhir/r4/Group/all-patients/$export?_type=Patient,Observation HTTP/1.1\" 202 0" },
+  { technique: "T1530", desc: "Epic Clarity extract unloads the patient table", line: "<134>Aug 25 09:26:00 ehr-etl epic: Epic Clarity extract job CLARITY_PAT_NIGHTLY finished — table PATIENT unloaded rows=482914 to \\\\fileshare\\temp by svc-report" },
+  { technique: "T1562.002", desc: "Event Log service set to disabled with sc.exe", line: "<13>Aug 25 09:30:00 srv-12 Sysmon: Process Create: CommandLine: sc.exe config eventlog start= disabled" },
+  { technique: "T1562.002", desc: "Service Control Manager reports the Event Log start type changed", line: "<13>Aug 25 09:31:00 srv-12 Service Control Manager: 7040 The start type of the Windows Event Log service was changed from auto start to disabled." },
+  { technique: "T1078", desc: "EDR raises a critical-severity prevention on a host", line: "<134>Aug 25 09:35:00 ws-4471 crowdstrike: SeverityName: Critical — Falcon prevented Credential Theft via OS Credential Dumping on host ws-4471, detect id ldt:9f2b4a1c" },
 ];

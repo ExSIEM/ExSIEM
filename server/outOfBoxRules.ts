@@ -136,6 +136,66 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1122.0 ─────────────────────────────────────────────────────────────
+  // A CLUSTER release. Every retirement below is a third or fourth copy of a
+  // detection the library already had, and in each cluster the copies that
+  // survived were the bounded ones while the copies retired were prose chains
+  // that had never matched anything. The pattern is worth stating once: when a
+  // technique is popular enough to be written up four times, four different
+  // authors reach for four different English descriptions of it and none of
+  // them reach for the log line. Bounded rules collide and get noticed;
+  // prose-chain duplicates sit quietly because nothing they do is visible.
+  //
+  // Redis: FOUR rules for one technique — an open Redis turned into code
+  // execution through CONFIG SET dir. All four were dead. Two survive with a
+  // real split: "Redis Unauthenticated Remote Code Execution" reads the
+  // commands that achieve execution, "Redis/Memcached Unauthorized Exposure"
+  // reads Redis reporting its own exposure. These two were the redundant ones.
+  "Redis Unauthorized Access and RCE": "Redis Unauthenticated Remote Code Execution",
+  "Redis Unauthorized Command Execution": "Redis Unauthenticated Remote Code Execution",
+  // GCP object storage: three rules, and two of them already read
+  // storage.buckets.setIamPolicy next to allUsers — one of those is PROVEN.
+  // This was the third, describing the same grant in prose.
+  "GCS Bucket Public Access Granted": "GCP Storage Bucket Public Access Enabled",
+  // Azure object storage: same shape, same count. Two bounded survivors read
+  // SetContainerACL and x-ms-blob-public-access; this one read adjectives.
+  "Azure Blob Storage Made Publicly Accessible": "Azure Storage Container Made Public",
+  // Healthcare: the library had two PROVEN threshold rules counting per-user
+  // record access, and this was a third with a threshold of 50 whose condition
+  // could never match, so the counter never saw an event. Retiring it loses
+  // nothing. Note the sibling "Healthcare PHI Data Exfiltration" was NOT
+  // retired — it was rescoped to the single bulk-export line (FHIR $export, an
+  // Epic Clarity extract) that a per-event threshold rule structurally cannot
+  // see, which is a real gap rather than a fourth copy.
+  "EHR System Unauthorized Bulk Export": "EHR System Unauthorized Access - PHI Records",
+  // MuddyWater twice, and after an earlier session gave both the same bounded
+  // tokens (powerstats, screenconnect.clientservice) they had become literal
+  // co-fires. The survivor keeps the accurate name: the tooling this detects is
+  // post-compromise RMM abuse, not the spear-phishing mail that delivered it.
+  "MuddyWater Spear Phishing Campaign": "Iranian APT MuddyWater Activity",
+  // The package-registry space holds seven rules; two of them are PROVEN and
+  // bounded on postinstall scripts and on private-name resolution against a
+  // public registry. This was an eighth, and its branches were the names of the
+  // other seven strung together with .* — "dependency.*confusion.*attack" is
+  // the description of a rule, not the content of a log line.
+  "Malicious Package Installation Detected": "Dependency Confusion Attack",
+  // Found the way these are supposed to be found, and late: the batch that
+  // retired the seven above REWROTE this one first, on PwnKit's auth.log line
+  // and the GLIBC_TUNABLES execve, and only the multiplicity check afterwards
+  // showed "Linux Kernel Exploit Detected" sitting next to it -- PROVEN,
+  // bounded, and already holding half the same branches. The neighbourhood was
+  // checked by name for six other rewrites in this batch and not for this one.
+  // The rewrite was not wasted: the two raw-evidence branches were measured
+  // missing from the survivor and folded into it, which is the merge direction
+  // that keeps coverage. But it should have been one rule from the start.
+  "Kernel Exploit for Local Privilege Escalation": "Linux Kernel Exploit Detected",
+  // WITHDRAWN, not merged: a pure severity relay. "CEF.*severity.*10" and
+  // "ArcSight.*critical" say a product called something critical, which every
+  // vendor rule in the library already reports with the detail of WHAT. The
+  // name compounds it — "Critical Security Event" on an analyst's queue
+  // conveys nothing they can act on. There is no successor because there is
+  // nothing here to succeed.
+  "Critical Security Event": null,
   // ── 2.1120.0 ─────────────────────────────────────────────────────────────
   // A strict duplicate of a rule rewritten three releases ago, which carries the
   // directory role GUID and so survives a display-name change.

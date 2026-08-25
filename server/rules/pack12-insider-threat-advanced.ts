@@ -125,7 +125,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects MuddyWater (MERCURY/Static Kitten) Iran-nexus APT targeting government and telecom sectors.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(muddywater.*APT|MERCURY.*detect|static.*kitten.*APT|muddywater.*moriagent|muddywater.*earth.*vetala|muddywater.*ScreenConnect.*abuse|MOIS.*cyberattack|\\bpowerstats|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
+      // Tool names first -- POWERSTATS, MORIAGENT, SmallSieve, PhonyC2, MuddyC2Go are MuddyWater's and nobody else's. The actor aliases only count next to evidence of a sighting, because a threat bulletin naming MERCURY is not an intrusion. The RMM branch is the group's signature move: a legitimate remote-access agent installed from a lure, which is why it needs the delivery context to fire.
+      { field: "message", operator: "regex", value: "(?i)(\\b(?:POWERSTATS|MORIAGENT|SmallSieve|PhonyC2|MuddyC2Go|CANDYKING|SLOWPOUR)\\b|(?:MuddyWater|MERCURY|Static[\\s_-]?Kitten|Mango[\\s_-]?Sandstorm|Seedworm|Earth[\\s_-]?Vetala)[^\\n]{0,60}(?:\\bC2\\b|beacon|implant|backdoor|payload|infrastructure|indicator)|(?:AteraAgent|ScreenConnect\\.ClientService|RemoteUtilities|SimpleHelp|\\bSyncro\\b)[^\\n]{0,70}(?:onehub|storage\\.googleapis|lure|phish|unapproved|unauthori[sz]ed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -675,21 +676,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "Medical Device Network Communication Anomaly",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565"],
-  },
-  {
-    name: "EHR System Unauthorized Bulk Export",
-    description: "Detects bulk export of Electronic Health Records beyond normal clinical workflow patterns.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EHR.*bulk.*export.*unauthori[sz]ed|electronic.*health.*record.*bulk.*download|EMR.*mass.*export.*anomaly|patient.*record.*bulk.*access.*anomaly|EHR.*system.*large.*export|health.*record.*bulk.*query.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "critical",
-    outputCategory: "Data Exfiltration",
-    alertTitle: "EHR Bulk Export Beyond Clinical Workflow",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1041"],
   },
 
   // ── Emerging Threats 2025 ─────────────────────────────────────────────────────
@@ -1473,7 +1459,22 @@ export const RULES_PACK12: SeedRule[] = [
       // rule's real coverage was a sliver of what its name promised. What the
       // system actually records is added; the verdict branches stay, because a
       // product that genuinely does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)(dirty[\\s_-]?(cow|pipe)|\\bPwnKit\\b|Looney[\\s_-]?Tunables|CVE-201[6-9]-\\d{4,5}[^\\n]{0,20}kernel|CVE-202[0-9]-(5195|0847|4034|4911|1086|3269|32233|2588)|\\bnf_tables\\b[^\\n]{0,30}(exploit|UAF|use-after-free)|kernel[^\\n]{0,20}(BUG:|Oops:|general protection fault)|(setuid|commit_creds|prepare_kernel_cred)[^\\n]{0,30}(exploit|shell|root)|\\bDirtyCred\\b)" },
+      //
+      // 2.1122.0 folded in the RAW evidence for the two exploits this rule
+      // previously knew only by name, and the gap was real: a PwnKit run writes
+      // "SHELL variable was not found" to auth.log and never writes the word
+      // PwnKit, and Looney Tunables travels as a GLIBC_TUNABLES environment
+      // string on an suid execve. Both were measured missing before the fold.
+      // io_uring and ksmbd join nf_tables as the modules a 2023-2025 LPE lands
+      // in. The material came from "Kernel Exploit for Local Privilege
+      // Escalation", retired into this rule rather than shipped beside it.
+      { field: "message", operator: "regex", value: "(?i)(dirty[\\s_-]?(cow|pipe|cred)|\\bPwnKit\\b|Looney[\\s_-]?Tunables|baron[\\s_-]?samedit|pkexec[^\\n]{0,130}(SHELL variable was not found|GCONV_PATH=)|GLIBC_TUNABLES=[^\\n]{0,60}glibc\\.malloc\\.(tcache|mxfast)|CVE-201[6-9]-\\d{4,5}[^\\n]{0,20}kernel|CVE-202[0-9]-(5195|0847|4034|4911|1086|3269|32233|2588)|\\b(nf_tables|io_uring|ksmbd)\\b[^\\n]{0,30}(exploit|UAF|use-after-free)|kernel[^\\n]{0,20}(BUG:|Oops:|general protection fault)|(setuid|commit_creds|prepare_kernel_cred)[^\\n]{0,30}(exploit|shell|root))" },
+      // The CVE branches are the reason this exclusion exists. A vulnerability
+      // scanner reporting CVE-2021-4034 writes the same number as an intrusion
+      // does, and calling a REMEDIATED host compromised costs an analyst more
+      // than a missed alert on a patched box would have. Nothing a kernel oops
+      // or an execve record contains is affected.
+      { field: "message", operator: "not_regex", value: "(?i)(remediat|\\bpatched\\b|not vulnerable|no longer vulnerable|vulnerability (?:report|assessment|scan)|compliance (?:report|scan)|false positive)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -361,10 +361,11 @@ export const RULES_PACK14: SeedRule[] = [
   },
   {
     name: "Healthcare PHI Data Exfiltration",
-    description: "Detects bulk exfiltration of Protected Health Information",
+    description: "Detects a bulk export of Protected Health Information in a single operation - a FHIR $export job, or an Epic Clarity/Caboodle extract reporting thousands of records. Scoped deliberately away from the per-user access-volume rules, which count many small reads and cannot see one large one.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(phi.*exfil|ehr.*bulk.*export|hipaa.*data.*breach|patient.*record.*mass.*access|medical.*record.*exfil|EHR.*unauthori[sz]ed.*dump|EPIC.*bulk.*export.*unauthori[sz]ed|Cerner.*mass.*data.*access|patient.*data.*extract.*large)" },
+      // Rescoped to the one thing the two PROVEN threshold rules next door cannot see. 'EHR System Unauthorized Access - PHI Records' and 'Healthcare PHI Database Access Anomaly' both count many small accesses per user; a bulk export is ONE line reporting thousands of records, so no threshold ever reaches it. FHIR $export and the Epic Clarity/Caboodle extract are what that line actually says.
+      { field: "message", operator: "regex", value: "(?i)((?:POST|GET)[^\\n]{0,60}/(?:Patient|Group/[^\\s/]{1,40}|fhir)/\\$export\\b|\\$export[^\\n]{0,60}application/fhir\\+ndjson|application/fhir\\+ndjson[^\\n]{0,60}(?:\\d{4,}|bulk)|(?:Epic[\\s_-]?Clarity|Caboodle|Chronicles|Cerner[\\s_-]?HealtheIntent)[^\\n]{0,70}(?:extract|export|dump|unload)[^\\n]{0,40}\\b\\d{4,}\\b|(?:\\bPHI\\b|patient|medical record)[^\\n]{0,40}(?:export|extract|dump)[^\\n]{0,50}\\b\\d{5,}\\b[^\\n]{0,20}(?:record|row|patient))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -838,21 +839,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110"],
   },
-  {
-    name: "Redis Unauthorized Command Execution",
-    description: "Detects unauthorized Redis commands including SLAVEOF, CONFIG SET for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SLAVEOF.*command.*CONFIG|Redis.*CONFIG.*SET.*dir.*cron|redis.*unauthori[sz]ed.*SLAVEOF|Redis.*SLAVEOF.*unauthori[sz]ed|CONFIG.*SET.*dir.*cron|redis.*config.*rewrite.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Redis Unauthorized Command Execution",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1505"],
-  },
 
   // ── Batch 108 – Linux System Security ────────────────────────────────────
   {
@@ -1030,21 +1016,6 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 113 – SIEM / SOC Tooling ───────────────────────────────────────
-  {
-    name: "Critical Security Event",
-    description: "Detects critical-severity events from SIEM collectors including ArcSight CEF format.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CEF.*Critical.*Security|credential.*dumping.*attack|Critical.*Security.*Violation|ArcSight.*critical|CEF.*severity.*10|cef.*critical.*blocked.*credential)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Security Event",
-    alertTitle: "Critical Security Event Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003"],
-  },
   {
     name: "SIEM Alert - High Priority",
     description: "Detects high-priority SIEM offense events from QRadar and other correlation engines.",
@@ -1332,7 +1303,16 @@ export const RULES_PACK14: SeedRule[] = [
       // every service-installation detection in the library — saw nothing at all.
       // Anchored the same way 7045 always was — a bare `\D` prefix would have let
       // "connectport=4697" and any other four-digit field value light this up.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(7045|4697)\\b|EventID=7045|ServiceFileName.*Temp|ServiceFileName.*Users.*Public|ServiceName.*7045|sc\\.exe.*create|New-Service|Service.*installed|systemctl.*enable.*now|service.*start.*auto|(?:^|Event\\s?ID\\D{0,4})7045\\b.*service.*install|event.*7045.*new.*service|service.*installed.*7045.*anomaly|windows.*new.*service.*7045|7045.*service.*name.*suspicious|system.*new.*service.*register.*7045)" },
+      // 2.1122.0: `service.*start.*auto` was an unbounded bridge and it fired on
+      // event 7040 — "the start type of the Background Intelligent Transfer
+      // SERVICE was changed from demand START to AUTO start" — which is a start
+      // type CHANGE, not an installation, and happens on most patch Tuesdays.
+      // It now reads the 7045 field name, "Service Start Type: auto", where
+      // those three words are adjacent because the event puts them there.
+      // The six trailing branches went with it: every one was a strict subset of
+      // the 7045 alternative at the front, so none of them could ever be the
+      // reason this rule fired. Length spent on them bought nothing.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(7045|4697)\\b|EventID=7045|ServiceFileName[^\\n]{0,60}(\\\\Temp\\\\|\\\\Users\\\\Public\\\\|/tmp/)|service was installed in the system|Service Start Type[\\s:=]{0,4}auto|sc(?:\\.exe)?[^\\n]{0,20}create[^\\n]{0,70}binPath|New-Service|systemctl[^\\n]{0,20}enable[^\\n]{0,10}--now)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
