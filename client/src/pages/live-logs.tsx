@@ -26,7 +26,20 @@ interface LiveLogEntry {
   source: string;
   message: string;
   sourceIp?: string;
+  /** The ingest gate's security score, when the producing path computed one. */
+  score?: number;
   tenantId: string;
+}
+
+/** Threat-level bands over the gate's security score. */
+const SCORE_BANDS = [
+  { min: 8, label: "CRIT", className: "bg-red-700 text-white" },
+  { min: 5, label: "HIGH", className: "bg-orange-600 text-white" },
+  { min: 3, label: "SUSP", className: "bg-yellow-700 text-white" },
+] as const;
+function scoreBand(score?: number) {
+  if (typeof score !== "number") return null;
+  return SCORE_BANDS.find((b) => score >= b.min) ?? null;
 }
 
 const LEVEL_COLORS: Record<string, string> = {
@@ -62,11 +75,15 @@ function LevelIcon({ level }: { level: string }) {
 // every batch flush (or on expanding a single row) reconciles tens of thousands
 // of DOM nodes. Entry objects are immutable once ingested, so memo lets React
 // skip all rows whose props didn't change.
-const LogRow = memo(function LogRow({ log, isExpanded, onToggle }: {
+const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategory, onFilterSource }: {
   log: LiveLogEntry;
   isExpanded: boolean;
   onToggle: (id: string | null) => void;
+  /** Click-to-filter: a row's own category/source become the filter. */
+  onFilterCategory: (category: string) => void;
+  onFilterSource: (source: string) => void;
 }) {
+  const band = scoreBand(log.score);
   return (
     <div
       className={`border-b border-gray-900 px-3 py-1 cursor-pointer hover:bg-gray-900/50 transition-colors ${isExpanded ? "bg-gray-900/70" : ""}`}
@@ -80,8 +97,21 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle }: {
           <LevelIcon level={log.level} />
           {log.level}
         </span>
-        <span className="shrink-0 text-purple-400 w-20 truncate">{log.category}</span>
-        <span className="shrink-0 text-cyan-400 w-24 truncate">{log.source}</span>
+        {band && (
+          <span className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold ${band.className}`} title={`Security score ${log.score}`}>
+            {band.label}
+          </span>
+        )}
+        <span
+          className="shrink-0 text-purple-400 w-20 truncate hover:underline"
+          title={`Filter to category "${log.category}"`}
+          onClick={(e) => { e.stopPropagation(); onFilterCategory(log.category); }}
+        >{log.category}</span>
+        <span
+          className="shrink-0 text-cyan-400 w-24 truncate hover:underline"
+          title={`Search for "${log.source}"`}
+          onClick={(e) => { e.stopPropagation(); onFilterSource(log.source); }}
+        >{log.source}</span>
         {log.sourceIp && (
           <span className="shrink-0 text-gray-500 dark:text-gray-400 w-20 truncate">{log.sourceIp}</span>
         )}
@@ -95,6 +125,7 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle }: {
           <div><span className="text-gray-500 dark:text-gray-400">Timestamp: </span>{log.timestamp}</div>
           <div><span className="text-gray-500 dark:text-gray-400">Level: </span>{log.level}</div>
           <div><span className="text-gray-500 dark:text-gray-400">Category: </span>{log.category}</div>
+          {typeof log.score === "number" && <div><span className="text-gray-500 dark:text-gray-400">Security score: </span>{log.score}</div>}
           <div><span className="text-gray-500 dark:text-gray-400">Source: </span>{log.source}</div>
           {log.sourceIp && <div><span className="text-gray-500 dark:text-gray-400">Source IP: </span>{log.sourceIp}</div>}
           <div className="mt-1"><span className="text-gray-500 dark:text-gray-400">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
@@ -109,11 +140,19 @@ export default function LiveLogs() {
   const [isConnected, setIsConnected] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
-  const [levelFilter, setLevelFilter] = useState("all");
+  // Severity chips: all four active = unfiltered. Kept as a sorted string in
+  // state ("error,warn") so buildUrl's dependency compares by value.
+  const ALL_LEVELS = ["error", "warn", "info", "debug"] as const;
+  const [activeLevels, setActiveLevels] = useState<string[]>([...ALL_LEVELS]);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [searchFilter, setSearchFilter] = useState("");
+  const [excludeFilter, setExcludeFilter] = useState("");
+  // Threat-level floor over the gate's security score (0 = off). Entries from
+  // paths that do not compute a score count as 0 and are hidden by any floor —
+  // the toggle's tooltip says so rather than inventing a number for them.
+  const [minScore, setMinScore] = useState(0);
   const [maxLogs, setMaxLogs] = useState(500);
-  const [stats, setStats] = useState({ total: 0, errors: 0, warnings: 0 });
+  const [stats, setStats] = useState({ total: 0, errors: 0, warnings: 0, critical: 0 });
   const [expandedId, setExpandedId] = useState<string | null>(null);
   // Non-null when the server said this stream cannot deliver (all-tenants view,
   // FAST_LANE deployment) — rendered as a banner instead of a silent LIVE badge.
@@ -126,7 +165,7 @@ export default function LiveLogs() {
   // Stats are tallied at push time, not flush time: the pending buffer is capped
   // (see onmessage), so counting from the flushed batch would silently
   // under-count whenever entries are dropped while the tab is hidden.
-  const statsRef = useRef({ total: 0, errors: 0, warnings: 0 });
+  const statsRef = useRef({ total: 0, errors: 0, warnings: 0, critical: 0 });
   const seqRef = useRef(0);
 
   // isPaused/maxLogs are client-only view concerns; reading them through refs
@@ -148,12 +187,20 @@ export default function LiveLogs() {
     const t = setTimeout(() => setDebouncedSearch(searchFilter), 400);
     return () => clearTimeout(t);
   }, [searchFilter]);
+  const [debouncedExclude, setDebouncedExclude] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedExclude(excludeFilter), 400);
+    return () => clearTimeout(t);
+  }, [excludeFilter]);
 
+  const levelParam = activeLevels.length === ALL_LEVELS.length ? "" : activeLevels.join(",");
   const buildUrl = useCallback(() => {
     const params = new URLSearchParams();
-    if (levelFilter !== "all") params.set("level", levelFilter);
+    if (levelParam) params.set("level", levelParam);
     if (categoryFilter !== "all") params.set("category", categoryFilter);
     if (debouncedSearch) params.set("search", debouncedSearch);
+    if (debouncedExclude) params.set("exclude", debouncedExclude);
+    if (minScore > 0) params.set("minScore", String(minScore));
     // The selected tenant must ride in the URL. Browser EventSource cannot set a
     // custom header, so the X-Selected-Tenant that every other call in the app
     // sends is simply unavailable here — and the server's resolver falls through
@@ -172,7 +219,7 @@ export default function LiveLogs() {
     // (B54-UX-003). One implementation, so the next SSE client inherits it.
     const qs = params.toString();
     return tenantStreamUrl(`/api/logs/live${qs ? `?${qs}` : ""}`);
-  }, [levelFilter, categoryFilter, debouncedSearch]);
+  }, [levelParam, categoryFilter, debouncedSearch, debouncedExclude, minScore]);
 
   const connect = useCallback(() => {
     if (esRef.current) {
@@ -212,6 +259,7 @@ export default function LiveLogs() {
         statsRef.current.total += 1;
         if (entry.level === "error") statsRef.current.errors += 1;
         else if (entry.level === "warn" || entry.level === "warning") statsRef.current.warnings += 1;
+        if ((entry.score ?? 0) >= 8) statsRef.current.critical += 1;
         pendingRef.current.push(entry);
         // Cap the pending buffer AT PUSH TIME. Browsers suspend rAF in hidden
         // tabs while the SSE stream keeps delivering, so a flush-time cap alone
@@ -259,12 +307,35 @@ export default function LiveLogs() {
   const handleClear = () => {
     setLogs([]);
     pendingRef.current = [];
-    statsRef.current = { total: 0, errors: 0, warnings: 0 };
-    setStats({ total: 0, errors: 0, warnings: 0 });
+    statsRef.current = { total: 0, errors: 0, warnings: 0, critical: 0 };
+    setStats({ total: 0, errors: 0, warnings: 0, critical: 0 });
     setExpandedId(null);
   };
 
   const handleToggleRow = useCallback((id: string | null) => setExpandedId(id), []);
+
+  const toggleLevel = (level: string) => {
+    setActiveLevels((prev) => {
+      const has = prev.includes(level);
+      // Never allow zero chips — an empty severity set means "show nothing",
+      // which reads as a broken stream; the last chip stays on.
+      if (has && prev.length === 1) return prev;
+      return has ? prev.filter((l) => l !== level) : [...prev, level];
+    });
+  };
+  const soloLevel = (level: string) => setActiveLevels([level]);
+  const handleFilterCategory = useCallback((category: string) => setCategoryFilter(category), []);
+  const handleFilterSource = useCallback((source: string) => setSearchFilter(source), []);
+  const hasActiveFilters =
+    activeLevels.length !== ALL_LEVELS.length || categoryFilter !== "all" ||
+    searchFilter !== "" || excludeFilter !== "" || minScore > 0;
+  const clearFilters = () => {
+    setActiveLevels([...ALL_LEVELS]);
+    setCategoryFilter("all");
+    setSearchFilter("");
+    setExcludeFilter("");
+    setMinScore(0);
+  };
 
   const handleExport = () => {
     const lines = logs.map(l =>
@@ -364,10 +435,11 @@ export default function LiveLogs() {
           <Card className="bg-card/50">
             <CardContent className="p-3">
               <div className="flex items-center gap-2">
-                <Filter className="h-4 w-4 text-purple-400" />
+                <AlertTriangle className="h-4 w-4 text-red-500" />
                 <div>
-                  <div className="text-xs text-muted-foreground">Displayed</div>
-                  <div className="text-lg font-bold">{logs.length.toLocaleString()}</div>
+                  <div className="text-xs text-muted-foreground">Critical (score 8+)</div>
+                  <div className="text-lg font-bold text-red-500">{stats.critical.toLocaleString()}</div>
+                  <div className="text-[10px] text-muted-foreground">{logs.length.toLocaleString()} displayed</div>
                 </div>
               </div>
             </CardContent>
@@ -376,24 +448,61 @@ export default function LiveLogs() {
 
         {/* Filters */}
         <Card>
-          <CardContent className="p-3">
+          <CardContent className="p-3 space-y-2">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2">
                 <Filter className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm font-medium">Filters</span>
+                <span className="text-sm font-medium">Severity</span>
               </div>
-              <Select value={levelFilter} onValueChange={setLevelFilter}>
-                <SelectTrigger className="w-32 h-8">
-                  <SelectValue placeholder="Level" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Levels</SelectItem>
-                  <SelectItem value="error">Error</SelectItem>
-                  <SelectItem value="warn">Warning</SelectItem>
-                  <SelectItem value="info">Info</SelectItem>
-                  <SelectItem value="debug">Debug</SelectItem>
-                </SelectContent>
-              </Select>
+              {/* Multi-select severity chips with live counts. Double-purpose:
+                  click toggles, the counts show what the stream is carrying. */}
+              <div className="flex items-center gap-1" data-testid="severity-chips">
+                {ALL_LEVELS.map((level) => {
+                  const active = activeLevels.includes(level);
+                  const count = level === "error" ? stats.errors : level === "warn" ? stats.warnings : undefined;
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => toggleLevel(level)}
+                      onDoubleClick={() => soloLevel(level)}
+                      title={`Toggle ${level} (double-click to solo)`}
+                      data-testid={`chip-level-${level}`}
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase border transition-colors ${
+                        active ? (LEVEL_BADGE[level] || LEVEL_BADGE.info) + " border-transparent" :
+                        "bg-transparent text-muted-foreground border-gray-700 opacity-50"
+                      }`}
+                    >
+                      {level}{count !== undefined ? ` ${count.toLocaleString()}` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+              <Separator orientation="vertical" className="h-6" />
+              {/* Threat-level floor over the gate's security score. Entries from
+                  paths that don't compute a score count as 0 — any floor hides
+                  them, which the tooltip states outright. */}
+              <div className="flex items-center gap-1" data-testid="threat-filter"
+                   title="Floor on the ingest gate's security score. Events from paths that don't compute a score are hidden by any floor.">
+                <span className="text-sm font-medium mr-1">Threat</span>
+                {[["All", 0], ["Suspicious 3+", 3], ["High 5+", 5], ["Critical 8+", 8]].map(([label, v]) => (
+                  <button
+                    key={String(v)}
+                    type="button"
+                    onClick={() => setMinScore(Number(v))}
+                    data-testid={`chip-score-${v}`}
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                      minScore === Number(v)
+                        ? (Number(v) >= 8 ? "bg-red-700 text-white" : Number(v) >= 5 ? "bg-orange-600 text-white" : Number(v) >= 3 ? "bg-yellow-700 text-white" : "bg-blue-600 text-white") + " border-transparent"
+                        : "bg-transparent text-muted-foreground border-gray-700"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
               <Select value={categoryFilter} onValueChange={setCategoryFilter}>
                 <SelectTrigger className="w-36 h-8">
                   <SelectValue placeholder="Category" />
@@ -408,19 +517,36 @@ export default function LiveLogs() {
                       any category silently dropped 100% of the live stream. */}
                   <SelectItem value="all">All Categories</SelectItem>
                   <SelectItem value="authentication">Authentication</SelectItem>
+                  <SelectItem value="security">Security</SelectItem>
                   <SelectItem value="network">Network</SelectItem>
                   <SelectItem value="endpoint">Endpoint</SelectItem>
                   <SelectItem value="application">Application</SelectItem>
                   <SelectItem value="database">Database</SelectItem>
                   <SelectItem value="firewall">Firewall</SelectItem>
+                  <SelectItem value="ids">IDS</SelectItem>
+                  <SelectItem value="user">User</SelectItem>
+                  <SelectItem value="system">System</SelectItem>
                 </SelectContent>
               </Select>
               <Input
-                placeholder="Search messages..."
+                placeholder="Search message, source, or IP…"
                 value={searchFilter}
                 onChange={e => setSearchFilter(e.target.value)}
-                className="h-8 w-48"
+                className="h-8 w-56"
+                data-testid="input-live-search"
               />
+              <Input
+                placeholder="Exclude terms (comma-separated)…"
+                value={excludeFilter}
+                onChange={e => setExcludeFilter(e.target.value)}
+                className="h-8 w-56"
+                data-testid="input-live-exclude"
+              />
+              {hasActiveFilters && (
+                <Button variant="ghost" size="sm" className="h-8 text-muted-foreground" onClick={clearFilters} data-testid="button-clear-filters">
+                  <Trash2 className="h-3 w-3 mr-1" /> Clear filters
+                </Button>
+              )}
               <Separator orientation="vertical" className="h-6" />
               <div className="flex items-center gap-2">
                 <Switch
@@ -469,6 +595,8 @@ export default function LiveLogs() {
                       log={log}
                       isExpanded={expandedId === log.id}
                       onToggle={handleToggleRow}
+                      onFilterCategory={handleFilterCategory}
+                      onFilterSource={handleFilterSource}
                     />
                   ))}
                 </div>

@@ -819,6 +819,9 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
         action:          gate.parsedFields.action,
         iocs:            gate.parsedFields.iocs,
         sourceAgentType: "syslog",
+        // Never persisted (see BatchLogEntry._liveScore) — carried so the live
+        // tail can filter on the same security score the gate just used.
+        _liveScore:      e.score,
         rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
                       hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
         normalizedPayload: e.normalizedPayload,
@@ -856,6 +859,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       action:          gate.parsedFields.action,
       iocs:            gate.parsedFields.iocs,
       sourceAgentType: "syslog",
+      _liveScore:      e.score,
       rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
                     hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
       normalizedPayload: e.normalizedPayload ?? gate.normalizedPayload,

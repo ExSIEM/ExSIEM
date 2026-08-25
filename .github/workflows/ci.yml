@@ -114,6 +114,8 @@ jobs:
         run: npx tsx tests/syslog-rcvbuf-clamp-visibility.test.ts
       - name: Unknown-source recovery (PRI-less headers, body hostnames and the sender fallback replace source='unknown')
         run: npx tsx tests/syslog-unknown-source-recovery.test.ts
+      - name: Live Logs modern filters (multi-level chips, threat-score floor, exclude terms, IP-aware search)
+        run: npx tsx tests/live-logs-modern-filters.test.ts
       - name: B57 extended (tenant source scope, IOC liveness, evidence on stitched offenses)
         run: npx tsx tests/b57-extended-tenant-ioc.test.ts
       # The DB-backed rule-verification ratchet skips wherever there is no

@@ -23,6 +23,14 @@ export interface LiveLogEntry {
   message: string;
   sourceIp?: string;
   tenantId: string;
+  /**
+   * The ingest gate's security score, when the path that produced this entry
+   * computed one (syslog's worker scoring). Carried so the live tail can offer
+   * threat-level filtering; absent on paths that do not score (agents, OTLP,
+   * HEC), and a filter on it treats absent as 0 — stated in the UI rather than
+   * inventing a number.
+   */
+  score?: number;
 }
 
 // Per-tenant emitters — avoids cross-tenant data leakage
@@ -250,9 +258,31 @@ export function hasLiveLogSubscribers(tenantId: string): boolean {
 export function subscribeLiveLogs(
   tenantId: string | null,
   res: Response,
-  opts: { levelFilter?: string; categoryFilter?: string; searchFilter?: string },
+  opts: {
+    /** One level, or a comma list ("error,warn"). "warning" normalizes to "warn". */
+    levelFilter?: string;
+    categoryFilter?: string;
+    /** Matches message, source, or sourceIp (case-insensitive substring). */
+    searchFilter?: string;
+    /** Comma-separated terms; an entry matching ANY of them is suppressed. */
+    excludeFilter?: string;
+    /** Threat-level floor: entries whose score (absent = 0) is below this are hidden. */
+    minScore?: number;
+  },
   auth?: SseAuth
 ): () => void {
+  // Parse the filter vocabulary ONCE per subscription, not per entry — the
+  // handler below runs at ingest rate for every connected client.
+  const levelSet = opts.levelFilter
+    ? new Set(opts.levelFilter.split(",").map((l) => {
+        const t = l.trim().toLowerCase();
+        return t === "warning" ? "warn" : t;
+      }).filter(Boolean))
+    : null;
+  const excludeTerms = opts.excludeFilter
+    ? opts.excludeFilter.toLowerCase().split(",").map((t) => t.trim()).filter(Boolean)
+    : [];
+  const minScore = Number.isFinite(opts.minScore) ? (opts.minScore as number) : undefined;
   // B48-UI-P1-03: a stream that CANNOT deliver must say so instead of sitting
   // green-and-silent. Two such configurations exist:
   //   • the superadmin "all tenants" aggregate view — publishes are keyed by a
@@ -329,11 +359,18 @@ export function subscribeLiveLogs(
   const handler = (entry: LiveLogEntry, serialized: string) => {
     // Apply filters (against the entry object; the pre-serialized string from
     // publishLog is shared by every subscriber, so no per-subscriber stringify)
-    if (opts.levelFilter && entry.level !== opts.levelFilter) return;
+    if (levelSet && !levelSet.has(entry.level === "warning" ? "warn" : entry.level)) return;
     if (opts.categoryFilter && entry.category !== opts.categoryFilter) return;
+    if (minScore !== undefined && (entry.score ?? 0) < minScore) return;
     if (opts.searchFilter) {
       const q = opts.searchFilter.toLowerCase();
-      if (!entry.message?.toLowerCase().includes(q) && !entry.source?.toLowerCase().includes(q)) return;
+      if (!entry.message?.toLowerCase().includes(q) &&
+          !entry.source?.toLowerCase().includes(q) &&
+          !entry.sourceIp?.toLowerCase().includes(q)) return;
+    }
+    if (excludeTerms.length) {
+      const hay = `${entry.message ?? ""}\u0000${entry.source ?? ""}\u0000${entry.sourceIp ?? ""}`.toLowerCase();
+      for (const t of excludeTerms) if (hay.includes(t)) return;
     }
     if (paused) return; // drop frames while the client drains (live tail is lossy by nature)
     if ((res.writableLength ?? 0) > MAX_BUFFERED_BYTES) {

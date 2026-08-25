@@ -7466,9 +7466,16 @@ Be specific, actionable, and concise. Use security terminology.`;
     // null = superadmin "all tenants" view. The bus answers that with an
     // explicit not-live status event rather than a silent stream (B48-UI-P1-03).
     const tenantId = (req.tenantId ?? null) as string | null;
+    // `level` accepts one level or a comma list ("error,warn") — the page's
+    // severity chips are multi-select. `exclude` suppresses noise (comma
+    // terms), `minScore` is the threat-level floor (the gate's security score,
+    // absent = 0). All optional; an unfiltered stream behaves as before.
     const levelFilter    = (req.query.level    as string) || undefined;
     const categoryFilter = (req.query.category as string) || undefined;
     const searchFilter   = (req.query.search   as string) || undefined;
+    const excludeFilter  = (req.query.exclude  as string) || undefined;
+    const _minScoreRaw   = Number(req.query.minScore);
+    const minScore       = Number.isFinite(_minScoreRaw) && _minScoreRaw > 0 ? _minScoreRaw : undefined;
 
     // Capture the backing session so the SSE heartbeat can revalidate it — an SSE
     // request authenticates once at connect, so without this a revoked/deactivated
@@ -7490,6 +7497,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       levelFilter,
       categoryFilter,
       searchFilter,
+      excludeFilter,
+      minScore,
     }, auth);
 
     // Both req.close and res.close can fire depending on how the connection drops.

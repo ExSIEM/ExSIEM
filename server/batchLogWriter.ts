@@ -90,6 +90,7 @@ function publishBatchToLiveTail(batch: BatchLogEntry[]): void {
         source: log.source ?? "unknown",
         message: log.message ?? "",
         sourceIp: (log as any).sourceIp ?? undefined,
+        score: typeof log._liveScore === "number" ? log._liveScore : undefined,
         tenantId,
       });
     }
@@ -111,6 +112,14 @@ export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
   id?: string;
   priority?: LogPriority;
   _pgOnly?: boolean; // Internal: retry PG write after CH success without re-sending to CH
+  /**
+   * Internal, never persisted: the gate's security score for this entry, when
+   * the producing path computed one (syslog worker scoring). Rides the queue
+   * object so the live tail can offer threat-level filtering; both the COPY
+   * and drizzle insert paths serialize explicit columns, so it never reaches
+   * the database (same contract as priority/_pgOnly above).
+   */
+  _liveScore?: number;
 }
 
 interface PriorityLane {
