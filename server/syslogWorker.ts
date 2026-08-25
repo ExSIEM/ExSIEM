@@ -103,6 +103,23 @@ function parseSyslogLine(raw: string, tzOffsetMinutes?: number) {
   };
 }
 
+/**
+ * The stored-row identity chain, importable off the hot path: header hostname
+ * -> format-parser hostname -> sender address -> null. This is EXACTLY the
+ * chain the live worker applies while ingesting (see the worker default
+ * export), factored out so the unknown-source re-attribution sweep re-runs
+ * stored rows through the same logic instead of a drifting copy.
+ */
+export function recoverSourceIdentity(raw: string, senderIp?: string | null): string | null {
+  const parsed = parseSyslogLine(String(raw ?? ""));
+  if (parsed && parsed.hostname !== "unknown") return parsed.hostname;
+  try {
+    const p: any = parseLogLine(String(raw ?? ""));
+    if (p?.hostname) return String(p.hostname);
+  } catch { /* fall through to the sender */ }
+  return senderIp || null;
+}
+
 export interface RelayedSyslogNorm {
   source: string;
   message: string;

@@ -44,7 +44,10 @@ Sigma import · AES-256-GCM encryption at rest · a 1,609-invariant
 security-regression gate run on every change.
 
 **Ingest surfaces:** syslog (UDP/TCP/TLS, with log sources auto-discovered on a
-device's first event — point a firewall at the port and it registers itself) ·
+device's first event — point a firewall at the port and it registers itself, and
+unlike most SIEMs a badly-parsed row is not forever: stored logs with an unknown
+source are re-run through the current parsers by a slow background sweep and
+recover their real identity) ·
 OTLP over HTTP **and** gRPC · NetFlow
 v5/v9 + IPFIX · Kafka/Redpanda · a zero-dependency endpoint agent (Windows/Linux/
 macOS/AIX, with eBPF and ETW add-ons) · **Splunk HEC receiver** · **Elastic Beats /

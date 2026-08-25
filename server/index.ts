@@ -63,6 +63,7 @@ import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEn
 import { startSoarScheduler, stopSoarScheduler } from "./soarScheduler";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
+import { startUnknownSourceReattribution, stopUnknownSourceReattribution } from "./unknownSourceReattribution";
 import { startArtifactLifecycle } from "./artifactLifecycle";
 import { autoDiscoverLocalAi } from "./localAiDiscovery";
 import { detectHardware } from "./hardwareDetector";
@@ -264,6 +265,10 @@ async function stopSingletonEngines(): Promise<void> {
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
     ["storageTiering",       () => tiering.stopStorageTiering?.()],
+    // UPDATEs security_logs on a timer with no per-run CAS; a demoted ex-leader
+    // sweeping beside the new leader is harmless for correctness (both guard on
+    // source='unknown') but doubles the write load the slow pace exists to avoid.
+    ["sourceReattribution",  () => stopUnknownSourceReattribution()],
     ["alertStitching",       () => alertStitch.stopAlertStitching?.()],
     ["retentionEnforcement", () => retention.stopRetentionEnforcement?.()],
     ["darkWebMonitor",       () => darkWeb.stopDarkWebMonitor?.()],
@@ -1098,6 +1103,10 @@ async function startServer(): Promise<void> {
       // Start storage tiering engine (hourly — hot 24h → warm 7d → cold 6mo → frozen unlimited)
       _stagger(() => startStorageTiering());
 
+      // Heal stored source='unknown' rows in the background (2k rows / 5 min,
+      // leader only) — deliberately slow so it never competes with live ingest.
+      _stagger(() => startUnknownSourceReattribution());
+
       // Start artifact lifecycle engine (correlation 5min, relevance decay + retention hourly, max 1yr)
       _stagger(() => startArtifactLifecycle());
 
@@ -1387,6 +1396,7 @@ async function startServer(): Promise<void> {
       const { stopSavedSearchScheduler } = await import("./savedSearches");
 
       const engineStops: Array<[string, () => void]> = [
+        ["sourceReattribution", stopUnknownSourceReattribution],
         ["alertStitching",    stopAlertStitching],
         ["artifactLifecycle", stopArtifactLifecycle],
         ["storageTiering",    stopStorageTiering],

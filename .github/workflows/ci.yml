@@ -993,6 +993,8 @@ jobs:
         run: npx tsx tests/orphan-logs-and-tiering-sweep-coverage.test.ts
       - name: Syslog source auto-discovery (first sender registers a row; disabled rows never resurrect; capped)
         run: npx tsx tests/syslog-source-autodiscovery.test.ts
+      - name: Unknown-source re-attribution (stored 'unknown' rows re-run through the current identity chain; slow, tenant-scoped, idempotent)
+        run: npx tsx tests/unknown-source-reattribution.test.ts
       - name: v16 audit fixes (SOAR stepOrder, minimal /api/health, offense recycle-bin)
         run: |
           psql "$DATABASE_URL" -c "CREATE TABLE IF NOT EXISTS cases (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), offense_id varchar, tenant_id varchar)"

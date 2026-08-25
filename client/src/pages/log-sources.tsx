@@ -452,6 +452,28 @@ export default function LogSources() {
   const queryClient = useQueryClient();
   const { isSuperAdmin, isAdmin } = useRole();
 
+  // ── Unknown-source re-attribution ───────────────────────────────────────────
+  const { data: unknownCount } = useQuery<{ unknown: number; recoverable: number }>({
+    queryKey: ['/api/siem/log-sources/unknown-count'],
+    refetchInterval: 60_000,
+  });
+  const reattributeUnknown = useMutation({
+    mutationFn: () => apiJson<{ scanned: number; reattributed: number; unresolved: number; remainingUnknown: number; capped: boolean; topSources: Array<{ source: string; count: number }> }>('/api/siem/log-sources/reattribute-unknown', 'POST', {}),
+    onSuccess: (r) => {
+      const top = (r.topSources ?? []).slice(0, 3).map((t) => `${t.source} (${t.count})`).join(", ");
+      toast({
+        title: `Re-attributed ${r.reattributed.toLocaleString()} logs`,
+        description: r.remainingUnknown > 0
+          ? `${r.remainingUnknown.toLocaleString()} still unknown${r.capped ? " — run again to continue" : " (no raw payload or unresolvable)"}.${top ? ` Top recovered: ${top}` : ""}`
+          : `Every recoverable log now has a real source.${top ? ` Top recovered: ${top}` : ""}`,
+      });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources/unknown-count'] });
+    },
+    onError: (err: any) => {
+      toast({ title: "Re-attribution failed", description: err?.message || "Unknown error", variant: "destructive" });
+    },
+  });
+
   // ── Platform API Sources ────────────────────────────────────────────────────
   const [platformDialogOpen, setPlatformDialogOpen] = useState(false);
   const [platformForm, setPlatformForm] = useState<Record<string, string>>({});
@@ -943,6 +965,37 @@ export default function LogSources() {
               </Button>
             </div>
           </div>
+
+          {/* Stored rows whose source is the literal 'unknown' are recoverable:
+              a background sweeper re-runs them through the current identity
+              chain a small batch at a time (deliberately slow — it must never
+              compete with live ingest), and an admin can run a larger pass now. */}
+          {(unknownCount?.recoverable ?? 0) > 0 && (
+            <Card className="mb-6 border-amber-500/40" data-testid="card-unknown-sources">
+              <CardContent className="pt-6 flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-medium text-gray-900 dark:text-white">
+                    {unknownCount!.unknown.toLocaleString()} stored logs have an unknown source
+                    {" — "}{unknownCount!.recoverable.toLocaleString()} can be re-attributed from their raw payload
+                  </p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                    A background process is re-running them gradually. {isAdmin ? "Run a larger pass now, or let it finish on its own." : "They will be re-attributed automatically."}
+                  </p>
+                </div>
+                {isAdmin && (
+                  <Button
+                    variant="outline"
+                    disabled={reattributeUnknown.isPending}
+                    onClick={() => reattributeUnknown.mutate()}
+                    data-testid="btn-reattribute-unknown"
+                  >
+                    <RefreshCw className={`h-4 w-4 mr-2 ${reattributeUnknown.isPending ? "animate-spin" : ""}`} />
+                    {reattributeUnknown.isPending ? "Re-attributing…" : "Re-attribute now"}
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           <div className="grid grid-cols-3 gap-4 mb-6">
             <Card>
