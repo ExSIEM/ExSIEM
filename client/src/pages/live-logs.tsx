@@ -28,6 +28,8 @@ interface LiveLogEntry {
   sourceIp?: string;
   /** The ingest gate's security score, when the producing path computed one. */
   score?: number;
+  /** Log source type: the vendor parser that recognized the event (iptables, dovecot, …). */
+  sourceType?: string;
   tenantId: string;
 }
 
@@ -75,13 +77,14 @@ function LevelIcon({ level }: { level: string }) {
 // every batch flush (or on expanding a single row) reconciles tens of thousands
 // of DOM nodes. Entry objects are immutable once ingested, so memo lets React
 // skip all rows whose props didn't change.
-const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategory, onFilterSource }: {
+const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategory, onFilterSource, onFilterSourceType }: {
   log: LiveLogEntry;
   isExpanded: boolean;
   onToggle: (id: string | null) => void;
-  /** Click-to-filter: a row's own category/source become the filter. */
+  /** Click-to-filter: a row's own category/source/type become the filter. */
   onFilterCategory: (category: string) => void;
   onFilterSource: (source: string) => void;
+  onFilterSourceType: (sourceType: string) => void;
 }) {
   const band = scoreBand(log.score);
   return (
@@ -112,6 +115,14 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
           title={`Search for "${log.source}"`}
           onClick={(e) => { e.stopPropagation(); onFilterSource(log.source); }}
         >{log.source}</span>
+        {log.sourceType && (
+          <span
+            className="shrink-0 text-amber-300/90 w-24 truncate hover:underline"
+            title={`Filter to log source type "${log.sourceType}"`}
+            data-testid="row-source-type"
+            onClick={(e) => { e.stopPropagation(); onFilterSourceType(log.sourceType!); }}
+          >{log.sourceType}</span>
+        )}
         {log.sourceIp && (
           <span className="shrink-0 text-gray-500 dark:text-gray-400 w-20 truncate">{log.sourceIp}</span>
         )}
@@ -126,6 +137,7 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
           <div><span className="text-gray-500 dark:text-gray-400">Level: </span>{log.level}</div>
           <div><span className="text-gray-500 dark:text-gray-400">Category: </span>{log.category}</div>
           {typeof log.score === "number" && <div><span className="text-gray-500 dark:text-gray-400">Security score: </span>{log.score}</div>}
+          {log.sourceType && <div><span className="text-gray-500 dark:text-gray-400">Source type: </span>{log.sourceType}</div>}
           <div><span className="text-gray-500 dark:text-gray-400">Source: </span>{log.source}</div>
           {log.sourceIp && <div><span className="text-gray-500 dark:text-gray-400">Source IP: </span>{log.sourceIp}</div>}
           <div className="mt-1"><span className="text-gray-500 dark:text-gray-400">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
@@ -147,6 +159,11 @@ export default function LiveLogs() {
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [searchFilter, setSearchFilter] = useState("");
   const [excludeFilter, setExcludeFilter] = useState("");
+  // The type vocabulary is open-ended (3,881 parsers), so the dropdown is
+  // built from the types actually seen in this stream, not a hardcoded list.
+  const [sourceTypeFilter, setSourceTypeFilter] = useState("all");
+  const [seenTypes, setSeenTypes] = useState<string[]>([]);
+  const seenTypesRef = useRef<Set<string>>(new Set());
   // Threat-level floor over the gate's security score (0 = off). Entries from
   // paths that do not compute a score count as 0 and are hidden by any floor —
   // the toggle's tooltip says so rather than inventing a number for them.
@@ -201,6 +218,7 @@ export default function LiveLogs() {
     if (debouncedSearch) params.set("search", debouncedSearch);
     if (debouncedExclude) params.set("exclude", debouncedExclude);
     if (minScore > 0) params.set("minScore", String(minScore));
+    if (sourceTypeFilter !== "all") params.set("sourceType", sourceTypeFilter);
     // The selected tenant must ride in the URL. Browser EventSource cannot set a
     // custom header, so the X-Selected-Tenant that every other call in the app
     // sends is simply unavailable here — and the server's resolver falls through
@@ -219,7 +237,7 @@ export default function LiveLogs() {
     // (B54-UX-003). One implementation, so the next SSE client inherits it.
     const qs = params.toString();
     return tenantStreamUrl(`/api/logs/live${qs ? `?${qs}` : ""}`);
-  }, [levelParam, categoryFilter, debouncedSearch, debouncedExclude, minScore]);
+  }, [levelParam, categoryFilter, debouncedSearch, debouncedExclude, minScore, sourceTypeFilter]);
 
   const connect = useCallback(() => {
     if (esRef.current) {
@@ -260,6 +278,10 @@ export default function LiveLogs() {
         if (entry.level === "error") statsRef.current.errors += 1;
         else if (entry.level === "warn" || entry.level === "warning") statsRef.current.warnings += 1;
         if ((entry.score ?? 0) >= 8) statsRef.current.critical += 1;
+        if (entry.sourceType && !seenTypesRef.current.has(entry.sourceType)) {
+          seenTypesRef.current.add(entry.sourceType);
+          setSeenTypes(Array.from(seenTypesRef.current).sort());
+        }
         pendingRef.current.push(entry);
         // Cap the pending buffer AT PUSH TIME. Browsers suspend rAF in hidden
         // tabs while the SSE stream keeps delivering, so a flush-time cap alone
@@ -326,15 +348,17 @@ export default function LiveLogs() {
   const soloLevel = (level: string) => setActiveLevels([level]);
   const handleFilterCategory = useCallback((category: string) => setCategoryFilter(category), []);
   const handleFilterSource = useCallback((source: string) => setSearchFilter(source), []);
+  const handleFilterSourceType = useCallback((t: string) => setSourceTypeFilter(t), []);
   const hasActiveFilters =
     activeLevels.length !== ALL_LEVELS.length || categoryFilter !== "all" ||
-    searchFilter !== "" || excludeFilter !== "" || minScore > 0;
+    searchFilter !== "" || excludeFilter !== "" || minScore > 0 || sourceTypeFilter !== "all";
   const clearFilters = () => {
     setActiveLevels([...ALL_LEVELS]);
     setCategoryFilter("all");
     setSearchFilter("");
     setExcludeFilter("");
     setMinScore(0);
+    setSourceTypeFilter("all");
   };
 
   const handleExport = () => {
@@ -528,6 +552,21 @@ export default function LiveLogs() {
                   <SelectItem value="system">System</SelectItem>
                 </SelectContent>
               </Select>
+              <Select value={sourceTypeFilter} onValueChange={setSourceTypeFilter}>
+                <SelectTrigger className="w-40 h-8" data-testid="select-source-type">
+                  <SelectValue placeholder="Source type" />
+                </SelectTrigger>
+                <SelectContent>
+                  {/* Built from the types seen in this stream — the parser
+                      vocabulary is open-ended, a hardcoded list would rot. A
+                      type selected via click-to-filter stays selectable even
+                      after its entries age out of the buffer. */}
+                  <SelectItem value="all">All Types</SelectItem>
+                  {Array.from(new Set([...seenTypes, ...(sourceTypeFilter !== "all" ? [sourceTypeFilter] : [])])).sort().map((t) => (
+                    <SelectItem key={t} value={t}>{t}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               <Input
                 placeholder="Search message, source, or IP…"
                 value={searchFilter}
@@ -597,6 +636,7 @@ export default function LiveLogs() {
                       onToggle={handleToggleRow}
                       onFilterCategory={handleFilterCategory}
                       onFilterSource={handleFilterSource}
+                      onFilterSourceType={handleFilterSourceType}
                     />
                   ))}
                 </div>

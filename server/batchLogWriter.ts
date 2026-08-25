@@ -91,6 +91,9 @@ function publishBatchToLiveTail(batch: BatchLogEntry[]): void {
         message: log.message ?? "",
         sourceIp: (log as any).sourceIp ?? undefined,
         score: typeof log._liveScore === "number" ? log._liveScore : undefined,
+        // Log source TYPE: the vendor parser that recognized the event (stored
+        // in rawPayload by every ingest path), falling back to the transport.
+        sourceType: (log.rawPayload as any)?.parserUsed || (log as any).sourceAgentType || undefined,
         tenantId,
       });
     }

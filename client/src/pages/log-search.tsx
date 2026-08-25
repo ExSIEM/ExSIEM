@@ -39,6 +39,7 @@ interface LogEntry {
    *  thing an analyst can treat as evidence. The API has always returned it;
    *  no page rendered it until now. */
   rawPayload?: { raw?: string; parserUsed?: string; [k: string]: unknown } | null;
+  sourceAgentType?: string | null;
   normalizedPayload?: Record<string, unknown> | null;
 }
 
@@ -179,6 +180,13 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
                 {(log.level || 'info').toUpperCase()}
               </Badge>
               <Badge variant="secondary">{log.category}</Badge>
+              {/* Log source TYPE — the vendor parser that recognized this event
+                  (iptables, dovecot, sophos-central…), falling back to the
+                  transport. Was buried in the detail dialog only; an analyst
+                  should tell a firewall line from a mail line at a glance. */}
+              <Badge variant="outline" className="text-amber-600 dark:text-amber-400 border-amber-600/40" data-testid={`badge-source-type-${log.id}`}>
+                {String(log.rawPayload?.parserUsed ?? log.sourceAgentType ?? "raw")}
+              </Badge>
               {log.offenseId && (
                 <Badge variant="destructive" className="text-xs">
                   <AlertTriangle className="h-3 w-3 mr-1" />
@@ -1167,7 +1175,7 @@ export default function LogSearchPage() {
                       // an export that carried only the parser's summary was
                       // useless as evidence to hand to anyone downstream.
                       const rows = (searchResults?.logs ?? []).map(log =>
-                        [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message), JSON.stringify(log.rawPayload?.raw ?? "")].join("\t")
+                        [log.timestamp, log.source, String(log.rawPayload?.parserUsed ?? log.sourceAgentType ?? ""), log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message), JSON.stringify(log.rawPayload?.raw ?? "")].join("\t")
                       );
                       const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage\tRaw", ...rows].join("\n");
                       const blob = new Blob([tsv], { type: "text/tab-separated-values" });

@@ -31,6 +31,13 @@ export interface LiveLogEntry {
    * inventing a number.
    */
   score?: number;
+  /**
+   * The log source TYPE: the vendor parser that recognized this event
+   * (iptables, dovecot, sophos-central, …), falling back to the transport
+   * agent type (syslog, agent, otlp) when no format parser matched. This is
+   * how an analyst tells a firewall line from a mail server line at a glance.
+   */
+  sourceType?: string;
 }
 
 // Per-tenant emitters — avoids cross-tenant data leakage
@@ -268,6 +275,8 @@ export function subscribeLiveLogs(
     excludeFilter?: string;
     /** Threat-level floor: entries whose score (absent = 0) is below this are hidden. */
     minScore?: number;
+    /** One source type, or a comma list ("iptables,dovecot"). Exact match, case-insensitive. */
+    sourceTypeFilter?: string;
   },
   auth?: SseAuth
 ): () => void {
@@ -283,6 +292,9 @@ export function subscribeLiveLogs(
     ? opts.excludeFilter.toLowerCase().split(",").map((t) => t.trim()).filter(Boolean)
     : [];
   const minScore = Number.isFinite(opts.minScore) ? (opts.minScore as number) : undefined;
+  const sourceTypeSet = opts.sourceTypeFilter
+    ? new Set(opts.sourceTypeFilter.toLowerCase().split(",").map((t) => t.trim()).filter(Boolean))
+    : null;
   // B48-UI-P1-03: a stream that CANNOT deliver must say so instead of sitting
   // green-and-silent. Two such configurations exist:
   //   • the superadmin "all tenants" aggregate view — publishes are keyed by a
@@ -362,6 +374,7 @@ export function subscribeLiveLogs(
     if (levelSet && !levelSet.has(entry.level === "warning" ? "warn" : entry.level)) return;
     if (opts.categoryFilter && entry.category !== opts.categoryFilter) return;
     if (minScore !== undefined && (entry.score ?? 0) < minScore) return;
+    if (sourceTypeSet && !sourceTypeSet.has((entry.sourceType ?? "").toLowerCase())) return;
     if (opts.searchFilter) {
       const q = opts.searchFilter.toLowerCase();
       if (!entry.message?.toLowerCase().includes(q) &&

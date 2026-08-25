@@ -128,6 +128,27 @@ console.log("\n=== search matches the source IP ===");
   ok(got.length === 1, `an IP in the search box finds the sender (got ${got.length} frames)`);
 }
 
+console.log("\n=== log source type: filterable and delivered ===");
+{
+  const frames: string[] = [];
+  const res: any = {
+    setHeader() {}, flushHeaders() {},
+    write(chunk: string) { frames.push(chunk); return true; },
+    end() {}, once() {}, on() {}, writableLength: 0,
+  };
+  const teardown = subscribeLiveLogs(TENANT, res, { sourceTypeFilter: "iptables,dovecot" });
+  publishLog(TENANT, entry({ sourceType: "iptables", message: "FW" }));
+  publishLog(TENANT, entry({ sourceType: "Dovecot", message: "MAIL" }));   // case-insensitive
+  publishLog(TENANT, entry({ sourceType: "veeam", message: "BK" }));
+  publishLog(TENANT, entry({ message: "UNTYPED" }));
+  teardown();
+  const got = frames.filter((f) => f.startsWith("data: ")).map((f) => JSON.parse(f.slice(6)));
+  ok(got.map((g) => g.message).join(",") === "FW,MAIL",
+    `sourceType=iptables,dovecot passes exactly those types, case-insensitively (got ${JSON.stringify(got.map((g) => g.message))})`);
+  ok(got.every((g) => typeof g.sourceType === "string"),
+    "delivered frames carry the sourceType field");
+}
+
 console.log("\n=== unfiltered behavior is unchanged ===");
 {
   const got = deliver({}, [
@@ -150,13 +171,21 @@ const syslog = read("server/syslogServer.ts");
 ok((syslog.match(/_liveScore:\s+e\.score/g) ?? []).length >= 2,
   "both syslog gate paths (sync + cold) attach the worker's score");
 
+console.log("\n=== the type reaches the live entry from storage truth ===");
+// The writer forwards the vendor parser every ingest path already records in
+// rawPayload (parserUsed), with the transport agent type as the fallback — the
+// same value the stored row carries, so live and search agree on identity.
+ok(/sourceType: \(log\.rawPayload as any\)\?\.parserUsed \|\| \(log as any\)\.sourceAgentType \|\| undefined,/.test(writer),
+  "publishBatchToLiveTail derives sourceType from rawPayload.parserUsed, transport fallback");
+
 console.log("\n=== the route exposes the new vocabulary ===");
 const routes = read("server/routes.ts");
 const liveAt = routes.indexOf('app.get("/api/logs/live"');
 const liveBody = routes.slice(liveAt, liveAt + 2600);
 ok(/excludeFilter\s*=\s*\(req\.query\.exclude/.test(liveBody), "?exclude is parsed");
 ok(/Number\(req\.query\.minScore\)/.test(liveBody), "?minScore is parsed (validated numeric)");
-ok(/excludeFilter,\s*\n\s*minScore,/.test(liveBody), "…and both reach the subscription");
+ok(/excludeFilter,\s*\n\s*minScore,\s*\n\s*sourceTypeFilter,/.test(liveBody),
+  "…and exclude/minScore/sourceType all reach the subscription");
 
 console.log("\n=== the page offers the filters ===");
 const page = read("client/src/pages/live-logs.tsx");
@@ -167,8 +196,13 @@ ok(/data-testid="threat-filter"/.test(page) && /Critical 8\+/.test(page),
 ok(/hidden by any floor/.test(page),
   "…and states that unscored paths are hidden by a floor, rather than inventing a score");
 ok(/data-testid="input-live-exclude"/.test(page), "an exclude-terms input exists");
-ok(/onFilterCategory/.test(page) && /onFilterSource/.test(page),
-  "rows are click-to-filter (category and source)");
+ok(/onFilterCategory/.test(page) && /onFilterSource\b/.test(page) && /onFilterSourceType/.test(page),
+  "rows are click-to-filter (category, source, and source type)");
+ok(/data-testid="select-source-type"/.test(page) && /seenTypes/.test(page),
+  "a source-type dropdown exists, built from types seen in the stream (open vocabulary, no hardcoded list)");
+const search = read("client/src/pages/log-search.tsx");
+ok(/badge-source-type-\$\{log\.id\}/.test(search) && /parserUsed \?\? log\.sourceAgentType/.test(search),
+  "the search page badges every result with its log source type");
 ok(/if \(has && prev\.length === 1\) return prev;/.test(page),
   "the last severity chip cannot be toggled off (an empty set would read as a dead stream)");
 

@@ -7474,6 +7474,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     const categoryFilter = (req.query.category as string) || undefined;
     const searchFilter   = (req.query.search   as string) || undefined;
     const excludeFilter  = (req.query.exclude  as string) || undefined;
+    const sourceTypeFilter = (req.query.sourceType as string) || undefined;
     const _minScoreRaw   = Number(req.query.minScore);
     const minScore       = Number.isFinite(_minScoreRaw) && _minScoreRaw > 0 ? _minScoreRaw : undefined;
 
@@ -7499,6 +7500,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       searchFilter,
       excludeFilter,
       minScore,
+      sourceTypeFilter,
     }, auth);
 
     // Both req.close and res.close can fire depending on how the connection drops.
