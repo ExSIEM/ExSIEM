@@ -159,13 +159,24 @@ export function parseCyberArkSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:cyberark|CyberArk|EPM\b)\b/i.test(line)) return null;
   if (!/\b(?:vault=|safe=|account=|session_id=)\b/i.test(line)) return null;
+  // This parser is for the lower-case `vault=/safe=/account=/session_id=`
+  // dialect. Its `safe=` test matches the EPV form's `Safe=` too, so it
+  // claimed those records — and parseCyberArkPAS, which reads the activity,
+  // the target account and the result, sits after it. Defer on that
+  // vocabulary. Kept in step with the dispatch pre-filter.
+  if (/\bSafe=/.test(line) && /\b(?:Activity|Requester)=/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const vault = /vault=(\S+)/i.exec(line)?.[1] ?? "";
   const safe = /safe=(\S+)/i.exec(line)?.[1] ?? "";
   const account = /account=(\S+)/i.exec(line)?.[1] ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const sessionId = /session_id=(\S+)/i.exec(line)?.[1] ?? "";
-  const activity = /activity=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  // A quoted activity — `activity="Retrieve password"` — was captured by a
+  // pattern that stops at the first space, yielding the fragment `"Retrieve`:
+  // a two-word operation silently truncated at its first word, with a stray
+  // quote attached.
+  const activity = /activity="([^"]+)"/i.exec(line)?.[1]
+    ?? /activity=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
   const lvl = /fail|deny|error|illegal/i.test(action + activity) ? "warn" : "info";
   return {
@@ -173,9 +184,28 @@ export function parseCyberArkSyslog(line: string): NormalizedLog | null {
     source: "cyberark-pam",
     level: lvl,
     category: "identity",
-    message: `CyberArk ${activity} vault=${vault} safe=${safe} account=${account} user=${user} session=${sessionId} action=${action}`,
+    // Every field was printed whether or not it had a value, so a record with
+    // no session and no verdict ended `user= session= action=` — empty
+    // assignments that read as "this field is blank" rather than "the record
+    // did not state it", and that match as literals for anything scanning the
+    // message.
+    message: ["CyberArk", activity,
+              vault ? `vault=${vault}` : "",
+              safe ? `safe=${safe}` : "",
+              account ? `account=${account}` : "",
+              user ? `user=${user}` : "",
+              sessionId ? `session=${sessionId}` : "",
+              action ? `action=${action}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
-    action,
+    // `?? ""` put an EMPTY STRING in the verdict column rather than leaving it
+    // unset — a value that is not a verdict and not an absence.
+    action: action || undefined,
+    fields: {
+      ...(activity ? { operation: activity.slice(0, 96) } : {}),
+      ...(safe ? { policyName: safe.slice(0, 64) } : {}),
+      ...(account ? { targetUser: account.slice(0, 64) } : {}),
+      ...(sessionId ? { sessionId: sessionId.slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: "parseCyberArkSyslog",
   };
@@ -2694,20 +2724,54 @@ export function parseCyberArkPAS(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\bcyberark\b/i.test(line)) return null;
   const safe = line.match(/\bSafe=([^\s,;]+)/i)?.[1];
-  const activity = line.match(/\bActivity=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  // CyberArk quotes multi-word activities — `Activity="Retrieve password"` —
+  // and the comma/semicolon-terminated pattern had no other boundary, so on a
+  // space-delimited line (which is the common syslog form) it ran to the end
+  // and swallowed every following key=value pair as the "activity".
+  const activity = line.match(/\bActivity="([^"]+)"/i)?.[1]?.trim()
+    ?? line.match(/\bActivity=([^,;]+?)(?:\s+[A-Z][A-Za-z_ ]{2,}=|,|;|$)/)?.[1]?.trim();
   const requester = line.match(/\b(?:Requester|User)=([^\s,;]+)/i)?.[1];
-  const targetAcct = line.match(/\bTarget\s+Account=([^\s,;]+)/i)?.[1];
+  // CyberArk writes this both spaced and unspaced depending on the syslog
+  // format in use, and only the spaced form was read — so the account whose
+  // credential was taken, which is the entire subject of the record, was
+  // dropped on the unspaced one.
+  const targetAcct = line.match(/\bTarget\s*Account=([^\s,;]+)/i)?.[1];
   const address = line.match(/\bAddress=([^\s,;]+)/i)?.[1];
   const srcIp = address ?? extractIPs(line)[0];
+  // `Result=` is CyberArk's own statement of whether the request SUCCEEDED —
+  // the difference between an attempt to take a production credential and an
+  // actual one — and nothing read it, so neither the level nor the verdict
+  // column could tell them apart.
+  const result = line.match(/\bResult=([^\s,;]+)/i)?.[1];
+  const reason = line.match(/\bReason="([^"]+)"/i)?.[1]
+    ?? line.match(/\bReason=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const failed = /fail|denied|error|blocked/i.test(result ?? "");
   const isPrivileged = /retrieve|check.?out|connect|access|used/i.test(activity ?? "");
   return {
     timestamp: new Date(),
     source: "cyberark-pas",
-    level: isPrivileged ? "warn" : "info",
+    // A successful retrieval of a privileged credential is the event a PAM
+    // system exists to record; a denied one is an access-control failure.
+    // Neither is routine.
+    level: failed ? "warn" : isPrivileged ? "warn" : "info",
     category: "privileged_access",
-    message: `CyberArk: ${activity ?? "activity"} by ${requester ?? "unknown"}${safe ? ` in Safe ${safe}` : ""}${targetAcct ? ` → ${targetAcct}` : ""}`,
+    message: `CyberArk: ${activity ?? "activity"} by ${requester ?? "unknown"}`
+      + `${safe ? ` in Safe ${safe}` : ""}${targetAcct ? ` → ${targetAcct}` : ""}`
+      + `${address ? ` on ${address}` : ""}${result ? ` result=${result}` : ""}`
+      + `${reason ? ` reason="${reason}"` : ""}`,
     sourceIp: safeIp(srcIp),
     user: safeUser(requester),
+    action: failed ? "deny" : result ? "allow" : undefined,
+    fields: {
+      ...(activity ? { operation: activity.slice(0, 96) } : {}),
+      ...(safe ? { policyName: safe.slice(0, 64) } : {}),
+      // The account the credential belongs to is a DIFFERENT principal from
+      // the person who asked for it, and both matter.
+      ...(targetAcct ? { targetUser: targetAcct.slice(0, 64) } : {}),
+      ...(address ? { targetObject: address.slice(0, 128) } : {}),
+      ...(result ? { outcome: failed ? "failure" : "success" } : {}),
+      ...(reason ? { reason: reason.slice(0, 200) } : {}),
+    },
     rawLine: line,
     parserUsed: "cyberark-pas",
   };

@@ -13,7 +13,7 @@ cisco-nxos
 cortex-xdr-json
 cortex-xsoar-syslog
 csv-header
-cyberark-pas
+cyberark
 datadome-syslog
 dtex-syslog
 dynatrace-syslog

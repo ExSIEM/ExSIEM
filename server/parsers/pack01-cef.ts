@@ -4310,9 +4310,29 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
       destinationIp: safeIp(obj.RemoteIP),
       port: safePort(obj.RemotePort),
       protocol: safeProto(obj.Protocol),
-      user: safeUser(obj.UserName || obj.UserPrincipalName || obj.InitiatingProcessAccountName || obj.AccountName),
-      hostname: obj.MachineName || obj.DeviceName || obj.computerDnsName,
+      // The ALERTS api nests the account under `RelatedUser` — the
+      // advanced-hunting spellings above are the only ones that were read, so
+      // an alert whose whole subject is a credential-dumping attempt reached
+      // storage with an empty user column while the record named the account.
+      user: safeUser(obj.UserName || obj.UserPrincipalName || obj.InitiatingProcessAccountName
+        || obj.AccountName
+        || (obj.RelatedUser?.userName
+              ? (obj.RelatedUser.domainName
+                   ? `${obj.RelatedUser.domainName}\\${obj.RelatedUser.userName}`
+                   : obj.RelatedUser.userName)
+              : undefined)),
+      // …and `ComputerDnsName` is the alerts API's capitalisation. Only the
+      // lower-case spelling was matched, so the machine was dropped too: an
+      // alert with neither user nor host cannot be assigned to anyone.
+      hostname: obj.MachineName || obj.DeviceName || obj.ComputerDnsName || obj.computerDnsName,
       action: obj.ActionType,
+      fields: {
+        ...(obj.AlertId ? { detectionId: String(obj.AlertId).slice(0, 64) } : {}),
+        ...(obj.Category ? { findingType: String(obj.Category).slice(0, 64) } : {}),
+        ...(obj.Severity ? { vendorSeverity: String(obj.Severity).slice(0, 16) } : {}),
+        ...(obj.Status ? { outcome: String(obj.Status).slice(0, 32) } : {}),
+        ...(obj.DetectionSource ? { detectionSource: String(obj.DetectionSource).slice(0, 64) } : {}),
+      },
       iocs: extractHashIocs(JSON.stringify(obj)),
       rawLine: JSON.stringify(obj),
       parserUsed: "defender",

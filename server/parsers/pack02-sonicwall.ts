@@ -3326,6 +3326,15 @@ export function parseCyberArk(line: string): NormalizedLog | null {
   // hit PSM and every NUT battery event was filed as privileged access. Anchor
   // the short acronyms on word boundaries; keep the full product names loose.
   if (!/CyberArk|PrivateArk|\bVault\b|\bPVWA\b|\bPSM\b|\bCPM\b/i.test(line)) return null;
+  // This parser sets `message: line` and reads nothing but a user — and it ran
+  // at dispatch position 42 while parseCyberArkPAS, which reads the Safe, the
+  // activity, the target account and the result, ran at 1148. So a contractor
+  // retrieving a production database password arrived at `info` with the raw
+  // line as its message and no target account: the single most consequential
+  // record a PAM system emits, unparsed, because the thinner parser was
+  // earlier in the list. Defer when the record carries the PAS vocabulary.
+  // Kept in step with the matching condition in the dispatch pre-filter.
+  if (/\bSafe=/i.test(line) && /\b(?:Activity|Requester)=/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "cyberark",
     level: /fail|error|denied|suspicious|violation/i.test(line) ? "warn" : "info",

@@ -622,16 +622,41 @@ export function parseAzureADRiskEventJson(obj: any): NormalizedLog | null {
     category: "authentication",
     // Surface either the UPN or the service-principal identifier so SPN
     // events don't render as `user=undefined` in the SIEM list view.
-    message: `Identity Protection [${eventTypeStr}] ${spnName || spnId
-      ? `spn=${spnName ?? spnId}`
-      : `user=${upn ?? "?"}`} riskLevel=${riskLevel ?? "?"} state=${riskState ?? "?"} detail=${riskDetail ?? "?"} ip=${ipAddr ?? "?"}${location ? ` loc=${location}` : ""}`,
+    // The message renamed Microsoft's own field names — `riskEventType` became
+    // a bracket, `riskState` became `state=`, `riskDetail` became `detail=` —
+    // and the shipped rules for this source match Microsoft's spellings. Three
+    // of them were therefore DARK against the parser feeding them, including
+    // the one named "Azure AD Risky Sign-In", which exists for nothing else.
+    // A rule that cannot match its own source is worse than a missing rule:
+    // the coverage is on the board and the detection is not. The vendor's
+    // spelling is what goes in the message.
+    //
+    // The `?` fillers are gone with them: an absent risk level rendered
+    // `riskLevel=?`, which reads as a stated unknown rather than an omission
+    // and matches as a literal for anything scanning the text.
+    message: ["Identity Protection",
+              eventTypeStr ? `riskEventType=${eventTypeStr}` : "",
+              spnName || spnId ? `spn=${spnName ?? spnId}` : (upn ? `user=${upn}` : ""),
+              riskLevel ? `riskLevel=${riskLevel}` : "",
+              riskState ? `riskState=${riskState}` : "",
+              riskDetail && riskDetail !== "none" ? `riskDetail=${riskDetail}` : "",
+              ipAddr ? `ip=${ipAddr}` : "",
+              location ? `loc=${location}` : ""].filter(Boolean).join(" "),
     user: safeUser(upn ?? spnName ?? spnId),
     sourceIp: safeIp(ipAddr),
-    // action surfaces the riskEventType (anonymizedIPAddress, atypicalTravel,
-    // leakedCredentials, malware, suspiciousBrowser, etc.) OR the riskState
-    // ("confirmedCompromised" / "atRisk") for the riskyUsers shape. Detection
-    // rules can pivot on either.
-    action: riskType ?? riskEventTypes[0] ?? riskState,
+    // Identity Protection DETECTS risk. Conditional Access is what allows or
+    // blocks, and it is a different record. Putting the risk event type in the
+    // verdict column made `action` read `unfamiliarFeatures` — not a verdict,
+    // and not groupable with any other source's allow/deny. It is a column of
+    // its own now, and the rules that pivot on it read the message, which
+    // carries Microsoft's spelling.
+    fields: {
+      ...(eventTypeStr ? { findingType: String(eventTypeStr).slice(0, 64) } : {}),
+      ...(riskLevel ? { vendorSeverity: String(riskLevel).slice(0, 16) } : {}),
+      ...(riskState ? { outcome: String(riskState).slice(0, 32) } : {}),
+      ...(riskDetail && riskDetail !== "none" ? { reason: String(riskDetail).slice(0, 96) } : {}),
+      ...(location ? { sourceCountry: location.split(",").pop()!.slice(0, 8) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "azure-ad-identity-protection",
   };
@@ -1536,7 +1561,12 @@ export function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   const severity = obj?.severity;
   const category = obj?.category;
   const actor = obj?.actor_process_image_name ?? (typeof obj?.actor_process_image_path === "string" ? obj.actor_process_image_path.split("/").pop()?.split("\\").pop() : undefined);
-  const user = obj?.actor_primary_username ?? obj?.actor_effective_username;
+  // `user_name` is what the Cortex alerts API puts on an alert record, and it
+  // was not in the chain at all — so an alert naming the account a blocked
+  // process ran as reached storage with an EMPTY user column, and its message
+  // printed the literal `user=?` beside a record that stated the user.
+  const user = obj?.actor_primary_username ?? obj?.actor_effective_username
+    ?? obj?.user_name ?? obj?.username;
   // sourceIp is IP-typed — do NOT fall back to actor_process_image_md5 (a process HASH).
   // Cortex XDR file/process detections carry the image MD5 but no local_ip, and this
   // parser doesn't require local_ip, so that fallback routinely wrote a 32-char MD5 into
@@ -1553,6 +1583,9 @@ export function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   const localIp = obj?.local_ip ?? obj?.action_local_ip ?? rawHostIp;
   const endpoint = obj?.endpoint_name ?? obj?.host_name;
   const mitre = obj?.mitre_tactic_id_and_name ?? obj?.mitre_technique_id_and_name;
+  const remoteIp = obj?.remote_ip ?? obj?.action_remote_ip ?? obj?.dest_ip;
+  const verdict = typeof obj?.action === "string" ? obj.action
+    : typeof obj?.alert_action === "string" ? obj.alert_action : undefined;
   if (!alertId || !name) return null;
   if (!severity && !category) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
@@ -1564,10 +1597,37 @@ export function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
     source: "cortex-xdr",
     level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
-    message: `Cortex XDR: [${severity}] "${name}" cat=${category ?? "?"} actor=${actor ?? "?"} user=${user ?? "?"} ip=${localIp ?? "?"}${mitreStr ? " MITRE=" + mitreStr.slice(0, 60) : ""}`,
+    // `?` is not a value. An absent actor rendered `actor=?`, which reads as a
+    // stated unknown rather than an omission and matches as a literal for any
+    // rule scanning the message — the same placeholder class already cleared
+    // out of `policy="?"` and `category=?` elsewhere. Absent parts are now
+    // simply absent.
+    message: [`Cortex XDR: [${severity}] "${name}"`,
+              category ? `cat=${category}` : "",
+              actor ? `actor=${actor}` : "",
+              user ? `user=${user}` : "",
+              localIp ? `ip=${localIp}` : "",
+              remoteIp ? `remote=${remoteIp}` : "",
+              verdict ? `action=${verdict}` : "",
+              mitreStr ? `MITRE=${mitreStr.slice(0, 60)}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(localIp),
+    // The far end of the connection an XDR network detection is about was
+    // dropped whole — only the local address was read.
+    destinationIp: safeIp(remoteIp),
     hostname: typeof endpoint === "string" && endpoint ? endpoint : undefined,
+    // Cortex states whether it BLOCKED the behaviour or only detected it, and
+    // nothing read it, so a prevented execution was indistinguishable from one
+    // that ran. This is the vendor's own word, not an inference.
+    action: verdict ? (/block|prevent|deny/i.test(verdict) ? "block"
+      : /detect|report|notify/i.test(verdict) ? "detect" : undefined) : undefined,
+    fields: {
+      ...(alertId ? { detectionId: String(alertId).slice(0, 64) } : {}),
+      ...(category ? { findingType: String(category).slice(0, 64) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+      ...(mitreStr ? { mitreTactic: mitreStr.split(" ")[0].slice(0, 32) } : {}),
+      ...(actor ? { processName: String(actor).slice(0, 128) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseCortexXDREnrichedJson",
   };

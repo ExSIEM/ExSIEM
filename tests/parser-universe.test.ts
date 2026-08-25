@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 244;    // may only grow
+  const FIXED_FLOOR = 254;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5807,7 +5807,7 @@ const covered = new Set<string>();
   // May only grow. Every realistic record added to the corpus raises it, and
   // this is the only coverage number that means a parser has been proven
   // against something a product actually sends.
-  const REALISTIC_FLOOR = 771;
+  const REALISTIC_FLOOR = 773;
   ok(realistic.size >= REALISTIC_FLOOR,
     `3bv: identities proven against a REALISTIC record ${realistic.size} >= floor ${REALISTIC_FLOOR}`);
   // The vacuity guard: if the synthetic classifier ever matches everything, the
@@ -7510,6 +7510,140 @@ const covered = new Set<string>();
   ok(scc?.fields?.findingType === "OPEN_FIREWALL" && scc?.fields?.vendorSeverity === "HIGH"
      && scc?.fields?.detectionId === "f1",
     `3cp: finding class, severity and id are columns (got ${JSON.stringify(scc?.fields)})`);
+}
+
+// ── 3cq. A rule that could not match the source it was written for ──────────
+{
+  // Same helper as 3cd: the REAL rule text run against the REAL parsed
+  // message, so "the rule fires" means the shipped regex matched, not that a
+  // copy of it did.
+  const byName = new Map((OUT_OF_BOX_RULES as any[]).map((r: any) => [r?.name, r]));
+  const firesOn = (ruleName: string, message: string): boolean | string => {
+    const rule = byName.get(ruleName);
+    if (!rule) return `rule "${ruleName}" is not in the library`;
+    const conds = (rule.conditions ?? []).filter(
+      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
+    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+    for (const c of conds) {
+      const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
+      const flags = c.value.startsWith("(?i)") ? "i" : "";
+      let re: RegExp;
+      try { re = new RegExp(body, flags); } catch (e: any) { return `bad regex: ${e?.message}`; }
+      if (!re.test(message)) return false;
+    }
+    return true;
+  };
+
+  // Entra ID Protection renamed Microsoft's own field names when composing its
+  // message — `riskEventType` became a bracket, `riskState` became `state=`,
+  // `riskDetail` became `detail=` — and the shipped rules for this source
+  // match Microsoft's spellings. Three were dark against the parser feeding
+  // them, one of them named "Azure AD Risky Sign-In", which exists for nothing
+  // else. A rule that cannot match its own source is worse than a missing
+  // rule: the coverage is on the board and the detection is not.
+  const entra: any = parseLogLine(JSON.stringify({ id: "rd-1",
+    riskEventType: "unfamiliarFeatures", riskType: "unfamiliarFeatures",
+    riskState: "atRisk", riskLevel: "high", riskDetail: "none", activity: "signin",
+    detectedDateTime: "2026-08-25T08:00:01Z", ipAddress: "185.220.101.44",
+    location: { city: "Moscow", countryOrRegion: "RU" },
+    userPrincipalName: "dana@acme.com", userId: "u-1" }));
+  ok(entra?.parserUsed === "azure-ad-identity-protection",
+    `3cq: the risk detection routes to its own parser (got ${entra?.parserUsed})`);
+  ok(/riskEventType=unfamiliarFeatures/.test(String(entra?.message))
+     && /riskState=atRisk/.test(String(entra?.message)),
+    `3cq: the message uses Microsoft's own field names (got ${entra?.message})`);
+  ok(firesOn("Azure AD Risky Sign-In", String(entra?.message)) === true,
+    `3cq: the rule written for this source fires on this source (msg=${entra?.message})`);
+  ok(firesOn("Login Velocity Too High for Physical Travel", String(entra?.message)) === true,
+    `3cq: the travel rule reads riskEventType too (msg=${entra?.message})`);
+  // Identity Protection DETECTS; Conditional Access is what allows or blocks,
+  // and that is a different record. A risk event type is not a verdict.
+  ok(!entra?.action || /^(?:allow|block)$/.test(String(entra.action)),
+    `3cq: a risk event type is not a verdict (got ${entra?.action})`);
+  ok(entra?.fields?.findingType === "unfamiliarFeatures" && entra?.fields?.outcome === "atRisk",
+    `3cq: the risk type and state are columns (got ${JSON.stringify(entra?.fields)})`);
+  ok(!/=\?/.test(String(entra?.message)),
+    `3cq: no "?" fillers stand in for absent fields (got ${entra?.message})`);
+  // The rule must stay quiet on a record Microsoft did NOT flag.
+  const entraOk: any = parseLogLine(JSON.stringify({ id: "rd-2",
+    riskEventType: "none", riskState: "none", riskLevel: "none",
+    detectedDateTime: "2026-08-25T08:05:00Z", ipAddress: "10.4.2.2",
+    userPrincipalName: "dana@acme.com" }));
+  ok(firesOn("Azure AD Risky Sign-In", String(entraOk?.message)) === false,
+    `3cq: a sign-in Microsoft did not flag does not fire it (msg=${entraOk?.message})`);
+
+  // CyberArk had FOUR parsers competing, and the thinnest ran first: a
+  // contractor retrieving a production database password — the single most
+  // consequential record a PAM system emits — arrived at `info` with the raw
+  // line as its message, no target account and no result.
+  const ca: any = parseLogLine('2026 Aug 25 08:10:00 cyberark CyberArk: Safe=PROD-DB '
+    + 'Activity="Retrieve password" Requester=contractor@acme.com TargetAccount=oracle_sys '
+    + 'Address=db-prod-01.acme.local Reason="emergency access" Result=Success');
+  ok(ca?.parserUsed === "cyberark-pas",
+    `3cq: the EPV record reaches the parser that reads it (got ${ca?.parserUsed})`);
+  ok(ca?.user === "contractor@acme.com" && ca?.fields?.targetUser === "oracle_sys",
+    `3cq: who asked and whose credential it was are different principals (got ${ca?.user}/${ca?.fields?.targetUser})`);
+  ok(ca?.fields?.operation === "Retrieve password",
+    `3cq: the quoted activity is not truncated at its first word (got ${ca?.fields?.operation})`);
+  ok(ca?.fields?.policyName === "PROD-DB" && ca?.fields?.targetObject === "db-prod-01.acme.local",
+    `3cq: the Safe and the machine reached for (got ${JSON.stringify(ca?.fields)})`);
+  ok(ca?.level === "warn" && ca?.fields?.outcome === "success",
+    `3cq: a successful privileged retrieval is not routine (got ${ca?.level}/${ca?.fields?.outcome})`);
+  // A denied request is an access-control failure and must differ.
+  const caDeny: any = parseLogLine('2026 Aug 25 08:11:00 cyberark CyberArk: Safe=PROD-DB '
+    + 'Activity="Retrieve password" Requester=contractor@acme.com TargetAccount=oracle_sys '
+    + 'Result=Failure Reason="Not authorised"');
+  // `deny` is canonicalised to `block` downstream; what matters is that it
+  // differs from the successful retrieval above, which renders `allow`.
+  ok(caDeny?.action === "block" && caDeny?.fields?.outcome === "failure"
+     && caDeny?.action !== ca?.action,
+    `3cq: a refused retrieval reads differently from a granted one (got ${caDeny?.action}/${caDeny?.fields?.outcome} vs ${ca?.action})`);
+  // The OTHER CyberArk dialect keeps its own parser, and stops printing empty
+  // assignments for fields the record never stated.
+  const caLower: any = parseLogLine('2026 Aug 25 08:41:00 vault01 cyberark: vault=EPV1 '
+    + 'safe=UNIX-ROOT account=root user=alice activity="Retrieve password"');
+  ok(caLower?.parserUsed === "parseCyberArkSyslog",
+    `3cq: the lower-case dialect still has its own parser (got ${caLower?.parserUsed})`);
+  ok(!/\w+=(?:\s|$)/.test(String(caLower?.message)),
+    `3cq: no empty assignments for fields the record did not state (got ${caLower?.message})`);
+  ok(caLower?.fields?.operation === "Retrieve password",
+    `3cq: a quoted activity survives there too (got ${caLower?.fields?.operation})`);
+
+  // Cortex XDR printed `user=?` beside a record that stated the user, because
+  // `user_name` was not in the chain; and it never read the vendor's own
+  // BLOCKED/DETECTED verdict, so a prevented execution was indistinguishable
+  // from one that ran.
+  const cx: any = parseLogLine(JSON.stringify({ alert_id: "cx-51",
+    name: "Behavioral Threat Detected", severity: "high", category: "Malware",
+    action: "BLOCKED", host_name: "SRV-APP-03", user_name: "acme\\svc_iis",
+    local_ip: "10.4.3.3", remote_ip: "203.0.113.150",
+    detection_timestamp: 1787654400000, mitre_tactic_id_and_name: ["TA0002 - Execution"] }));
+  ok(cx?.user === "acme\\svc_iis" && !/user=\?/.test(String(cx?.message)),
+    `3cq: the account the blocked process ran as (got ${cx?.user})`);
+  ok(cx?.action === "block",
+    `3cq: Cortex says whether it blocked or only watched (got ${cx?.action})`);
+  ok(cx?.destinationIp === "203.0.113.150",
+    `3cq: the far end of the connection (got ${cx?.destinationIp})`);
+  ok(cx?.fields?.detectionId === "cx-51" && cx?.fields?.mitreTactic === "TA0002",
+    `3cq: alert id and tactic are columns (got ${JSON.stringify(cx?.fields)})`);
+  ok(!/=\?/.test(String(cx?.message)),
+    `3cq: Cortex prints no "?" fillers either (got ${cx?.message})`);
+
+  // Defender's ALERTS api nests the account under RelatedUser and capitalises
+  // ComputerDnsName; neither spelling was matched, so a credential-dumping
+  // alert had no user AND no machine — nothing to assign it to.
+  const df: any = parseLogLine(JSON.stringify({ AlertId: "da-991",
+    Title: "Suspicious credential dumping via LSASS access", Category: "CredentialAccess",
+    Severity: "High", Status: "New", DetectionSource: "WindowsDefenderAtp",
+    MachineId: "m-77", ComputerDnsName: "WKS-22.acme.local",
+    AlertCreationTime: "2026-08-25T08:20:00Z",
+    RelatedUser: { userName: "jdoe", domainName: "CORP" } }));
+  ok(df?.user === "CORP\\jdoe",
+    `3cq: the account the alert is about (got ${df?.user})`);
+  ok(df?.hostname === "WKS-22.acme.local",
+    `3cq: the machine it happened on (got ${df?.hostname})`);
+  ok(df?.fields?.detectionId === "da-991" && df?.fields?.findingType === "CredentialAccess",
+    `3cq: alert id and category are columns (got ${JSON.stringify(df?.fields)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

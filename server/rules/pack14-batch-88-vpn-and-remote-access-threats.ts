@@ -752,11 +752,15 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Azure AD sign-ins flagged as high-risk by Identity Protection.",
     ruleType: "pattern_match",
     conditions: [
+      // The separator class covered JSON (`"riskState":"atRisk"`) and spaced
+      // forms but NOT `=`, which is how every syslog-style parser in this repo
+      // renders a field — so this rule, which exists for exactly one source,
+      // did not fire on that source's own parser output. `=` added.
       // `riskState.*atRisk` crossed the whole JSON record, so a sign-in with
       // `"riskState":"none"` fired on the word "atRisk" appearing in any later
       // property — the same unbounded-bridge shape, inside one object rather
       // than across a line. Each key is now bound to its own value position.
-      { field: "message", operator: "regex", value: "(?i)(riskLevelDuringSignIn[\"'\\s:]{0,4}(high|medium)\\b|riskState[\"'\\s:]{0,4}(atRisk|confirmedCompromised)\\b|riskLevelAggregated[\"'\\s:]{0,4}(high|medium)\\b|azure[^\\n]{0,20}risky[^\\n]{0,20}sign|riskDetail[\"'\\s:]{0,4}(adminConfirmedSigninCompromised|userPassedMFADrivenByRiskBasedPolicy))" },
+      { field: "message", operator: "regex", value: "(?i)(riskLevelDuringSignIn[\"'\\s:=]{0,4}(high|medium)\\b|riskState[\"'\\s:=]{0,4}(atRisk|confirmedCompromised)\\b|riskLevelAggregated[\"'\\s:=]{0,4}(high|medium)\\b|azure[^\\n]{0,20}risky[^\\n]{0,20}sign|riskDetail[\"'\\s:=]{0,4}(adminConfirmedSigninCompromised|userPassedMFADrivenByRiskBasedPolicy))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

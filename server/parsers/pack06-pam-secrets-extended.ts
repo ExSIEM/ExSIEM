@@ -105,6 +105,12 @@ export function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\bcyberark\b/i.test(line)) return null;
   if (!/\b(?:pta|threat|analytics)\b/i.test(line)) return null;
+  // Fifth parser in the CyberArk chain, and the fourth of them built on the
+  // four-field extended-syslog template. An EPV vault record forwarded by a
+  // PTA-labelled host matched here and stopped, though parseCyberArkPAS reads
+  // its Safe, activity, target account, address and result. Defer on that
+  // vocabulary; kept in step with the dispatch pre-filter.
+  if (/\bSafe=/i.test(line) && /\b(?:Activity|Requester)=/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);

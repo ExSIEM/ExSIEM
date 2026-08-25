@@ -1,0 +1,34 @@
+[
+  {
+    "label": "entra-id-protection-unfamiliar-features",
+    "line": "{\"id\":\"rd-1a2b\",\"requestId\":\"req-9\",\"riskEventType\":\"unfamiliarFeatures\",\"riskType\":\"unfamiliarFeatures\",\"riskState\":\"atRisk\",\"riskLevel\":\"high\",\"riskDetail\":\"none\",\"detectionTimingType\":\"realtime\",\"activity\":\"signin\",\"activityDateTime\":\"2026-08-25T08:00:00Z\",\"detectedDateTime\":\"2026-08-25T08:00:01Z\",\"ipAddress\":\"185.220.101.44\",\"location\":{\"city\":\"Moscow\",\"countryOrRegion\":\"RU\"},\"userPrincipalName\":\"dana@acme.com\",\"userDisplayName\":\"Dana R\",\"userId\":\"u-1\",\"source\":\"IdentityProtection\"}"
+  },
+  {
+    "label": "cyberark-pas-retrieve-prod-password",
+    "line": "2026 Aug 25 08:10:00 cyberark CyberArk: Safe=PROD-DB Activity=\"Retrieve password\" Requester=contractor@acme.com TargetAccount=oracle_sys Address=db-prod-01.acme.local Reason=\"emergency access\" Result=Success"
+  },
+  {
+    "label": "cyberark-pas-retrieve-denied",
+    "line": "2026 Aug 25 08:11:00 cyberark CyberArk: Safe=PROD-DB Activity=\"Retrieve password\" Requester=contractor@acme.com TargetAccount=oracle_sys Address=db-prod-01.acme.local Result=Failure Reason=\"Not authorised for this Safe\""
+  },
+  {
+    "label": "cyberark-lowercase-dialect-retrieve",
+    "line": "2026 Aug 25 08:41:00 vault01 cyberark: vault=EPV1 safe=UNIX-ROOT account=root user=alice session_id=S-77 activity=\"Retrieve password\" action=success"
+  },
+  {
+    "label": "cortex-xdr-behavioral-threat-blocked",
+    "line": "{\"alert_id\":\"cx-51\",\"name\":\"Behavioral Threat Detected\",\"severity\":\"high\",\"category\":\"Malware\",\"action\":\"BLOCKED\",\"host_name\":\"SRV-APP-03\",\"user_name\":\"acme\\\\svc_iis\",\"source\":\"XDR Agent\",\"local_ip\":\"10.4.3.3\",\"remote_ip\":\"203.0.113.150\",\"detection_timestamp\":1787654400000,\"mitre_tactic_id_and_name\":[\"TA0002 - Execution\"],\"description\":\"Suspicious process chain from w3wp.exe\"}"
+  },
+  {
+    "label": "ms-defender-endpoint-lsass-credential-dump",
+    "line": "{\"AlertId\":\"da-991\",\"Title\":\"Suspicious credential dumping via LSASS access\",\"Category\":\"CredentialAccess\",\"Severity\":\"High\",\"Status\":\"New\",\"DetectionSource\":\"WindowsDefenderAtp\",\"MachineId\":\"m-77\",\"ComputerDnsName\":\"WKS-22.acme.local\",\"AlertCreationTime\":\"2026-08-25T08:20:00Z\",\"Evidence\":[{\"entityType\":\"Process\",\"fileName\":\"procdump64.exe\",\"sha256\":\"ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12\"}],\"RelatedUser\":{\"userName\":\"jdoe\",\"domainName\":\"CORP\"}}"
+  },
+  {
+    "label": "ibm-guardium-cardholder-select",
+    "line": "<131>2026 Aug 25 08:15:00 guardium Guardium: Policy=PCI_Monitor Rule=SelectCardholder DB_User=APPSVC OS_User=svc_app Source_Program=sqlplus Client_IP=10.4.7.9 Server_IP=10.4.9.1 DB_Name=FINDB Object=CARDHOLDER Verb=SELECT Action=ALERT Severity=HIGH Records_Affected=48210"
+  },
+  {
+    "label": "beyondtrust-pm-elevation-denied",
+    "line": "<134>2026 Aug 25 08:25:00 btpm BeyondTrust: EventType=ProcessElevation User=CORP\\jdoe Host=WKS-14 Application=\"cmd.exe\" CommandLine=\"cmd.exe /c whoami /priv\" PolicyName=\"Admin Approval\" Result=Denied Reason=\"Not in allowed group\""
+  }
+]
