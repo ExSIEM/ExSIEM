@@ -252,6 +252,64 @@ interface SystemStatus {
 // to a specific tenant, to their own tenant ("My tenant" — the default), or to
 // an aggregate "All tenants" view. The choice is persisted and sent as a header
 // on every request (see queryClient.withTenantHeader + enforceTenantIsolation).
+// MSSP analyst tenant switcher — for non-superadmins whose account holds
+// tenant grants. Same header channel as the superadmin switcher; the isolation
+// middleware verifies the grant server-side on every request, so this control
+// is convenience, not authority. Renders nothing for the ungranted majority.
+function GrantedTenantSwitcher() {
+  const [selected, setSelected] = useState<string>(() => getSelectedTenant());
+  const { data } = useQuery<{ homeTenantId: string; grants: Array<{ tenantId: string; tenantName: string }> }>({
+    queryKey: ["/api/users/me/tenant-grants"],
+    staleTime: 300_000,
+    retry: false,
+  });
+  const grants = data?.grants ?? [];
+  if (grants.length === 0) return null;
+
+  const apply = (value: string) => {
+    setSelected(value);
+    setSelectedTenant(value); // persists + invalidates all queries (refetch under new scope)
+  };
+  const label = selected === ""
+    ? "My tenant"
+    : (grants.find((g) => g.tenantId === selected)?.tenantName ?? "My tenant");
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 gap-1.5 px-2 text-xs text-gray-600 dark:text-slate-300 hover:text-gray-900 dark:hover:text-white max-w-[180px]"
+          title="Customer tenant view (granted)"
+          data-testid="granted-tenant-switcher"
+        >
+          <Building2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{label}</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56 max-h-80 overflow-y-auto">
+        <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-slate-500">
+          Tenant view
+        </div>
+        <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply(""); }}>
+          <Building2 className="h-3.5 w-3.5 mr-2" />
+          <span className="flex-1">My tenant</span>
+          {selected === "" && <Check className="h-3.5 w-3.5" />}
+        </DropdownMenuItem>
+        {grants.length > 0 && <DropdownMenuSeparator />}
+        {grants.map((g) => (
+          <DropdownMenuItem key={g.tenantId} onSelect={(e) => { e.preventDefault(); apply(g.tenantId); }}>
+            <Building2 className="h-3.5 w-3.5 mr-2" />
+            <span className="flex-1 truncate">{g.tenantName}</span>
+            {selected === g.tenantId && <Check className="h-3.5 w-3.5" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function TenantSwitcher() {
   const [selected, setSelected] = useState<string>(() => getSelectedTenant());
   const { data: tenantsData } = useQuery<Array<{ id: string; name: string }>>({
@@ -370,7 +428,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 
       <div className="ml-auto flex items-center gap-3">
         {/* Tenant view switcher (superadmin only) */}
-        {role === "superadmin" && <TenantSwitcher />}
+        {role === "superadmin" ? <TenantSwitcher /> : <GrantedTenantSwitcher />}
 
         {/* Threat level */}
         <div className="flex items-center gap-1.5">

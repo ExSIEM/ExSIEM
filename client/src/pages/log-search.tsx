@@ -446,17 +446,36 @@ export default function LogSearchPage() {
     queryKey: ["/api/tenants"],
     enabled: isSuperAdmin,
   });
+
+  // MSSP analyst grants — the customer tenants a non-superadmin may view/sweep
+  // (server-enforced on every request; this only shapes the UI). Empty for the
+  // single-tenant majority, which also hides the whole scope control.
+  const { data: myGrants } = useQuery<{ homeTenantId: string; grants: Array<{ tenantId: string; tenantName: string }> }>({
+    queryKey: ["/api/users/me/tenant-grants"],
+    staleTime: 300_000,
+    retry: false,
+    enabled: !isSuperAdmin,
+  });
+  const grantList = myGrants?.grants ?? [];
+  const canScopeTenants = isSuperAdmin || grantList.length > 0;
+  // The tenants offered by the sweep picker: everything for superadmins, the
+  // granted set for MSSP analysts.
+  const scopeTenantOptions: Array<{ id: string; name: string }> = isSuperAdmin
+    ? (Array.isArray(tenants) ? tenants : []).map((t: any) => ({ id: t.id, name: t.name ?? t.id }))
+    : grantList.map((g) => ({ id: g.tenantId, name: g.tenantName }));
+
   const tenantNameById = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of Array.isArray(tenants) ? tenants : []) m.set(t.id, t.name ?? t.id);
+    for (const g of grantList) m.set(g.tenantId, g.tenantName);
     return m;
-  }, [tenants]);
+  }, [tenants, grantList]);
 
   // The scope fields sent with every search request. Empty custom selection
   // falls back to the current view rather than sending an empty sweep.
   const tenantScopeFields = () =>
-    !isSuperAdmin ? {}
-    : tenantScope === "all" ? { scopeAll: true }
+    !canScopeTenants ? {}
+    : tenantScope === "all" && isSuperAdmin ? { scopeAll: true }
     : tenantScope === "custom" && selectedTenants.size > 0 ? { tenantIds: Array.from(selectedTenants) }
     : {};
 
@@ -953,7 +972,7 @@ export default function LogSearchPage() {
                 {/* Tenant scope — superadmin (MSSP) only. Hidden entirely for
                     single-tenant users: the old dropdown rendered for everyone
                     and silently did nothing for them. */}
-                {isSuperAdmin && (
+                {canScopeTenants && (
                   <div className="space-y-2">
                     <label className="text-sm font-medium">Tenant Scope</label>
                     <div className="flex gap-2">
@@ -966,7 +985,7 @@ export default function LogSearchPage() {
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="current">Current view</SelectItem>
-                          <SelectItem value="all">All tenants</SelectItem>
+                          {isSuperAdmin && <SelectItem value="all">All tenants</SelectItem>}
                           <SelectItem value="custom">Choose tenants…</SelectItem>
                         </SelectContent>
                       </Select>
@@ -975,13 +994,13 @@ export default function LogSearchPage() {
                           <PopoverTrigger asChild>
                             <Button variant="outline" className="shrink-0" data-testid="button-pick-tenants">
                               <Building2 className="h-4 w-4 mr-1" />
-                              {selectedTenants.size || 0}/{Math.min(20, Array.isArray(tenants) ? tenants.length : 0)}
+                              {selectedTenants.size || 0}/{Math.min(20, scopeTenantOptions.length)}
                             </Button>
                           </PopoverTrigger>
                           <PopoverContent className="w-64 max-h-72 overflow-y-auto" align="start">
                             <p className="text-xs font-medium mb-2">Sweep these tenants (max 20)</p>
                             <div className="space-y-1">
-                              {(Array.isArray(tenants) ? tenants : []).map((t: any) => (
+                              {scopeTenantOptions.map((t) => (
                                 <label key={t.id} className="flex items-center gap-2 text-sm cursor-pointer">
                                   <Checkbox
                                     checked={selectedTenants.has(t.id)}
@@ -1015,9 +1034,9 @@ export default function LogSearchPage() {
               >
                 {isSuperAdmin && tenantScope === "all" ? (
                   <><Globe className="h-3.5 w-3.5 text-blue-500" /> Searching: <span className="font-medium text-foreground">all tenants</span></>
-                ) : isSuperAdmin && tenantScope === "custom" && selectedTenants.size > 0 ? (
+                ) : canScopeTenants && tenantScope === "custom" && selectedTenants.size > 0 ? (
                   <><Building2 className="h-3.5 w-3.5 text-blue-500" /> Sweeping <span className="font-medium text-foreground">{selectedTenants.size} tenant{selectedTenants.size === 1 ? "" : "s"}</span>: {Array.from(selectedTenants).slice(0, 3).map((id) => tenantNameById.get(id) ?? id).join(", ")}{selectedTenants.size > 3 ? "…" : ""}</>
-                ) : isSuperAdmin ? (
+                ) : canScopeTenants ? (
                   <><Building2 className="h-3.5 w-3.5" /> Searching: <span className="font-medium text-foreground">current tenant view</span> (top-bar selection)</>
                 ) : (
                   <><Building2 className="h-3.5 w-3.5" /> Searching: <span className="font-medium text-foreground">your tenant</span></>

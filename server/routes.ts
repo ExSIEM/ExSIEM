@@ -28,7 +28,7 @@ import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./ag
 export const AGENT_TELEMETRY_CATEGORIES = new Set([
   "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
 ]);
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole } from "./rbac";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -168,7 +168,7 @@ const _redactSteps = (steps: any[]): any[] => (Array.isArray(steps) ? steps.map(
 import { seedDemoData, purgeDemoData, getDemoDataStatus } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
-import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
+import { tenants as tenantsTable, offenses as offensesTable, users as usersTable, userTenantGrants as userTenantGrantsTable } from '@shared/schema';
 import { DEFAULT_TENANT_ID } from '@shared/schema';
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
@@ -3592,6 +3592,99 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`Error fetching assignable users: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch assignable users" });
+    }
+  });
+
+  // ── MSSP analyst tenant grants ──────────────────────────────────────────────
+  // Which OTHER tenants a non-superadmin may switch their view to. The isolation
+  // middleware honors the tenant switcher for such an account only when a grant
+  // row exists (fail-closed). Management is superadmin-only and durably audited.
+  // Registered BEFORE /api/users/:id so "me" is never read as a user id.
+
+  // The caller's own switcher options: home tenant + every granted tenant, named.
+  app.get("/api/users/me/tenant-grants", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user?.id ?? req.user?.claims?.sub;
+      const homeTenantId = (req as any).homeTenantId ?? req.user?.tenantId ?? DEFAULT_TENANT_ID;
+      if (!userId) return res.status(401).json({ message: "Authentication required" });
+      // Superadmins have the full switcher already; an empty grant list keeps
+      // the client on that path.
+      if (req.user?.role === "superadmin") return res.json({ homeTenantId, grants: [] });
+      const { getGrantedTenantIds } = await import("./tenantGrants");
+      const granted = Array.from(await getGrantedTenantIds(userId));
+      if (granted.length === 0) return res.json({ homeTenantId, grants: [] });
+      const rows = await db.select({ id: tenantsTable.id, name: tenantsTable.name })
+        .from(tenantsTable).where(inArray(tenantsTable.id, granted));
+      res.json({ homeTenantId, grants: rows.map((t: { id: string; name: string }) => ({ tenantId: t.id, tenantName: t.name })) });
+    } catch (error: any) {
+      routeLog.error(`GET /api/users/me/tenant-grants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to load tenant grants" });
+    }
+  });
+
+  app.get("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireRole("superadmin"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const rows = await db.select({
+        tenantId: userTenantGrantsTable.tenantId,
+        tenantName: tenantsTable.name,
+        grantedBy: userTenantGrantsTable.grantedBy,
+        createdAt: userTenantGrantsTable.createdAt,
+      }).from(userTenantGrantsTable)
+        .leftJoin(tenantsTable, eq(userTenantGrantsTable.tenantId, tenantsTable.id))
+        .where(eq(userTenantGrantsTable.userId, req.params.id));
+      res.json(rows);
+    } catch (error: any) {
+      routeLog.error(`GET /api/users/:id/tenant-grants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to load tenant grants" });
+    }
+  });
+
+  // Replace a user's grant set. Superadmin-only: this hands cross-tenant reach
+  // to an account, the exact power the isolation middleware exists to withhold.
+  app.put("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireRole("superadmin"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const targetId = req.params.id;
+      const grantedBy = req.user?.id ?? req.user?.claims?.sub;
+      const target = await storage.getUser(targetId);
+      if (!target) return res.status(404).json({ message: "User not found" });
+      if (target.role === "superadmin") {
+        return res.status(400).json({ message: "Superadmins already hold the full tenant switcher — grants do not apply" });
+      }
+      const raw = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds : null;
+      if (!raw) return res.status(400).json({ message: "tenantIds array is required" });
+      const MAX_GRANTS = 100;
+      const wanted = Array.from(new Set(
+        raw.filter((t: any) => typeof t === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(t)),
+      )).filter((t) => t !== (target as any).tenantId) as string[]; // home tenant is implicit
+      if (wanted.length > MAX_GRANTS) return res.status(400).json({ message: `At most ${MAX_GRANTS} tenant grants per user` });
+      const valid = wanted.length
+        ? await db.select({ id: tenantsTable.id }).from(tenantsTable).where(inArray(tenantsTable.id, wanted))
+        : [];
+      const validIds = valid.map((t: { id: string }) => t.id);
+      if (validIds.length !== wanted.length) {
+        return res.status(400).json({ message: "One or more tenantIds do not reference existing tenants" });
+      }
+      await db.transaction(async (tx: any) => {
+        await tx.delete(userTenantGrantsTable).where(eq(userTenantGrantsTable.userId, targetId));
+        if (validIds.length) {
+          await tx.insert(userTenantGrantsTable).values(validIds.map((tid: string) => ({
+            userId: targetId, tenantId: tid, grantedBy,
+          })));
+        }
+      });
+      const { invalidateGrantCache } = await import("./tenantGrants");
+      invalidateGrantCache(targetId);
+      auditLog(SecurityEvents.TENANT_GRANTS_UPDATED, {
+        targetUserId: targetId,
+        targetEmail: (target as any).email,
+        tenantIds: validIds,
+        grantCount: validIds.length,
+        description: `Tenant grants for ${(target as any).email ?? targetId} set to ${validIds.length} tenant(s)`,
+      }, req);
+      res.json({ userId: targetId, tenantIds: validIds });
+    } catch (error: any) {
+      routeLog.error(`PUT /api/users/:id/tenant-grants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update tenant grants" });
     }
   });
 
@@ -10070,8 +10163,37 @@ Be specific, actionable, and concise. Use security terminology.`;
       // REFUSED with a 403 for non-superadmins instead of silently ignored.
       const scopeAll = req.body?.scopeAll === true;
       const rawTenantIds = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds : null;
-      if ((scopeAll || (rawTenantIds && rawTenantIds.length > 0)) && !(req as any).isSuperAdmin) {
-        return res.status(403).json({ message: "Cross-tenant search scope requires superadmin" });
+      if (scopeAll && !(req as any).isSuperAdmin) {
+        return res.status(403).json({ message: "The all-tenants view requires superadmin" });
+      }
+      if (rawTenantIds && rawTenantIds.length > 0 && !(req as any).isSuperAdmin) {
+        // A granted MSSP analyst may sweep EXACTLY the tenants they can view:
+        // their home tenant plus their user_tenant_grants set. Anything outside
+        // that is refused loudly — never trimmed down silently. Fail-closed:
+        // a grant-lookup error denies.
+        //
+        // An API key is a scoped, non-interactive credential — not the analyst
+        // at the tenant switcher — and the isolation middleware deliberately
+        // refuses tenant switching for api_key requests. Honor the same
+        // confinement here: a key must not inherit its OWNER's cross-tenant
+        // grant reach, or its blast radius silently widens past its bound tenant.
+        if ((req as any).authMethod === "api_key") {
+          return res.status(403).json({ message: "Cross-tenant search scope is not available to API keys" });
+        }
+        const sweepCallerId = (req as any).user?.id ?? (req as any).user?.claims?.sub;
+        const { getGrantedTenantIds } = await import("./tenantGrants");
+        let allowedSweep: Set<string>;
+        try {
+          allowedSweep = new Set(await getGrantedTenantIds(sweepCallerId));
+        } catch {
+          allowedSweep = new Set();
+        }
+        const sweepHome = (req as any).homeTenantId ?? (req as any).tenantId;
+        if (sweepHome) allowedSweep.add(sweepHome);
+        const ungranted = rawTenantIds.filter((t: any) => typeof t !== "string" || !allowedSweep.has(t));
+        if (allowedSweep.size <= 1 || ungranted.length > 0) {
+          return res.status(403).json({ message: "Cross-tenant search scope requires superadmin or tenant grants covering every selected tenant" });
+        }
       }
 
       if (rawTenantIds && rawTenantIds.length > 0) {

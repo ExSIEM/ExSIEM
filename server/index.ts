@@ -394,6 +394,19 @@ async function startServer(): Promise<void> {
   // execution insert/read (drizzle enumerates the column on all of them).
   db.execute(sql.raw("ALTER TABLE soar_playbook_executions ADD COLUMN IF NOT EXISTS case_id VARCHAR"))
     .catch((e: any) => startLog.warn(`soar_playbook_executions case_id column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // MSSP analyst tenant grants. Fresh installs get it from shared/schema.ts;
+  // this backfills existing DBs so a bare-metal upgrade that skips db:push
+  // doesn't 500 the grant lookups (which fail closed — grants would simply
+  // never resolve, locking MSSP analysts out of switched views).
+  db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS user_tenant_grants (
+    id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id VARCHAR NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tenant_id VARCHAR NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    granted_by VARCHAR,
+    created_at TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT uq_user_tenant_grant UNIQUE (user_id, tenant_id)
+  )`))
+    .catch((e: any) => startLog.warn(`user_tenant_grants table migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Playbook version history (snapshots for diff/revert). Fresh installs get it
   // from shared/schema.ts; this backfills existing DBs.
   db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS soar_playbook_versions (
