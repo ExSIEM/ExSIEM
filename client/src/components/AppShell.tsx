@@ -12,6 +12,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { NAV_SECTIONS, effectiveMinRole } from "@/lib/navigation";
 import { GlobalSearch } from "@/components/GlobalSearch";
+import { DashboardTabs } from "@/components/DashboardTabs";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
 import { LiveEpsWidget } from "@/components/LiveEpsWidget";
@@ -55,32 +56,22 @@ interface SidebarProps {
   branding?: BrandingConfig;
 }
 
-// Which nav sections are expanded. Nine sections × ~60 items rendered flat made
-// the sidebar a wall of tabs; like every other SIEM's console, each section
-// header is now a button that expands/collapses its group. Only OPERATIONS
-// starts open — everything else is one click away, and the group holding the
-// page you are ON is auto-expanded so the active item can never hide behind a
-// collapsed header.
-const OPEN_SECTIONS_KEY = "sidebar-open-sections";
-const DEFAULT_OPEN: Record<string, boolean> = { OPERATIONS: true };
-
 function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const [location] = useLocation();
   const { canAccess, role } = useRole();
   const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
 
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = localStorage.getItem(OPEN_SECTIONS_KEY);
-      if (raw) return { ...DEFAULT_OPEN, ...JSON.parse(raw) };
-    } catch {}
-    return DEFAULT_OPEN;
+  // Each section header is a collapse/expand toggle, persisted per browser so
+  // the menu stays the shape its owner folded it into. Only meaningful while
+  // the sidebar is expanded — the icon rail has no headers to fold.
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem("sidebar-collapsed-sections") ?? "{}") ?? {}; }
+    catch { return {}; }
   });
-
   const toggleSection = (label: string) => {
-    setOpenSections((prev) => {
+    setCollapsedSections((prev) => {
       const next = { ...prev, [label]: !prev[label] };
-      try { localStorage.setItem(OPEN_SECTIONS_KEY, JSON.stringify(next)); } catch {}
+      try { localStorage.setItem("sidebar-collapsed-sections", JSON.stringify(next)); } catch {}
       return next;
     });
   };
@@ -115,18 +106,6 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
       }),
     }))
     .filter((s) => s.items.length > 0);
-
-  // The section holding the current route stays visible: navigating (sidebar,
-  // ⌘K search, a deep link) into a collapsed group expands it. Transient by
-  // design — it is not written to localStorage, so a group the user closed
-  // stays closed next session unless they are on one of its pages again.
-  const activeSectionLabel = visibleSections.find((s) =>
-    s.items.some((i) => location === i.href || location.startsWith(i.href + "/")),
-  )?.label;
-  useEffect(() => {
-    if (!activeSectionLabel) return;
-    setOpenSections((prev) => (prev[activeSectionLabel] ? prev : { ...prev, [activeSectionLabel]: true }));
-  }, [activeSectionLabel]);
 
   return (
     <nav
@@ -181,41 +160,34 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
       {/* Nav sections */}
       <div className="flex-1 py-2 space-y-0.5 overflow-y-auto">
         {visibleSections.map((section) => {
-          // The icon rail has no headers to click, so it shows every icon, as
-          // it always has; grouping only applies to the expanded sidebar.
-          const isOpen = collapsed ? true : (openSections[section.label] ?? false);
-          const hasCriticalBadge = section.items.some((i) => i.badge === "critical");
+          const sectionFolded = !collapsed && !!collapsedSections[section.label];
+          const containsActive = section.items.some(
+            (i) => location === i.href || location.startsWith(i.href + "/"),
+          );
           return (
           <div key={section.label}>
             {!collapsed && (
               <button
                 type="button"
                 onClick={() => toggleSection(section.label)}
-                aria-expanded={isOpen}
+                aria-expanded={!sectionFolded}
                 className={cn(
                   "w-full flex items-center gap-1 px-3 pt-3 pb-1",
                   "text-[9px] font-semibold tracking-[0.12em] uppercase select-none",
-                  "text-slate-400 hover:text-slate-200 transition-colors",
+                  "transition-colors duration-100 hover:text-slate-200",
+                  // A folded section still betrays where you are.
+                  sectionFolded && containsActive ? "text-sky-400" : "text-slate-400",
                 )}
               >
                 <ChevronDown className={cn(
-                  "h-3 w-3 shrink-0 transition-transform duration-150",
-                  !isOpen && "-rotate-90",
+                  "h-2.5 w-2.5 shrink-0 transition-transform duration-100",
+                  sectionFolded && "-rotate-90",
                 )} />
-                <span className="flex-1 text-left truncate">{section.label}</span>
-                {!isOpen && hasCriticalBadge && criticalCount > 0 ? (
-                  <span className="shrink-0 rounded px-1 text-[9px] font-bold bg-red-500/20 text-red-400 font-mono">
-                    {criticalCount > 99 ? "99+" : criticalCount}
-                  </span>
-                ) : !isOpen ? (
-                  <span className="shrink-0 text-[9px] font-mono text-slate-600">
-                    {section.items.length}
-                  </span>
-                ) : null}
+                <span className="truncate">{section.label}</span>
               </button>
             )}
             {collapsed && <div className="my-1 mx-2 border-t border-white/[0.05]" />}
-            {isOpen && section.items.map((item) => {
+            {!sectionFolded && section.items.map((item) => {
               const isActive = location === item.href || location.startsWith(item.href + "/");
               const isCriticalBadge = item.badge === "critical";
               return (
@@ -569,6 +541,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
           />
+          {/* Dashboard tab strip — renders only on dashboard routes */}
+          <DashboardTabs />
           <main className="flex-1 overflow-y-auto bg-gray-50 dark:bg-[#070b14]">
             {children}
           </main>

@@ -68,25 +68,29 @@ export interface NavSection {
 
 export const NAV_SECTIONS: NavSection[] = [
   {
-    label: "OPERATIONS",
+    // ONE dashboard section: the hub (the landing zone — built-in gallery +
+    // custom builder) leads, and EVERY `dashboard: true` page lives directly
+    // beneath it and nowhere else — one section to scan instead of dashboards
+    // scattered through OPERATIONS, MONITORING, INFRASTRUCTURE and PLATFORM
+    // (which is how nobody could find anything). The same entries render as
+    // the tab strip across the top of each dashboard page (DashboardTabs) and
+    // as the hub's built-in gallery.
+    label: "DASHBOARD HUB",
     items: [
-      {
-        icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", requires: "analyst", dashboard: true,
-        description: "Live security posture, alert volume and top offenses",
-        keywords: ["overview", "home", "summary", "kpi", "widgets", "charts", "status"],
-      },
       {
         icon: PanelTop, label: "Dashboard Hub", href: "/custom-dashboards", requires: "analyst",
         description: "Every dashboard in one place — open a built-in view or build your own, by hand or with AI",
         keywords: ["custom dashboards", "hub", "landing", "gallery", "all dashboards", "widget", "builder", "panel", "visualisation", "visualization", "chart", "layout", "board", "ai dashboard", "generate"],
       },
       {
-        icon: Shield, label: "Security Offenses", href: "/offenses", badge: "critical", requires: "analyst",
-        description: "Correlated offenses, triage queue and investigation",
-        keywords: [
-          "offense", "offence", "incident", "triage", "investigation", "severity", "critical",
-          "magnitude", "autonomous investigator", "close offense", "assign", "queue",
-        ],
+        icon: PanelTop, label: "Dashboards", href: "/dashboards", hidden: true,
+        description: "Alias of the Dashboard Hub — every dashboard in one place",
+        keywords: ["hub", "landing", "gallery", "all dashboards"],
+      },
+      {
+        icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", requires: "analyst", dashboard: true,
+        description: "Live security posture, alert volume and top offenses",
+        keywords: ["overview", "home", "summary", "kpi", "widgets", "charts", "status"],
       },
       {
         icon: Radio, label: "SOC Command Center", href: "/soc-command-center", requires: "analyst", dashboard: true,
@@ -94,9 +98,9 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["noc", "wall", "war room", "command", "operations center", "live"],
       },
       {
-        icon: Bell, label: "SIEM Alerts", href: "/siem-alerts", requires: "analyst",
-        description: "Raw detection alerts before correlation",
-        keywords: ["alert", "notification", "signal", "trigger", "fired", "detections"],
+        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "analyst", dashboard: true,
+        description: "Security telemetry, detections and coverage at a glance",
+        keywords: ["security", "posture", "monitoring", "overview", "threat level"],
       },
       {
         icon: TrendingUp, label: "Executive Dashboard", href: "/executive-dashboard", requires: "analyst", dashboard: true,
@@ -114,39 +118,52 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["ops", "workload", "shift", "queue", "throughput"],
       },
       {
-        icon: PanelTop, label: "Dashboards", href: "/dashboards", hidden: true,
-        description: "Alias of the Dashboard Hub — every dashboard in one place",
-        keywords: ["hub", "landing", "gallery", "all dashboards"],
-      },
-      {
-        icon: LayoutDashboard, label: "Operations Center (Home)", href: "/", hidden: true,
-        description: "The landing page you see after signing in",
-        keywords: ["home", "start", "landing", "front page", "index"],
-      },
-    ],
-  },
-  {
-    label: "MONITORING",
-    items: [
-      {
-        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "analyst", dashboard: true,
-        description: "Security telemetry, detections and coverage at a glance",
-        keywords: ["security", "posture", "monitoring", "overview", "threat level"],
+        icon: BarChart3, label: "SOC Metrics", href: "/soc-metrics", requires: "analyst", dashboard: true,
+        description: "MTTD, MTTR, analyst performance and SLA attainment",
+        keywords: ["mttd", "mttr", "kpi", "sla", "performance", "statistics", "metrics", "measure"],
       },
       {
         icon: Telescope, label: "Observability", href: "/observability", requires: "admin", dashboard: true,
         description: "Pipeline metrics, traces and platform internals",
         keywords: ["metrics", "traces", "prometheus", "grafana", "latency", "throughput", "telemetry", "opentelemetry", "otel"],
       },
+      // superadmin, not admin: every /api/fleet/* endpoint is behind
+      // requireRole("superadmin") (server/fleetRoutes.ts). Ungated, this item
+      // showed to every role down to viewer, and the page then fired four
+      // requests that all 403'd — overview, alerts, eps-trend, storage — and
+      // rendered an empty dashboard with no error and no explanation.
       {
-        icon: BarChart3, label: "SOC Metrics", href: "/soc-metrics", requires: "analyst", dashboard: true,
-        description: "MTTD, MTTR, analyst performance and SLA attainment",
-        keywords: ["mttd", "mttr", "kpi", "sla", "performance", "statistics", "metrics", "measure"],
+        icon: Radar, label: "Fleet", href: "/fleet-dashboard", minRole: "superadmin", requires: "superadmin", dashboard: true,
+        description: "Fleet-wide agent overview, EPS and storage",
+        keywords: ["fleet", "overview", "eps", "estate", "all agents"],
       },
       {
-        icon: Waypoints, label: "Network Hierarchy", href: "/network-hierarchy", requires: "admin",
-        description: "Network zones, subnets and trust boundaries",
-        keywords: ["network", "subnet", "cidr", "zone", "segment", "topology", "vlan", "hierarchy"],
+        icon: DatabaseBackup, label: "Backup", href: "/backup-dashboard", minRole: "admin", requires: "admin", dashboard: true,
+        description: "Backups, restores and their schedule",
+        keywords: ["backup", "restore", "snapshot", "recovery", "dump", "disaster recovery"],
+      },
+    ],
+  },
+  {
+    label: "OPERATIONS",
+    items: [
+      {
+        icon: Shield, label: "Security Offenses", href: "/offenses", badge: "critical", requires: "analyst",
+        description: "Correlated offenses, triage queue and investigation",
+        keywords: [
+          "offense", "offence", "incident", "triage", "investigation", "severity", "critical",
+          "magnitude", "autonomous investigator", "close offense", "assign", "queue",
+        ],
+      },
+      {
+        icon: Bell, label: "SIEM Alerts", href: "/siem-alerts", requires: "analyst",
+        description: "Raw detection alerts before correlation",
+        keywords: ["alert", "notification", "signal", "trigger", "fired", "detections"],
+      },
+      {
+        icon: LayoutDashboard, label: "Operations Center (Home)", href: "/", hidden: true,
+        description: "The landing page you see after signing in",
+        keywords: ["home", "start", "landing", "front page", "index"],
       },
     ],
   },
@@ -366,6 +383,11 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["baseline", "normal", "deviation", "anomaly", "traffic profile"],
       },
       {
+        icon: Waypoints, label: "Network Hierarchy", href: "/network-hierarchy", requires: "admin",
+        description: "Network zones, subnets and trust boundaries",
+        keywords: ["network", "subnet", "cidr", "zone", "segment", "topology", "vlan", "hierarchy"],
+      },
+      {
         icon: Server, label: "Assets", href: "/assets", requires: "analyst",
         description: "Inventory of hosts, servers and their criticality",
         keywords: ["asset", "inventory", "host", "server", "endpoint", "device", "cmdb", "machine", "criticality"],
@@ -384,19 +406,6 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: Layers, label: "Agent Groups", href: "/agent-groups", minRole: "content_developer", requires: "admin",
         description: "Group agents for policy and rollout targeting",
         keywords: ["group", "policy", "targeting", "rollout", "tag", "fleet group"],
-      },
-      // superadmin, not admin: every /api/fleet/* endpoint is behind
-      // requireRole("superadmin") (server/fleetRoutes.ts). Ungated, this item
-      // showed to every role down to viewer, and the page then fired four
-      // requests that all 403'd — overview, alerts, eps-trend, storage — and
-      // rendered an empty dashboard with no error and no explanation. The
-      // server was right to refuse; the navigation was advertising a page that
-      // could not work for anyone who could see it. Its two siblings below were
-      // already gated, which is what made this one stand out.
-      {
-        icon: Radar, label: "Fleet", href: "/fleet-dashboard", minRole: "superadmin", requires: "superadmin", dashboard: true,
-        description: "Fleet-wide agent overview, EPS and storage",
-        keywords: ["fleet", "overview", "eps", "estate", "all agents"],
       },
       {
         icon: Search, label: "Fleet Query", href: "/fleet-query", minRole: "admin", requires: "admin",
@@ -592,11 +601,6 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["storage", "s3", "bucket", "disk", "volume", "capacity", "tier", "object store", "minio"],
       },
       {
-        icon: DatabaseBackup, label: "Backup", href: "/backup-dashboard", minRole: "admin", requires: "admin", dashboard: true,
-        description: "Backups, restores and their schedule",
-        keywords: ["backup", "restore", "snapshot", "recovery", "dump", "disaster recovery"],
-      },
-      {
         icon: Layers, label: "Cluster Management", href: "/cluster-management", minRole: "admin", requires: "admin",
         description: "Nodes, shards and cluster topology",
         keywords: ["cluster", "node", "shard", "replica", "scale", "topology", "ha", "failover"],
@@ -684,3 +688,15 @@ export const CATALOG: CatalogEntry[] = (() => {
  * "Access Restricted" (the same contract the sidebar and search honor).
  */
 export const DASHBOARD_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.dashboard);
+
+/**
+ * The tab strip rendered across the top of every dashboard page (see
+ * DashboardTabs.tsx): the Dashboard Hub first — it is the landing zone the
+ * tabs hang off — then every built-in dashboard, in catalog order. Derived
+ * from the same catalog as the sidebar, the hub gallery and global search, so
+ * a new dashboard page becomes a tab by flagging its catalog entry.
+ */
+export const DASHBOARD_TABS: CatalogEntry[] = [
+  ...CATALOG.filter((e) => e.href === "/custom-dashboards"),
+  ...DASHBOARD_CATALOG,
+];
