@@ -136,6 +136,65 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1124.0 ─────────────────────────────────────────────────────────────
+  // The cluster sweep continued into the vendor and malware-family space, and
+  // the same rule held: in every pair below one copy was bounded and the other
+  // described it. Where the dead copy named something the survivor lacked, the
+  // names were folded in first -- retiring a rule must not lose a token.
+  //
+  // Sandworm, THREE times. "Sandworm/BlackEnergy Activity Detected" is PROVEN
+  // and already lists the 2015-2018 material. Neither of these two contributed
+  // a working branch, but between them they named WhisperGate, HermeticWiper,
+  // CaddyWiper, Industroyer2 and AcidRain -- the group's 2022 Ukraine campaign,
+  // and its most recent work. Those were added to the survivor before these
+  // were removed.
+  "Sandworm Destructive Attack Indicator": "Sandworm/BlackEnergy Activity Detected",
+  "Sandworm Ukraine Destructive Malware": "Sandworm/BlackEnergy Activity Detected",
+  // SentinelOne twice. The survivor keeps the broader name and was rewritten on
+  // S1's own field names; this one waited for a collector to write the sentence
+  // "SentinelOne detected malicious activity", which no S1 integration emits.
+  "SentinelOne Malicious Activity Detected": "SentinelOne Threat Detection",
+  // Two memory-resident rules, both prose, against a PROVEN rule that reads the
+  // API calls themselves -- CreateRemoteThread, NtMapViewOfSection,
+  // SetWindowsHookEx. "process hollowing" and "in-memory shellcode", the only
+  // ideas these two added, are owned by "Process Hollowing Detected" and "Heap
+  // Spray Shellcode Pattern Detected", both of which are alive.
+  "Memory-Resident Malware Indicator": "Fileless Malware - Process Injection",
+  "Memory Resident Malware - No File on Disk": "Fileless Malware - Process Injection",
+  // Executed vs Execution: two rules whose names differ by a suffix. One lists
+  // the tools (volatility, winpmem, DumpIt, avml, LiME); the other describes
+  // them. A strict subset with a near-identical name is the easiest duplicate
+  // class to find and, until the name audit existed, the one that survived
+  // longest.
+  "Memory Forensics Tool Execution": "Memory Forensics Tool Executed",
+  // Three LSASS rules. The survivor is PROVEN and reads granted-access masks,
+  // MiniDumpWriteDump, comsvcs, procdump, nanodump and PROCESS_VM_READ. This
+  // one's every branch was already inside it.
+  //
+  // Note what was NOT retired: "LLM Prompt Injection Attack" and "LLM Prompt
+  // Injection Attempt" look like the same duplicate class and are not. Both are
+  // PROVEN, and they differ by threshold and severity -- one alert per attempt
+  // at medium, three in a window at high. Similar names are a lead, never the
+  // finding.
+  "LSASS Memory Read Attempt": "LSASS Process Memory Accessed",
+  // The SAME mistake as the kernel rule one release earlier, and the reason
+  // tools/rule-name-collision-audit.mjs grew a --rule mode this release. This
+  // was rewritten on IFEO Debugger values and a cmd.exe copied over sethc.exe,
+  // and "Accessibility Feature Hijacking (Sticky Keys)" was already doing it --
+  // PROVEN, reading the same artefacts, and carrying a not_regex for winsxs and
+  // TrustedInstaller that the rewrite did not have, so the survivor is strictly
+  // better. Both pairs scored BELOW the sweep's 0.60 floor (0.29 here, 0.33 for
+  // the kernel pair) and so could never appear in the library-wide listing. The
+  // per-rule pre-flight has no floor, which is the point of it.
+  "Windows Accessibility Feature Backdoor": "Accessibility Feature Hijacking (Sticky Keys)",
+  // WITHDRAWN: the union of four vendor rules, and redundant with all of them by
+  // construction. It matched a product name AND a high-confidence verdict, which
+  // is exactly what the four per-vendor rules now do with each vendor's real
+  // field names -- so every event this could catch raises a better-named alert
+  // already, and keeping it would put two rows on the queue for one detection.
+  // The per-vendor split is worth having: an analyst wants to know WHICH sensor
+  // spoke, because the answer decides where the response happens.
+  "EDR High-Confidence Malware Detection": null,
   // ── 2.1122.0 ─────────────────────────────────────────────────────────────
   // A CLUSTER release. Every retirement below is a third or fourth copy of a
   // detection the library already had, and in each cluster the copies that

@@ -570,7 +570,23 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects malicious threat events reported by SentinelOne EDR.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(agentDetectedAt|sentinelone.*threat|confidenceLevel.*malicious|threatInfo.*malicious|sentinelone.*malware|classification.*Malware.*sentinelone)" },
+      // SentinelOne's own field names, which is the only part of an S1 alert
+      // that is stable. confidenceLevel, analystVerdict and mitigationStatus are
+      // enums the console and the webhook both emit verbatim; `|Threats|` is the
+      // CEF device-event class. The prose branches this replaces waited for a
+      // collector to write the sentence "SentinelOne detected malicious
+      // activity", which no S1 integration does.
+      //
+      // EVERY branch carries an S1-only token, and that is a correction rather
+      // than a style. The first draft of this rewrite matched a bare
+      // `classification: Malware` — and Cylance writes exactly that, so this
+      // rule claimed a Cylance quarantine as a SentinelOne detection until a
+      // scenario for the Cylance rule caught it two steps later. Cross-vendor
+      // attribution is the failure mode of the whole vendor-verdict tier: the
+      // reporting product has to be inside the branch, not merely nearby.
+      // "Proxy Blocked Malicious URL" was fixed in this same release for the
+      // identical reason, in the identical way.
+      { field: "message", operator: "regex", value: "(?i)(confidenceLevel[\"'\\s:=]{1,4}\"?malicious|analystVerdict[\"'\\s:=]{1,4}\"?true_positive|threatInfo[^\\n]{0,60}classification[\"'\\s:=]{1,4}\"?(?:Malware|Ransomware|Trojan|Infostealer)\\b|mitigationStatus[\"'\\s:=]{1,4}\"?(?:not_mitigated|failed)|SentinelOne[^\\n]{0,50}\\|Threats\\||\\bagentDetect(?:edAt|ionInfo)\\b|SentinelOne[^\\n]{0,60}(?:threat|malware)[^\\n]{0,40}(?:not[\\s_-]?mitigated|unresolved|still active))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -608,7 +624,8 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects threats quarantined or blocked by Cylance AI-based endpoint protection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CylancePROTECT.*ThreatFound|Cylance.*threat.*quarantine|Cylance.*Status=Quarantined|cylance.*malicious|cylance.*Score=1[0-9][0-9]|CylancePROTECT.*Status=Quarantined)" },
+      // The fifth vendor in the verdict tier, written the same way as the other four: on the product's own schema rather than a sentence about it. Cylance emits Event Name: threat_found, a Status of Quarantined or Abnormal, and a Cylance Score whose magnitude is the confidence -- the score is written NEGATIVE for unsafe files, which is why the sign is optional here and the old `Score=1[0-9][0-9]` branch could never match a real line.
+      { field: "message", operator: "regex", value: "(?i)((?:Cylance(?:PROTECT|OPTICS)?)[^\\n]{0,90}(?:threat_found|ThreatFound|Status[\\s:=\"']{1,4}(?:Quarantined|Abnormal|Unsafe)|Is[\\s_-]?Malware[\\s:=\"']{1,4}True)|Cylance[\\s_-]?Score[\\s:=\"']{1,4}-?(?:100|[6-9][0-9])\\b|Event[\\s_-]?Name[\\s:=\"']{1,4}threat_found\\b|Cylance(?:PROTECT)?[^\\n]{0,70}(?:Sub-?)?[Cc]lassification[\\s:=\"']{1,4}(?:Malware|Trojan|Ransom|PUP|Dual[\\s_-]?Use))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -623,7 +640,8 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects identity-based threats reported by CrowdStrike Falcon Identity Protection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IdentityProtectionEvent|event_type.*IdentityProtect|CrowdStrike.*identity.*protect|kerberoasting.*crowdstrike|DetectDescription.*Kerberoasting|CrowdStrike.*Credential.*Access)" },
+      // Falcon Identity Protection is a separate sensor with its own event stream, and it is worth its own rule because the response is different -- an identity finding is answered in the directory, not on the endpoint. IdentityProtectionEvent and IdpPolicyRuleTriggered are its event types; the detection-name branch lists what it actually calls the findings.
+      { field: "message", operator: "regex", value: "(?i)(\\bIdentityProtectionEvent\\b|event_type[\"'\\s:=]{1,4}\"?IdentityProtect|\\bIdpPolicyRuleTriggered\\b|(?:CrowdStrike|Falcon)[^\\n]{0,50}Identity Protection[^\\n]{0,60}(?:detect|alert|risk|block|trigger)|(?:DetectName|DetectDescription)[\"'\\s:=]{1,4}\"?[^\\n]{0,40}(?:Kerberoast|Golden Ticket|Pass[\\s_-]?the[\\s_-]?(?:Hash|Ticket)|DCSync|NTLM Relay))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -640,7 +658,22 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects proxy (Zscaler/BlueCoat) blocking access to malicious URLs or threat categories.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(action.*Blocked.*threatname|urlcategory.*Malicious|threat.*blocked.*proxy|zscaler.*Blocked.*threat|proxy.*malicious.*block|threatname.*Trojan|urlcategory.*Malicious.URLs)" },
+      // Found by a SentinelOne scenario, which is the wrong way round:
+      // `threatname.*Trojan` bridged an unbounded gap and matched an EDR line
+      // carrying "threatName":"Trojan.GenericKD", so a web-proxy rule claimed an
+      // endpoint detection. The reporting product read like the blocking one.
+      // Rewritten on what a proxy actually logs — Zscaler's action/urlcategory/
+      // threatname triple, ProxySG's sc-filter-result and x-virus-id, a Squid
+      // TCP_DENIED.
+      //
+      // The first draft required a proxy FIELD near the block and not a
+      // malicious VALUE in it, so `action=Blocked reason=Policy
+      // urlcategory=Streaming Media` matched — every acceptable-use block in the
+      // estate, which is the overwhelming majority of them. The threatname
+      // branch now needs a value, and the lookahead exists because Zscaler
+      // writes `threatname=None` on a clean block rather than omitting the
+      // field. A benign template holds that line open.
+      { field: "message", operator: "regex", value: "(?i)((?:action|sc-filter-result|s-action|proxy_action)[\"'\\s:=]{1,4}\"?(?:Blocked|BLOCK|DENIED|block-url|TCP_DENIED)\\b[^\\n]{0,140}(?:threatname|threatclass|x-virus-id)[\\s:=\"']{1,4}(?!None\\b|none\\b|-|\"\")\\S|(?:urlcategory|cs-categories|url_?category)[\"'\\s:=]{1,4}\"?[^\\n]{0,30}(?:Malicious|Malware|Phishing|Spyware|Botnet|Command[\\s_-]?and[\\s_-]?Control)|\\bx-virus-id\\b|(?:zscaler|proxysg|bluecoat|\\bsquid\\b|\\bmcafee[\\s_-]?web)[^\\n]{0,70}(?:blocked|denied)[^\\n]{0,50}(?:threat|malicious|malware|phish))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1898,21 +1931,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.005"],
   },
-  {
-    name: "LSASS Memory Read Attempt",
-    description: "Detects attempts to read LSASS process memory for credential dumping.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lsass.*PROCESS_VM_READ|OpenProcess.*lsass|LSASS.*memory.*read|credential.*dumping.*lsass|lsass.*memory.*access|cs1=lsass\\.exe)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "LSASS Memory Read (Credential Dumping)",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.001"],
-  },
 
   // ── Batch 127 – Web App Attacks & Database ────────────────────────────────
   {
@@ -1989,7 +2007,8 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects MySQL LOAD DATA INFILE reading sensitive OS files like /etc/passwd.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LOAD DATA.*\\/etc\\/passwd|LOAD DATA.*INFILE.*etc\\/passwd|mysql.*sensitive.*file.*read|LOAD.*INFILE.*sensitive|LOAD.*\\/etc\\/shadow)" },
+      // The old pattern knew LOAD DATA INFILE and nothing else, so it missed the two forms that matter more: LOAD_FILE() inside a SELECT, which is how a SQL injection reads a file without any privilege to run LOAD DATA, and the hex-encoded path that evades a naive quote-matching filter (0x2f is a leading slash). INTO OUTFILE is the write half of the same primitive and is how a webshell lands in the document root.
+      { field: "message", operator: "regex", value: "(?i)(LOAD[\\s_]?DATA[^\\n]{0,40}INFILE[^\\n]{0,40}['\"]?/(?:etc|proc|root|home|var/log)/|LOAD_FILE\\s{0,3}\\([^\\n]{0,20}(?:['\"]/(?:etc|proc|root|var)/|0x2f6574632f|0x2f70726f63)|INTO\\s{1,3}(?:OUTFILE|DUMPFILE)\\s{0,3}['\"][^\\n]{0,60}(?:\\.php|\\.jsp|\\.asp|/var/www|htdocs|wwwroot|\\.ssh|authorized_keys)|SELECT[^\\n]{0,60}\\bFROM\\s{1,3}mysql\\.user\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2096,12 +2115,9 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects emails with malicious attachments classified by email security gateways.",
     ruleType: "pattern_match",
     conditions: [
-      // Survivor of a pair with "Email Attachment Malware Detected". Keeps the
-      // Proofpoint fields that only this side had (classification, malwareScore)
-      // and folds in the generic gateway wording the other side read: an
-      // attachment quarantined or blocked with a malware family named, and the
-      // executable extensions a mail gateway strips.
+      // Survivor of a pair with "Email Attachment Malware Detected". Keeps the Proofpoint fields that only this side had (classification, malwareScore) and folds in the generic gateway wording the other side read: an attachment quarantined or blocked with a malware family named, and the executable extensions a mail gateway strips. The second condition is a 2.1124.0 fix: `classification` next to `malware` is a field SentinelOne and Cortex write too, and this rule was raising "Malicious Email Attachment Blocked" on an EDR verdict about a file on disk. Requiring mail context costs nothing here -- the rule is about email, so every genuine hit already has it.
       { field: "message", operator: "regex", value: "(?i)(classification[^\\n]{0,30}malware|malwareScore[\"'\\s:=]{1,4}[1-9][0-9]|(attachment|filename)[^\\n]{0,60}(quarantin|blocked|stripped)[^\\n]{0,40}(trojan|ransomware|malware|virus|exploit)|(trojan|ransomware|malware|virus)[^\\n]{0,40}(attachment|filename)|filename[^\\n]{0,40}\\.(exe|scr|js|vbs|hta|iso|img|lnk)\\b[^\\n]{0,40}(block|quarantin|malware))" },
+      { field: "message", operator: "regex", value: "(?i)(\\battachment|\\bfilename|\\bmessage[\\s_-]?id\\b|\\bmessageID\\b|\\brecipient|\\bsender\\b|\\bmailfrom|\\bfrom=|\\bsubject\\b|\\bsmtp\\b|\\bmailbox\\b|\\bmail[\\s_-]?(?:gw|gateway|flow)\\b|proofpoint|mimecast|barracuda|ironport|exchange online|\\bo365\\b|\\bmail\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

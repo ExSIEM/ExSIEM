@@ -17467,7 +17467,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 882;
+  const CEILING = 863;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -17508,6 +17508,46 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // otherwise unrelated, and counting it would pair them.
   ok(/not_regex[^\n]{0,80}(exclusions are not evidence|continue)/.test(tool),
     "853: …and ignores not_regex conditions, because an exclusion is not evidence of what a rule detects");
+}
+
+// ── 854. The name audit answers the PRE-FLIGHT question without a floor ─────
+{
+  // 853's sibling, and it exists because the evidence audit has a measured blind
+  // spot on prose chains — the name audit is what finds those, and it was
+  // failing to.
+  //
+  // The library-wide sweep scores at 0.60 and shows the top 40, which is right
+  // for a backlog listing and wrong for the question asked before rewriting one
+  // rule. Two rewrites, one release apart, turned out to duplicate a PROVEN rule
+  // sitting beside them, and BOTH pairs scored below that floor:
+  //
+  //     Kernel Exploit for Local Privilege Escalation
+  //     Linux Kernel Exploit Detected                       0.33
+  //     Windows Accessibility Feature Backdoor
+  //     Accessibility Feature Hijacking (Sticky Keys)       0.29
+  //
+  // Neither could ever appear in the sweep. Both were obvious side by side. So
+  // `--rule "<name>"` drops the floor entirely for one rule, and this invariant
+  // pins that it actually does: the check below asks for the neighbours of a
+  // real rule and requires at least one pair scoring BELOW the sweep floor to
+  // come back. Restore the 0.60 default in ONLY mode and this goes red, which is
+  // the only property worth pinning — the output format is decoration.
+  const audit = read("tools/rule-name-collision-audit.mjs");
+  ok(/--rule/.test(audit) && /ONLY/.test(audit),
+    "854: the name audit has a per-rule pre-flight mode");
+  // Spawned rather than reimplemented: a source-text assertion on the ternary
+  // that sets the floor would pass while the tool printed nothing.
+  const { execFileSync } = await import("child_process");
+  const out = execFileSync(join(ROOT, "node_modules/.bin/tsx"),
+    [join(ROOT, "tools/rule-name-collision-audit.mjs"),
+      "--rule", "Accessibility Feature Hijacking (Sticky Keys)"],
+    { cwd: ROOT, encoding: "utf8", timeout: 180_000,
+      env: { ...process.env, EXSIEM_OFFLINE: "true" } });
+  const scores = [...out.matchAll(/^\s+(?:⚠ same technique|\s+name only\s+)\s+(\d\.\d\d)$/gm)].map((m) => Number(m[1]));
+  ok(scores.length > 0,
+    `854: pre-flight returns neighbours for a real rule  [got ${scores.length}]`);
+  ok(scores.some((s) => s < 0.6),
+    `854: …and returns pairs BELOW the sweep's 0.60 floor, which is the whole point — both duplicates it was built to catch scored 0.29 and 0.33  [lowest ${Math.min(...scores)}]`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

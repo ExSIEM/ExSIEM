@@ -3,6 +3,159 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1124.0] - 2026-08-25
+
+### Five EDR rules waited for a sentence no product writes
+
+The vendor-verdict tier was five rules, all critical, all prose chains, all
+UNTESTED. Each one was written as though a collector would emit an English
+summary of the alert:
+
+    CrowdStrike.*Falcon.*prevention.*critical
+    Cortex.*XDR.*high.*severity.*incident
+    SentinelOne.*malicious.*detect
+    Defender.*for.*Endpoint.*critical.*alert
+    Cylance.*Score=1[0-9][0-9]
+
+What the products emit is their own schema, and it is entirely specific:
+
+- **CrowdStrike** writes `PatternDispositionDescription: Prevention, process was
+  blocked from execution.` and a `FalconHostLink` back into the console. The
+  severity field alone is not enough and now needs a detection field beside it.
+- **Cortex XDR** writes severity as an enum — `SEV_040_HIGH`, `SEV_050_CRITICAL`
+  — never as an adjective, plus `action_pretty`, `xdr_url` and `alert_name`.
+- **SentinelOne** writes `confidenceLevel: malicious`, `analystVerdict:
+  true_positive` and `mitigationStatus: not_mitigated`.
+- **Defender** writes `ServiceSource: Microsoft Defender for Endpoint`,
+  `DetectionSource` and `ThreatFamilyName` in the XDR schema — and on the half of
+  an estate that has no XDR licence, it writes **event 1116** to the on-box
+  Windows Defender Operational log and nothing else at all. That half had no
+  coverage here before.
+- **Cylance** writes `Event Name: threat_found` and a `Cylance Score` whose
+  magnitude is the confidence. The score is **negative** for unsafe files, which
+  is why the old `Score=1[0-9][0-9]` branch could not have matched a real line
+  even if the rest of the rule had worked.
+
+All five are now PROVEN. `EDR High-Confidence Malware Detection` was withdrawn
+rather than rewritten: it matched a product name AND a high-confidence verdict,
+which is the union of the five, so every event it could catch now raises a
+better-named alert. Keeping it would put two rows on the queue for one detection.
+The per-vendor split is worth having — an analyst wants to know *which* sensor
+spoke, because the answer decides where the response happens.
+
+`Endpoint Security Product Blocked Malware` was NOT withdrawn alongside it, and
+the difference matters: that rule matches the parsed `source` and `action`
+fields, anchored, rather than the message text. It is a different mechanism, not
+a sixth copy.
+
+### Two cross-vendor misattributions, and then a third, self-inflicted
+
+Writing the SentinelOne scenarios surfaced two rules quietly claiming other
+products' work:
+
+- **Proxy Blocked Malicious URL** held `threatname.*Trojan`. The unbounded bridge
+  crossed a whole SentinelOne line carrying `"threatName":"Trojan.GenericKD"`, so
+  a web-proxy rule raised "Proxy Blocked Malicious URL" on an endpoint detection.
+  The reporting product read like the blocking one.
+- **Malicious Email Attachment Detected** held `classification[^\n]{0,30}malware`
+  — a field SentinelOne and Cortex both write. It was raising "Malicious Email
+  Attachment Blocked" on an EDR verdict about a file on disk. It now carries a
+  second condition requiring mail context, which costs nothing: the rule is about
+  email, so every genuine hit already has it.
+
+Then the first draft of the SentinelOne rewrite made the same mistake in the same
+release, matching a bare `classification: Malware` — and Cylance writes exactly
+that, so the new rule stole a Cylance quarantine until the Cylance scenario
+caught it two steps later. Every branch in the tier now carries a token only its
+own vendor writes. The failure mode wants to happen; nearby is not the same as
+inside.
+
+### The name audit grew a pre-flight mode, because it kept missing
+
+Two rewrites, one release apart, turned out to duplicate a PROVEN rule sitting
+right beside them:
+
+| | | score |
+|---|---|---|
+| 2.1123.0 | Kernel Exploit for Local Privilege Escalation ↔ Linux Kernel Exploit Detected | 0.33 |
+| 2.1124.0 | Windows Accessibility Feature Backdoor ↔ Accessibility Feature Hijacking (Sticky Keys) | 0.29 |
+
+The library-wide sweep scores at **0.60** and shows the top 40. Both pairs are
+below the floor, so neither could ever have appeared in it — and both are obvious
+the moment the two names are on one screen.
+
+`tools/rule-name-collision-audit.mjs --rule "<name>"` now drops the floor
+entirely for one rule and prints its nearest neighbours at any score. Run before
+the rewrite it costs seconds; the alternative cost a full corpus run and a
+retraction, twice. Invariant **854** pins the property that matters — that
+pre-flight returns pairs *below* the sweep floor — and it was shown to fail by
+restoring the 0.60 default, which turns it red immediately.
+
+Running it over the rest of this batch found two more EDR rules nobody had
+listed, `Carbon Black Critical Alert` and `CylancePROTECT Threat Detection`, and
+that is how Cylance came to be the fifth vendor here.
+
+The accessibility rewrite was retired into the survivor and nothing was folded
+back: the existing rule already read the IFEO Debugger value and the overwritten
+binary, and it carries a `not_regex` for winsxs and TrustedInstaller that the
+rewrite did not have. It is strictly better.
+
+### Eight more duplicates, in three clusters
+
+- **Sandworm, three rules.** `Sandworm/BlackEnergy Activity Detected` is PROVEN
+  and lists the 2015–2018 material. Neither of the other two had a working
+  branch, but between them they named **WhisperGate, HermeticWiper, CaddyWiper,
+  Industroyer2 and AcidRain** — the group's 2022 Ukraine campaign and its most
+  recent work. Those went into the survivor *before* the two were removed.
+  Retiring a rule must never lose a token.
+- **Memory-resident, two rules**, against a PROVEN rule that reads the API calls
+  themselves — `CreateRemoteThread`, `NtMapViewOfSection`, `SetWindowsHookEx`.
+  The only two ideas they added, hollowing and in-memory shellcode, are owned by
+  live rules of their own.
+- **LSASS, three rules.** The survivor reads granted-access masks,
+  `MiniDumpWriteDump`, comsvcs, procdump, nanodump and `PROCESS_VM_READ`. The
+  retired one's every branch was already inside it.
+
+Plus `Memory Forensics Tool Execution` against `Memory Forensics Tool Executed`,
+which differ by a suffix and by one listing the tools while the other describes
+them.
+
+What was **not** retired is worth naming too. `LLM Prompt Injection Attack` and
+`LLM Prompt Injection Attempt` look like exactly that duplicate class and are
+not: both are PROVEN, and they differ by threshold and severity — one alert per
+attempt at medium, three in a window at high. Similar names are a lead, never the
+finding.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| detection efficacy | 840/840 | **857/857** (floor 636) |
+| false positives, clean corpus | 0.00% | **0.00%** |
+| alert multiplicity (mean / worst / covered) | 1.48 / 4 / 790 | **1.47 / 4 / 807** |
+| rules PROVEN | 595 | **604** |
+| rules UNTESTED | 904 | **886** |
+| critical + UNTESTED | 133 | **119** |
+| prose-chain conditions (ratchet) | 882 | **863** |
+| shipped rules | 1,522 | **1,513** |
+
+Three of the new benign templates tripped rules on their first run and all three
+were acted on rather than accepted: Cylance fired on a `threat_changed` status
+change, the proxy rule fired on `action=Blocked reason=Policy urlcategory=
+Streaming Media` because the first draft required a proxy *field* near the block
+rather than a malicious *value* in it, and one template was **withdrawn** because
+it was not actually benign — an S1 line reading `classification: Malware` is a
+malware verdict, and the rule firing on it was right. A clean template has to be
+benign for every rule in the library, not just the one it was written for. That
+fix is proven on the scenario side instead.
+
+Every gate was run on a reseeded database — `test:gate` (3,116 invariants),
+efficacy, both benches, `rules:healthy`, `rules:reachable`, `rules:deadbranch`,
+`rules:collide`, `rules:verify`, `parsers:claims` and `repo-integrity` — all
+green. Nothing here was exercised against a live customer estate; the corpora are
+curated, and the false-positive rate is a lower bound on noise rather than a
+guarantee.
+
 ## [2.1123.0] - 2026-08-25
 
 ### Four rules for one open Redis, and all four were dead

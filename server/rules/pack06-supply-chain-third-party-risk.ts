@@ -570,21 +570,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── Forensic & Incident Response Triggers ────────────────────────────────
   {
-    name: "Memory Forensics Tool Execution",
-    description: "Detects execution of memory forensics tools on production systems (authorized or unauthorized).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(volatility.*memory.*analysis|Rekall.*forensic.*exec|WinPmem.*memory.*dump|DumpIt.*memory.*acquisition|memory.*forensic.*tool.*prod)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "Memory Forensics Tool Executed on Production System",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1005"],
-  },
-  {
     name: "Evidence Destruction - Secure Delete Tool",
     description: "Detects use of secure deletion tools intended to destroy forensic evidence.",
     ruleType: "pattern_match",
@@ -796,21 +781,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
   },
 
   // ── Threat Actor Technique Clustering ────────────────────────────────────
-  {
-    name: "Sandworm Destructive Attack Indicator",
-    description: "Detects Sandworm (GRU) attack indicators including NotPetya/Industroyer-style activity.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Sandworm.*wiper.*detect|Industroyer.*ICS.*attack|NotPetya.*like.*behavior|GRU.*attack.*indicator|VPNFilter.*network.*attack|Sandworm.*destructive)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Sandworm Destructive Attack Indicators Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1561"],
-  },
 
   // ── Virtualization & Hypervisor Attacks ───────────────────────────────────
   {

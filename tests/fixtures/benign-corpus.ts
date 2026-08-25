@@ -1395,4 +1395,44 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 25 09:3{i}:00 ws-447{i} crowdstrike: SeverityName: Informational — Falcon sensor heartbeat received from host ws-447{i}, sensor 7.1{i}` },
   { id: "vulnscan-high-finding", bucket: "clean", why: "A vulnerability scan reports dozens of high-severity findings per host and would trip a three-per-host threshold on its own. The rule is bounded to detection and prevention verdicts.",
     line: `<134>Aug 25 09:3{i}:00 vulnmgmt qualys: QID 3801{i} severity High — TLS 1.0 enabled on 10.4.1.{i}:443, remediation available in the patch catalogue` },
+
+  // ── 2.1124.0 ──────────────────────────────────────────────────────────────
+  // The vendor-verdict tier is the easiest place in the library to be noisy,
+  // because every EDR emits far more routine telemetry than detections and all
+  // of it carries the product's name. These decoys are the routine half of each
+  // vendor's own schema — a clean scan result, an informational status, a
+  // sensor version. The proxy line is the reverse case: a benign category on a
+  // block, which is what an allow-list violation looks like and is not malware.
+  { id: "s1-clean-scan", bucket: "clean", why: "SentinelOne reports every completed scan, and most find nothing. The rule reads confidenceLevel, analystVerdict and mitigationStatus — the fields a real threat carries.",
+    line: `<134>Aug 25 10:0{i}:00 ws-447{i} sentinelone: Full Disk Scan finished on ws-447{i}, filesScanned: 41{i}203, threatsFound: 0, agentVersion: 24.2.3.{i}` },
+  { id: "s1-false-positive-verdict", bucket: "clean", why: "An analyst marking a detection a false positive is the workflow working. analystVerdict has to be true_positive for the rule to read it as a finding.",
+    line: `<134>Aug 25 10:0{i}:00 ws-447{i} sentinelone: threatInfo: {"threatName":"Generic.Heuristic","confidenceLevel":"suspicious","analystVerdict":"false_positive","mitigationStatus":"mitigated"}` },
+  { id: "falcon-sensor-informational", bucket: "clean", why: "Falcon streams status and inventory events continuously. PatternDisposition and FalconHostLink only appear on a detection.",
+    line: `<134>Aug 25 10:0{i}:00 ws-447{i} crowdstrike: SensorHeartbeat — AgentVersion: 7.1{i}.17{i}06, SeverityName: Informational, ReducedFunctionalityMode: no` },
+  { id: "defender-1001-scan-finished", bucket: "clean", why: "Defender logs a completed scan on every endpoint every day. ServiceSource, DetectionSource and ThreatFamilyName only appear on an alert.",
+    line: `<13>Aug 25 10:1{i}:00 ws-447{i} Microsoft-Windows-Windows Defender: 1001 An antimalware scan has finished. ScanType: Antimalware, ThreatsDetected: 0, Duration: {i}m14s` },
+  { id: "cortex-low-severity", bucket: "clean", why: "Cortex writes its severity as an enum, and most alerts are SEV_020_LOW or SEV_030_MEDIUM. The rule reads SEV_040 and SEV_050.",
+    line: `<134>Aug 25 10:1{i}:00 cortex-xdr paloalto: alert_name=Uncommon parent process severity=SEV_020_LOW action_pretty=Detected (Reported) agent_hostname=ws-447{i}` },
+  { id: "cylance-safe-file", bucket: "clean", why: "Cylance scores every executable it sees and the great majority come back safe. The rule needs a quarantine status or an unsafe-magnitude score.",
+    line: `<134>Aug 25 10:2{i}:00 ws-447{i} cylance: Event Type: Threat, Event Name: threat_changed, File Name: setup{i}.exe, Cylance Score: 12, Status: Allowed, Classification: File Unavailable` },
+  { id: "proxy-block-policy-category", bucket: "clean", why: "A proxy blocks far more on acceptable-use policy than on threats — streaming, shopping, social. The rule needs a malicious category or a threat field beside the block.",
+    line: `<134>Aug 25 10:2{i}:00 zscaler-nss zscaler: action=Blocked reason=Policy urlcategory=Streaming Media url=hxxps://video{i}.example.com/ user=jdoe{i}@acme.com` },
+  // WITHDRAWN, and worth leaving the reasoning here rather than a gap.
+  //
+  // A template read `sentinelone: agentDetectionInfo — classification: Malware,
+  // filePath: C:\Users\Public\a.exe`, to hold open the fix that stopped
+  // "Malicious Email Attachment Detected" claiming EDR verdicts as mail
+  // findings. It did hold that open. It was also, plainly, a malware verdict —
+  // so "SentinelOne Threat Detection" fired on it and was RIGHT to. A clean
+  // template has to be benign for every rule in the library, not just the one
+  // it was written for, and this one was benign for exactly one.
+  //
+  // The fix is proven on the scenario side instead, which is where it belongs:
+  // before it, the SentinelOne attack scenarios raised "Malicious Email
+  // Attachment Blocked"; after it, they do not. That is the same evidence
+  // without asking the corpus to call an attack routine.
+  { id: "jenkins-normal-build", bucket: "clean", why: "Jenkins serves build pages and console output all day. The rule reads the script console endpoints, the CLI @file form and the Groovy stack trace.",
+    line: `<14>Aug 25 10:3{i}:00 jenkins01 jenkins: 10.4.1.{i} - jdoe [25/Aug/2026:10:30:00 +0000] "GET /jenkins/job/acme-api/41{i}/console HTTP/1.1" 200 88{i}1` },
+  { id: "mysql-normal-outfile-report", bucket: "policy", why: "Analysts export query results with INTO OUTFILE legitimately. The rule needs the destination to be a webroot, an ssh directory or a script extension.",
+    line: `<134>Aug 25 10:3{i}:00 db01 mysqld: Query  SELECT order_id, total FROM sales WHERE day = '2026-08-2{i}' INTO OUTFILE '/var/lib/mysql-files/sales-2{i}.csv'` },
 ];

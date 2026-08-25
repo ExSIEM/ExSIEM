@@ -1665,21 +1665,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1112"],
   },
-  {
-    name: "Memory Resident Malware - No File on Disk",
-    description: "Detects fileless malware indicators running entirely in memory without disk presence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fileless.*malware.*detect|memory.*resident.*no.*disk|in-memory.*payload.*execute|fileless.*attack.*no.*file|process.*exec.*no.*file.*disk)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Fileless In-Memory Malware Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055"],
-  },
 
   // ── Threat Intelligence Enrichment ────────────────────────────────────────
   {

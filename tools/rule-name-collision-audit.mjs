@@ -29,7 +29,29 @@
 // So this prints a worklist ordered by how likely a pair is to be one detection,
 // and says plainly what it cannot see.
 //
-// Run: node tools/rule-name-collision-audit.mjs
+// ── TWO MODES, AND THE SECOND ONE EXISTS BECAUSE OF TWO MISTAKES ─────────────
+//
+// The library-wide listing needs a floor or it prints thousands of pairs, so it
+// scores at 0.60 and shows the top 40. That floor is right for a backlog sweep
+// and WRONG for the question you ask before rewriting one rule, which is "what
+// else in here already does this?" Two rewrites in 2.1123.0 and 2.1124.0 were
+// duplicates of a PROVEN rule sitting next to them, and BOTH pairs scored below
+// the floor:
+//
+//     Kernel Exploit for Local Privilege Escalation
+//     Linux Kernel Exploit Detected                       0.33
+//
+//     Windows Accessibility Feature Backdoor
+//     Accessibility Feature Hijacking (Sticky Keys)       0.29
+//
+// Neither would ever appear in the sweep. Both are obvious the moment you see
+// them side by side. So: `--rule "<name>"` drops the floor entirely for ONE rule
+// and prints its nearest neighbours by name at any score. Reading ten names
+// costs seconds; the alternative cost a full corpus run and a retraction, twice.
+//
+// Run: node tools/rule-name-collision-audit.mjs                  (sweep)
+//      node tools/rule-name-collision-audit.mjs --rule "<name>"  (pre-flight)
+//      node tools/rule-name-collision-audit.mjs --min 0.4        (wider sweep)
 
 import { randomBytes } from "node:crypto";
 process.env.SESSION_SECRET ||= randomBytes(48).toString("hex");
@@ -58,6 +80,15 @@ const jaccard = (a, b) => {
   return shared / (a.size + b.size - shared);
 };
 
+const argOf = (flag, dflt) => {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
+};
+const ONLY = argOf("--rule", null);
+// Pre-flight mode has no floor. The whole point is to see the neighbours a sweep
+// threshold hides, and for one rule the list is short enough to read anyway.
+const MIN = Number(argOf("--min", ONLY ? "0" : "0.6"));
+
 const rules = OUT_OF_BOX_RULES.filter((r) => r?.name);
 const prepared = rules.map((r) => ({
   name: r.name,
@@ -66,12 +97,18 @@ const prepared = rules.map((r) => ({
   w: words(r.name),
 }));
 
+if (ONLY && !prepared.some((p) => p.name === ONLY)) {
+  console.error(`no rule named ${JSON.stringify(ONLY)} in the library`);
+  process.exit(2);
+}
+
 const pairs = [];
 for (let i = 0; i < prepared.length; i++) {
   for (let j = i + 1; j < prepared.length; j++) {
     const a = prepared[i], b = prepared[j];
+    if (ONLY && a.name !== ONLY && b.name !== ONLY) continue;
     const score = jaccard(a.w, b.w);
-    if (score < 0.6) continue;
+    if (score <= 0 || score < MIN) continue;
     // A shared ATT&CK technique is the strongest corroboration a name-only check
     // can get: same words AND same technique is very rarely two real detections.
     const sameTech = Boolean(a.tech) && a.tech === b.tech;
@@ -81,14 +118,14 @@ for (let i = 0; i < prepared.length; i++) {
 pairs.sort((x, y) => (y.sameTech - x.sameTech) || (y.score - x.score) || x.a.localeCompare(y.a));
 
 console.log("═══════════════════════════════════════════════════════════════");
-console.log("  RULE NAME COLLISIONS — candidate duplicate pairs");
+console.log(ONLY ? `  NEIGHBOURS OF — ${ONLY}` : "  RULE NAME COLLISIONS — candidate duplicate pairs");
 console.log("═══════════════════════════════════════════════════════════════");
 console.log(`  rules audited        ${String(rules.length).padStart(5)}`);
-console.log(`  candidate pairs      ${String(pairs.length).padStart(5)}   name overlap >= 0.60 after dropping filler words`);
+console.log(`  candidate pairs      ${String(pairs.length).padStart(5)}   name overlap >= ${MIN.toFixed(2)} after dropping filler words`);
 console.log(`   · same technique    ${String(pairs.filter((p) => p.sameTech).length).padStart(5)}   strongest signal — judge these first`);
 console.log(`   · different/no tech ${String(pairs.filter((p) => !p.sameTech).length).padStart(5)}`);
 console.log("───────────────────────────────────────────────────────────────");
-const show = pairs.slice(0, 40);
+const show = pairs.slice(0, ONLY ? 12 : 40);
 for (const p of show) {
   console.log(`  ${p.sameTech ? "⚠ same technique" : "  name only     "}  ${p.score.toFixed(2)}`);
   console.log(`      [${p.sevA}] ${p.a}`);

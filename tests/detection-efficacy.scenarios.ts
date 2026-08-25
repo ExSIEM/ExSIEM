@@ -1161,4 +1161,28 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.002", desc: "Event Log service set to disabled with sc.exe", line: "<13>Aug 25 09:30:00 srv-12 Sysmon: Process Create: CommandLine: sc.exe config eventlog start= disabled" },
   { technique: "T1562.002", desc: "Service Control Manager reports the Event Log start type changed", line: "<13>Aug 25 09:31:00 srv-12 Service Control Manager: 7040 The start type of the Windows Event Log service was changed from auto start to disabled." },
   { technique: "T1078", desc: "EDR raises a critical-severity prevention on a host", line: "<134>Aug 25 09:35:00 ws-4471 crowdstrike: SeverityName: Critical — Falcon prevented Credential Theft via OS Credential Dumping on host ws-4471, detect id ldt:9f2b4a1c" },
+
+  // ── 2.1124.0 — the vendor-verdict tier ───────────────────────────────────
+  // Four EDR rules had been written as if a collector would emit the sentence
+  // "CrowdStrike detected a critical threat". None does. What each product
+  // actually emits is its own schema: PatternDisposition, SEV_040_HIGH,
+  // ServiceSource, confidenceLevel. These lines carry those fields, which is
+  // why the rules that read them are the first EDR rules here to be PROVEN.
+  { technique: "T1059", desc: "SentinelOne marks a threat malicious and unmitigated", line: "<134>Aug 25 10:01:00 ws-4471 sentinelone: threatInfo: {\"threatName\":\"Trojan.GenericKD\",\"classification\":\"Malware\",\"confidenceLevel\":\"malicious\",\"mitigationStatus\":\"not_mitigated\",\"analystVerdict\":\"true_positive\"}" },
+  { technique: "T1059", desc: "SentinelOne CEF threat event", line: "<134>Aug 25 10:02:00 s1-mgmt CEF:0|SentinelOne|Mgmt|24.2|3400|Threats|8|rt=1756116120000 agentDetectedAt=1756116110000 dvchost=ws-4471 act=Threat detected" },
+  { technique: "T1055", desc: "Falcon prevention blocks a process", line: "<134>Aug 25 10:05:00 ws-4471 crowdstrike: PatternDispositionDescription: Prevention, process was blocked from execution. DetectName: Credential Theft via OS Credential Dumping, Tactic: Credential Access" },
+  { technique: "T1055", desc: "Falcon detection carries a FalconHost link", line: "<134>Aug 25 10:06:00 ws-4471 crowdstrike: CEF:0|CrowdStrike|FalconHost|1.0|EppDetectionSummaryEvent|Detection|8|FalconHostLink=https://falcon.crowdstrike.com/activity/detections/detail/9f2b4a1c" },
+  { technique: "T1486", desc: "Defender XDR names its own service source", line: "<134>Aug 25 10:10:00 sentinel-conn defender: AlertInfo — ServiceSource: Microsoft Defender for Endpoint, Title: Ransomware behaviour detected, AlertSeverity: High, Category: Ransomware" },
+  { technique: "T1486", desc: "On-box Windows Defender reports malware", line: "<13>Aug 25 10:11:00 ws-4471 Microsoft-Windows-Windows Defender: 1116 The antimalware platform detected malware. ThreatFamilyName: Ransom:Win32/Conti, Action: Quarantine" },
+  { technique: "T1204.002", desc: "Cortex XDR raises a high-severity alert", line: "<134>Aug 25 10:15:00 cortex-xdr paloalto: alert_name=Suspicious process execution severity=SEV_040_HIGH action_pretty=Blocked (Prevented) agent_hostname=ws-4471 xdr_url=https://acme.xdr.paloaltonetworks.com/alerts/9f2b" },
+  { technique: "T1558.003", desc: "Falcon Identity Protection reports Kerberoasting", line: "<134>Aug 25 10:20:00 dc01 crowdstrike: IdentityProtectionEvent — DetectName: Kerberoasting, risk score 92, account svc-sql, domain acme.internal" },
+  { technique: "T1546.008", desc: "Sticky-keys debugger set on sethc.exe", line: "<13>Aug 25 10:25:00 srv-12 Sysmon: Registry value set: TargetObject: HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe\\Debugger Details: C:\\Windows\\System32\\cmd.exe" },
+  { technique: "T1546.008", desc: "utilman.exe overwritten with a shell", line: "<13>Aug 25 10:26:00 srv-12 Sysmon: Process Create: CommandLine: copy /y C:\\Windows\\System32\\cmd.exe C:\\Windows\\System32\\utilman.exe" },
+  { technique: "T1059", desc: "Jenkins Groovy script console invoked", line: "<14>Aug 25 10:30:00 jenkins01 jenkins: 10.9.9.9 - anonymous [25/Aug/2026:10:30:00 +0000] \"POST /jenkins/scriptText HTTP/1.1\" 200 41 — script=\"def p = new ProcessBuilder\"" },
+  { technique: "T1190", desc: "Jenkins CLI reads a file through CVE-2024-23897", line: "<134>Aug 25 10:31:00 jenkins01 jenkins: java -jar jenkins-cli.jar -s http://jenkins01:8080 connect-node @/etc/passwd — expandAtFiles argument accepted" },
+  { technique: "T1005", desc: "SQL injection reads /etc/passwd through LOAD_FILE", line: "<134>Aug 25 10:35:00 db01 mysqld: Query  SELECT LOAD_FILE('/etc/passwd') INTO @x FROM dual /* from 10.9.9.9 as webapp */" },
+  { technique: "T1505.003", desc: "MySQL writes a webshell with INTO OUTFILE", line: "<134>Aug 25 10:36:00 db01 mysqld: Query  SELECT 0x3c3f706870 INTO OUTFILE '/var/www/html/uploads/x.php'" },
+  { technique: "T1485", desc: "HermeticWiper identified on a Ukrainian host", line: "<134>Aug 25 10:40:00 srv-12 edr: HermeticWiper identified — signed EaseUS partition driver dropped as C:\\Windows\\System32\\drivers\\9f2b.sys, MBR overwrite attempted" },
+  { technique: "T1204.002", desc: "Cylance quarantines an unsafe file", line: "<134>Aug 25 10:45:00 ws-4471 cylance: Event Type: Threat, Event Name: threat_found, Device Name: ws-4471, File Name: invoice.exe, Cylance Score: -100, Status: Quarantined, Classification: Malware, Sub-classification: Trojan" },
+  { technique: "T1071.001", desc: "Zscaler blocks a URL in a malicious category", line: "<134>Aug 25 10:50:00 zscaler-nss zscaler: action=Blocked reason=Threat urlcategory=Malicious URLs threatname=HTML.Phish.Generic url=hxxp://acme-login.top/ user=jdoe@acme.com" },
 ];

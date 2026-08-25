@@ -1509,21 +1509,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTechniqueIds: ["T1204.002"],
   },
   {
-    name: "Memory-Resident Malware Indicator",
-    description: "Detects indicators of fileless, memory-resident malware including reflective DLL loading and in-memory execution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reflective.*DLL.*load|in-memory.*shellcode.*exec|process.*hollowing.*detect|fileless.*malware.*memory|RX.*memory.*inject.*no.*disk|memory.*only.*exec.*no.*file|in-process.*shellcode.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Memory-Resident Fileless Malware Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1620"],
-  },
-  {
     name: "Registry Key Hiding via Null Byte",
     description: "Detects malware hiding registry keys using null bytes or other tricks to evade registry security tools.",
     ruleType: "pattern_match",

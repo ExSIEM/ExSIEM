@@ -1151,7 +1151,13 @@ export const RULES_PACK13: SeedRule[] = [
       // The verdict branches STAY: a product that genuinely does say this is
       // real evidence. What is added is what the protocol actually puts on the
       // wire, so the rule no longer depends on somebody else's conclusion.
-      { field: "message", operator: "regex", value: "(?i)(\\bSandworm\\b|BlackEnergy|Industroyer|CRASHOVERRIDE|\\bKillDisk\\b|Cyclops[\\s_-]?Blink|VPNFilter|\\bTelebots\\b|\\bGreyEnergy\\b|NotPetya|\\bExPetr\\b|\\bOlympic[\\s_-]?Destroyer|haslo\\.(dat|exe)|\\bTANDIS\\b|Prestige[\\s_-]?ransom)" },
+      // 2.1124.0 absorbed the two dead Sandworm rules that sat beside this one.
+      // Neither contributed a working branch, but between them they named six
+      // families this rule did not: the 2022 Ukraine wipers (WhisperGate,
+      // HermeticWiper, CaddyWiper, Industroyer2) and AcidRain, the Viasat modem
+      // wiper. Those are the group's most recent work and the reason to keep the
+      // list growing rather than freeze it at the 2015-2018 material.
+      { field: "message", operator: "regex", value: "(?i)(\\bSandworm\\b|BlackEnergy|Industroyer2?|CRASHOVERRIDE|\\bKillDisk\\b|Cyclops[\\s_-]?Blink|VPNFilter|\\bTelebots\\b|\\bGreyEnergy\\b|NotPetya|\\bExPetr\\b|\\bOlympic[\\s_-]?Destroyer|haslo\\.(dat|exe)|\\bTANDIS\\b|Prestige[\\s_-]?ransom|WhisperGate|HermeticWiper|HermeticWizard|CaddyWiper|AcidRain|\\bAcidPour\\b|Voodoo[\\s_-]?Bear|\\bIsaacWiper\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1435,21 +1441,6 @@ export const RULES_PACK13: SeedRule[] = [
     alertTitle: "Image File Execution Options (IFEO) Injection Detected",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.012"],
-  },
-  {
-    name: "Windows Accessibility Feature Backdoor",
-    description: "Detects replacement of accessibility binaries (sethc.exe, osk.exe) with cmd.exe for backdoor.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sethc\\.exe.*replace.*cmd|osk\\.exe.*replace.*cmd|magnify\\.exe.*replace|utilman\\.exe.*backdoor|accessibility.*feature.*replace.*cmd|sticky.*key.*backdoor|narrator\\.exe.*replace.*cmd)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Accessibility Feature Backdoor (Sticky Keys) Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.008"],
   },
 
   // ── Batch 76: Windows Lateral Movement ───────────────────────────────────

@@ -1587,22 +1587,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTechniqueIds: ["T1562.001"],
   },
   {
-    name: "EDR High-Confidence Malware Detection",
-    description: "Forwards high-confidence malware detections from EDR platforms for unified SIEM case management and automated response.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "source", operator: "regex", value: "(?i)(CrowdStrike|SentinelOne|Carbon.*Black|Microsoft.*Defender.*ATP|Cortex.*XDR)" },
-      { field: "message", operator: "regex", value: "(?i)(prevention.*high|detection.*confidence.*(\\bhigh|\\bcritical)|malware.*blocked.*high|threat.*severity.*(\\bcritical|\\bhigh))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Malware",
-    alertTitle: "EDR High-Confidence Malware Detection",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
-  {
     name: "EDR Suspicious Parent-Child Process Relationship",
     description: "Detects suspicious parent-child process chains such as Office spawning shells, or browsers spawning cmd.exe.",
     ruleType: "pattern_match",

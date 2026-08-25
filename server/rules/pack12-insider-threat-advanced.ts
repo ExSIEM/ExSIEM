@@ -87,21 +87,6 @@ export const RULES_PACK12: SeedRule[] = [
   // behaviour instead would have restored exactly the OAuth conditions the
   // earlier fix removed for firing on routine single-tenant app consent.
   {
-    name: "Sandworm Ukraine Destructive Malware",
-    description: "Detects Sandworm (VOODOO BEAR) destructive malware indicators including Industroyer2, CaddyWiper, and HermeticWiper.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sandworm.*detect|voodoo.*bear.*malware|industroyer2.*detect|CaddyWiper.*detect|HermeticWiper.*detect|NotPetya.*sandworm|AcidRain.*wiper.*detect|WhisperGate.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "Sandworm Destructive Malware Activity Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1485"],
-  },
-  {
     name: "Salt Typhoon Telecom Espionage Activity",
     description: "Detects Salt Typhoon (Earth Estries/FamousSparrow) China-nexus APT targeting telecom carriers.",
     ruleType: "pattern_match",
@@ -1087,7 +1072,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects exploitation of Jenkins or other CI servers for remote code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(jenkins.*RCE.*exploit|jenkins.*script.*console.*exec|jenkins.*groovy.*script.*exec|jenkins.*pipeline.*malicious|jenkins.*unauthori[sz]ed.*exec|jenkins.*CVE.*exploit|jenkins.*remote.*code)" },
+      // Jenkins hands out remote code execution through documented endpoints, so the endpoints are the evidence: /scriptText and /script are the Groovy console, /securityRealm/user/.../descriptorByName is the 2018 pre-auth path, and jenkins-cli reading @/etc/passwd is CVE-2024-23897. GroovyShell and hudson.model.Hudson appear in the stack trace when one of them succeeds.
+      { field: "message", operator: "regex", value: "(?i)((?:POST|GET)[^\\n]{0,70}/(?:scriptText|script)\\b[^\\n]{0,70}(?:jenkins|hudson)|(?:jenkins|hudson)[^\\n]{0,70}(?:POST|GET)[^\\n]{0,40}/scriptText\\b|/securityRealm/user/[^\\s]{1,30}/descriptorByName/|jenkins-cli[^\\n]{0,70}@/(?:etc|proc|root|var)/|\\bGroovyShell\\b|groovy\\.lang\\.Groovy[^\\n]{0,40}(?:evaluate|Shell)|hudson\\.model\\.Hudson[^\\n]{0,60}(?:exec|Runtime))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1823,7 +1809,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects critical prevention actions by CrowdStrike Falcon EDR requiring SOC investigation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CrowdStrike.*Falcon.*prevention.*critical|Falcon.*EDR.*block.*critical.*threat|CrowdStrike.*detect.*critical|Falcon.*sensor.*critical.*alert|CrowdStrike.*endpoint.*critical.*block)" },
+      // PatternDisposition is what a Falcon detection actually carries -- the field that says whether the sensor blocked, killed or merely watched. FalconHostLink and the CrowdStrike|FalconHost CEF header are unique to this product. The severity branch requires a detection field beside it so a stray `Severity: High` from another product cannot claim to be a Falcon prevention.
+      { field: "message", operator: "regex", value: "(?i)(PatternDispositionDescription[^\\n]{0,80}(?:blocked|terminated|quarantined|prevented|killed)|\\bPatternDispositionValue\\b|CrowdStrike\\|FalconHost|\\bFalconHostLink\\b|(?:SeverityName|Severity)[\"'\\s:=]{1,4}\"?(?:Critical|High|[45])\\b[^\\n]{0,90}(?:DetectName|DetectDescription|Technique|Objective)|DetectName[\"'\\s:=]{1,4}\"?[^\\n]{0,60}(?:Credential|Ransom|Exploit|Malware|Injection))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1834,26 +1821,12 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1204"],
   },
   {
-    name: "SentinelOne Malicious Activity Detected",
-    description: "Detects SentinelOne EDR critical alerts requiring immediate analyst investigation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SentinelOne.*malicious.*detect|S1.*agent.*threat.*critical|SentinelOne.*suspicious.*activity.*critical|S1.*endpoint.*threat.*critical|SentinelOne.*EDR.*critical.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Malware",
-    alertTitle: "SentinelOne Critical Threat Detection",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1204"],
-  },
-  {
     name: "Microsoft Defender for Endpoint Critical Alert",
     description: "Detects Microsoft Defender for Endpoint critical severity alerts requiring SOC response.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Defender.*for.*Endpoint.*critical.*alert|MDE.*critical.*threat.*detect|Microsoft.*Defender.*EDR.*critical|Defender.*endpoint.*severity.*high.*critical|MDE.*alert.*category.*critical)" },
+      // ServiceSource and DetectionSource are the Defender XDR schema columns that name the sensor; ThreatFamilyName is the malware name it assigns. Event IDs 1116 and 1117 are the on-box Windows Defender Operational log, which is what a small estate forwards when it has no XDR licence at all -- that half of the estate had no coverage here before. AlertSeverity alone is not enough and has to sit near the word Defender, because Sentinel writes that column for every connected product.
+      { field: "message", operator: "regex", value: "(?i)(ServiceSource[\"'\\s:=]{1,4}\"?Microsoft Defender for Endpoint|DetectionSource[\"'\\s:=]{1,4}\"?(?:WindowsDefenderAtp|WindowsDefenderAv|AntivirusDetection|CustomDetection|SmartScreen|EDR)\\b|\\bThreatFamilyName\\b|Defender[^\\n]{0,80}AlertSeverity[\"'\\s:=]{1,4}\"?(?:High|Critical)\\b|AlertSeverity[\"'\\s:=]{1,4}\"?(?:High|Critical)\\b[^\\n]{0,80}Defender|\\b111[67]\\b[^\\n]{0,70}(?:malware|unwanted software|Defender)[^\\n]{0,40}(?:detect|action))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1868,7 +1841,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects high severity incidents from Palo Alto Cortex XDR requiring analyst investigation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Cortex.*XDR.*high.*severity.*incident|Palo.*Alto.*XDR.*critical.*detect|Cortex.*XDR.*malware.*critical|PAN.*cortex.*xdr.*incident.*critical|Cortex.*XDR.*alert.*high.*sev)" },
+      // Cortex writes its severity as an enum, not an adjective: SEV_040_HIGH and SEV_050_CRITICAL are literal strings in the alert payload and in the syslog forwarder's output. xdr_url and action_pretty are equally unique to this product. Every branch here is a token no other vendor emits, which is what the prose it replaces was reaching for and never got.
+      { field: "message", operator: "regex", value: "(?i)(Palo Alto Networks\\|Cortex XDR|\\bSEV_0[45]0?_?(?:HIGH|CRITICAL)\\b|severity[\"'\\s:=]{1,4}\"?SEV_0[45]|\\bxdr_url\\b|action_pretty[\"'\\s:=]{1,4}\"?[^\\n]{0,30}(?:Blocked|Prevented|Partially Blocked)|Cortex XDR[^\\n]{0,70}(?:alert_name|alert_category|mitre_tactic|agent_hostname))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
