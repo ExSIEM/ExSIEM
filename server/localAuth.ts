@@ -24,6 +24,57 @@ import { scheduleRegistrationPing } from './registrationPing';
 // list, un-revocable via the bulk-revoke endpoint, and exempt from the max-concurrent
 // cap. Dynamic import avoids the auth.ts <-> localAuth.ts import cycle; best-effort so a
 // bookkeeping failure never breaks a login.
+/**
+ * Record a login attempt in `login_events`.
+ *
+ * Every branch of /api/auth/login already wrote a `security_audit_events` row,
+ * but NOTHING outside the demo seeder ever wrote `login_events` — the
+ * purpose-built table the Security Dashboard's "Login Successes (24h)",
+ * "Login Failures (24h)" and "Suspicious Logins" panels read. On a real
+ * install those three panels therefore sat at 0 / 0 / empty forever, no matter
+ * how many people signed in: measured on a running node with twelve live
+ * sessions, `SELECT COUNT(*) FROM login_events` returned 0.
+ *
+ * The two tables are not redundant. security_audit_events is a generic audit
+ * stream keyed by eventType string; login_events carries the fields that make
+ * authentication analysable — a `success` boolean, a failure REASON, the auth
+ * method, and the suspicious flags — which is what the panels and any
+ * credential-stuffing analysis need.
+ *
+ * Fire-and-forget with a catch, exactly like the audit-event writes it sits
+ * beside: an analytics row must never add latency to, or fail, a login.
+ *
+ * NOTE on `suspicious`: deliberately left unset here. Nothing in the product
+ * computes impossible-travel / new-device for a live login yet — only the demo
+ * seeder invents those flags. Writing a hardcoded `false` is honest; inventing
+ * a value to light the panel up would not be.
+ */
+function recordLoginEvent(fields: {
+  userId?: string;
+  tenantId?: string;
+  email: string;
+  ip: string;
+  userAgent: string;
+  success: boolean;
+  failureReason?: string;
+}): void {
+  storage.createLoginEvent({
+    userId: fields.userId ?? null,
+    // Left NULL for an unknown email, on the same reasoning as the audit-event
+    // write below it: there is no tenant to attribute the attempt to, and
+    // inferring one files another tenant's history with an event that is not
+    // theirs. Such rows need a global/admin-scoped reader to surface.
+    tenantId: fields.tenantId || null,
+    email: fields.email,
+    ipAddress: fields.ip,
+    userAgent: fields.userAgent,
+    success: fields.success,
+    failureReason: fields.failureReason ?? null,
+    authMethod: 'password',
+  } as any).catch((err: any) =>
+    authLog.error(`Failed to record login event: ${err?.message ?? String(err)}`));
+}
+
 async function recordNativeSession(req: Request, user: any): Promise<void> {
   try {
     const { recordSessionCreation } = await import('./auth');
@@ -289,6 +340,7 @@ export function setupLocalAuth(app: Express) {
         // the answer: in an MSSP deployment that shows every tenant an event
         // belonging to none of them.
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for unknown email: ${email}`, details: { email, ip }, ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        recordLoginEvent({ email, ip, userAgent, success: false, failureReason: 'unknown_user' });
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
@@ -297,6 +349,7 @@ export function setupLocalAuth(app: Express) {
         // Return the same generic error as unknown-email / wrong-password so a
         // caller can't enumerate which addresses are SSO-only accounts. Run a
         // dummy bcrypt compare to keep timing uniform with the real path.
+        recordLoginEvent({ userId: user.id, tenantId: (user as any).tenantId, email, ip, userAgent, success: false, failureReason: 'no_local_password' });
         await bcrypt.compare(password, DUMMY_HASH);
         return res.status(401).json({ message: 'Invalid email or password' });
       }
@@ -321,6 +374,7 @@ export function setupLocalAuth(app: Express) {
       if (user.lockedUntil && new Date() < user.lockedUntil) {
         await bcrypt.compare(password, DUMMY_HASH); // constant-time: match the verify path
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for locked account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        recordLoginEvent({ userId: user.id, tenantId: (user as any).tenantId, email, ip, userAgent, success: false, failureReason: 'account_locked' });
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
@@ -330,6 +384,7 @@ export function setupLocalAuth(app: Express) {
         // read-modify-write here races a concurrent burst so the lockout never trips.
         const { loginAttempts: attempts } = await storage.registerAuthFailure(user.id);
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for ${email}: invalid password (attempt ${attempts})`, details: { userId: user.id, email, ip, attempts }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        recordLoginEvent({ userId: user.id, tenantId: (user as any).tenantId, email, ip, userAgent, success: false, failureReason: 'bad_password' });
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
@@ -341,6 +396,7 @@ export function setupLocalAuth(app: Express) {
       // can't lock everyone out.
       if ((user as any).isActive === false) {
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for deactivated account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        recordLoginEvent({ userId: user.id, tenantId: (user as any).tenantId, email, ip, userAgent, success: false, failureReason: 'account_deactivated' });
         return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
       }
 
@@ -392,6 +448,7 @@ export function setupLocalAuth(app: Express) {
 
       storage.createSecurityAuditEvent({ eventType: 'login_success', severity: 'low', source: 'authentication', description: `User ${email} logged in successfully`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'success' }).catch((err: any) => authLog.error(`Failed to record login_success audit event: ${err?.message ?? String(err)}`));
 
+      recordLoginEvent({ userId: user.id, tenantId: (user as any).tenantId, email, ip, userAgent, success: true });
       res.json({
         success: true,
         user: { id: user.id, email: user.email, role: (user as any).role || 'analyst' },
@@ -535,6 +592,10 @@ export function setupLocalAuth(app: Express) {
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
       await recordNativeSession(req, user);
 
+      recordLoginEvent({
+        userId: user.id, tenantId: (user as any).tenantId, email: user.email ?? '',
+        ip: req.ip || 'unknown', userAgent: req.get('User-Agent') || 'unknown', success: true,
+      });
       mfaAudit('success', backupCodeUsed ? 'backup_code' : 'totp', 'low');
 
       res.json({

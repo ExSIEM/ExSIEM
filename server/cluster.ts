@@ -509,6 +509,17 @@ interface WorkerStats {
   gateDroppedRateLimit: number;
   gateDroppedAI: number;
   gateAiClassified: number;
+  // Detection-pipeline counters, per worker. Same process-local problem as the
+  // ingest counters above: realtimePipeline's stats live in whichever worker
+  // ran the pipeline, so an API worker serving /api/system-status reads 0 for
+  // all of them. Carried here so the node-wide picture can be summed.
+  logsProcessed: number;
+  aiSampled: number;
+  aiAnalyzed: number;
+  aiErrors: number;
+  correlationMatches: number;
+  alertsCreated: number;
+  offensesCreated: number;
 }
 
 const workerStats = new Map<number, WorkerStats>();
@@ -836,6 +847,16 @@ function setupPrimaryMetrics(): void {
         gateDroppedRateLimit: msg.gateDroppedRateLimit ?? 0,
         gateDroppedAI: msg.gateDroppedAI ?? 0,
         gateAiClassified: msg.gateAiClassified ?? 0,
+        // Same coercion rationale as the spool counters above: a worker running
+        // older code mid-rolling-restart sends no pipeline fields, and
+        // `undefined` in a counter sum would make the node-wide total NaN.
+        logsProcessed: Number(msg.logsProcessed) || 0,
+        aiSampled: Number(msg.aiSampled) || 0,
+        aiAnalyzed: Number(msg.aiAnalyzed) || 0,
+        aiErrors: Number(msg.aiErrors) || 0,
+        correlationMatches: Number(msg.correlationMatches) || 0,
+        alertsCreated: Number(msg.alertsCreated) || 0,
+        offensesCreated: Number(msg.offensesCreated) || 0,
       });
     }
   });
@@ -936,6 +957,16 @@ export function reportWorkerStats(stats: {
   // counters: an older worker mid-rolling-restart contributes 0 rather than
   // making the node-wide total undefined.
   forwardDropped?: number;
+  // Detection-pipeline counters. Optional on the same contract as the spool
+  // counters: an older worker mid-rolling-restart contributes 0 rather than
+  // making the node-wide total undefined.
+  logsProcessed?: number;
+  aiSampled?: number;
+  aiAnalyzed?: number;
+  aiErrors?: number;
+  correlationMatches?: number;
+  alertsCreated?: number;
+  offensesCreated?: number;
 }): void {
   if (!cluster.worker) return; // single-process mode: no IPC needed
   ensureWorkerStatsReceiver(); // start caching the primary's broadcast snapshot
@@ -971,11 +1002,16 @@ export function getClusterStats(): {
   workers: WorkerStats[];
   totalEps: number;
   totalPeakEps: number;
+  totalEnqueued: number;
   totalWritten: number;
   totalDropped: number;
   workerCount: number;
   configuredWorkers: number;
+  totalSpooled: number;
+  spoolDroppedDiskFull: number;
+  spoolBytes: number;
   gate: Record<string, number>;
+  pipeline: Record<string, number>;
 } {
   // In a worker, read the snapshot the primary broadcast (workerStats is only
   // populated in the primary). In the primary / single-process, read the local
@@ -987,11 +1023,25 @@ export function getClusterStats(): {
   return {
     workers,
     totalEps:          sum('eps'),
+    // Sum of each worker's peak, which is an UPPER BOUND on the node's true peak
+    // (the workers' peaks need not have coincided). Reported as such rather than
+    // omitted: the alternative on an API worker is a flat 0, since that process
+    // never ingests anything.
     totalPeakEps:      sum('peakEps'),
+    // Carried per worker but never summed, so every cluster-wide consumer had to
+    // fall back to a process-local count that is 0 on any worker not doing ingest.
+    totalEnqueued:     sum('totalEnqueued'),
     totalWritten:      sum('totalWritten'),
     totalDropped:      sum('totalDropped'),
     workerCount:       workers.length,
     configuredWorkers: WORKER_COUNT,
+    // Spool back-pressure, node-wide. The health endpoint judges log_ingestion
+    // degraded from dropped/spooled counters; judged from an API worker's own
+    // (necessarily zero) copies, an ingest worker actively shedding events
+    // still read "healthy" on the operations dashboard.
+    totalSpooled:         sum('totalSpooled'),
+    spoolDroppedDiskFull: sum('spoolDroppedDiskFull'),
+    spoolBytes:           sum('spoolBytes'),
     gate: {
       total:              sum('gateTotal'),
       stored:             sum('gateStored'),
@@ -1002,6 +1052,20 @@ export function getClusterStats(): {
       droppedRateLimit:   sum('gateDroppedRateLimit'),
       droppedAI:          sum('gateDroppedAI'),
       aiClassified:       sum('gateAiClassified'),
+    },
+    // Node-wide detection pipeline. Without these, /api/system-status could only
+    // report the counters of whichever worker happened to serve the poll — which
+    // on a 4-worker node is the ingesting one about a quarter of the time, so the
+    // Detection Pipeline panel flapped between real numbers and all zeros between
+    // consecutive 15s refreshes.
+    pipeline: {
+      logsProcessed:      sum('logsProcessed'),
+      aiSampled:          sum('aiSampled'),
+      aiAnalyzed:         sum('aiAnalyzed'),
+      aiErrors:           sum('aiErrors'),
+      correlationMatches: sum('correlationMatches'),
+      alertsCreated:      sum('alertsCreated'),
+      offensesCreated:    sum('offensesCreated'),
     },
   };
 }

@@ -131,6 +131,32 @@ import { getSourceRateStats } from './sourceRateLimiter';
 import { discoverFromLogs } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
+import { generateDashboardWithModel } from './aiDashboardGenerator';
+
+/**
+ * Overlay fleet-wide counters onto a process-local stats object, field by field.
+ *
+ * Ingest and detection run in the workers that own the sockets, so a route
+ * served by an API worker reads its own untouched zeros. The cluster aggregate
+ * is the truth wherever it has one; the local value survives only where the
+ * cluster has nothing to say — a single-process run, or a counter no worker has
+ * reported yet during a rolling restart.
+ *
+ * Deliberately per-field and deliberately `> 0` rather than a whole-object
+ * swap: a partially-populated snapshot must not blank the fields it lacks, and
+ * a genuine fleet-wide zero is indistinguishable from "not reported", so the
+ * local value is the safer answer in both cases.
+ */
+function mergeClusterFirst<T extends Record<string, any>>(
+  local: T,
+  clusterValues: Record<string, number | undefined>,
+): T {
+  const out: Record<string, any> = { ...local };
+  for (const [k, v] of Object.entries(clusterValues)) {
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) out[k] = v;
+  }
+  return out as T;
+}
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
@@ -6590,7 +6616,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             // Reporting the local number here made the live block look idle
             // during a 1,500 EPS run.
             eps: cluster.totalEps || w.eventsPerSecond,
-            peakEps: w.peakEps,
+            // Was the only counter in this block left process-local, so the live
+            // peak read 0 on an API worker while eps/written/dropped beside it
+            // reported the fleet correctly.
+            peakEps: cluster.totalPeakEps || w.peakEps,
             totalWritten: cluster.totalWritten || w.totalWritten,
             totalDropped: cluster.totalDropped || w.totalDropped,
             thisWorker: {
@@ -6649,6 +6678,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // 15s: this endpoint is polled every 30s per open tab and used to fetch up
       // to 500 full offense rows per hit just to compute two scalars. The
       // pipeline/ingestion stats stay live — they're in-memory reads.
+      const clusterSnapshot = getClusterStats();
       const statusCache = CacheService.getInstance();
       const statusCacheKey = `system-status:${tenantId ?? "all"}`;
       let dbStats = statusCache.get<{
@@ -6706,9 +6736,33 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         systemStatus: 'online',
         aiModelsActive: dbStats.aiModelsActive,
         aiModelsTotal: dbStats.aiModelsTotal,
-        // Real-time pipeline stats
-        pipeline: getPipelineStats(),
-        ingestion: batchLogWriter.getStats(),
+        // Real-time pipeline stats, node-wide.
+        //
+        // Both of these used to be read straight out of THIS process. Ingest and
+        // the detection pipeline run in the `[ingest]` workers that own the
+        // syslog/NetFlow/Beats sockets; an API request is served by a DIFFERENT
+        // worker, whose own counters have never seen an event. So the Detection
+        // Pipeline panel this feeds did not merely read low — it flapped. Twelve
+        // consecutive polls of this route on one 4-worker node, with no ingest in
+        // between, returned all-zeros nine times and the true numbers three
+        // times, purely by which worker the load balancer picked:
+        //
+        //     poll 1-6:   enqueued=0    logsProcessed=0    alertsCreated=0
+        //     poll 7-9:   enqueued=309  logsProcessed=309  alertsCreated=55
+        //     poll 10-12: enqueued=0    logsProcessed=0    alertsCreated=0
+        //
+        // Prefer the cluster aggregate per field, falling back to the local value
+        // for a single-process run — where this process IS the one doing the work.
+        // Field-by-field rather than whole-object, so a fleet that has reported
+        // some counters but not others cannot blank the rest.
+        pipeline: mergeClusterFirst(getPipelineStats(), clusterSnapshot.pipeline),
+        ingestion: mergeClusterFirst(batchLogWriter.getStats(), {
+          eventsPerSecond: clusterSnapshot.totalEps,
+          peakEps:         clusterSnapshot.totalPeakEps,
+          totalEnqueued:   clusterSnapshot.totalEnqueued,
+          totalWritten:    clusterSnapshot.totalWritten,
+          totalDropped:    clusterSnapshot.totalDropped,
+        }),
         recentAlerts: dbStats.recentAlerts,
         threatScore: dbStats.threatScore
       });
@@ -7469,12 +7523,26 @@ Be specific, actionable, and concise. Use security terminology.`;
         const stats = batchLogWriter.getStats();
         const clusterStats = getClusterStats();
         const totalQueueDepth = Object.values(stats.queueDepths).reduce((s: number, n: number) => s + (n as number), 0);
+        // CLUSTER-wide first, exactly as the JSON /api/metrics sibling already
+        // does — and for the reason its comment gives: ingest runs in whichever
+        // worker owns the socket, while an SSE request is served by a DIFFERENT
+        // (api) worker, whose own batchLogWriter has never written anything. This
+        // route read those process-local counters, so the Live EPS widget it feeds
+        // sat at "0 / Peak 0" forever on any clustered deployment — which is the
+        // default: production starts api workers and dedicated ingest workers.
+        // Measured against a 4-worker node at 300 EPS with the live log tail
+        // delivering thousands of events: eps 0, totalEnqueued 0, totalWritten 0.
+        // The `||` falls back to the local value for a single-process run, where
+        // the cluster sums are 0 and the local writer is the one doing the work.
         const payload = {
-          eps: stats.eventsPerSecond || 0,
-          peakEps: stats.peakEps || 0,
-          totalEnqueued: stats.totalEnqueued || 0,
-          totalWritten: stats.totalWritten || 0,
-          totalDropped: stats.totalDropped || 0,
+          eps: clusterStats.totalEps || stats.eventsPerSecond || 0,
+          peakEps: clusterStats.totalPeakEps || stats.peakEps || 0,
+          totalEnqueued: clusterStats.totalEnqueued || stats.totalEnqueued || 0,
+          totalWritten: clusterStats.totalWritten || stats.totalWritten || 0,
+          totalDropped: clusterStats.totalDropped || stats.totalDropped || 0,
+          // Queue depth stays process-local: the primary's worker snapshot does not
+          // carry per-lane depths, and this worker's own lanes are the only ones it
+          // can answer for. Labelled so a reader does not take it as node-wide.
           queueDepth: totalQueueDepth,
           workerCount: clusterStats.workerCount || 1,
           ts: Date.now(),
@@ -15917,15 +15985,42 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // AI Dashboard Generation helper function
-  async function generateDashboardFromPrompt(prompt: string, tenantId: string, isRefinement = false, existingDashboard?: any) {
+  async function generateDashboardFromPrompt(prompt: string, tenantId: string, isRefinement = false, existingDashboard?: any, userId?: string | null) {
     const promptLower = prompt.toLowerCase();
 
-    // RULE-BASED, NOT AI. The body of this function is `promptLower.includes(...)`
-    // branching over a hardcoded widget catalogue — there is no model call in it
-    // at all (the `async` keyword is decorative). It nonetheless reported
-    // `tokensUsed: prompt.length * 0.2` — an invented token count for inference
-    // that never ran, which would flow straight into cost/usage reporting — and a
-    // flat `confidence: 80` that measured nothing.
+    // MODEL FIRST, rule-based as the fallback. When the tenant has an AI model
+    // configured — local (Ollama/vLLM/llamafile) or an API provider — real
+    // inference designs the dashboard through aiModelProvider.chat(), and the
+    // reply is validated down to renderable widget types with server-computed
+    // positions (see aiDashboardGenerator.ts). Refinement keeps the existing
+    // deterministic merge: it edits a dashboard the user already arranged, and
+    // a full model redesign would discard that arrangement.
+    if (!isRefinement) {
+      const modeled = await generateDashboardWithModel(prompt, tenantId, userId);
+      if (modeled) {
+        return {
+          name: modeled.name,
+          description: modeled.description,
+          tags: modeled.tags,
+          widgets: modeled.widgets.map((w) => ({ ...w, dataSource: dataSourceForWidget(w.widgetType) })),
+          reasoning: modeled.reasoning,
+          dataSourcesUsed: Array.from(new Set(modeled.widgets.map((w) => dataSourceForWidget(w.widgetType)))),
+          // The provider's chat path does not report token counts, and inventing
+          // one is the exact defect this function was once cured of. Null means
+          // "not measured", 0 remains "no model was invoked".
+          tokensUsed: null as number | null,
+          modelInvoked: true,
+          generatedBy: modeled.modelUsed,
+        };
+      }
+    }
+
+    // RULE-BASED fallback (and the refinement path). The body below is
+    // `promptLower.includes(...)` branching over a hardcoded widget catalogue —
+    // no model call in it. It once reported `tokensUsed: prompt.length * 0.2` —
+    // an invented token count for inference that never ran, which would flow
+    // straight into cost/usage reporting — and a flat `confidence: 80` that
+    // measured nothing.
     //
     // The widget selection itself is real and useful; only the AI framing was
     // false. Same treatment as server/aiDashboardService.ts.
@@ -16234,7 +16329,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // AI processing happens in generateDashboardFromPrompt
 
       // AI-driven dashboard generation from natural language prompt
-      const aiAnalysis = await generateDashboardFromPrompt(prompt, tenantId, isRefinement, existingDashboard);
+      const aiAnalysis = await generateDashboardFromPrompt(prompt, tenantId, isRefinement, existingDashboard, userId);
 
       // Create dashboard configuration
       const dashboardConfig = {
@@ -16645,7 +16740,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Build the preview with the same generator the save path uses, so the
       // preview reflects exactly what gets created (renderable widget types,
       // each with a valid data source).
-      const analysis = await generateDashboardFromPrompt(prompt.trim(), tenantId);
+      const analysis = await generateDashboardFromPrompt(prompt.trim(), tenantId, false, undefined, userId);
 
       res.json({
         success: true,

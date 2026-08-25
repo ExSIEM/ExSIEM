@@ -32,7 +32,7 @@ import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPolle
 import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
-import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed } from "./realtimePipeline";
+import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed, getPipelineStats } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
@@ -1342,6 +1342,12 @@ async function startServer(): Promise<void> {
           // node-wide SLO series would report whichever worker happened to serve
           // the scrape, and jitter between scrapes reads as a counter reset.
           forwardDropped:       getForwardBufferDropped(),
+          // Detection-pipeline counters travel the same IPC path and for the same
+          // reason: the pipeline runs in whichever worker ingested, so a poll of
+          // /api/system-status served by an API worker read all zeros — and with
+          // several workers the panel flapped between the real numbers and zero
+          // from one refresh to the next.
+          ...getPipelineStats(),
         });
       } catch {
         // IPC channel closed during teardown — drop this frame (never fatal).

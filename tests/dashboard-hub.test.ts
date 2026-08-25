@@ -1,0 +1,133 @@
+/**
+ * The Dashboard Hub: one landing zone that lists every built-in dashboard,
+ * the user's custom dashboards, and the create-your-own flow — with real model
+ * inference when a model is configured.
+ *
+ * Three contracts pinned here:
+ *
+ * 1. THE GALLERY IS CATALOG-DRIVEN. The built-in list renders from
+ *    DASHBOARD_CATALOG — navigation.ts entries flagged `dashboard: true` — not
+ *    from a second hand-list in the page. The catalog is already the single
+ *    source of truth for the sidebar and global search; a duplicate list is
+ *    how the three install documents drifted apart (see CLAUDE.md).
+ *
+ * 2. AI GENERATION IS MODEL-FIRST AND HONEST. generateDashboardFromPrompt
+ *    tries aiModelProvider.chat() through aiDashboardGenerator before the
+ *    rule-based keyword fallback, and each path reports itself truthfully:
+ *    modelInvoked true with the model's name, or false with
+ *    generatedBy:"rule-based". Both generators behind this endpoint used to
+ *    CLAIM to be AI while running keyword matching, and one invented a token
+ *    count (prompt.length * 0.2) for inference that never ran.
+ *
+ * 3. THE MODEL CANNOT SMUGGLE AN UNRENDERABLE WIDGET. Every widget type the
+ *    generator offers the model is read back against the client's actual
+ *    renderer (DashboardWidget.tsx); a type the switch does not handle shows a
+ *    dead "Widget: <type>" placeholder, so the whitelist must be a subset of
+ *    what renders — checked against the renderer's source, not a copy.
+ *
+ * Run: npx tsx tests/dashboard-hub.test.ts
+ */
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+function ok(cond: any, msg: string) {
+  if (cond) { passed++; console.log("  ✓ " + msg); }
+  else { failed++; fails.push(msg); console.log("  ❌ " + msg); }
+}
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+
+const nav = read("client/src/lib/navigation.ts");
+const hub = read("client/src/pages/custom-dashboards.tsx");
+const app = read("client/src/App.tsx");
+const routes = read("server/routes.ts");
+const gen = read("server/aiDashboardGenerator.ts");
+const renderer = read("client/src/components/DashboardWidget.tsx");
+
+console.log("\n=== the gallery is catalog-driven ===");
+ok(/dashboard\?: true;/.test(nav), "NavItem declares the `dashboard` flag");
+ok(/export const DASHBOARD_CATALOG/.test(nav), "DASHBOARD_CATALOG is exported");
+ok(/CATALOG\.filter\(\(e\) => e\.dashboard\)/.test(nav),
+  "DASHBOARD_CATALOG derives from the flag, not a second list");
+// Every dashboard-type page must carry the flag — these are the views the hub
+// exists to gather. An unmarked one silently vanishes from the gallery.
+for (const href of [
+  "/dashboard", "/soc-command-center", "/executive-dashboard", "/roi-dashboard",
+  "/operations", "/security-dashboard", "/observability", "/soc-metrics",
+  "/fleet-dashboard", "/backup-dashboard",
+]) {
+  ok(new RegExp(`href: "${href}",[^\\n]*dashboard: true`).test(nav),
+    `${href} is flagged as a dashboard`);
+}
+ok(/label: "Dashboard Hub", href: "\/custom-dashboards"/.test(nav),
+  "the nav entry is named Dashboard Hub");
+
+ok(/import \{ DASHBOARD_CATALOG \} from "@\/lib\/navigation"/.test(hub),
+  "the hub imports the catalog (no hand-list of built-ins in the page)");
+ok(/DASHBOARD_CATALOG\s*\n?\s*\.filter\(\(d\) => !d\.effectiveRole \|\| canAccess\(d\.effectiveRole\)\)/.test(hub),
+  "built-ins are role-gated with effectiveRole — the same contract as sidebar and search");
+ok(/Built-in dashboards/.test(hub), "the built-in gallery section renders");
+ok(/navigate\(d\.href\)/.test(hub), "a gallery card navigates to its catalog href");
+ok(/<Route path="\/dashboards" component=\{CustomDashboards\}/.test(app),
+  "/dashboards is routed to the hub");
+
+console.log("\n=== AI generation is model-first and honest ===");
+const gdfAt = routes.indexOf("async function generateDashboardFromPrompt");
+ok(gdfAt >= 0, "generateDashboardFromPrompt exists");
+const gdfBody = routes.slice(gdfAt, gdfAt + 3000);
+ok(/const modeled = await generateDashboardWithModel\(prompt, tenantId, userId\)/.test(gdfBody),
+  "the model path runs before the rule-based fallback");
+ok(/modelInvoked: true,\s*\n\s*generatedBy: modeled\.modelUsed/.test(gdfBody),
+  "a model-designed dashboard reports modelInvoked with the model's name");
+ok(/tokensUsed: null as number \| null/.test(gdfBody),
+  "an unmeasured token count is null — never invented");
+ok(/generatedBy: 'rule-based'/.test(routes.slice(gdfAt, gdfAt + 5000)),
+  "the fallback still declares itself rule-based");
+ok(/aiModelProvider\.chat\(/.test(gen),
+  "inference goes through aiModelProvider.chat (tenant models, local or API, ACL/budget governed)");
+ok(/tenantId,\s*\n\s*userId/.test(gen),
+  "the call is tenant- and user-scoped");
+ok(/return null;/.test(gen) && /catch \(err/.test(gen),
+  "no model / failed inference returns null (clean fallback), never a throw to the route");
+
+console.log("\n=== the model cannot smuggle an unrenderable widget ===");
+// Read the renderer's ground truth: NEW_WIDGET_TYPES entries plus the legacy
+// case labels in renderLegacyContent.
+const rendered = new Set<string>();
+const nwAt = renderer.indexOf("const NEW_WIDGET_TYPES = new Set([");
+ok(nwAt >= 0, "the renderer's NEW_WIDGET_TYPES set is present");
+for (const m of renderer.slice(nwAt, renderer.indexOf("]);", nwAt)).matchAll(/"([a-z0-9_-]+)"/gi)) {
+  rendered.add(m[1]);
+}
+const legacyAt = renderer.indexOf("function renderLegacyContent");
+for (const m of renderer.slice(legacyAt).matchAll(/case "([a-z0-9_-]+)":/gi)) {
+  rendered.add(m[1]);
+}
+ok(rendered.size >= 15, `renderer handles ${rendered.size} widget types`);
+
+const offered: string[] = [];
+const wdAt = gen.indexOf("const WIDGET_DEFAULTS");
+for (const m of gen.slice(wdAt, gen.indexOf("};", wdAt)).matchAll(/"([a-z0-9_-]+)":\s*\{ w:/gi)) {
+  offered.push(m[1]);
+}
+ok(offered.length >= 15, `the generator offers ${offered.length} widget types to the model`);
+const unrenderable = offered.filter((t) => !rendered.has(t));
+ok(unrenderable.length === 0,
+  `every offered type is one the renderer draws${unrenderable.length ? ` (NOT: ${unrenderable.join(", ")})` : ""}`);
+
+// And the validator must actually drop what is not in the whitelist, clamp
+// sizes, and compute positions itself — the model must never place widgets.
+ok(/if \(!defaults\) continue;/.test(gen), "an unknown widgetType is dropped, not stored");
+ok(/\[3, 4, 6, 8, 12\]\.includes\(/.test(gen) && /\[2, 3, 4, 5, 6\]\.includes\(/.test(gen),
+  "widget sizes are clamped to the grid's legal values");
+ok(/if \(curX \+ width > 12\)/.test(gen),
+  "positions come from the server's 12-column cursor, not from the model");
+ok(/CONFIG_KEYS\.has\(k\)/.test(gen), "configuration keys are whitelisted");
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (fails.length) { console.log("FAILURES:"); fails.forEach(f => console.log(" - " + f)); }
+process.exit(failed > 0 ? 1 : 0);

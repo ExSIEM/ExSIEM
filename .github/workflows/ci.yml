@@ -96,6 +96,22 @@ jobs:
         run: npx tsx tests/b57-remediation.test.ts
       - name: Tenant workspace predicate (a selection binds every role; no tenant fails closed)
         run: npx tsx tests/tenant-workspace-predicate.test.ts
+      # Process-local state read on a worker that never does the work. The
+      # cluster splits `[api]` workers (HTTP) from `[ingest]` workers (sockets),
+      # so a counter owned by the ingesting worker reads 0 wherever a request is
+      # served — and with several workers the number FLICKERS between the truth
+      # and zero from one poll to the next, which is what reaches an operator as
+      # "the dashboards broke again".
+      - name: Dashboard counters are fleet-wide (Detection Pipeline / Events-Sec do not flicker to zero)
+        run: npx tsx tests/dashboard-counters-cluster-wide.test.ts
+      - name: Ingest metrics SSE is fleet-wide (Live EPS is not read from an API worker)
+        run: npx tsx tests/ingest-metrics-cluster-wide.test.ts
+      - name: Login events are recorded (the Security Dashboard's login panels are not fed by a table nothing writes)
+        run: npx tsx tests/login-events-are-recorded.test.ts
+      - name: Dashboard Hub (catalog-driven gallery; AI generation is model-first, honest, and cannot store an unrenderable widget)
+        run: npx tsx tests/dashboard-hub.test.ts
+      - name: Syslog SO_RCVBUF clamp is visible (kernel drops are named, not silent)
+        run: npx tsx tests/syslog-rcvbuf-clamp-visibility.test.ts
       - name: B57 extended (tenant source scope, IOC liveness, evidence on stitched offenses)
         run: npx tsx tests/b57-extended-tenant-ioc.test.ts
       # The DB-backed rule-verification ratchet skips wherever there is no
@@ -965,6 +981,14 @@ jobs:
         run: npx tsx tests/rule-verification.test.ts
       - name: Acceptance items 1-3 (readiness gate, attack→log/alert/offense/evidence, syslog parity)
         run: npx tsx tests/acceptance-e2e.test.ts
+      # Both need a real database and BOTH would silently skip in
+      # typecheck-and-tests, the same way the rule-verification ledger above
+      # did: raw_payload survival is checked by writing a row and tiering it,
+      # and the sweep-coverage gate counts what a capped sweep actually saw.
+      - name: Raw log retention and search routing (raw payload survives warm->cold; field queries are not sent to the NL translator)
+        run: npx tsx tests/raw-log-retention-and-search-routing.test.ts
+      - name: Orphan logs and tiering sweep coverage (a capped sweep reports truncation; orphans are never adopted into an arbitrary tenant)
+        run: npx tsx tests/orphan-logs-and-tiering-sweep-coverage.test.ts
       - name: v16 audit fixes (SOAR stepOrder, minimal /api/health, offense recycle-bin)
         run: |
           psql "$DATABASE_URL" -c "CREATE TABLE IF NOT EXISTS cases (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), offense_id varchar, tenant_id varchar)"

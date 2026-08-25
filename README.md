@@ -34,7 +34,10 @@ install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
-supported) · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
+supported) · a **Dashboard Hub** landing page listing every built-in view next to
+custom dashboards you build by hand or have your configured AI model design from a
+prompt (local model or API; falls back to a deterministic generator — and says so —
+when no model is configured) · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
 configuration is a working, encrypted config plane; the login path still reads the
 process-wide `SAML_*`/`OIDC_*` env config — see CHANGELOG 2.741.0) ·
 Sigma import · AES-256-GCM encryption at rest · a 1,609-invariant

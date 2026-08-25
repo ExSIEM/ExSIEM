@@ -1,6 +1,22 @@
 import { Router, Request, Response } from "express";
 import { db, pool } from "../db";
-import { workerId } from "../cluster";
+import { workerId, getClusterStats } from "../cluster";
+
+/**
+ * Node-wide events/sec.
+ *
+ * batchLogWriter's counters are PROCESS-LOCAL, and ingest runs in the
+ * `[ingest]` workers that own the syslog/NetFlow/Beats sockets — never in the
+ * `[api]` worker serving an HTTP request. Reading the local writer here
+ * therefore returned 0 whenever the poll landed on a non-ingesting worker,
+ * which on a 4-worker node is most of the time.
+ *
+ * Falls back to the local writer when the cluster reports nothing, which is the
+ * correct answer for a single-process run: there, this process IS the ingester.
+ */
+function liveEventsPerSecond(): number {
+  return getClusterStats().totalEps || batchLogWriter.getStats().eventsPerSecond || 0;
+}
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
@@ -4273,13 +4289,26 @@ router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request,
     } catch { /* statfs unavailable — reported as unknown below, never as 0% */ }
 
     const memoryUsagePercent = Math.round((mem.heapUsed / mem.heapTotal) * 100);
-    const dropped = batchStats?.totalDropped || 0;
+
+    // Ingest counters must be read FLEET-WIDE here, not from this process.
+    // batchLogWriter's counters are process-local and ingest runs in the
+    // `[ingest]` workers that own the sockets — never in the `[api]` worker
+    // serving this request. Read locally, the operations dashboard's
+    // "Events/sec" and "Dropped Events" tiles sat at 0 on any clustered
+    // install, and — worse — the log_ingestion component's degraded/healthy
+    // verdict below was judged from those same untouched zeros, so a node
+    // actively shedding events still reported "healthy". The local writer
+    // remains the fallback for a single-process run, where this process IS
+    // the one ingesting.
+    const fleet = getClusterStats();
+    const ingestEps = fleet.totalEps || batchStats?.eventsPerSecond || 0;
+    const dropped = fleet.totalDropped || batchStats?.totalDropped || 0;
 
     // Live back-pressure: events currently spilled to the durable spool mean
     // the writer could not keep up with ingest; disk-full spool evictions are
     // the one sanctioned loss and always an operator-visible condition.
-    const spoolBacklogBytes = batchStats?.spoolBytes || 0;
-    const spoolEvicted = batchStats?.spoolDroppedDiskFull || 0;
+    const spoolBacklogBytes = fleet.spoolBytes || batchStats?.spoolBytes || 0;
+    const spoolEvicted = fleet.spoolDroppedDiskFull || batchStats?.spoolDroppedDiskFull || 0;
 
     const components = {
       api_server: { status: 'healthy', uptimeSeconds: Math.round(process.uptime()) },
@@ -4299,7 +4328,7 @@ router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request,
       // health-misrepresentation finding.
       log_ingestion: {
         status: (dropped > 0 || spoolEvicted > 0 || spoolBacklogBytes > 0) ? 'degraded' : 'healthy',
-        eventsPerSecond: batchStats?.eventsPerSecond || 0,
+        eventsPerSecond: ingestEps,
         droppedEvents: dropped,
         spoolBacklogBytes,
         spoolEvictedEvents: spoolEvicted,
@@ -4358,9 +4387,13 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
     }
     
     // This endpoint is polled every 30s by two pages, so a short per-tenant
-    // cache absorbs the duplicate polls. eventsPerSecond comes from the
-    // in-process batchLogWriter (no DB read), so it is read fresh on every
-    // response even on a cache hit.
+    // cache absorbs the duplicate polls. eventsPerSecond is an in-memory read
+    // (no DB), so it is taken fresh on every response even on a cache hit —
+    // but fleet-wide, not from this process. Ingest runs in the workers that
+    // own the sockets; this request is served by an API worker whose own
+    // writer has never seen an event, so the local read was 0 whenever the
+    // poll happened to miss the ingesting worker, and the Operations
+    // Dashboard's "Events/Sec" tile flickered between the real rate and 0.
     const cache = CacheService.getInstance();
     const cacheKey = `siem-metrics-realtime:${tenantId}`;
     const cached = cache.get<any>('query', cacheKey);
@@ -4369,7 +4402,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
         ...cached,
         logIngestion: {
           ...cached.logIngestion,
-          eventsPerSecond: batchLogWriter.getStats().eventsPerSecond || 0,
+          eventsPerSecond: liveEventsPerSecond(),
         },
       });
     }
@@ -4435,7 +4468,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       correlationRules: { active: Number((activeAgg as any)?.rules) || 0 },
       logIngestion: {
         activeSources:    Number((activeAgg as any)?.sources) || 0,
-        eventsPerSecond:  batchLogWriter.getStats().eventsPerSecond || 0,
+        eventsPerSecond:  liveEventsPerSecond(),
       },
       integrations: { active: Number((activeAgg as any)?.integrations) || 0 },
     };
@@ -5445,7 +5478,6 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
     const alertCritical = Number((alertAgg as any)?.critical  || 0);
     const alertOpen     = Number((alertAgg as any)?.open      || 0);
 
-    const bwStats = batchLogWriter.getStats();
     const uptimeSec = Math.round(process.uptime());
 
     res.json({
@@ -5459,7 +5491,11 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
         { id: "alerts-today",    title: "Alerts Today",     value: alertToday,                icon: "activity",       color: "blue"   },
         { id: "log-sources",     title: "Log Sources",      value: Number(srcCount?.n  || 0), icon: "plug",           color: "purple" },
         { id: "rules-active",    title: "Active Rules",     value: Number(ruleCount?.n || 0), icon: "git-branch",     color: "indigo" },
-        { id: "eps",             title: "Events/Sec",       value: bwStats.eventsPerSecond,   icon: "server",         color: "green"  },
+        // Fleet-wide, not this process: read locally this card sat at 0 on any
+        // clustered node (API workers never ingest) while the Events/sec panel
+        // lower on the same page showed the true rate — the visible
+        // contradiction that reads as "the dashboard is broken".
+        { id: "eps",             title: "Events/Sec",       value: liveEventsPerSecond(),     icon: "server",         color: "green"  },
       ],
       alerts: {
         total:    alertTotal,

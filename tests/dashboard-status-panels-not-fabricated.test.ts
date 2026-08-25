@@ -44,10 +44,18 @@ const routes = readFileSync(join(here, "..", "server", "routes.ts"), "utf8");
 // ── 1. The endpoint both panels rely on exists and returns the real counters ──
 ok(/app\.get\(\["\/api\/system-status", "\/api\/system\/status"\]/.test(routes),
   "GET /api/system-status is registered");
-ok(/pipeline:\s*getPipelineStats\(\)/.test(routes),
-  "/api/system-status returns realtimePipeline.getPipelineStats() as `pipeline`");
-ok(/ingestion:\s*batchLogWriter\.getStats\(\)/.test(routes),
-  "/api/system-status returns batchLogWriter.getStats() as `ingestion`");
+// Pin what these fields must BE DERIVED FROM, not one exact spelling. The
+// original assertions matched `pipeline: getPipelineStats()` literally, which
+// made a strictly better implementation read as a regression: the counters are
+// now overlaid with the cluster-wide totals, because both readers are
+// process-local and an API worker serving this route has ingested nothing —
+// so the panels flickered between the true numbers and all-zeros depending on
+// which worker answered the poll. What matters here is unchanged: the values
+// come from the real counters and are not invented.
+ok(/pipeline:[^\n]*getPipelineStats\(\)/.test(routes),
+  "/api/system-status derives `pipeline` from realtimePipeline.getPipelineStats()");
+ok(/ingestion:[^\n]*batchLogWriter\.getStats\(\)/.test(routes),
+  "/api/system-status derives `ingestion` from batchLogWriter.getStats()");
 
 // ── 2. DEFECT A — no fabricated pipeline stages remain ──────────────────────
 // Strip comments first: the fix's own doc comment names the strings it removed.

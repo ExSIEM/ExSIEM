@@ -84,9 +84,14 @@ ok(/memory: \{\s*status: memoryUsagePercent >= 90 \? 'degraded' : 'healthy'/.tes
   "memory pressure is a component with the production 90% degraded threshold");
 ok(/usagePercent: memoryUsagePercent/.test(serverCode),
   "…and it carries the same measured value the metrics panel displays");
-ok(/spoolBacklogBytes = batchStats\?\.spoolBytes \|\| 0/.test(serverCode),
+// Pin what these derive FROM, not one exact spelling: the counters are now
+// read fleet-first (getClusterStats) because the spool lives in the ingest
+// workers, with the process-local writer as the single-process fallback. What
+// must hold is unchanged — the values come from the real spool counters and
+// are not invented, and the local writer remains reachable as the fallback.
+ok(/spoolBacklogBytes = [^\n;]*batchStats\?\.spoolBytes \|\| 0/.test(serverCode),
   "queue back-pressure reads the writer's durable-spool backlog");
-ok(/spoolEvicted = batchStats\?\.spoolDroppedDiskFull \|\| 0/.test(serverCode),
+ok(/spoolEvicted = [^\n;]*batchStats\?\.spoolDroppedDiskFull \|\| 0/.test(serverCode),
   "…and the spool's disk-full evictions (the one sanctioned loss)");
 ok(/scope: "database"/.test(serverCode),
   "dashboard/summary labels its health as a database probe, not an all-systems claim");

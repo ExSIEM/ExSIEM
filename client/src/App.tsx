@@ -277,6 +277,8 @@ function Router() {
       <Route path="/scheduled-reports" component={ScheduledReports} />
       <Route path="/custom-dashboards/:id" component={CustomDashboards} />
       <Route path="/custom-dashboards" component={CustomDashboards} />
+      {/* The Dashboard Hub landing zone — same page, memorable address. */}
+      <Route path="/dashboards" component={CustomDashboards} />
       <Route path="/data-export" component={DataExport} />
       <Route path="/edr-integrations" component={EdrIntegrations} />
       <Route path="/branding" component={BrandingPage} />

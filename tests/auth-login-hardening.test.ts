@@ -106,12 +106,24 @@ console.log("\n=== source invariants: localAuth.ts login order ===");
 {
   const src = read("server/localAuth.ts");
   const loginStart = src.indexOf("app.post('/api/auth/login'");
-  const login = src.slice(loginStart, loginStart + 6000);
+  // Slice the REAL handler bounds, not a fixed byte count. This read
+  // `loginStart + 6000`, and the deactivated gate sat at offset 5833 — 167
+  // bytes inside the window. Any edit to the handler pushed it out, and a
+  // needle that is not found returns -1, which makes `lockedIdx < verifyIdx`
+  // trivially TRUE: the lock-ordering invariant would have gone green with the
+  // lock check deleted entirely. Bound it properly and require every needle.
+  const loginEnd = src.indexOf("app.post('/api/auth/mfa-login-verify'", loginStart);
+  ok(loginStart >= 0 && loginEnd > loginStart, "the login handler is delimited by the next route");
+  const login = src.slice(loginStart, loginEnd);
   const verifyIdx = login.indexOf("verifyPassword(password, passwordHash)");
   const lockedIdx = login.indexOf("user.lockedUntil");
   const deactIdx = login.indexOf("isActive === false");
+  // Each gate must be PRESENT before its position can mean anything.
+  ok(verifyIdx > 0, "the password verification is present in the handler");
+  ok(lockedIdx > 0, "the lockout gate is present in the handler");
+  ok(deactIdx > 0, "the deactivated gate is present in the handler");
   ok(verifyIdx > 0 && lockedIdx > 0 && lockedIdx < verifyIdx, "the locked gate comes BEFORE verifyPassword (closes the confirmation oracle + restores the throttle)");
-  ok(deactIdx > verifyIdx, "the deactivated gate comes AFTER verifyPassword (no deactivated-account enumeration)");
+  ok(deactIdx > 0 && deactIdx > verifyIdx, "the deactivated gate comes AFTER verifyPassword (no deactivated-account enumeration)");
   // The locked-account branch must return the GENERIC 401, not a distinct "Account
   // locked" message — that distinct message was the password-confirmation oracle.
   const lockedBlock = login.slice(lockedIdx, verifyIdx);

@@ -51,6 +51,13 @@ export interface NavItem {
   description?: string;
   /** Reachable by search but not listed in the sidebar. */
   hidden?: boolean;
+  /**
+   * A monitoring/analytics view: a page whose primary job is showing live
+   * security or operational data. The Dashboard Hub's built-in gallery renders
+   * exactly the items carrying this flag, so a new dashboard page becomes
+   * visible in the hub by marking its catalog entry — one list, no drift.
+   */
+  dashboard?: true;
 }
 
 export interface NavSection {
@@ -64,14 +71,14 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "OPERATIONS",
     items: [
       {
-        icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", requires: "analyst",
+        icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", requires: "analyst", dashboard: true,
         description: "Live security posture, alert volume and top offenses",
         keywords: ["overview", "home", "summary", "kpi", "widgets", "charts", "status"],
       },
       {
-        icon: PanelTop, label: "Custom Dashboards", href: "/custom-dashboards", requires: "analyst",
-        description: "Build and share your own dashboards and widgets",
-        keywords: ["widget", "builder", "panel", "visualisation", "visualization", "chart", "layout", "board"],
+        icon: PanelTop, label: "Dashboard Hub", href: "/custom-dashboards", requires: "analyst",
+        description: "Every dashboard in one place — open a built-in view or build your own, by hand or with AI",
+        keywords: ["custom dashboards", "hub", "landing", "gallery", "all dashboards", "widget", "builder", "panel", "visualisation", "visualization", "chart", "layout", "board", "ai dashboard", "generate"],
       },
       {
         icon: Shield, label: "Security Offenses", href: "/offenses", badge: "critical", requires: "analyst",
@@ -82,7 +89,7 @@ export const NAV_SECTIONS: NavSection[] = [
         ],
       },
       {
-        icon: Radio, label: "SOC Command Center", href: "/soc-command-center", requires: "analyst",
+        icon: Radio, label: "SOC Command Center", href: "/soc-command-center", requires: "analyst", dashboard: true,
         description: "Single-pane operational view for the SOC floor",
         keywords: ["noc", "wall", "war room", "command", "operations center", "live"],
       },
@@ -92,19 +99,24 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["alert", "notification", "signal", "trigger", "fired", "detections"],
       },
       {
-        icon: TrendingUp, label: "Executive Dashboard", href: "/executive-dashboard", requires: "analyst",
+        icon: TrendingUp, label: "Executive Dashboard", href: "/executive-dashboard", requires: "analyst", dashboard: true,
         description: "Board-level risk, trend and coverage reporting",
         keywords: ["executive", "board", "ciso", "management", "kpi", "risk score", "trend", "briefing"],
       },
       {
-        icon: DollarSign, label: "ROI Dashboard", href: "/roi-dashboard", requires: "analyst",
+        icon: DollarSign, label: "ROI Dashboard", href: "/roi-dashboard", requires: "analyst", dashboard: true,
         description: "Cost savings and analyst hours recovered",
         keywords: ["roi", "cost", "savings", "value", "budget", "hours saved", "efficiency"],
       },
       {
-        icon: SlidersHorizontal, label: "Operations", href: "/operations", requires: "analyst",
+        icon: SlidersHorizontal, label: "Operations", href: "/operations", requires: "analyst", dashboard: true,
         description: "Day-to-day operational health and workload",
         keywords: ["ops", "workload", "shift", "queue", "throughput"],
+      },
+      {
+        icon: PanelTop, label: "Dashboards", href: "/dashboards", hidden: true,
+        description: "Alias of the Dashboard Hub — every dashboard in one place",
+        keywords: ["hub", "landing", "gallery", "all dashboards"],
       },
       {
         icon: LayoutDashboard, label: "Operations Center (Home)", href: "/", hidden: true,
@@ -117,17 +129,17 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "MONITORING",
     items: [
       {
-        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "analyst",
+        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "analyst", dashboard: true,
         description: "Security telemetry, detections and coverage at a glance",
         keywords: ["security", "posture", "monitoring", "overview", "threat level"],
       },
       {
-        icon: Telescope, label: "Observability", href: "/observability", requires: "admin",
+        icon: Telescope, label: "Observability", href: "/observability", requires: "admin", dashboard: true,
         description: "Pipeline metrics, traces and platform internals",
         keywords: ["metrics", "traces", "prometheus", "grafana", "latency", "throughput", "telemetry", "opentelemetry", "otel"],
       },
       {
-        icon: BarChart3, label: "SOC Metrics", href: "/soc-metrics", requires: "analyst",
+        icon: BarChart3, label: "SOC Metrics", href: "/soc-metrics", requires: "analyst", dashboard: true,
         description: "MTTD, MTTR, analyst performance and SLA attainment",
         keywords: ["mttd", "mttr", "kpi", "sla", "performance", "statistics", "metrics", "measure"],
       },
@@ -382,7 +394,7 @@ export const NAV_SECTIONS: NavSection[] = [
       // could not work for anyone who could see it. Its two siblings below were
       // already gated, which is what made this one stand out.
       {
-        icon: Radar, label: "Fleet", href: "/fleet-dashboard", minRole: "superadmin", requires: "superadmin",
+        icon: Radar, label: "Fleet", href: "/fleet-dashboard", minRole: "superadmin", requires: "superadmin", dashboard: true,
         description: "Fleet-wide agent overview, EPS and storage",
         keywords: ["fleet", "overview", "eps", "estate", "all agents"],
       },
@@ -580,7 +592,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["storage", "s3", "bucket", "disk", "volume", "capacity", "tier", "object store", "minio"],
       },
       {
-        icon: DatabaseBackup, label: "Backup", href: "/backup-dashboard", minRole: "admin", requires: "admin",
+        icon: DatabaseBackup, label: "Backup", href: "/backup-dashboard", minRole: "admin", requires: "admin", dashboard: true,
         description: "Backups, restores and their schedule",
         keywords: ["backup", "restore", "snapshot", "recovery", "dump", "disaster recovery"],
       },
@@ -664,3 +676,11 @@ export const CATALOG: CatalogEntry[] = (() => {
   }
   return Array.from(byHref.values());
 })();
+
+/**
+ * The Dashboard Hub's built-in gallery: every catalog entry flagged
+ * `dashboard: true`, in catalog order. Role-gate with `effectiveRole` before
+ * rendering — the hub must not advertise a view that answers with
+ * "Access Restricted" (the same contract the sidebar and search honor).
+ */
+export const DASHBOARD_CATALOG: CatalogEntry[] = CATALOG.filter((e) => e.dashboard);
