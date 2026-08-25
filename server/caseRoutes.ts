@@ -7,7 +7,7 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, getEffectiveTenantId, auditLog, SecurityEvents } from "./security";
 import { db } from "./db";
 import { safeDate } from "./lib/dates";
-import { tenants, users, offenses } from "@shared/schema";
+import { tenants, users, offenses, alerts, soarPlaybookExecutions, soarPlaybooks } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { requireAnalyst, requireAdmin } from "./rbac";
@@ -32,6 +32,11 @@ export const cases = pgTable("cases", {
     enum: ["critical", "high", "medium", "low"],
   }).notNull().default("medium"),
   category: text("category"),
+  // How the investigation concluded. Nullable: only set when the case is
+  // resolved/closed with an explicit finding.
+  disposition: text("disposition", {
+    enum: ["true_positive", "false_positive", "benign", "duplicate"],
+  }),
   assignedTo: varchar("assigned_to").references(() => users.id),
   offenseId: varchar("offense_id").references(() => offenses.id),
   tags: jsonb("tags").default([]),
@@ -57,7 +62,11 @@ export const caseActivities = pgTable("case_activities", {
   caseId: varchar("case_id").references(() => cases.id, { onDelete: "cascade" }),
   tenantId: varchar("tenant_id").references(() => tenants.id),
   activityType: text("activity_type", {
-    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note"],
+    // "playbook_run" rows are written ONLY by the SOAR engine when a playbook
+    // execution linked to this case reaches a terminal state — the analyst-facing
+    // POST /:id/activities deliberately does NOT accept it, so automation history
+    // on the timeline cannot be forged by hand.
+    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run"],
   }).notNull(),
   content: text("content"),
   oldValue: text("old_value"),
@@ -226,6 +235,7 @@ export function registerCaseRoutes(app: any) {
           priority TEXT NOT NULL DEFAULT 'medium',
           severity TEXT NOT NULL DEFAULT 'medium',
           category TEXT,
+          disposition TEXT,
           assigned_to VARCHAR REFERENCES users(id),
           offense_id VARCHAR REFERENCES offenses(id),
           tags JSONB DEFAULT '[]',
@@ -296,6 +306,7 @@ export function registerCaseRoutes(app: any) {
         priority: "TEXT NOT NULL DEFAULT 'medium'",
         severity: "TEXT NOT NULL DEFAULT 'medium'",
         category: "TEXT",
+        disposition: "TEXT",
         assigned_to: "VARCHAR",
         tags: "JSONB DEFAULT '[]'",
         sla_deadline: "TIMESTAMP",
@@ -495,11 +506,18 @@ export function registerCaseRoutes(app: any) {
       const priority = qstr(req.query.priority);
       const assignedTo = qstr(req.query.assignedTo);
       const search = qstr(req.query.search);
+      const offenseId = qstr(req.query.offenseId);
+      const sla = qstr(req.query.sla);
+      const unassigned = qstr(req.query.unassigned) === "true";
+      // The queue's working-set filter: everything not yet settled. Distinct from
+      // ?status= (single status) so tabs can say "active" without enumerating.
+      const active = qstr(req.query.active) === "true";
 
       const VALID_STATUSES = new Set(["open", "in_progress", "pending", "resolved", "closed"]);
       const VALID_PRIORITIES = new Set(["critical", "high", "medium", "low"]);
       if (status && !VALID_STATUSES.has(status)) return res.status(400).json({ error: "Invalid status" });
       if (priority && !VALID_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
+      if (sla && sla !== "breached" && sla !== "at_risk") return res.status(400).json({ error: "Invalid sla filter" });
 
       // `?? "100"` only covers a MISSING param; a non-numeric value (?limit=abc) parses to
       // NaN, which poisons Math.min/max (→ NaN) and reaches .limit(NaN) → pg binds "NaN" →
@@ -513,6 +531,16 @@ export function registerCaseRoutes(app: any) {
       if (status) conditions.push(eq(cases.status, status as any));
       if (priority) conditions.push(eq(cases.priority, priority as any));
       if (assignedTo) conditions.push(eq(cases.assignedTo, assignedTo));
+      if (unassigned) conditions.push(sql`assigned_to IS NULL`);
+      if (active) conditions.push(sql`status NOT IN ('resolved', 'closed')`);
+      if (offenseId) conditions.push(eq(cases.offenseId, offenseId));
+      // SLA queue filters, both derived live from the one shared predicate family:
+      // "breached" is SLA_BREACHED_SQL verbatim; "at_risk" is the 4-hour runway
+      // before it — open work whose deadline is close enough to act on.
+      if (sla === "breached") conditions.push(SLA_BREACHED_SQL);
+      if (sla === "at_risk") conditions.push(
+        sql`(sla_deadline IS NOT NULL AND sla_deadline >= NOW() AND sla_deadline < NOW() + INTERVAL '4 hours' AND status NOT IN ('resolved', 'closed'))`,
+      );
       if (search) {
         // Escape LIKE wildcards so a literal % / _ in the term doesn't broaden the
         // match, and also match the case ID (the UI shows a short `#xxxxxxxx`
@@ -553,6 +581,42 @@ export function registerCaseRoutes(app: any) {
         ...r,
         slaBreached: isSlaBreached(r.slaDeadline, r.status, now),
       }));
+
+      // Attach a per-case SOAR digest (run count, newest run's status/time) so the
+      // queue shows what automation has done without a per-row fetch. One grouped
+      // query over just this page's cases; a run counts for a case when it carries
+      // the case's id OR was triggered by the case's linked offense (runs that
+      // predate the case_id column, or fired before the case existed).
+      if (withLiveSla.length > 0) {
+        try {
+          const idList = sql.join(withLiveSla.map((r: any) => sql`${r.id}`), sql`, `);
+          const soarAgg = await db.execute(sql`
+            SELECT c.id AS cid,
+                   COUNT(e.id)::int AS runs,
+                   (ARRAY_AGG(e.status ORDER BY e.created_at DESC))[1] AS last_status,
+                   MAX(e.created_at) AS last_run_at
+            FROM cases c
+            JOIN soar_playbook_executions e
+              ON e.tenant_id = c.tenant_id
+             AND (e.case_id = c.id
+                  OR (c.offense_id IS NOT NULL AND e.trigger_entity_type = 'offense' AND e.trigger_entity_id = c.offense_id))
+            WHERE c.id IN (${idList}) AND c.tenant_id = ${tenantId}
+            GROUP BY c.id
+          `);
+          const byCase = new Map<string, any>(
+            (soarAgg.rows as any[]).map((r) => [String(r.cid), r]),
+          );
+          for (const r of withLiveSla as any[]) {
+            const agg = byCase.get(r.id);
+            r.soarRunCount = agg ? Number(agg.runs) : 0;
+            r.soarLastStatus = agg?.last_status ?? null;
+            r.soarLastRunAt = agg?.last_run_at ?? null;
+          }
+        } catch (aggErr: any) {
+          // The digest is decoration — a failure here must not take down the queue.
+          caseLog.warn(`SOAR digest aggregation failed: ${aggErr?.message ?? String(aggErr)}`);
+        }
+      }
 
       res.json(withLiveSla);
     } catch (error: any) {
@@ -724,6 +788,63 @@ export function registerCaseRoutes(app: any) {
     }
   });
 
+  // ── GET /api/cases/:id/soar ───────────────────────────────────────────────
+  // Everything automation has done to this case: every SOAR playbook execution
+  // that carries this case's id, was triggered by the case itself, or was
+  // triggered by the case's linked offense. Summary rows only — the step-level
+  // executionLog can be ~2MB per run, so drill-down goes through the existing
+  // GET /api/soar/executions/:id. Uses the same uniform-404 access check as the
+  // sibling case reads.
+  app.get("/api/cases/:id/soar", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const { id } = req.params;
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      const tenantId = c.tenantId;
+
+      const matchers: any[] = [
+        eq(soarPlaybookExecutions.caseId, id),
+        and(eq(soarPlaybookExecutions.triggerEntityType, "case"), eq(soarPlaybookExecutions.triggerEntityId, id))!,
+      ];
+      if (c.offenseId) {
+        matchers.push(
+          and(eq(soarPlaybookExecutions.triggerEntityType, "offense"), eq(soarPlaybookExecutions.triggerEntityId, c.offenseId))!,
+        );
+      }
+
+      const runs = await db
+        .select({
+          id: soarPlaybookExecutions.id,
+          playbookId: soarPlaybookExecutions.playbookId,
+          playbookName: soarPlaybooks.name,
+          status: soarPlaybookExecutions.status,
+          triggerSource: soarPlaybookExecutions.triggerSource,
+          triggerEntityType: soarPlaybookExecutions.triggerEntityType,
+          triggerEntityId: soarPlaybookExecutions.triggerEntityId,
+          triggeredBy: soarPlaybookExecutions.triggeredBy,
+          startedAt: soarPlaybookExecutions.startedAt,
+          completedAt: soarPlaybookExecutions.completedAt,
+          duration: soarPlaybookExecutions.duration,
+          totalSteps: soarPlaybookExecutions.totalSteps,
+          stepsCompleted: soarPlaybookExecutions.stepsCompleted,
+          stepsFailed: soarPlaybookExecutions.stepsFailed,
+          errorMessage: soarPlaybookExecutions.errorMessage,
+          approvedBy: soarPlaybookExecutions.approvedBy,
+          createdAt: soarPlaybookExecutions.createdAt,
+        })
+        .from(soarPlaybookExecutions)
+        .leftJoin(soarPlaybooks, eq(soarPlaybookExecutions.playbookId, soarPlaybooks.id))
+        .where(and(eq(soarPlaybookExecutions.tenantId, tenantId), or(...matchers)))
+        .orderBy(desc(soarPlaybookExecutions.createdAt))
+        .limit(100);
+
+      res.json(runs);
+    } catch (error: any) {
+      caseLog.error(`GET /api/cases/:id/soar failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to fetch case automation runs" });
+    }
+  });
+
   // ── PATCH /api/cases/:id ──────────────────────────────────────────────────
   app.patch("/api/cases/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
@@ -735,7 +856,7 @@ export function registerCaseRoutes(app: any) {
       const {
         title, description, status, priority, severity,
         category, assignedTo, offenseId, tags, slaDeadline,
-        resolutionNotes, closedBy,
+        resolutionNotes, closedBy, disposition,
       } = req.body;
 
       // Validate enum fields before persisting. The Drizzle `enum` on these
@@ -749,6 +870,18 @@ export function registerCaseRoutes(app: any) {
       if (status !== undefined && !VALID_CASE_STATUSES.has(status)) return res.status(400).json({ error: "Invalid status" });
       if (priority !== undefined && !VALID_CASE_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
       if (severity !== undefined && !VALID_CASE_PRIORITIES.has(severity)) return res.status(400).json({ error: "Invalid severity" });
+      const VALID_DISPOSITIONS = new Set(["true_positive", "false_positive", "benign", "duplicate"]);
+      if (disposition !== undefined && disposition !== null && !VALID_DISPOSITIONS.has(disposition)) {
+        return res.status(400).json({ error: "Invalid disposition" });
+      }
+      // A disposition is a conclusion — it only makes sense on a case that is
+      // (or in this same request becomes) resolved/closed.
+      if (disposition !== undefined && disposition !== null) {
+        const targetStatus = status ?? prev.status;
+        if (targetStatus !== "resolved" && targetStatus !== "closed") {
+          return res.status(400).json({ error: "disposition can only be set on a resolved or closed case" });
+        }
+      }
       // Bounded type/length validation on free-text (XSS-1 / input hardening) —
       // parity with POST. Store-raw + escape-at-output; no lossy HTML stripping.
       if (title !== undefined && (typeof title !== "string" || title.length < 1 || title.length > 500)) {
@@ -777,6 +910,7 @@ export function registerCaseRoutes(app: any) {
       if (tags !== undefined) updates.tags = tags;
       if (slaDeadline !== undefined) updates.slaDeadline = safeDate(slaDeadline);
       if (resolutionNotes !== undefined) updates.resolutionNotes = resolutionNotes;
+      if (disposition !== undefined) updates.disposition = disposition;
       if (offenseId !== undefined) updates.offenseId = offenseId;
 
       // Status change. Build the update here, but DEFER the timeline row until
@@ -794,9 +928,12 @@ export function registerCaseRoutes(app: any) {
           // Reopening a closed/resolved case must clear the terminal stamps —
           // otherwise the active case keeps a stale "Closed" date/actor that the
           // detail view renders and downstream consumers treat as still-closed.
-          // (Mirrors the offense PATCH reopen fix.)
+          // (Mirrors the offense PATCH reopen fix.) The disposition is a
+          // conclusion, so it is cleared with them — a reopened case is
+          // undecided again unless this same request sets a new one.
           updates.closedAt = null;
           updates.closedBy = null;
+          if (disposition === undefined) updates.disposition = null;
         }
       }
 
@@ -1316,10 +1453,220 @@ export async function autoCreateCaseForOffense(
       return true;
     });
 
+    // Birth record: the timeline's first entry says where this case came from,
+    // so an analyst opening it cold sees the provenance without leaving the
+    // page. Outside the transaction and fail-soft, matching logActivity's
+    // two-statement style — a timeline hiccup must not cost the case itself.
+    // The counter is bumped only AFTER the row lands, so activityCount never
+    // claims an entry the timeline doesn't hold.
+    if (created) {
+      try {
+        await db.insert(caseActivities).values({
+          id: randomUUID(),
+          caseId: id,
+          tenantId,
+          activityType: "linked_offense" as any,
+          content: `Case auto-created from ${severity} offense "${offenseTitle}"${offenseSettled ? ` (born closed: offense already ${offenseStatus})` : ""}`,
+          oldValue: null,
+          newValue: offenseId,
+          performedBy: null,
+          createdAt: now,
+        });
+        await db.update(cases)
+          .set({ activityCount: sql`${cases.activityCount} + 1` })
+          .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
+      } catch (actErr: any) {
+        caseAutoLog.warn(`Birth activity for case ${id} failed: ${actErr?.message ?? String(actErr)}`);
+      }
+    }
+
     if (created) {
       caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority, bornClosed: offenseSettled });
     }
   } catch (err: any) {
     caseAutoLog.error(`Failed to auto-create case for offense ${offenseId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  }
+}
+
+// ─── SOAR ↔ case bridge ───────────────────────────────────────────────────────
+// The three functions the SOAR engine calls so playbook runs and cases know
+// about each other. All of them fail soft (log + null/return): case bookkeeping
+// must never break a containment run.
+
+/**
+ * Resolve which case a playbook run is acting on, from its trigger entity:
+ *   case    → that case (verified to exist, tenant-scoped);
+ *   offense → the case linked to that offense;
+ *   alert   → the alert's offense → that offense's case.
+ * Returns null when there is no case (or on any error).
+ */
+export async function resolveCaseIdForSoarTrigger(
+  tenantId: string | null | undefined,
+  triggerEntityType?: string | null,
+  triggerEntityId?: string | null,
+): Promise<string | null> {
+  try {
+    if (!triggerEntityType || !triggerEntityId) return null;
+    const tenantScope = (col: any) => (tenantId ? and(eq(col, triggerEntityId), eq(cases.tenantId, tenantId)) : eq(col, triggerEntityId));
+
+    if (triggerEntityType === "case") {
+      const row = await db.select({ id: cases.id }).from(cases)
+        .where(tenantScope(cases.id)).limit(1);
+      return row.length ? row[0].id : null;
+    }
+
+    let offenseId: string | null = null;
+    if (triggerEntityType === "offense") {
+      offenseId = triggerEntityId;
+    } else if (triggerEntityType === "alert") {
+      const alertRow = await db.select({ offenseId: alerts.offenseId }).from(alerts)
+        .where(tenantId ? and(eq(alerts.id, triggerEntityId), eq(alerts.tenantId, tenantId)) : eq(alerts.id, triggerEntityId))
+        .limit(1);
+      offenseId = alertRow.length ? (alertRow[0].offenseId ?? null) : null;
+    }
+    if (!offenseId) return null;
+
+    const caseRow = await db.select({ id: cases.id }).from(cases)
+      .where(tenantId ? and(eq(cases.offenseId, offenseId), eq(cases.tenantId, tenantId)) : eq(cases.offenseId, offenseId))
+      .limit(1);
+    return caseRow.length ? caseRow[0].id : null;
+  } catch (err: any) {
+    caseAutoLog.warn(`resolveCaseIdForSoarTrigger failed: ${err?.message ?? String(err)}`);
+    return null;
+  }
+}
+
+/**
+ * Write a playbook run's terminal outcome onto its case's timeline, durably —
+ * executions age out under retention, the case record does not. Written ONLY by
+ * the engine (the analyst-facing activities endpoint rejects "playbook_run"),
+ * with performedBy null: automation is not a user.
+ */
+export async function recordPlaybookRunOnCase(
+  caseId: string,
+  tenantId: string | null | undefined,
+  run: {
+    executionId: string;
+    playbookName: string;
+    status: string;
+    stepsCompleted: number;
+    stepsFailed: number;
+    totalSteps: number;
+    durationMs?: number;
+    error?: string | null;
+  },
+): Promise<void> {
+  try {
+    const outcome =
+      run.status === "completed" ? "completed successfully"
+      : run.status === "completed_with_errors" ? "completed with errors"
+      : run.status === "cancelled" ? "was cancelled"
+      : "failed";
+    const secs = run.durationMs != null ? ` in ${(run.durationMs / 1000).toFixed(1)}s` : "";
+    const errTail = run.error ? ` — ${String(run.error).slice(0, 500)}` : "";
+    const content =
+      `SOAR playbook "${run.playbookName}" ${outcome}${secs}: ` +
+      `${run.stepsCompleted}/${run.totalSteps} steps completed` +
+      `${run.stepsFailed > 0 ? `, ${run.stepsFailed} failed` : ""}${errTail}`;
+
+    await db.insert(caseActivities).values({
+      id: randomUUID(),
+      caseId,
+      tenantId: tenantId ?? null,
+      activityType: "playbook_run" as any,
+      content: content.slice(0, 10000),
+      oldValue: null,
+      newValue: run.executionId,
+      performedBy: null,
+      createdAt: new Date(),
+    });
+    await db.update(cases)
+      .set({ activityCount: sql`${cases.activityCount} + 1`, updatedAt: new Date() })
+      .where(tenantId ? and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)) : eq(cases.id, caseId));
+  } catch (err: any) {
+    caseAutoLog.warn(`recordPlaybookRunOnCase failed for case ${caseId}: ${err?.message ?? String(err)}`);
+  }
+}
+
+/**
+ * The create_case SOAR action's backend. With an offense in the run's context it
+ * is find-or-create under the SAME advisory-lock key as autoCreateCaseForOffense,
+ * so a playbook firing alongside an escalation cannot fork duplicate cases for
+ * one offense. Without an offense it creates a standalone case. Returns the case
+ * id (existing or new), or null on failure.
+ */
+export async function createCaseFromSoarAction(opts: {
+  tenantId: string | null | undefined;
+  offenseId?: string | null;
+  title: string;
+  description?: string | null;
+  severity?: string | null;
+  executionId: string;
+  playbookName: string;
+}): Promise<{ caseId: string; created: boolean } | null> {
+  try {
+    const tenantId = opts.tenantId ?? null;
+    const severity = ["critical", "high", "medium", "low"].includes(opts.severity ?? "") ? opts.severity! : "medium";
+    const now = new Date();
+    const slaDeadline = new Date(now);
+    slaDeadline.setHours(slaDeadline.getHours() + (severity === "critical" ? 4 : severity === "high" ? 24 : 72));
+    const id = randomUUID();
+    const title = String(opts.title || `Case from playbook ${opts.playbookName}`).slice(0, 500);
+    const description = (opts.description ? String(opts.description) : `Created by SOAR playbook "${opts.playbookName}" (execution ${opts.executionId})`).slice(0, 20000);
+
+    const insertCase = async (tx: any) => {
+      await tx.insert(cases).values({
+        id,
+        tenantId,
+        title,
+        description,
+        status: "open",
+        priority: severity as any,
+        severity: severity as any,
+        offenseId: opts.offenseId ?? null,
+        slaDeadline,
+        slaBreached: false,
+        evidenceCount: 0,
+        activityCount: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await tx.insert(caseActivities).values({
+        id: randomUUID(),
+        caseId: id,
+        tenantId,
+        activityType: "playbook_run" as any,
+        content: `Case created by SOAR playbook "${opts.playbookName}"`,
+        oldValue: null,
+        newValue: opts.executionId,
+        performedBy: null,
+        createdAt: now,
+      });
+    };
+
+    if (opts.offenseId) {
+      let resultId: string | null = null;
+      let created = false;
+      await db.transaction(async (tx: typeof db) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${(tenantId || "") + ":case-for-offense:" + opts.offenseId}))`);
+        const existing = await tx.select({ id: cases.id }).from(cases)
+          .where(tenantId ? and(eq(cases.offenseId, opts.offenseId!), eq(cases.tenantId, tenantId)) : eq(cases.offenseId, opts.offenseId!))
+          .limit(1);
+        if (existing.length > 0) {
+          resultId = existing[0].id;
+          return;
+        }
+        await insertCase(tx);
+        resultId = id;
+        created = true;
+      });
+      return resultId ? { caseId: resultId, created } : null;
+    }
+
+    await db.transaction(async (tx: typeof db) => { await insertCase(tx); });
+    return { caseId: id, created: true };
+  } catch (err: any) {
+    caseAutoLog.error(`createCaseFromSoarAction failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return null;
   }
 }

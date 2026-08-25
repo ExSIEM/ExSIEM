@@ -55,6 +55,7 @@ interface SidebarProps {
   criticalCount: number;
   branding?: BrandingConfig;
 }
+
 function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const [location] = useLocation();
   const { canAccess, role } = useRole();

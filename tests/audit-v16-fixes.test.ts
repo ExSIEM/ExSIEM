@@ -51,6 +51,7 @@ async function main() {
     priority TEXT NOT NULL DEFAULT 'medium',
     severity TEXT NOT NULL DEFAULT 'medium',
     category TEXT,
+    disposition TEXT,
     assigned_to VARCHAR,
     offense_id VARCHAR,
     tags JSONB DEFAULT '[]',

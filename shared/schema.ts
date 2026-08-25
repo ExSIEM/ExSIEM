@@ -3672,6 +3672,12 @@ export const soarPlaybookExecutions = pgTable("soar_playbook_executions", {
   triggerSource: text("trigger_source").notNull(), // manual, alert, offense, schedule, api
   triggerEntityId: varchar("trigger_entity_id"), // ID of alert/offense that triggered
   triggerEntityType: text("trigger_entity_type"), // alert, offense, log
+  // The investigation case this run acted on, resolved at insert time from the
+  // trigger entity (case → itself; offense → cases.offense_id; alert →
+  // alerts.offense_id → cases.offense_id). Existence-only reference — the case
+  // tables are boot-created in server/caseRoutes.ts, outside drizzle's FK graph
+  // — and nullable: runs on entities with no case simply carry NULL.
+  caseId: varchar("case_id"),
   status: text("status").notNull().default("pending"), // pending, waiting_approval, running, completed, completed_with_errors, failed, cancelled
   startedAt: timestamp("started_at"),
   completedAt: timestamp("completed_at"),

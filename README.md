@@ -6629,7 +6629,7 @@ is honest — and the docs say so in the same words.
 - **One-Click Compliance** — SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 reports with live evidence
 - **Cloud-Native Detection** — 50+ built-in rules for AWS CloudTrail, Azure AD, GCP Audit Logs
 - **SOAR Visual Canvas** — Drag-and-drop playbook builder with ReactFlow nodes (trigger, action, condition, end) and properties panel; list view preserved
-- **Auto Case Management** — High/critical offenses auto-create linked cases (P1 in 4h, P2 in 24h SLA) on creation or severity escalation; idempotent
+- **Case Command Center** — Every high/critical offense auto-opens a linked case (P1 in 4h, P2 in 24h SLA) from **every** creation path — correlation, alert stitching, UEBA/BLADE, AI batch, manual escalation — idempotent under an advisory lock. The case is the one place to see what happened *and what automation did about it*: every SOAR playbook run is stamped with its case, its outcome lands on the case timeline as an engine-only `playbook_run` entry, and case detail shows an Automation panel (live runs, per-step logs, approve/reject/cancel, run-a-playbook), the linked offense with its AI narrative, and resolve-with-disposition. The case queue has My Cases / Unassigned / SLA At Risk tabs with live SLA countdowns and a per-case SOAR digest column; the offense page has a one-click Case / Create Case button.
 - **MSSP White-Label** — Per-tenant logo, primary/accent colors, and custom CSS injected at runtime; `/branding` settings page with live preview
 - **Asset Risk Scoring** — Criticality × alert-weight × exposure formula (0–100); public IPs 2× multiplier; scores updated every 15 min; top-risk API endpoint
 - **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
@@ -9096,8 +9096,9 @@ _Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versio
 - Auto-layout with `buildPlaybookGraph()` converter; properties panel on node click; List ↔ Visual mode toggle
 
 **Auto Case Management (Tier 2)**
-- `autoCreateCaseForOffense()` — idempotent auto-case creation on high/critical offense creation or severity escalation
+- `autoCreateCaseForOffense()` — idempotent auto-case creation on high/critical offense creation or severity escalation, called from every automated offense creator (correlation pipeline, alert stitching, UEBA/BLADE, AI batch) as well as manual escalation
 - SLA wired automatically: critical → P1 due in 4h, high → P2 due in 24h; duplicate check prevents double-creation
+- Case ↔ SOAR linkage: playbook executions carry a `case_id` (resolved from the trigger entity at every insert point, alert → offense → case included), terminal outcomes are written to the case timeline as engine-only `playbook_run` activities, `GET /api/cases/:id/soar` lists a case's runs, and a `create_case` SOAR action opens the case from inside a playbook
 
 **MSSP White-Label Branding (Tier 2)**
 - Per-tenant logo, primary/accent CSS variables, and custom CSS injected at runtime via `/api/branding`
