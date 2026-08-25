@@ -1,6 +1,6 @@
 /**
- * Dashboards live in ONE sidebar section, with a tab strip across every
- * dashboard page.
+ * All dashboards live under the single DASHBOARD HUB sidebar section, every
+ * dashboard page carries the tab strip, and every sidebar section folds.
  *
  * Before this gate existed, the ten dashboard views were scattered through
  * four sidebar sections — OPERATIONS held four of them next to the offense
@@ -9,23 +9,23 @@
  * had been filed. The complaint that triggered the reorganisation was exactly
  * that: far too confusing to find anything.
  *
- * Three contracts pinned here, all read from the live catalog (navigation.ts
- * exports), not from a copy of it:
+ * Three contracts pinned here, read from the live catalog (navigation.ts
+ * exports) and the shell's source, not from a copy:
  *
- * 1. ONE SECTION. Every catalog entry flagged `dashboard: true` sits in the
- *    "DASHBOARDS" sidebar section, that section contains nothing else, and no
- *    other section carries a dashboard. A new dashboard page added to any
- *    other section fails here — the scatter cannot quietly return.
+ * 1. ONE SECTION, HUB FIRST. "DASHBOARD HUB" leads with the landing zone
+ *    (/custom-dashboards) and holds EVERY catalog entry flagged
+ *    `dashboard: true` directly beneath it — nothing else, and no dashboard
+ *    anywhere else. A new dashboard page added to any other section fails
+ *    here — the scatter cannot quietly return.
  *
- * 2. THE HUB IS ITS OWN SECTION. "DASHBOARD HUB" holds the landing zone
- *    (/custom-dashboards) as its only visible item, directly above DASHBOARDS
- *    — the hub is the front door to the dashboards, not one more row lost in
- *    an operations list.
- *
- * 3. TABS ON EVERY DASHBOARD. DASHBOARD_TABS is the hub plus DASHBOARD_CATALOG
+ * 2. TABS ON EVERY DASHBOARD. DASHBOARD_TABS is the hub plus DASHBOARD_CATALOG
  *    in catalog order, AppShell renders the strip shell-wide, and the strip
  *    gates each tab on the same effectiveRole contract as the sidebar (viewer
  *    exempt) and renders nothing off dashboard routes.
+ *
+ * 3. SECTIONS FOLD. Each sidebar section header is a collapse/expand toggle,
+ *    persisted per browser, announced via aria-expanded, and a folded section
+ *    that contains the active page still says so.
  *
  * Usage: npx tsx tests/dashboard-section-nav.test.ts
  */
@@ -46,53 +46,44 @@ function ok(cond: boolean, msg: string) {
   else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-console.log("\n1. Every dashboard lives in the single DASHBOARDS section");
+console.log("\n1. Every dashboard lives under the single DASHBOARD HUB section, hub first");
 {
-  const dashboards = NAV_SECTIONS.find((s) => s.label === "DASHBOARDS");
-  ok(!!dashboards, 'a sidebar section labelled "DASHBOARDS" exists');
+  const hubSection = NAV_SECTIONS.find((s) => s.label === "DASHBOARD HUB");
+  ok(!!hubSection, 'a sidebar section labelled "DASHBOARD HUB" exists');
+  ok(!NAV_SECTIONS.some((s) => s.label === "DASHBOARDS" || s.label === "MONITORING"),
+    "no separate DASHBOARDS or MONITORING section survives — one home, not three");
+
+  const visible = (hubSection?.items ?? []).filter((i) => !i.hidden);
+  ok(visible[0]?.href === "/custom-dashboards",
+    "the hub (/custom-dashboards) is the section's first item — the front door before the rooms");
 
   const flagged = NAV_SECTIONS.flatMap((s) =>
     s.items.filter((i) => i.dashboard).map((i) => ({ href: i.href, section: s.label })));
-  const strays = flagged.filter((f) => f.section !== "DASHBOARDS");
+  const strays = flagged.filter((f) => f.section !== "DASHBOARD HUB");
   ok(strays.length === 0,
-    `no dashboard-flagged entry sits outside DASHBOARDS${strays.length ? ` — strayed: ${strays.map((s) => `${s.href} (${s.section})`).join(", ")}` : ""}`);
+    `no dashboard-flagged entry sits outside DASHBOARD HUB${strays.length ? ` — strayed: ${strays.map((s) => `${s.href} (${s.section})`).join(", ")}` : ""}`);
 
-  const nonDash = (dashboards?.items ?? []).filter((i) => !i.dashboard);
-  ok(nonDash.length === 0,
-    `DASHBOARDS holds only dashboards${nonDash.length ? ` — intruders: ${nonDash.map((i) => i.href).join(", ")}` : ""}`);
+  const intruders = visible.filter((i) => !i.dashboard && i.href !== "/custom-dashboards");
+  ok(intruders.length === 0,
+    `the section holds only the hub and dashboards${intruders.length ? ` — intruders: ${intruders.map((i) => i.href).join(", ")}` : ""}`);
 
   // The set the section shows is exactly the set the hub gallery and the tab
   // strip render — one flag, three surfaces, no drift.
-  const inSection = new Set((dashboards?.items ?? []).map((i) => i.href));
+  const inSection = new Set(visible.filter((i) => i.dashboard).map((i) => i.href));
   const inCatalog = new Set(DASHBOARD_CATALOG.map((e) => e.href));
   ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)),
     `the section and DASHBOARD_CATALOG agree (${inSection.size} dashboards)`);
   ok(inCatalog.size >= 10, `the family is complete — ${inCatalog.size} dashboards carried over`);
-}
 
-console.log("\n2. The Dashboard Hub is its own section, above the dashboards");
-{
-  const hubIdx = NAV_SECTIONS.findIndex((s) => s.label === "DASHBOARD HUB");
-  const dashIdx = NAV_SECTIONS.findIndex((s) => s.label === "DASHBOARDS");
-  ok(hubIdx >= 0, 'a sidebar section labelled "DASHBOARD HUB" exists');
-
-  const hubVisible = (NAV_SECTIONS[hubIdx]?.items ?? []).filter((i) => !i.hidden);
-  ok(hubVisible.length === 1 && hubVisible[0].href === "/custom-dashboards",
-    "its only visible item is the hub itself (/custom-dashboards)");
-  ok(hubIdx >= 0 && dashIdx === hubIdx + 1,
-    "DASHBOARD HUB sits directly above DASHBOARDS — the front door before the rooms");
-
-  // The old arrangement buried both the hub and half the dashboards inside
-  // OPERATIONS; operations is operational work again.
+  // The old arrangement buried four dashboards and the hub inside OPERATIONS;
+  // operations is operational work again.
   const ops = NAV_SECTIONS.find((s) => s.label === "OPERATIONS");
   ok(!!ops, "OPERATIONS is still its own section");
   ok((ops?.items ?? []).every((i) => !i.dashboard && i.href !== "/custom-dashboards"),
     "OPERATIONS carries no dashboards and not the hub");
-  ok(!NAV_SECTIONS.some((s) => s.label === "MONITORING"),
-    "the MONITORING remnant (three dashboards + one page) is gone, not left as a stub");
 }
 
-console.log("\n3. The tab strip covers hub + every dashboard, shell-wide, role-gated");
+console.log("\n2. The tab strip covers hub + every dashboard, shell-wide, role-gated");
 {
   ok(DASHBOARD_TABS[0]?.href === "/custom-dashboards", "the hub is the first tab");
   const rest = DASHBOARD_TABS.slice(1).map((t) => t.href);
@@ -113,6 +104,24 @@ console.log("\n3. The tab strip covers hub + every dashboard, shell-wide, role-g
     "off dashboard routes the strip renders nothing");
   ok(/href === "\/custom-dashboards" && location === "\/dashboards"/.test(tabs),
     "the /dashboards alias route lights the hub tab");
+}
+
+console.log("\n3. Every sidebar section collapses, and remembers");
+{
+  const shell = read("client/src/components/AppShell.tsx");
+  ok(/onClick=\{\(\) => toggleSection\(section\.label\)\}/.test(shell),
+    "each section header is a fold/unfold toggle");
+  ok(/localStorage\.setItem\("sidebar-collapsed-sections"/.test(shell) &&
+     /localStorage\.getItem\("sidebar-collapsed-sections"\)/.test(shell),
+    "the folded state persists per browser and is read back on load");
+  ok(/aria-expanded=\{!sectionFolded\}/.test(shell),
+    "the toggle announces its state (aria-expanded)");
+  ok(/\{!sectionFolded && section\.items\.map\(/.test(shell),
+    "a folded section actually hides its items");
+  ok(/sectionFolded && containsActive \? "text-sky-400"/.test(shell),
+    "a folded section containing the active page still betrays where you are");
+  ok(/const sectionFolded = !collapsed && !!collapsedSections\[section\.label\];/.test(shell),
+    "folding only applies to the expanded sidebar — the icon rail has no headers to fold");
 }
 
 console.log(`\n${failed === 0 ? "PASS" : "FAIL"} — ${passed} passed, ${failed} failed\n`);

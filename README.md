@@ -37,9 +37,10 @@ peer-group cohort analysis) · agentic AI triage (bring your own model — local
 supported) · a **Dashboard Hub** landing page listing every built-in view next to
 custom dashboards you build by hand or have your configured AI model design from a
 prompt (local model or API; falls back to a deterministic generator — and says so —
-when no model is configured); every built-in dashboard is also grouped under a
-single **DASHBOARDS** sidebar section, and each dashboard page carries a tab strip
-for one-click switching between them · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
+when no model is configured); every built-in dashboard is grouped under the single
+**DASHBOARD HUB** sidebar section, each dashboard page carries a tab strip for
+one-click switching between them, and every sidebar section collapses to keep the
+menu short · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
 configuration is a working, encrypted config plane; the login path still reads the
 process-wide `SAML_*`/`OIDC_*` env config — see CHANGELOG 2.741.0) ·
 Sigma import · AES-256-GCM encryption at rest · a 1,609-invariant
@@ -7175,7 +7176,7 @@ ExSIEM enforces a four-tier role hierarchy on both the backend (Express middlewa
 <ContentDevOnly>                      {/* hides UI elements below content_developer */}
 ```
 
-**Sidebar navigation** is automatically filtered by role — analysts see only operational pages; the `PLATFORM` section (users, tenants, billing, audit) is hidden from analysts and content developers. Every built-in dashboard lives in a single `DASHBOARDS` section (with the `DASHBOARD HUB` — the landing page for built-in and custom views — as its own section directly above it), and a role-gated tab strip across the top of every dashboard page switches between them without a trip back to the sidebar.
+**Sidebar navigation** is automatically filtered by role — analysts see only operational pages; the `PLATFORM` section (users, tenants, billing, audit) is hidden from analysts and content developers. Every built-in dashboard lives under the single `DASHBOARD HUB` section, led by the hub itself (the landing page for built-in and custom views); a role-gated tab strip across the top of every dashboard page switches between them without a trip back to the sidebar; and every sidebar section header is a collapse/expand toggle, remembered per browser.
 
 #### Users (`/api/users/...`)
 

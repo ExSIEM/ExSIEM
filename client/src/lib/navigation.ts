@@ -68,8 +68,13 @@ export interface NavSection {
 
 export const NAV_SECTIONS: NavSection[] = [
   {
-    // The hub is deliberately its OWN section, above the dashboard list: it is
-    // the landing zone (built-in gallery + custom builder), not one more view.
+    // ONE dashboard section: the hub (the landing zone — built-in gallery +
+    // custom builder) leads, and EVERY `dashboard: true` page lives directly
+    // beneath it and nowhere else — one section to scan instead of dashboards
+    // scattered through OPERATIONS, MONITORING, INFRASTRUCTURE and PLATFORM
+    // (which is how nobody could find anything). The same entries render as
+    // the tab strip across the top of each dashboard page (DashboardTabs) and
+    // as the hub's built-in gallery.
     label: "DASHBOARD HUB",
     items: [
       {
@@ -82,16 +87,6 @@ export const NAV_SECTIONS: NavSection[] = [
         description: "Alias of the Dashboard Hub — every dashboard in one place",
         keywords: ["hub", "landing", "gallery", "all dashboards"],
       },
-    ],
-  },
-  {
-    // EVERY `dashboard: true` page lives here and nowhere else — one section to
-    // scan instead of dashboards scattered through OPERATIONS, MONITORING,
-    // INFRASTRUCTURE and PLATFORM (which is how nobody could find anything).
-    // These same entries render as the tab strip across the top of each
-    // dashboard page (DashboardTabs) and as the hub's built-in gallery.
-    label: "DASHBOARDS",
-    items: [
       {
         icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", requires: "analyst", dashboard: true,
         description: "Live security posture, alert volume and top offenses",

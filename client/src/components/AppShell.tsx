@@ -5,7 +5,7 @@ import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
-  Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight,
+  Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
   RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
@@ -59,6 +59,21 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const [location] = useLocation();
   const { canAccess, role } = useRole();
   const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
+
+  // Each section header is a collapse/expand toggle, persisted per browser so
+  // the menu stays the shape its owner folded it into. Only meaningful while
+  // the sidebar is expanded — the icon rail has no headers to fold.
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem("sidebar-collapsed-sections") ?? "{}") ?? {}; }
+    catch { return {}; }
+  });
+  const toggleSection = (label: string) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [label]: !prev[label] };
+      try { localStorage.setItem("sidebar-collapsed-sections", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
 
   // Sidebar items are gated on the role that can actually OPEN the page — the
   // strictest of the section gate, the item's own gate and the page's RoleGuard
@@ -143,15 +158,35 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
 
       {/* Nav sections */}
       <div className="flex-1 py-2 space-y-0.5 overflow-y-auto">
-        {visibleSections.map((section) => (
+        {visibleSections.map((section) => {
+          const sectionFolded = !collapsed && !!collapsedSections[section.label];
+          const containsActive = section.items.some(
+            (i) => location === i.href || location.startsWith(i.href + "/"),
+          );
+          return (
           <div key={section.label}>
             {!collapsed && (
-              <p className="px-3 pt-3 pb-1 text-[9px] font-semibold tracking-[0.12em] text-slate-400 uppercase select-none">
-                {section.label}
-              </p>
+              <button
+                type="button"
+                onClick={() => toggleSection(section.label)}
+                aria-expanded={!sectionFolded}
+                className={cn(
+                  "w-full flex items-center gap-1 px-3 pt-3 pb-1",
+                  "text-[9px] font-semibold tracking-[0.12em] uppercase select-none",
+                  "transition-colors duration-100 hover:text-slate-200",
+                  // A folded section still betrays where you are.
+                  sectionFolded && containsActive ? "text-sky-400" : "text-slate-400",
+                )}
+              >
+                <ChevronDown className={cn(
+                  "h-2.5 w-2.5 shrink-0 transition-transform duration-100",
+                  sectionFolded && "-rotate-90",
+                )} />
+                <span className="truncate">{section.label}</span>
+              </button>
             )}
             {collapsed && <div className="my-1 mx-2 border-t border-white/[0.05]" />}
-            {section.items.map((item) => {
+            {!sectionFolded && section.items.map((item) => {
               const isActive = location === item.href || location.startsWith(item.href + "/");
               const isCriticalBadge = item.badge === "critical";
               return (
@@ -184,7 +219,8 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
               );
             })}
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Live EPS indicator (expanded sidebar only) */}
