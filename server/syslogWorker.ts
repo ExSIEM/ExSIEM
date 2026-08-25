@@ -26,6 +26,20 @@ const FACILITY_CATEGORY: Record<number, string> = {
 const rfc5424 = /^<(\d{1,3})>(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s*(?:\[.*?\]\s*)?(.*)$/;
 const rfc3164 = /^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$/s;
 
+// PRI-less headers. Relays, file forwarders and plenty of appliances emit the
+// RFC3164 body with the <PRI> stripped, or an ISO-8601 timestamp in its place
+// — and both used to fall through to the fallback branch below, which stamps
+// hostname "unknown". Measured on one live database: 27,196 events stored with
+// source='unknown', of which 6,235 were PRI-less BSD lines and 8,518 ISO lines
+// whose hostname was sitting right there in the header ("Aug 24 04:46:52
+// mail1 dovecot: …"). PRI (and so facility/severity) genuinely is absent, so
+// those keep the same user/info defaults the fallback always used — only the
+// identity and timestamp are recovered. Tried only on text that does NOT start
+// with '<': normalizeRelayedSyslog prepends a PRI before parsing and relies on
+// "unknown" to mean "not syslog-shaped", and that contract must not move.
+const bsdNoPri = /^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:[]+)(?:\[\d+\])?:\s*(.*)$/s;
+const isoNoPri = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(\S+)\s+([^\s:[]+)(?:\[\d+\])?:\s*(.*)$/s;
+
 function parseSyslogLine(raw: string, tzOffsetMinutes?: number) {
   const text = raw.trim();
   if (!text) return null;
@@ -58,6 +72,27 @@ function parseSyslogLine(raw: string, tzOffsetMinutes?: number) {
       ts: (d ?? new Date()).toISOString(),
       hostname: m[3], appName: m[4], message: m[5], raw: text,
     };
+  }
+
+  if (!text.startsWith("<")) {
+    m = text.match(bsdNoPri);
+    if (m) {
+      const d = _parseRfc3164Utc(m[1], tzOffsetMinutes);
+      return {
+        pri: 14, facility: 1, severity: 6,
+        ts: (d ?? new Date()).toISOString(),
+        hostname: m[2], appName: m[3], message: m[4], raw: text,
+      };
+    }
+    m = text.match(isoNoPri);
+    if (m) {
+      const t = Date.parse(m[1].replace(",", "."));
+      return {
+        pri: 14, facility: 1, severity: 6,
+        ts: isNaN(t) ? new Date().toISOString() : new Date(t).toISOString(),
+        hostname: m[2], appName: m[3], message: m[4], raw: text,
+      };
+    }
   }
 
   return {
@@ -322,10 +357,19 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
     const level    = (SEVERITY_LEVEL[syslog.severity] ?? "info") as WorkerEntry['level'];
     const category = FACILITY_CATEGORY[syslog.facility] ?? "syslog";
 
+    // Identity fallback: a line whose header carried no hostname (or the
+    // RFC5424 nil '-') used to store the literal "unknown" as its source —
+    // 27k rows of it on one live database, un-pivotable and un-groupable.
+    // The sending socket's address is always known and is a real identity an
+    // analyst can act on, so it replaces "unknown" here; when the format
+    // parser recovers a better name from the body (a JSON event's
+    // endpoint_hostname, a CEF host field) that wins below.
+    const headerHostname = syslog.hostname !== "unknown" ? syslog.hostname : (sourceIp || "unknown");
+
     if (fastLane) {
       // Fast lane: header parse only — skip noise/parsers/scoring entirely.
       results.push({
-        raw: syslog.raw, hostname: syslog.hostname, appName: syslog.appName,
+        raw: syslog.raw, hostname: headerHostname, appName: syslog.appName,
         facility: syslog.facility, severity: syslog.severity, timestamp: syslog.ts,
         level, category, isNoise: false, parsedOk: false,
         parsedMessage: syslog.message || syslog.raw, parsedFields: {}, parserUsed: undefined,
@@ -345,7 +389,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
 
     if (isNoise) {
       results.push({
-        raw: syslog.raw, hostname: syslog.hostname, appName: syslog.appName,
+        raw: syslog.raw, hostname: headerHostname, appName: syslog.appName,
         facility: syslog.facility, severity: syslog.severity, timestamp: syslog.ts,
         level, category, isNoise: true, parsedOk: false,
         parsedMessage: syslog.raw, parsedFields: {}, parserUsed: undefined,
@@ -398,8 +442,16 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
 
     const score = scoreMsg(parsedMessage, effectiveLevel, effectiveCategory);
 
+    // Identity preference on the full-parse path: a hostname the FORMAT parser
+    // recovered from the body (JSON endpoint_hostname, CEF dvchost, …) beats
+    // the sender address — behind a relay the body name is the actual device,
+    // the socket is just the relay. A header hostname still wins over both.
+    const hostname = syslog.hostname !== "unknown"
+      ? syslog.hostname
+      : (parsedFields.hostname || headerHostname);
+
     results.push({
-      raw: syslog.raw, hostname: syslog.hostname, appName: syslog.appName,
+      raw: syslog.raw, hostname, appName: syslog.appName,
       facility: syslog.facility, severity: syslog.severity, timestamp: syslog.ts,
       level, category, isNoise: false, parsedOk,
       parsedMessage, parsedFields, parserUsed,
