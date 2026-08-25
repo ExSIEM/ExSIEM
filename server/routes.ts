@@ -10062,6 +10062,103 @@ Be specific, actionable, and concise. Use security terminology.`;
         tenantId: (req as any).tenantId
       }, req);
 
+      // ── MSSP scope controls (superadmin only — and fail-LOUD otherwise) ────
+      // The page's old tenant picker sent body.tenantId, which the header-first
+      // selector silently outranked: an analyst could "pick" Customer B and
+      // unknowingly search their own tenant. These controls are explicit,
+      // authoritative for THIS request regardless of the top-bar view, and
+      // REFUSED with a 403 for non-superadmins instead of silently ignored.
+      const scopeAll = req.body?.scopeAll === true;
+      const rawTenantIds = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds : null;
+      if ((scopeAll || (rawTenantIds && rawTenantIds.length > 0)) && !(req as any).isSuperAdmin) {
+        return res.status(403).json({ message: "Cross-tenant search scope requires superadmin" });
+      }
+
+      if (rawTenantIds && rawTenantIds.length > 0) {
+        // Sweep: one query fanned out across an explicit tenant set — the MSSP
+        // "this IOC hit Customer A, check the others" motion. Ids are
+        // syntactically validated and resolved against the tenants table
+        // (unknown ids are dropped, not guessed), and the fan-out is capped.
+        const SWEEP_MAX_TENANTS = 20;
+        const ids = Array.from(new Set(
+          rawTenantIds.filter((t: any) => typeof t === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(t)),
+        )) as string[];
+        if (ids.length === 0) return res.status(400).json({ message: "tenantIds must contain valid tenant ids" });
+        if (ids.length > SWEEP_MAX_TENANTS) {
+          return res.status(400).json({ message: `Sweep is capped at ${SWEEP_MAX_TENANTS} tenants per query — narrow the selection` });
+        }
+        const validTenants = await db.select({ id: tenantsTable.id, name: tenantsTable.name })
+          .from(tenantsTable).where(inArray(tenantsTable.id, ids));
+        if (validTenants.length === 0) return res.status(400).json({ message: "No matching tenants" });
+
+        // Resolve natural language to ExQL ONCE, so every tenant runs the SAME
+        // query (a sweep is a controlled experiment — per-tenant translations
+        // would make the counts incomparable) and the AI translator is called
+        // once, not once per tenant.
+        const sweepStart = Date.now();
+        const sweepUserId = (req as any).user?.id ?? (req as any).user?.claims?.sub;
+        let sweepQuery = query.trim();
+        if (!looksLikeExQL(sweepQuery)) {
+          try {
+            const gen = await generateExQL(sweepQuery, (req as any).tenantId ?? validTenants[0].id, sweepUserId);
+            if (gen) sweepQuery = gen.exql;
+            else sweepQuery = translateNaturalLanguageToExQL(sweepQuery, { timeRange, logLevel });
+          } catch {
+            sweepQuery = translateNaturalLanguageToExQL(sweepQuery, { timeRange, logLevel });
+          }
+        }
+
+        const perTenant = await Promise.all(validTenants.map(async (t: { id: string; name: string }) => {
+          try {
+            const r = await performAiLogSearch(sweepQuery, {
+              timeRange,
+              startDate: validatedStartDate,
+              endDate: validatedEndDate,
+              logLevel,
+              category: typeof category === "string" ? category : undefined,
+              source: typeof source === "string" ? source : undefined,
+              tenantId: t.id,
+              userId: sweepUserId,
+            });
+            return { tenant: t, result: r, error: null as string | null };
+          } catch (e: any) {
+            return { tenant: t, result: null as any, error: (e?.message ?? String(e)).slice(0, 300) };
+          }
+        }));
+
+        const merged = perTenant.flatMap(({ tenant, result }) =>
+          ((result?.logs ?? []) as any[]).map((l) => ({ ...l, tenantId: l.tenantId ?? tenant.id })));
+        merged.sort((a, b) => new Date(b.timestamp ?? 0).getTime() - new Date(a.timestamp ?? 0).getTime());
+        const tenantCounts = perTenant.map(({ tenant, result, error }) => ({
+          tenantId: tenant.id,
+          tenantName: tenant.name,
+          count: result?.totalCount ?? 0,
+          error,
+        }));
+        const sweepTotal = tenantCounts.reduce((n, t) => n + t.count, 0);
+        const tenantsWithHits = tenantCounts.filter((t) => t.count > 0).length;
+        return res.json({
+          sweep: true,
+          logs: merged.slice(0, 200),
+          totalCount: sweepTotal,
+          tenantCounts,
+          executionTime: Date.now() - sweepStart,
+          query: sweepQuery,
+          exqlQuery: sweepQuery,
+          aiSummary: `Sweep across ${validTenants.length} tenant(s): ${sweepTotal} matching event(s); ${tenantsWithHits} tenant(s) had hits.`,
+          naturalLanguage: !looksLikeExQL(query),
+          queryOrigin: "sweep",
+          warnings: perTenant.flatMap(({ tenant, result }) =>
+            ((result?.warnings ?? []) as string[]).map((w) => `[${tenant.name}] ${w}`)).slice(0, 20),
+          hotStoreFallback: false,
+          fallbackReason: null,
+        });
+      }
+
+      // scopeAll: the verified superadmin narrows/aggregates their own scope for
+      // this one request — the aggregate view without a top-bar round trip.
+      const effectiveSearchTenantId = scopeAll ? null : (req as any).tenantId;
+
       // AI-powered log search with tenant isolation
       const searchResult = await performAiLogSearch(query, {
         timeRange,
@@ -10073,7 +10170,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // through so they constrain the query (applied as ExQL base filters).
         category: typeof category === "string" ? category : undefined,
         source:   typeof source   === "string" ? source   : undefined,
-        tenantId: (req as any).tenantId, // Use enforced tenant ID
+        tenantId: effectiveSearchTenantId, // enforced tenant ID, or null when a verified superadmin asked for the aggregate view
         userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL
       });
 
