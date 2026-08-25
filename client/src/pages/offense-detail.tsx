@@ -77,6 +77,7 @@ import {
   FileText,
   Target,
   Zap,
+  FolderOpen,
 } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1364,6 +1365,91 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
   );
 }
 
+// ─── Linked investigation case ────────────────────────────────────────────────
+// The one place an analyst goes from a fired offense: its case. Shows "Case →"
+// when one exists (auto-created for high/critical, or by SOAR/hand) and
+// "Create Case" otherwise — either way, one click lands on the case command
+// center with the full timeline and everything automation did.
+function LinkedCaseButton({ offense }: { offense: Offense }) {
+  const [, setLocation] = useLocation();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: linked = [], isLoading: linkedLoading } = useQuery<Array<{ id: string; status: string }>>({
+    queryKey: [`/api/cases`, `offense-${offense.id}`],
+    queryFn: async () => {
+      const res = await apiRequest(`/api/cases?offenseId=${encodeURIComponent(offense.id)}&limit=1`, "GET");
+      const rows = await res.json();
+      return Array.isArray(rows) ? rows : [];
+    },
+  });
+  const existing = linked[0];
+
+  // Until the lookup answers, don't offer "Create Case" — a click during the
+  // load window would fork a duplicate case for an offense that has one.
+  if (linkedLoading && !existing) {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled
+        className="border-gray-700 text-gray-400 text-xs"
+        aria-label="Checking for a linked case"
+      >
+        <Loader2 className="h-3 w-3 animate-spin mr-1" />
+        Case
+      </Button>
+    );
+  }
+
+  const createCase = useMutation({
+    mutationFn: () =>
+      apiJson<{ id: string }>(`/api/cases`, "POST", {
+        title: offense.title,
+        description: `Created from offense ${offense.id}`,
+        severity: ["critical", "high", "medium", "low"].includes(offense.severity) ? offense.severity : "medium",
+        priority: ["critical", "high", "medium", "low"].includes(offense.severity) ? offense.severity : "medium",
+        offenseId: offense.id,
+      }),
+    onSuccess: (created: any) => {
+      queryClient.invalidateQueries({ queryKey: [`/api/cases`] });
+      if (created?.id) setLocation(`/cases/${created.id}`);
+      else toast({ title: "Case created" });
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to create case", description: err?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  if (existing) {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        className="border-amber-700 text-amber-300 hover:text-white hover:border-amber-500 text-xs"
+        onClick={() => setLocation(`/cases/${existing.id}`)}
+        data-testid="button-open-linked-case"
+      >
+        <FolderOpen className="h-3 w-3 mr-1" />
+        Case
+      </Button>
+    );
+  }
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+      onClick={() => createCase.mutate()}
+      disabled={createCase.isPending}
+      data-testid="button-create-case-from-offense"
+    >
+      {createCase.isPending ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <FolderOpen className="h-3 w-3 mr-1" />}
+      Create Case
+    </Button>
+  );
+}
+
 // ─── Case Activity Feed ───────────────────────────────────────────────────────
 
 function getInitials(name?: string): string {
@@ -1873,6 +1959,8 @@ export default function OffenseDetail() {
                 <SLACountdown offense={offense} />
 
                 <div className="flex gap-2">
+                  {/* The investigation case for this offense — open it, or open one */}
+                  <LinkedCaseButton offense={offense} />
                   {/* AI response playbook, seeded from this offense — content-dev+
                       (the generate route requires playbooks:create; the server
                       403s below that, so hide it from plain analysts/viewers). */}

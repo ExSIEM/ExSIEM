@@ -60,6 +60,7 @@ import {
   insertDataFieldSchema
 } from "@shared/schema";
 import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
+import { invalidateCaseSlaPolicyCache } from "../caseRoutes";
 
 /**
  * The tenant predicate for a by-id route: the caller's WORKSPACE, not their role.
@@ -4118,6 +4119,7 @@ router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolatio
       tenantId
     }).returning();
     
+    invalidateCaseSlaPolicyCache(tenantId);
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'sla_config_created',
       configId: config.id,
@@ -4153,6 +4155,8 @@ router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIso
     if (!updated) return res.status(404).json({ error: "SLA config not found" });
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId, action: 'sla_config_updated', configId: id, tenantId });
+    // New deadlines apply to the next case created — drop the cached policy.
+    invalidateCaseSlaPolicyCache(tenantId);
     res.json(updated);
   } catch (error: any) {
     siemLog.error(`Error updating SLA config: ${error?.message ?? String(error)}`, { stack: error?.stack });

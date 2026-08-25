@@ -746,7 +746,10 @@ export function getDurableAuditWriteFailures(): number { return durableAuditWrit
 const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   'user_created', 'user_updated', 'user_deleted',
   'offense_created', 'offense_updated', 'offense_deleted',
-  'case_deleted',
+  // The full case lifecycle is durable, not just destruction: a case is the
+  // chain-of-custody record, so who opened, changed, and assigned it is a
+  // compliance question the audit API must answer.
+  'case_created', 'case_updated', 'case_assigned', 'case_deleted',
   'alert_created', 'alert_updated', 'alert_deleted',
   'ioc_created', 'ioc_updated', 'ioc_deleted',
   'dashboard_created', 'dashboard_updated', 'dashboard_deleted', 'dashboard_shared',
@@ -921,6 +924,9 @@ export const SecurityEvents = {
   OFFENSE_CREATED: 'offense_created',
   OFFENSE_UPDATED: 'offense_updated',
   OFFENSE_DELETED: 'offense_deleted',
+  CASE_CREATED: 'case_created',
+  CASE_UPDATED: 'case_updated',
+  CASE_ASSIGNED: 'case_assigned',
   CASE_DELETED: 'case_deleted',
   CONFIG_CHANGED: 'config_changed',
   CONFIG_CHANGE: 'config_change',

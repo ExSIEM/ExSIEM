@@ -77,6 +77,10 @@ export const SOAR_ACTION_CATALOG: Record<string, { summary: string; config: stri
     summary: "Open an incident ticket (an ExSIEM offense) for analyst follow-up.",
     config: `{ "title": "...", "body": "... may use {{triggerData.*}}", "priority": "critical|high|medium|low", "category": "malware|unauthorized_access|data_breach|other" }`,
   },
+  create_case: {
+    summary: "Open (or find) the investigation case for the triggering offense/alert, so the response has a case timeline from the first automated action.",
+    config: `{ "title": "..." (optional, defaults to the trigger entity's title), "description": "..." (optional), "severity": "critical|high|medium|low" (optional, defaults to the trigger entity's severity) }`,
+  },
   add_to_watchlist: {
     summary: "Add an indicator to the tenant IOC watchlist so future hits enrich/alert.",
     config: `{ "ioc": "{{triggerData.sourceIp}}", "iocType": "ip|domain|hash|url|email", "confidence": 80, "reason": "why" }`,

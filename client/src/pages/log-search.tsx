@@ -9,8 +9,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useRole } from "@/hooks/useRole";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest } from "@/lib/queryClient";
-import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles } from "lucide-react";
+import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
@@ -58,9 +61,19 @@ interface OffenseInfo {
   lastUpdated: string;
 }
 
+interface TenantHitCount {
+  tenantId: string;
+  tenantName: string;
+  count: number;
+  error?: string | null;
+}
+
 interface SearchResult {
   logs: LogEntry[];
   totalCount: number;
+  /** Multi-tenant sweep response: one query fanned out across a tenant set. */
+  sweep?: boolean;
+  tenantCounts?: TenantHitCount[];
   aiSummary: string;
   threatAnalysis: {
     riskLevel: string;
@@ -161,11 +174,14 @@ interface LogResultsListProps {
   onCreateOffense: (log: LogEntry) => void;
   /** Render the verbatim device line instead of the parser's summary. */
   showRaw: boolean;
+  /** Cross-tenant results (sweep / all-tenants view): label every row with its tenant. */
+  showTenant?: boolean;
+  tenantNames?: Map<string, string>;
 }
 
 // The result cards (up to 200, each fairly heavy) are memoized as a block so
 // typing in the search box doesn't re-reconcile every card on each keystroke.
-const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense, showRaw }: LogResultsListProps) {
+const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense, showRaw, showTenant, tenantNames }: LogResultsListProps) {
   return (
     <div className="space-y-4">
       {logs.map((log) => (
@@ -176,6 +192,16 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
         >
           <div className="flex items-start justify-between mb-2">
             <div className="flex items-center gap-3">
+              {showTenant && log.tenantId && (
+                <Badge
+                  variant="outline"
+                  className="text-blue-600 dark:text-blue-400 border-blue-600/40"
+                  data-testid={`badge-tenant-${log.id}`}
+                >
+                  <Building2 className="h-3 w-3 mr-1" />
+                  {tenantNames?.get(log.tenantId) ?? log.tenantId.slice(0, 8)}
+                </Badge>
+              )}
               <Badge variant="outline" className={getLogLevelColor(log.level)}>
                 {(log.level || 'info').toUpperCase()}
               </Badge>
@@ -316,7 +342,14 @@ export default function LogSearchPage() {
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
   const [logLevel, setLogLevel] = useState("all");
-  const [tenantFilter, setTenantFilter] = useState("current");
+  // Tenant scope — superadmin (MSSP operator) only. "current" follows the
+  // top-bar view; "all" is the aggregate; "custom" fans one query out across a
+  // selected tenant set (sweep). The old single dropdown sent body.tenantId,
+  // which the header-first selector silently outranked — it LOOKED like a
+  // per-search tenant choice and was a no-op. These fields are authoritative
+  // per request and the server refuses them (403) for non-superadmins.
+  const [tenantScope, setTenantScope] = useState<"current" | "all" | "custom">("current");
+  const [selectedTenants, setSelectedTenants] = useState<Set<string>>(new Set());
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
@@ -331,6 +364,8 @@ export default function LogSearchPage() {
   const [queryHistory, setQueryHistory] = useState<string[]>([]);
   const [savedSearches, setSavedSearches] = useState<{ name: string; query: string; filters: any }[]>([]);
   const { toast } = useToast();
+  const { role } = useRole();
+  const isSuperAdmin = role === "superadmin";
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
 
@@ -347,15 +382,50 @@ export default function LogSearchPage() {
     localStorage.setItem('logSearchHistory', JSON.stringify(newHistory));
   };
 
-  const saveSearch = (name: string) => {
-    const newSaved = [...savedSearches, {
-      name,
-      query: searchQuery,
-      filters: { timeRange, customStartDate, customEndDate, logLevel, categoryFilter, sourceFilter }
-    }];
-    setSavedSearches(newSaved);
-    localStorage.setItem('savedSearches', JSON.stringify(newSaved));
-    toast({ title: "Search Saved", description: `"${name}" has been saved` });
+  // Team saved searches — the server-backed store (/saved-searches page,
+  // scheduler, alerting) that the whole tenant sees. New saves land HERE;
+  // the localStorage list below is legacy "this browser only" data kept
+  // readable with a one-click migration.
+  const { data: teamSavedSearches = [] } = useQuery<Array<{ id: string; name: string; query: string; description?: string }>>({
+    queryKey: ["/api/saved-searches"],
+  });
+
+  const saveSearchMutation = useMutation({
+    mutationFn: (name: string) =>
+      apiJson("/api/saved-searches", "POST", {
+        name,
+        query: searchQuery,
+        description: "Saved from Log Search",
+        tags: ["log-search"],
+      }),
+    onSuccess: (_d, name) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] });
+      toast({ title: "Search Saved", description: `"${name}" is saved for the whole team (see Saved Searches)` });
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to save search", description: err?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+  const saveSearch = (name: string) => saveSearchMutation.mutate(name);
+
+  // Move one legacy browser-local search into the team store, then drop the
+  // local copy so it stops shadowing the server one.
+  const migrateLocalSearch = async (saved: { name: string; query: string }) => {
+    try {
+      await apiJson("/api/saved-searches", "POST", {
+        name: saved.name,
+        query: saved.query,
+        description: "Migrated from this browser's local saved searches",
+        tags: ["log-search"],
+      });
+      const remaining = savedSearches.filter((x) => x.name !== saved.name);
+      setSavedSearches(remaining);
+      localStorage.setItem("savedSearches", JSON.stringify(remaining));
+      queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] });
+      toast({ title: "Moved to team searches", description: `"${saved.name}" is now visible to the whole team` });
+    } catch (err: any) {
+      toast({ title: "Migration failed", description: err?.message || "Operation failed", variant: "destructive" });
+    }
   };
 
   const loadSavedSearch = (saved: { name: string; query: string; filters: any }) => {
@@ -374,7 +444,21 @@ export default function LogSearchPage() {
 
   const { data: tenants = [], isError: tenantsError } = useQuery<any[]>({
     queryKey: ["/api/tenants"],
+    enabled: isSuperAdmin,
   });
+  const tenantNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const t of Array.isArray(tenants) ? tenants : []) m.set(t.id, t.name ?? t.id);
+    return m;
+  }, [tenants]);
+
+  // The scope fields sent with every search request. Empty custom selection
+  // falls back to the current view rather than sending an empty sweep.
+  const tenantScopeFields = () =>
+    !isSuperAdmin ? {}
+    : tenantScope === "all" ? { scopeAll: true }
+    : tenantScope === "custom" && selectedTenants.size > 0 ? { tenantIds: Array.from(selectedTenants) }
+    : {};
 
   const searchMutation = useMutation({
     mutationFn: async (searchData: {
@@ -383,7 +467,8 @@ export default function LogSearchPage() {
       startDate?: string;
       endDate?: string;
       logLevel: string;
-      tenantId?: string;
+      scopeAll?: boolean;
+      tenantIds?: string[];
     }) => {
       return apiJson<SearchResult>("/api/logs/ai-search", "POST", searchData);
     },
@@ -471,8 +556,8 @@ export default function LogSearchPage() {
           query: searchQuery,
           timeRange,
           logLevel: logLevel === "all" ? "" : logLevel,
-          tenantId: tenantFilter === "current" ? undefined : tenantFilter,
-        });
+          ...tenantScopeFields(),
+        } as any);
       }
     },
     onError: (error: any) => {
@@ -503,9 +588,9 @@ export default function LogSearchPage() {
       startDate: timeRange === "custom" && customStartDate ? customStartDate : undefined,
       endDate:   timeRange === "custom" && customEndDate   ? customEndDate   : undefined,
       logLevel: logLevel === "all" ? "" : logLevel,
-      tenantId: tenantFilter === "current" ? undefined : tenantFilter,
       category: categoryFilter === "all" ? undefined : categoryFilter,
       source: sourceFilter === "all" ? undefined : sourceFilter,
+      ...tenantScopeFields(),
     } as any);
   };
 
@@ -589,7 +674,7 @@ export default function LogSearchPage() {
         />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          {tenantsError && (
+          {isSuperAdmin && tenantsError && (
             <div className="mb-4 bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
               Failed to load tenant list. Please refresh the page.
             </div>
@@ -693,23 +778,48 @@ export default function LogSearchPage() {
                         </div>
                       )}
                     
-                      {/* Saved Searches */}
-                      {savedSearches.length > 0 && (
+                      {/* Saved Searches — team (server-backed, tenant-wide) first,
+                          then any legacy browser-local ones with a migrate action. */}
+                      {(teamSavedSearches.length > 0 || savedSearches.length > 0) && (
                         <div className="mb-4">
                           <p className="text-xs font-medium text-muted-foreground mb-2">Saved Searches</p>
                           <div className="flex flex-wrap gap-2">
-                            {savedSearches.map((saved, idx) => (
+                            {teamSavedSearches.map((saved) => (
                               <Badge
-                                key={saved.name ?? idx}
+                                key={saved.id}
                                 variant="secondary"
                                 className="cursor-pointer hover:bg-primary/20"
+                                title={saved.description || "Team saved search"}
+                                data-testid={`team-saved-${saved.id}`}
                                 onClick={() => {
-                                  loadSavedSearch(saved);
+                                  setSearchQuery(saved.query);
                                   setShowSuggestions(false);
                                 }}
                               >
                                 <FileText className="h-3 w-3 mr-1" />
                                 {saved.name}
+                              </Badge>
+                            ))}
+                            {savedSearches.map((saved, idx) => (
+                              <Badge
+                                key={`local-${saved.name ?? idx}`}
+                                variant="outline"
+                                className="cursor-pointer hover:bg-primary/10 border-dashed"
+                                title="Saved in this browser only — click the arrow to move it to the team store"
+                                onClick={() => {
+                                  loadSavedSearch(saved);
+                                  setShowSuggestions(false);
+                                }}
+                              >
+                                <FileText className="h-3 w-3 mr-1 opacity-60" />
+                                {saved.name}
+                                <button
+                                  className="ml-1 hover:text-blue-500"
+                                  aria-label={`Move "${saved.name}" to team saved searches`}
+                                  onClick={(e) => { e.stopPropagation(); void migrateLocalSearch(saved); }}
+                                >
+                                  ↗
+                                </button>
                               </Badge>
                             ))}
                           </div>
@@ -840,22 +950,78 @@ export default function LogSearchPage() {
                   </Select>
                 </div>
 
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Tenant</label>
-                  <Select value={tenantFilter} onValueChange={setTenantFilter}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="current">Current Tenant</SelectItem>
-                      {Array.isArray(tenants) && tenants.map((tenant: any) => (
-                        <SelectItem key={tenant.id} value={tenant.id}>
-                          {tenant.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {/* Tenant scope — superadmin (MSSP) only. Hidden entirely for
+                    single-tenant users: the old dropdown rendered for everyone
+                    and silently did nothing for them. */}
+                {isSuperAdmin && (
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Tenant Scope</label>
+                    <div className="flex gap-2">
+                      <Select
+                        value={tenantScope}
+                        onValueChange={(v: any) => setTenantScope(v)}
+                      >
+                        <SelectTrigger data-testid="select-tenant-scope">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="current">Current view</SelectItem>
+                          <SelectItem value="all">All tenants</SelectItem>
+                          <SelectItem value="custom">Choose tenants…</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {tenantScope === "custom" && (
+                        <Popover>
+                          <PopoverTrigger asChild>
+                            <Button variant="outline" className="shrink-0" data-testid="button-pick-tenants">
+                              <Building2 className="h-4 w-4 mr-1" />
+                              {selectedTenants.size || 0}/{Math.min(20, Array.isArray(tenants) ? tenants.length : 0)}
+                            </Button>
+                          </PopoverTrigger>
+                          <PopoverContent className="w-64 max-h-72 overflow-y-auto" align="start">
+                            <p className="text-xs font-medium mb-2">Sweep these tenants (max 20)</p>
+                            <div className="space-y-1">
+                              {(Array.isArray(tenants) ? tenants : []).map((t: any) => (
+                                <label key={t.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                                  <Checkbox
+                                    checked={selectedTenants.has(t.id)}
+                                    onCheckedChange={(on) => {
+                                      setSelectedTenants((prev) => {
+                                        const next = new Set(prev);
+                                        if (on) { if (next.size < 20) next.add(t.id); }
+                                        else next.delete(t.id);
+                                        return next;
+                                      });
+                                    }}
+                                    aria-label={`Include tenant ${t.name}`}
+                                  />
+                                  <span className="truncate">{t.name}</span>
+                                </label>
+                              ))}
+                            </div>
+                          </PopoverContent>
+                        </Popover>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Scope context — the answer to "which customer am I searching",
+                  visible before the search runs, not discovered after. */}
+              <div
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                data-testid="search-scope-chip"
+              >
+                {isSuperAdmin && tenantScope === "all" ? (
+                  <><Globe className="h-3.5 w-3.5 text-blue-500" /> Searching: <span className="font-medium text-foreground">all tenants</span></>
+                ) : isSuperAdmin && tenantScope === "custom" && selectedTenants.size > 0 ? (
+                  <><Building2 className="h-3.5 w-3.5 text-blue-500" /> Sweeping <span className="font-medium text-foreground">{selectedTenants.size} tenant{selectedTenants.size === 1 ? "" : "s"}</span>: {Array.from(selectedTenants).slice(0, 3).map((id) => tenantNameById.get(id) ?? id).join(", ")}{selectedTenants.size > 3 ? "…" : ""}</>
+                ) : isSuperAdmin ? (
+                  <><Building2 className="h-3.5 w-3.5" /> Searching: <span className="font-medium text-foreground">current tenant view</span> (top-bar selection)</>
+                ) : (
+                  <><Building2 className="h-3.5 w-3.5" /> Searching: <span className="font-medium text-foreground">your tenant</span></>
+                )}
               </div>
 
               {/* Search Button */}
@@ -1152,6 +1318,38 @@ export default function LogSearchPage() {
                 </Card>
               </div>
 
+              {/* Sweep digest: who was hit, at a glance. Clicking a tenant
+                  narrows the sweep to just that customer and re-runs. */}
+              {searchResults.sweep && (searchResults.tenantCounts ?? []).length > 0 && (
+                <Card className="mb-4" data-testid="sweep-tenant-counts">
+                  <CardContent className="py-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-muted-foreground mr-1">Hits by tenant:</span>
+                      {(searchResults.tenantCounts ?? []).map((t) => (
+                        <Badge
+                          key={t.tenantId}
+                          variant={t.count > 0 ? "default" : "outline"}
+                          className={`cursor-pointer ${t.error ? "border-red-500 text-red-500" : t.count > 0 ? "" : "text-muted-foreground"}`}
+                          title={t.error ? `Search failed for this tenant: ${t.error}` : `Narrow the sweep to ${t.tenantName}`}
+                          onClick={() => {
+                            setTenantScope("custom");
+                            setSelectedTenants(new Set([t.tenantId]));
+                            searchMutation.mutate({
+                              query: searchQuery,
+                              timeRange,
+                              logLevel: logLevel === "all" ? "" : logLevel,
+                              tenantIds: [t.tenantId],
+                            } as any);
+                          }}
+                        >
+                          {t.tenantName}: {t.error ? "error" : t.count.toLocaleString()}
+                        </Badge>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
               {/* Log Entries */}
               <Card>
                 <CardHeader>
@@ -1205,6 +1403,8 @@ export default function LogSearchPage() {
                       onViewOffense={loadOffenseDetails}
                       onCreateOffense={createOffenseFromLog}
                       showRaw={showRaw}
+                      showTenant={!!searchResults.sweep || (isSuperAdmin && tenantScope === "all")}
+                      tenantNames={tenantNameById}
                     />
                   )}
                 </CardContent>

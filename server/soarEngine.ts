@@ -44,6 +44,7 @@ import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, 
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
 import { dispatchContainment } from "./containmentDispatch";
+import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -180,7 +181,7 @@ function resolvedTarget(v: any): string | undefined {
 // that would write into the shared context object (set_variable name, storeAs alias) is
 // checked against this set so a name like __proto__/constructor/prototype can never touch
 // the context object's prototype, and engine-managed keys can't be clobbered.
-const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "__proto__", "constructor", "prototype"]);
+const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "caseId", "__proto__", "constructor", "prototype"]);
 
 // A `wait` step is an INTENTIONAL pause (e.g. "hold 15 min for the IR team to
 // take over"), not a hung action. It is capped so it can't hold an execution
@@ -1041,6 +1042,53 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         break;
       }
 
+      case "create_case": {
+        // Open (or find) the investigation case for the entity this run acted
+        // on. Keyed on the offense under the SAME advisory lock as
+        // autoCreateCaseForOffense, so a playbook firing alongside an
+        // escalation cannot fork duplicate cases for one offense. Sets
+        // context.caseId so later steps — and the terminal case-timeline
+        // record — address the case this run just opened.
+        //
+        // A run triggered BY a case already has its case: link it instead of
+        // forking a standalone duplicate on every run.
+        if (context.triggerEntityType === "case" && context.triggerEntityId) {
+          const existingCaseId = await resolveCaseIdForSoarTrigger(context.tenantId, "case", context.triggerEntityId);
+          if (existingCaseId) {
+            context.caseId = existingCaseId;
+            output = { action: "case_linked", caseId: existingCaseId, created: false, offenseId: null };
+            break;
+          }
+        }
+        let offenseIdForCase: string | null = null;
+        if (context.triggerEntityType === "offense" && context.triggerEntityId) {
+          offenseIdForCase = context.triggerEntityId;
+        } else if (context.triggerEntityType === "alert" && context.triggerEntityId) {
+          const [alertRow] = await db.select({ offenseId: alerts.offenseId }).from(alerts)
+            .where(and(eq(alerts.id, context.triggerEntityId), eq(alerts.tenantId, context.tenantId)))
+            .limit(1);
+          offenseIdForCase = alertRow?.offenseId ?? null;
+        }
+        const caseResult = await createCaseFromSoarAction({
+          tenantId: context.tenantId,
+          offenseId: offenseIdForCase,
+          title: resolvedTarget(config.title) || context.triggerData?.title || `SOAR: ${context.playbookName}`,
+          description: resolvedTarget(config.description) || null,
+          severity: resolvedTarget(config.severity) || context.triggerData?.severity || null,
+          executionId: context.executionId,
+          playbookName: context.playbookName,
+        });
+        if (!caseResult) throw new Error("create_case: case creation failed");
+        context.caseId = caseResult.caseId;
+        output = {
+          action: caseResult.created ? "case_created" : "case_linked",
+          caseId: caseResult.caseId,
+          created: caseResult.created,
+          offenseId: offenseIdForCase,
+        };
+        break;
+      }
+
       case "rate_limit": {
         const ip = resolvedTarget(config.ip) || context.triggerData?.sourceIp;
         if (!ip) throw new Error("No IP specified for rate_limit");
@@ -1121,6 +1169,13 @@ export async function executePlaybook(
     slog.debug(`Playbook "${playbook.name}" contains isParallel steps; executing sequentially (isParallel is not yet honored)`);
   }
 
+  // Which investigation case this run acts on, resolved once from the trigger
+  // entity (case → itself; offense → its case; alert → its offense's case) and
+  // stamped on every execution row this function writes, so "what automation did
+  // to this case" is a column read, not an inference. Nullable — a run on an
+  // entity with no case simply carries NULL.
+  const resolvedCaseId = await resolveCaseIdForSoarTrigger(playbook.tenantId, triggerEntityType, triggerEntityId);
+
   // Approval gate — enforced here so EVERY trigger path respects it. The manual
   // /execute route gates itself, but the auto-trigger (alert_based) and
   // AI-analyst paths call executePlaybook directly; without this a
@@ -1134,6 +1189,7 @@ export async function executePlaybook(
       triggerSource,
       triggerEntityId,
       triggerEntityType,
+      caseId: resolvedCaseId,
       status: "waiting_approval",
       startedAt: new Date(),
       totalSteps: steps.length,
@@ -1208,6 +1264,7 @@ export async function executePlaybook(
         triggerSource,
         triggerEntityId,
         triggerEntityType,
+        caseId: resolvedCaseId,
         status: "running",
         startedAt: new Date(),
         totalSteps: steps.length,
@@ -1577,8 +1634,16 @@ async function runPlaybookSteps(
     await db.update(soarPlaybookExecutions).set(finalUpdate)
       .where(eq(soarPlaybookExecutions.id, execution.id));
   } else {
-    await db.update(soarPlaybookExecutions).set(finalUpdate)
-      .where(and(eq(soarPlaybookExecutions.id, execution.id), ne(soarPlaybookExecutions.status, "cancelled")));
+    const persisted = await db.update(soarPlaybookExecutions).set(finalUpdate)
+      .where(and(eq(soarPlaybookExecutions.id, execution.id), ne(soarPlaybookExecutions.status, "cancelled")))
+      .returning({ id: soarPlaybookExecutions.id });
+    // Zero rows means a cancel landed between the last step and this write and
+    // the guard correctly refused to resurrect it. Everything downstream —
+    // the stats ternary, the case-timeline record, our return value — must
+    // then report the truth the row already holds, not a phantom completion.
+    if (persisted.length === 0) {
+      finalStatus = "cancelled";
+    }
   }
 
   // Update playbook stats. A CANCELLED run counts toward execution_count (it ran,
@@ -1597,6 +1662,44 @@ async function runPlaybookSteps(
       last_executed_at = NOW()
     WHERE id = ${playbookId}
   `);
+
+  // Durable case-timeline record: execution rows age out under retention, the
+  // case is the investigation record, so the run's outcome is written there too
+  // (activity type "playbook_run", writable only by the engine). Resolve the
+  // case LAZILY as well as from the stamped column — the case may have been
+  // created after this run started (auto-case racing the trigger, or this very
+  // run's create_case step, which sets context.caseId). Fails soft: case
+  // bookkeeping must never turn a completed containment run into an error.
+  try {
+    const runCaseId: string | null =
+      (execution as any).caseId
+      ?? context.caseId
+      ?? await resolveCaseIdForSoarTrigger(
+        playbook.tenantId,
+        execution.triggerEntityType ?? triggerEntityType,
+        execution.triggerEntityId ?? triggerEntityId,
+      );
+    if (runCaseId) {
+      if (!(execution as any).caseId) {
+        // Backfill the column so the case's run list finds this execution by id.
+        await db.update(soarPlaybookExecutions)
+          .set({ caseId: runCaseId })
+          .where(eq(soarPlaybookExecutions.id, execution.id));
+      }
+      await recordPlaybookRunOnCase(runCaseId, playbook.tenantId, {
+        executionId: execution.id,
+        playbookName: playbook.name,
+        status: finalStatus,
+        stepsCompleted,
+        stepsFailed,
+        totalSteps: steps.length,
+        durationMs: duration,
+        error: terminalError,
+      });
+    }
+  } catch (caseErr: any) {
+    slog.warn(`Case-timeline record failed for execution ${execution.id}: ${caseErr?.message ?? String(caseErr)}`);
+  }
 
   return {
     executionId: execution.id,
@@ -1626,6 +1729,11 @@ export async function checkPlaybookTriggers(
       )
     );
 
+    // Nothing can fire — skip the sort, the field caching, and the case
+    // resolution below (which would otherwise cost 1-2 point SELECTs on every
+    // created alert/offense in tenants with no matching playbooks).
+    if (playbooks.length === 0) return;
+
     // Execute higher-priority playbooks first
     playbooks.sort((a: any, b: any) => ((b.priority || 0) - (a.priority || 0)));
 
@@ -1635,6 +1743,12 @@ export async function checkPlaybookTriggers(
     // dozens of times against the same constant string.
     const entityTitleLc = entity.title?.toLowerCase() ?? "";
     const entityCategoryLc = entity.category?.toLowerCase() ?? "";
+
+    // The case this entity maps to (offense → its case; alert → its offense's
+    // case), resolved once per sweep and stamped on any execution rows
+    // pre-inserted below. Null when no case exists yet — the terminal persist
+    // re-resolves, so a case created moments later still gets the run's record.
+    const entityCaseId = await resolveCaseIdForSoarTrigger(tenantId, entityType, entity.id);
 
     for (const playbook of playbooks) {
       const conditions = (playbook.triggerConditions || {}) as any;
@@ -1838,6 +1952,7 @@ export async function checkPlaybookTriggers(
             triggerSource: triggerType,
             triggerEntityId: entity.id,
             triggerEntityType: entityType,
+            caseId: entityCaseId,
             status: "running",
             startedAt: new Date(),
             totalSteps: 0,

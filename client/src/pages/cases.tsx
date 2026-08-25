@@ -25,8 +25,15 @@ import {
   UserCheck,
   XCircle,
   Filter,
+  Zap,
+  Settings2,
+  ExternalLink as ExternalLinkIcon,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { useAuth } from "@/hooks/useAuth";
+import { useRole } from "@/hooks/useRole";
+import { useWebSocket } from "@/hooks/use-websocket";
+import { cn } from "@/lib/utils";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -39,6 +46,7 @@ interface Case {
   priority: "critical" | "high" | "medium" | "low";
   severity: "critical" | "high" | "medium" | "low";
   category?: string;
+  disposition?: string | null;
   assignedTo?: string;
   offenseId?: string;
   tags?: string[];
@@ -51,6 +59,10 @@ interface Case {
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
+  /** SOAR digest attached by the list endpoint. */
+  soarRunCount?: number;
+  soarLastStatus?: string | null;
+  soarLastRunAt?: string | null;
 }
 
 interface CaseStats {
@@ -102,6 +114,208 @@ function StatusBadge({ status }: { status: string }) {
     <Badge variant="secondary" className={map[status] ?? ""}>
       {label[status] ?? status}
     </Badge>
+  );
+}
+
+// ─── Queue helpers ────────────────────────────────────────────────────────────
+
+/**
+ * The queue tabs a SOC front page needs: what's mine, what nobody owns, what's
+ * about to blow its SLA, what already has. Each maps to server-side filters so
+ * the counts and pages are true across the whole tenant, not the loaded slice.
+ */
+const QUEUE_TABS = [
+  { key: "active", label: "Active" },
+  { key: "mine", label: "My Cases" },
+  { key: "unassigned", label: "Unassigned" },
+  { key: "at_risk", label: "SLA At Risk" },
+  { key: "breached", label: "SLA Breached" },
+  { key: "all", label: "All" },
+] as const;
+type QueueTab = (typeof QUEUE_TABS)[number]["key"];
+
+/** Live SLA countdown cell — red once past, amber inside the 4-hour runway.
+ *  Settled cases report the historical truth: met when closed before the
+ *  deadline, missed when closed after it. */
+function SlaCell({ deadline, breached, status, closedAt }: { deadline?: string; breached: boolean; status: string; closedAt?: string }) {
+  if (!deadline || isNaN(new Date(deadline).getTime())) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+  if (status === "resolved" || status === "closed") {
+    const closedTime = closedAt ? new Date(closedAt).getTime() : NaN;
+    if (!isNaN(closedTime) && closedTime > new Date(deadline).getTime()) {
+      return <span className="text-xs text-red-600 font-medium">missed</span>;
+    }
+    return <span className="text-xs text-muted-foreground">{isNaN(closedTime) ? "—" : "met"}</span>;
+  }
+  const diff = new Date(deadline).getTime() - Date.now();
+  if (breached || diff <= 0) {
+    const over = Math.abs(diff);
+    const h = Math.floor(over / 3600000);
+    return (
+      <span className="flex items-center gap-1 text-xs text-red-600 font-semibold">
+        <Clock className="h-3.5 w-3.5 shrink-0" />
+        {h >= 48 ? `${Math.floor(h / 24)}d over` : h > 0 ? `${h}h over` : "breached"}
+      </span>
+    );
+  }
+  const h = Math.floor(diff / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  const atRisk = diff < 4 * 3600000;
+  return (
+    <span className={cn("flex items-center gap-1 text-xs", atRisk ? "text-amber-600 font-medium" : "text-muted-foreground")}>
+      <Clock className="h-3.5 w-3.5 shrink-0" />
+      {h >= 48 ? `${Math.floor(h / 24)}d` : h > 0 ? `${h}h ${m}m` : `${m}m`}
+    </span>
+  );
+}
+
+/** Compact "what automation did" cell: run count + newest run's state. */
+function SoarCell({ count, lastStatus }: { count?: number; lastStatus?: string | null }) {
+  if (!count) return <span className="text-xs text-muted-foreground">—</span>;
+  const color =
+    lastStatus === "failed" ? "text-red-500"
+    : lastStatus === "completed_with_errors" ? "text-yellow-600"
+    : lastStatus === "running" ? "text-blue-500"
+    : lastStatus === "waiting_approval" ? "text-amber-500"
+    : "text-green-600";
+  const title =
+    lastStatus === "waiting_approval" ? "latest run awaiting approval"
+    : lastStatus ? `latest run ${String(lastStatus).replace(/_/g, " ")}`
+    : "playbook runs";
+  return (
+    <span className={cn("flex items-center gap-1 text-xs font-medium", color)} title={title}>
+      <Zap className="h-3.5 w-3.5 shrink-0" />
+      {count}
+    </span>
+  );
+}
+
+// ─── Case SLA Settings ────────────────────────────────────────────────────────
+
+interface SlaConfigRow {
+  id: string;
+  name: string;
+  isDefault?: boolean | null;
+  criticalResolutionMinutes?: number | null;
+  highResolutionMinutes?: number | null;
+  mediumResolutionMinutes?: number | null;
+  lowResolutionMinutes?: number | null;
+}
+
+/** The platform fallbacks (hours) shown when the tenant has no policy yet. */
+const SLA_FALLBACK_HOURS: Record<string, number> = { critical: 4, high: 24, medium: 72, low: 72 };
+const SLA_SEVERITIES = ["critical", "high", "medium", "low"] as const;
+
+/**
+ * Edits the per-severity case deadlines behind the SLA queue: the hours a new
+ * case of each severity gets before its SLA deadline. Backed by the tenant's
+ * default /api/siem/sla-configs row (resolution minutes) — the same policy the
+ * full /sla-config page manages; changes apply to cases created from then on.
+ */
+function CaseSlaSettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [, setLocation] = useLocation();
+  const [hours, setHours] = useState<Record<string, string>>({});
+
+  const { data: configs = [], isLoading } = useQuery<SlaConfigRow[]>({
+    queryKey: ["/api/siem/sla-configs"],
+    queryFn: () => apiJson<SlaConfigRow[]>("/api/siem/sla-configs"),
+    enabled: open,
+  });
+  const policy = configs.find((c) => c.isDefault) ?? configs[0];
+
+  // Seed the form from the live policy (or the fallbacks) each time it opens.
+  useEffect(() => {
+    if (!open) return;
+    const minutes: Record<string, number | null | undefined> = {
+      critical: policy?.criticalResolutionMinutes,
+      high: policy?.highResolutionMinutes,
+      medium: policy?.mediumResolutionMinutes,
+      low: policy?.lowResolutionMinutes,
+    };
+    setHours(Object.fromEntries(SLA_SEVERITIES.map((sev) => [
+      sev,
+      String(minutes[sev] != null ? Math.round((minutes[sev] as number) / 6) / 10 : SLA_FALLBACK_HOURS[sev]),
+    ])));
+  }, [open, policy?.id]);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body: Record<string, unknown> = {};
+      for (const sev of SLA_SEVERITIES) {
+        const h = parseFloat(hours[sev]);
+        if (!Number.isFinite(h) || h <= 0) throw new Error(`${sev}: enter a positive number of hours`);
+        body[`${sev}ResolutionMinutes`] = Math.max(1, Math.round(h * 60));
+      }
+      return policy
+        ? apiJson(`/api/siem/sla-configs/${policy.id}`, "PATCH", body)
+        : apiJson("/api/siem/sla-configs", "POST", { name: "Case SLA Policy", isDefault: true, ...body });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/sla-configs"] });
+      toast({ title: "Case SLA policy saved", description: "New deadlines apply to cases created from now on." });
+      onClose();
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to save SLA policy", description: err?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Settings2 className="h-5 w-5" />
+            Case SLA Policy
+          </DialogTitle>
+        </DialogHeader>
+        {isLoading ? (
+          <div className="flex justify-center py-6"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+        ) : (
+          <div className="space-y-3 py-2">
+            <p className="text-xs text-muted-foreground">
+              Hours a new case has until its SLA deadline, by severity. The SLA At Risk /
+              Breached queue tabs, countdowns, and the breach sweeper all run off these.
+            </p>
+            {SLA_SEVERITIES.map((sev) => (
+              <div key={sev} className="flex items-center justify-between gap-3">
+                <Label className="capitalize w-24">{sev}</Label>
+                <div className="flex items-center gap-2 flex-1">
+                  <Input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={hours[sev] ?? ""}
+                    onChange={(e) => setHours((prev) => ({ ...prev, [sev]: e.target.value }))}
+                    className="h-8"
+                    aria-label={`${sev} case SLA hours`}
+                    data-testid={`input-sla-hours-${sev}`}
+                  />
+                  <span className="text-xs text-muted-foreground shrink-0">hours</span>
+                </div>
+              </div>
+            ))}
+            <button
+              className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+              onClick={() => setLocation("/sla-config")}
+            >
+              <ExternalLinkIcon className="h-3 w-3" />
+              Full SLA policy (response targets, business hours, multiple policies)
+            </button>
+          </div>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={save.isPending}>Cancel</Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending || isLoading} data-testid="button-save-sla-policy">
+            {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Save Policy
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -424,13 +638,35 @@ export default function Cases() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const { canAccess } = useRole();
+  const myUserId: string | undefined =
+    (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
 
+  const [queueTab, setQueueTab] = useState<QueueTab>("active");
   const [statusFilter, setStatusFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [slaSettingsOpen, setSlaSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  // Live queue: any case event for this tenant refreshes the list and stats
+  // immediately — the 30s poll stays as the fallback for a dropped socket.
+  const ws = useWebSocket();
+  useEffect(() => {
+    const invalidate = () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/cases"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/cases/stats/summary"] });
+    };
+    const unsubs = [
+      ws.subscribe("case:created", invalidate),
+      ws.subscribe("case:updated", invalidate),
+      ws.subscribe("case:sla-breached", invalidate),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [ws, queryClient]);
 
   // Debounce the search box so typing doesn't fire a request per keystroke.
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -443,13 +679,24 @@ export default function Cases() {
   // instead of receiving one capped slice with no way to reach the rest.
   const CASES_PAGE_SIZE = 25;
   const [casePage, setCasePage] = useState(0);
-  useEffect(() => { setCasePage(0); }, [debouncedSearch, statusFilter, priorityFilter]);
+  useEffect(() => { setCasePage(0); }, [debouncedSearch, statusFilter, priorityFilter, queueTab]);
+  // The selection refers to visible rows; changing page or filter would leave it
+  // pointing at off-screen cases a bulk action then silently hits.
+  useEffect(() => { setSelected(new Set()); }, [casePage, debouncedSearch, statusFilter, priorityFilter, queueTab]);
 
-  // Build query params
+  // Build query params — the queue tab contributes server-side filters so its
+  // pages and totals are true across the whole tenant, not the loaded slice.
   const params = new URLSearchParams();
   if (statusFilter !== "all") params.set("status", statusFilter);
   if (priorityFilter !== "all") params.set("priority", priorityFilter);
   if (debouncedSearch) params.set("search", debouncedSearch);
+  if (queueTab === "active" || queueTab === "mine" || queueTab === "unassigned" || queueTab === "at_risk") {
+    params.set("active", "true");
+  }
+  if (queueTab === "mine" && myUserId) params.set("assignedTo", myUserId);
+  if (queueTab === "unassigned") params.set("unassigned", "true");
+  if (queueTab === "at_risk") params.set("sla", "at_risk");
+  if (queueTab === "breached") params.set("sla", "breached");
   params.set("limit", String(CASES_PAGE_SIZE));
   params.set("offset", String(casePage * CASES_PAGE_SIZE));
   const queryStr = params.toString();
@@ -584,11 +831,45 @@ export default function Cases() {
                       Bulk Actions ({selected.size})
                     </Button>
                   )}
+                  {canAccess("admin") && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSlaSettingsOpen(true)}
+                      aria-label="Case SLA settings"
+                      title="Case SLA settings"
+                      data-testid="button-sla-settings"
+                    >
+                      <Settings2 className="mr-1 h-4 w-4" />
+                      SLA
+                    </Button>
+                  )}
                   <Button size="sm" onClick={() => setCreateOpen(true)}>
                     <Plus className="mr-1 h-4 w-4" />
                     New Case
                   </Button>
                 </div>
+              </div>
+
+              {/* Queue tabs — the SOC working sets, filtered server-side */}
+              <div className="flex flex-wrap gap-1 mt-2" role="tablist" aria-label="Case queues">
+                {QUEUE_TABS.map((t) => (
+                  <button
+                    key={t.key}
+                    role="tab"
+                    aria-selected={queueTab === t.key}
+                    data-testid={`queue-tab-${t.key}`}
+                    onClick={() => setQueueTab(t.key)}
+                    className={cn(
+                      "px-3 py-1 rounded-full text-xs font-medium transition-colors",
+                      queueTab === t.key
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-muted text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2 mt-2">
@@ -602,7 +883,16 @@ export default function Cases() {
                   />
                 </div>
 
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <Select
+                  value={statusFilter}
+                  onValueChange={(v) => {
+                    setStatusFilter(v);
+                    // The active-scoped tabs exclude resolved/closed, so picking a
+                    // settled status there would always show a misleading empty
+                    // page — jump to All, where the status filter can match.
+                    if ((v === "resolved" || v === "closed") && queueTab !== "all") setQueueTab("all");
+                  }}
+                >
                   <SelectTrigger className="w-[150px]">
                     <Filter className="mr-1 h-4 w-4 text-muted-foreground" />
                     <SelectValue placeholder="Status" />
@@ -665,6 +955,7 @@ export default function Cases() {
                         <TableHead className="w-28">Status</TableHead>
                         <TableHead className="w-32">Assigned To</TableHead>
                         <TableHead className="w-28">SLA</TableHead>
+                        <TableHead className="w-16" title="SOAR playbook runs against this case">SOAR</TableHead>
                         <TableHead className="w-24">Offense</TableHead>
                         <TableHead className="w-32">Created</TableHead>
                         <TableHead className="w-20">Actions</TableHead>
@@ -689,11 +980,23 @@ export default function Cases() {
                           </TableCell>
                           <TableCell>
                             <div className="font-medium">{c.title}</div>
-                            {c.category && (
-                              <div className="text-xs text-muted-foreground capitalize">
-                                {c.category.replace(/_/g, " ")}
-                              </div>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {c.category && (
+                                <span className="text-xs text-muted-foreground capitalize">
+                                  {c.category.replace(/_/g, " ")}
+                                </span>
+                              )}
+                              {c.disposition && (
+                                <Badge variant="outline" className="text-[10px] px-1 py-0 capitalize">
+                                  {c.disposition.replace(/_/g, " ")}
+                                </Badge>
+                              )}
+                              {(c.tags ?? []).slice(0, 3).map((t) => (
+                                <Badge key={t} variant="secondary" className="text-[10px] px-1 py-0">
+                                  {t}
+                                </Badge>
+                              ))}
+                            </div>
                           </TableCell>
                           <TableCell>
                             <PriorityBadge priority={c.priority} />
@@ -705,20 +1008,10 @@ export default function Cases() {
                             {userLabel(c.assignedTo)}
                           </TableCell>
                           <TableCell>
-                            {c.slaDeadline ? (
-                              <div className="flex items-center gap-1">
-                                {c.slaBreached && (
-                                  <Clock className="h-3.5 w-3.5 text-red-500 shrink-0" />
-                                )}
-                                <span
-                                  className={`text-xs ${c.slaBreached ? "text-red-600 font-medium" : "text-muted-foreground"}`}
-                                >
-                                  {c.slaDeadline && !isNaN(new Date(c.slaDeadline).getTime()) ? new Date(c.slaDeadline).toLocaleDateString() : "—"}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">—</span>
-                            )}
+                            <SlaCell deadline={c.slaDeadline} breached={c.slaBreached} status={c.status} closedAt={c.closedAt} />
+                          </TableCell>
+                          <TableCell>
+                            <SoarCell count={c.soarRunCount} lastStatus={c.soarLastStatus} />
                           </TableCell>
                           <TableCell>
                             {c.offenseId ? (
@@ -726,7 +1019,7 @@ export default function Cases() {
                                 className="font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setLocation(`/offenses`);
+                                  setLocation(`/offenses/${c.offenseId}`);
                                 }}
                               >
                                 <ExternalLink className="inline h-3 w-3 mr-0.5" />
@@ -808,6 +1101,11 @@ export default function Cases() {
           selectedIds={Array.from(selected)}
           users={usersData}
           onDone={() => setSelected(new Set())}
+        />
+
+        <CaseSlaSettingsDialog
+          open={slaSettingsOpen}
+          onClose={() => setSlaSettingsOpen(false)}
         />
       </div>
     </RoleGuard>

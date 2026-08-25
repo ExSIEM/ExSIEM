@@ -61,6 +61,7 @@ import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEngine";
 import { startSoarScheduler, stopSoarScheduler } from "./soarScheduler";
+import { startCaseSlaSweeper, stopCaseSlaSweeper } from "./caseSlaSweeper";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startUnknownSourceReattribution, stopUnknownSourceReattribution } from "./unknownSourceReattribution";
@@ -262,6 +263,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["agentHealthSweep",     () => stopAgentHealthSweep()],
     ["approvalExpirySweep",  () => stopApprovalExpirySweep()],
     ["soarScheduler",        () => stopSoarScheduler()],
+    ["caseSlaSweeper",       () => stopCaseSlaSweeper()],
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
     ["storageTiering",       () => tiering.stopStorageTiering?.()],
@@ -386,6 +388,12 @@ async function startServer(): Promise<void> {
   // Custom playbook icons (data-URL, validated/size-capped at the routes).
   db.execute(sql.raw("ALTER TABLE soar_playbooks ADD COLUMN IF NOT EXISTS icon TEXT"))
     .catch((e: any) => startLog.warn(`soar_playbooks icon column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Case ↔ SOAR linkage: which investigation case a run acted on, resolved at
+  // insert. Fresh installs get it from shared/schema.ts; this backfills existing
+  // DBs so a bare-metal upgrade that skips db:push doesn't break every
+  // execution insert/read (drizzle enumerates the column on all of them).
+  db.execute(sql.raw("ALTER TABLE soar_playbook_executions ADD COLUMN IF NOT EXISTS case_id VARCHAR"))
+    .catch((e: any) => startLog.warn(`soar_playbook_executions case_id column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Playbook version history (snapshots for diff/revert). Fresh installs get it
   // from shared/schema.ts; this backfills existing DBs.
   db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS soar_playbook_versions (
@@ -1081,6 +1089,12 @@ async function startServer(): Promise<void> {
       // Register enabled cron-based SOAR playbooks only on the elected leader.
       // Reconciliation also applies playbook enable/disable and schedule edits.
       _stagger(() => startSoarScheduler());
+
+      // Latch newly SLA-breached cases once a minute (durable timeline entry,
+      // live case:sla-breached event, per-tenant digest notification) — before
+      // this, a breach on an untouched case was invisible until someone opened
+      // it. Leader-gated like every other shared-table writer.
+      _stagger(() => startCaseSlaSweeper());
 
       // Expire waiting_approval SOAR executions past their playbook's
       // approvalTimeoutMinutes window (the knob was configurable + shown in the UI

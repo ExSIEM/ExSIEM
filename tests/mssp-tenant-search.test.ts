@@ -1,0 +1,99 @@
+/**
+ * MSSP tenant-scoped log search: honest scope controls, sweep, labeled results.
+ *
+ * The defect this round replaced: the Log Search page rendered a Tenant
+ * dropdown for EVERYONE and sent its choice as body.tenantId — which the
+ * header-first tenant selector silently outranked for superadmins with a
+ * top-bar selection, and which was silently ignored entirely for everyone
+ * else. An analyst could "pick" Customer B, search their own tenant, and
+ * report Customer B clean. Nothing said so.
+ *
+ * What this suite pins instead:
+ *
+ *   1. HONEST: cross-tenant scope is explicit (scopeAll / tenantIds), is
+ *      REFUSED with a 403 for non-superadmins (fail-loud, never silently
+ *      rescoped), is authoritative per request regardless of the top-bar
+ *      view, and the page hides the control from single-tenant users.
+ *   2. SWEEP: one query fans out across a validated, capped tenant set with
+ *      per-tenant hit counts — the "this IOC hit Customer A, check the other
+ *      39" motion. The NL→ExQL translation is resolved ONCE so every tenant
+ *      runs the SAME query and the counts are comparable.
+ *   3. LABELED: cross-tenant results carry a tenant chip on every row and a
+ *      clickable per-tenant digest, so no anonymous 40-customer firehose.
+ *   4. SHARED: saving a search from the page lands in the server-backed
+ *      team store (the one the scheduler/alerting already use), with a
+ *      migration path for the old browser-local saves.
+ *
+ * Source-invariant. Usage: npx tsx tests/mssp-tenant-search.test.ts
+ */
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+const read = (p: string) => readFileSync(join(root, p), "utf8");
+
+const routes = read("server/routes.ts");
+const page = read("client/src/pages/log-search.tssx".replace(".tssx", ".tsx"));
+
+console.log("\n=== honest scope: explicit, refused loudly, authoritative ===");
+ok(/if \(\(scopeAll \|\| \(rawTenantIds && rawTenantIds\.length > 0\)\) && !\(req as any\)\.isSuperAdmin\) \{\s*\n?\s*return res\.status\(403\)\.json\(\{ message: "Cross-tenant search scope requires superadmin" \}\);/.test(routes),
+  "a non-superadmin asking for cross-tenant scope gets a 403 — never a silent search of their own tenant");
+ok(/const effectiveSearchTenantId = scopeAll \? null : \(req as any\)\.tenantId;/.test(routes),
+  "scopeAll aggregates for a VERIFIED superadmin regardless of the top-bar header (per-request authoritative)");
+ok(!/tenantId: tenantFilter/.test(page) && !/tenantFilter/.test(page),
+  "the page's dead body.tenantId path — the silently-outranked dropdown — is gone entirely");
+ok(/\{isSuperAdmin && \(\s*\n?\s*<div className="space-y-2">\s*\n?\s*<label className="text-sm font-medium">Tenant Scope<\/label>/.test(page),
+  "the scope control renders ONLY for superadmins — single-tenant users no longer see a knob that does nothing");
+ok(/enabled: isSuperAdmin,/.test(page),
+  "…and the tenant-list fetch is superadmin-only (no more error banner or wasted call for analysts)");
+ok(/data-testid="search-scope-chip"/.test(page) && /Searching: <span className="font-medium text-foreground">your tenant<\/span>/.test(page),
+  "a scope chip says WHAT will be searched before the search runs — for every role");
+
+console.log("\n=== sweep: validated, capped, one query for all ===");
+ok(/const SWEEP_MAX_TENANTS = 20;/.test(routes) && /Sweep is capped at \$\{SWEEP_MAX_TENANTS\} tenants/.test(routes),
+  "the fan-out is capped, with a clear message instead of an unbounded scan");
+ok(/rawTenantIds\.filter\(\(t: any\) => typeof t === "string" && \/\^\[A-Za-z0-9\]\[A-Za-z0-9_-\]\{0,63\}\$\/\.test\(t\)\)/.test(routes),
+  "tenant ids are syntactically validated with the same alphabet the tenant selector enforces");
+ok(/\.from\(tenantsTable\)\.where\(inArray\(tenantsTable\.id, ids\)\)/.test(routes),
+  "…and resolved against the tenants table — unknown ids are dropped, not guessed");
+{
+  const sweep = routes.slice(routes.indexOf("const SWEEP_MAX_TENANTS"), routes.indexOf("const effectiveSearchTenantId"));
+  const genIdx = sweep.indexOf("generateExQL(sweepQuery");
+  const fanIdx = sweep.indexOf("Promise.all(validTenants.map");
+  ok(genIdx > 0 && fanIdx > genIdx,
+    "natural language is resolved to ExQL ONCE, before the fan-out — every tenant runs the SAME query, so counts are comparable");
+  ok(/tenantId: t\.id,/.test(sweep),
+    "each fan-out leg is scoped to exactly one validated tenant");
+  ok(/tenantId: l\.tenantId \?\? tenant\.id/.test(sweep),
+    "every merged row carries its tenant id");
+  ok(/tenantName: tenant\.name,/.test(sweep) && /error,/.test(sweep),
+    "the per-tenant digest carries name, count, and per-tenant failure (one broken tenant doesn't sink the sweep)");
+}
+
+console.log("\n=== labeled results ===");
+ok(/data-testid=\{`badge-tenant-\$\{log\.id\}`\}/.test(page),
+  "cross-tenant result rows carry a tenant chip");
+ok(/showTenant=\{!!searchResults\.sweep \|\| \(isSuperAdmin && tenantScope === "all"\)\}/.test(page),
+  "…shown for sweeps AND the all-tenants aggregate view");
+ok(/data-testid="sweep-tenant-counts"/.test(page) && /tenantIds: \[t\.tenantId\],/.test(page),
+  "the sweep digest is clickable — one click narrows the sweep to that customer and re-runs");
+ok(/if \(on\) \{ if \(next\.size < 20\) next\.add\(t\.id\); \}/.test(page),
+  "the tenant picker enforces the same 20-tenant cap client-side");
+
+console.log("\n=== saved searches: team store, not this-browser-only ===");
+ok(/apiJson\("\/api\/saved-searches", "POST", \{\s*\n?\s*name,\s*\n?\s*query: searchQuery,/.test(page),
+  "Save Search lands in the server-backed team store (scheduler/alerting included), not localStorage");
+ok(/queryKey: \["\/api\/saved-searches"\],/.test(page) && /teamSavedSearches\.map\(\(saved\) => \(/.test(page),
+  "…and the page lists the team's saved searches");
+ok(/const migrateLocalSearch = async/.test(page) && /Migrated from this browser's local saved searches/.test(page) &&
+   /aria-label=\{`Move "\$\{saved\.name\}" to team saved searches`\}/.test(page),
+  "legacy browser-local saves keep working and get a one-click, accessible migration to the team store");
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed > 0 ? 1 : 0);

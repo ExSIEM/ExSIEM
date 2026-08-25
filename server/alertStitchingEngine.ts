@@ -645,6 +645,13 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             const { enqueueNarrativeGeneration } = await import("./incidentNarrativeEngine");
             enqueueNarrativeGeneration(offense.id, alert.tenantId || "");
           } catch (e) { log.warn(`Failed to enqueue incident narrative for offense ${offense.id}: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }); }
+          // Auto-open the investigation case, matching every other offense
+          // creator. Advisory-lock deduped and fail-soft inside the helper.
+          try {
+            const { autoCreateCaseForOffense } = await import("./caseRoutes");
+            autoCreateCaseForOffense(offense.id, alert.tenantId || "", severity).catch((e: any) =>
+              log.warn(`auto-case for offense ${offense.id} failed: ${e?.message ?? String(e)}`));
+          } catch (e) { log.warn(`Failed to load caseRoutes for auto-case: ${(e as any)?.message ?? String(e)}`); }
         }
       }
     }

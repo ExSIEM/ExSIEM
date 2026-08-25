@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiUpload } from "@/lib/queryClient";
 import {
   MessageSquare,
   RefreshCw,
@@ -34,8 +34,19 @@ import {
   ArrowUpCircle,
   CheckCircle,
   ExternalLink,
+  Zap,
+  Play,
+  Bot,
+  Download,
+  Sparkles,
+  ChevronDown,
+  ChevronRight,
+  Ban,
+  XCircle,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { SoarActionsPanel } from "@/components/SoarActionsPanel";
+import { useWebSocket } from "@/hooks/use-websocket";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -62,6 +73,8 @@ interface CaseEvidence {
   collectedBy?: string;
   collectedAt: string;
   createdAt: string;
+  /** Present on file evidence — the downloadable attachment behind it. */
+  attachment?: { id: string; originalName: string; mimeType?: string; fileSize?: number };
 }
 
 interface CaseDetail {
@@ -73,6 +86,7 @@ interface CaseDetail {
   priority: string;
   severity: string;
   category?: string;
+  disposition?: string | null;
   assignedTo?: string;
   offenseId?: string;
   tags?: string[];
@@ -94,6 +108,62 @@ interface User {
   email?: string;
   firstName?: string;
   lastName?: string;
+}
+
+// One SOAR playbook run that acted on this case (GET /api/cases/:id/soar).
+interface SoarRun {
+  id: string;
+  playbookId: string;
+  playbookName?: string | null;
+  status: string;
+  triggerSource: string;
+  triggerEntityType?: string | null;
+  triggerEntityId?: string | null;
+  triggeredBy?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  duration?: number | null;
+  totalSteps?: number | null;
+  stepsCompleted?: number | null;
+  stepsFailed?: number | null;
+  errorMessage?: string | null;
+  approvedBy?: string | null;
+  createdAt: string;
+}
+
+interface SoarRunDetail extends SoarRun {
+  executionLog?: Array<{
+    stepName?: string;
+    actionType?: string;
+    status?: string;
+    error?: string | null;
+    output?: any;
+    startedAt?: string;
+    completedAt?: string;
+  }> | null;
+}
+
+interface OffenseSummary {
+  id: string;
+  title?: string;
+  description?: string;
+  severity?: string;
+  status?: string;
+  magnitude?: number;
+  riskScore?: number;
+  source?: string;
+  category?: string;
+  logCount?: number;
+  createdAt?: string;
+}
+
+interface PlaybookOption {
+  id: string;
+  name: string;
+  description?: string;
+  isEnabled?: boolean;
+  requiresApproval?: boolean;
+  category?: string;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -152,9 +222,61 @@ function activityIcon(type: string) {
       return <ArrowUpCircle className="h-4 w-4 text-red-500" />;
     case "note":
       return <StickyNote className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
+    case "playbook_run":
+      return <Zap className="h-4 w-4 text-amber-500" />;
+    case "ai_summary":
+      return <Bot className="h-4 w-4 text-purple-500" />;
     default:
       return <FileText className="h-4 w-4 text-gray-400" />;
   }
+}
+
+const DISPOSITION_LABEL: Record<string, string> = {
+  true_positive: "True Positive",
+  false_positive: "False Positive",
+  benign: "Benign",
+  duplicate: "Duplicate",
+};
+
+function DispositionBadge({ disposition }: { disposition?: string | null }) {
+  if (!disposition) return null;
+  const map: Record<string, string> = {
+    true_positive: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200 border-red-300",
+    false_positive: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 border-gray-300",
+    benign: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 border-green-300",
+    duplicate: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200 border-yellow-300",
+  };
+  return (
+    <Badge variant="outline" className={map[disposition] ?? ""}>
+      {DISPOSITION_LABEL[disposition] ?? disposition}
+    </Badge>
+  );
+}
+
+function runStatusBadge(status: string) {
+  const map: Record<string, string> = {
+    completed: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
+    completed_with_errors: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
+    failed: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
+    running: "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200",
+    waiting_approval: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
+    cancelled: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
+    pending: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
+  };
+  const label: Record<string, string> = {
+    completed: "Completed",
+    completed_with_errors: "Completed w/ errors",
+    failed: "Failed",
+    running: "Running",
+    waiting_approval: "Awaiting approval",
+    cancelled: "Cancelled",
+    pending: "Pending",
+  };
+  return (
+    <Badge variant="secondary" className={map[status] ?? ""}>
+      {label[status] ?? status}
+    </Badge>
+  );
 }
 
 function evidenceTypeIcon(type: string) {
@@ -233,14 +355,25 @@ function AddEvidenceDialog({
     content: "",
     source: "",
   });
+  const [file, setFile] = useState<File | null>(null);
 
   const mutation = useMutation({
-    mutationFn: (data: typeof form) =>
-      apiJson(`/api/cases/${caseId}/evidence`, "POST", data),
+    // With a file chosen, the upload endpoint stores the bytes AND creates the
+    // linked evidence row; otherwise the classic typed-evidence JSON path.
+    mutationFn: (data: typeof form) => {
+      if (file) {
+        const fd = new FormData();
+        fd.append("file", file);
+        if (data.description) fd.append("description", data.description);
+        return apiUpload(`/api/cases/${caseId}/attachments`, fd);
+      }
+      return apiJson(`/api/cases/${caseId}/evidence`, "POST", data);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
-      toast({ title: "Evidence added" });
+      toast({ title: file ? "File attached as evidence" : "Evidence added" });
       setForm({ evidenceType: "note", title: "", description: "", content: "", source: "" });
+      setFile(null);
       onAdded();
       onClose();
     },
@@ -263,6 +396,21 @@ function AddEvidenceDialog({
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          <div className="space-y-1">
+            <Label htmlFor="evidence-file">Attach a file (optional)</Label>
+            <Input
+              id="evidence-file"
+              type="file"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              data-testid="input-evidence-file"
+            />
+            {file && (
+              <p className="text-xs text-muted-foreground">
+                {file.name} ({(file.size / 1024).toFixed(1)} KB) — stored as file evidence; the fields below are ignored except Description.
+              </p>
+            )}
+          </div>
+
           <div className="space-y-1">
             <Label>Evidence Type</Label>
             <Select value={form.evidenceType} onValueChange={(v) => set("evidenceType", v)}>
@@ -328,7 +476,7 @@ function AddEvidenceDialog({
           </Button>
           <Button
             onClick={() => {
-              if (!form.title.trim()) {
+              if (!file && !form.title.trim()) {
                 toast({ title: "Title is required", variant: "destructive" });
                 return;
               }
@@ -345,6 +493,476 @@ function AddEvidenceDialog({
   );
 }
 
+// ─── Run Playbook Dialog ──────────────────────────────────────────────────────
+
+function RunPlaybookDialog({
+  open,
+  onClose,
+  caseData,
+}: {
+  open: boolean;
+  onClose: () => void;
+  caseData: CaseDetail;
+}) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [playbookId, setPlaybookId] = useState("");
+
+  const { data: playbooks = [] } = useQuery<PlaybookOption[]>({
+    queryKey: ["/api/soar/playbooks"],
+    queryFn: () => apiJson<PlaybookOption[]>("/api/soar/playbooks"),
+    enabled: open,
+  });
+  const enabled = playbooks.filter((p) => p.isEnabled !== false);
+  const selected = enabled.find((p) => p.id === playbookId);
+
+  const runMutation = useMutation({
+    mutationFn: (pid: string) =>
+      apiJson(`/api/soar/playbooks/${pid}/execute`, "POST", {
+        triggerSource: "manual",
+        // Target the linked offense when there is one (containment steps
+        // resolve their entity from it); otherwise the case itself.
+        triggerEntityType: caseData.offenseId ? "offense" : "case",
+        triggerEntityId: caseData.offenseId ?? caseData.id,
+        inputData: {
+          id: caseData.offenseId ?? caseData.id,
+          caseId: caseData.id,
+          title: caseData.title,
+          severity: caseData.severity,
+        },
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseData.id}/soar`] });
+      toast({
+        title: selected?.requiresApproval
+          ? "Playbook queued pending approval"
+          : "Playbook execution started",
+      });
+      setPlaybookId("");
+      onClose();
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to run playbook", description: err?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Play className="h-5 w-5" />
+            Run Playbook on This Case
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-3 py-2">
+          <div className="space-y-1">
+            <Label>Playbook</Label>
+            <Select value={playbookId} onValueChange={setPlaybookId}>
+              <SelectTrigger data-testid="select-run-playbook">
+                <SelectValue placeholder="Choose a playbook…" />
+              </SelectTrigger>
+              <SelectContent>
+                {enabled.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}{p.requiresApproval ? " (requires approval)" : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {selected?.description && (
+            <p className="text-xs text-muted-foreground">{selected.description}</p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            The run targets {caseData.offenseId ? "the linked offense" : "this case"} and its
+            outcome is recorded on the case timeline.
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={runMutation.isPending}>Cancel</Button>
+          <Button
+            onClick={() => playbookId && runMutation.mutate(playbookId)}
+            disabled={!playbookId || runMutation.isPending}
+            data-testid="button-run-playbook"
+          >
+            {runMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Run Playbook
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── Resolve Case Dialog ──────────────────────────────────────────────────────
+
+function ResolveCaseDialog({
+  open,
+  onClose,
+  onResolve,
+  pending,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onResolve: (disposition: string, resolutionNotes: string) => void;
+  pending: boolean;
+}) {
+  const [disposition, setDisposition] = useState("true_positive");
+  const [notes, setNotes] = useState("");
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <CheckCircle className="h-5 w-5 text-green-600" />
+            Resolve Case
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-3 py-2">
+          <div className="space-y-1">
+            <Label>Disposition</Label>
+            <Select value={disposition} onValueChange={setDisposition}>
+              <SelectTrigger data-testid="select-disposition">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="true_positive">True Positive</SelectItem>
+                <SelectItem value="false_positive">False Positive</SelectItem>
+                <SelectItem value="benign">Benign</SelectItem>
+                <SelectItem value="duplicate">Duplicate</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label>Resolution notes</Label>
+            <Textarea
+              placeholder="What was found, what was done, why this disposition…"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              rows={4}
+            />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
+          <Button
+            onClick={() => onResolve(disposition, notes)}
+            disabled={pending}
+            data-testid="button-confirm-resolve"
+          >
+            {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Resolve Case
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── Automation (SOAR) panel ──────────────────────────────────────────────────
+
+function SoarRunItem({ run, caseId }: { run: SoarRun; caseId: string }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [expanded, setExpanded] = useState(false);
+
+  // Step-level drill-down is fetched lazily — the run list stays light, the
+  // (potentially megabytes of) executionLog loads only when opened.
+  const { data: detail, isLoading: detailLoading } = useQuery<SoarRunDetail>({
+    queryKey: [`/api/soar/executions/${run.id}`],
+    queryFn: () => apiJson<SoarRunDetail>(`/api/soar/executions/${run.id}`),
+    enabled: expanded,
+  });
+
+  const transition = useMutation({
+    mutationFn: (status: string) => apiJson(`/api/soar/executions/${run.id}`, "PATCH", { status }),
+    onSuccess: (_d, status) => {
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}/soar`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/soar/executions/${run.id}`] });
+      toast({ title: status === "approved" ? "Run approved" : status === "rejected" ? "Run rejected" : "Run cancelled" });
+    },
+    onError: (err: any) => {
+      toast({ title: "Action failed", description: err?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  // executionLog is untyped jsonb: engine runs write an array, but seeded/legacy
+  // rows carry an object ({steps:[…]}) — never let a shape difference crash the page.
+  const rawLog: any = detail?.executionLog;
+  const steps: NonNullable<SoarRunDetail["executionLog"]> =
+    Array.isArray(rawLog) ? rawLog
+    : Array.isArray(rawLog?.steps) ? rawLog.steps
+    : [];
+
+  return (
+    <div className="rounded border bg-muted/30">
+      <button
+        className="w-full flex items-center gap-2 p-2 text-left"
+        onClick={() => setExpanded((e) => !e)}
+        aria-expanded={expanded}
+        aria-label={`Toggle details for playbook run ${run.playbookName ?? run.id}`}
+      >
+        {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
+        <Zap className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+        <span className="text-sm font-medium truncate flex-1">
+          {run.playbookName ?? "(deleted playbook)"}
+        </span>
+        {runStatusBadge(run.status)}
+      </button>
+      <div className="px-2 pb-2 pl-8 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span className="capitalize">{String(run.triggerSource ?? "").replace(/_/g, " ")}</span>
+        {run.totalSteps != null && run.totalSteps > 0 && (
+          <span>
+            {run.stepsCompleted ?? 0}/{run.totalSteps} steps
+            {(run.stepsFailed ?? 0) > 0 && <span className="text-red-500"> · {run.stepsFailed} failed</span>}
+          </span>
+        )}
+        {run.duration != null && <span>{(run.duration / 1000).toFixed(1)}s</span>}
+        <span>{run.createdAt && !isNaN(new Date(run.createdAt).getTime()) ? new Date(run.createdAt).toLocaleString() : "—"}</span>
+        {run.status === "waiting_approval" && (
+          <span className="ml-auto flex gap-1">
+            <Button
+              variant="outline" size="sm" className="h-6 px-2 text-green-600 border-green-300"
+              onClick={() => transition.mutate("approved")}
+              disabled={transition.isPending}
+              data-testid={`button-approve-run-${run.id}`}
+            >
+              <CheckCircle className="h-3 w-3 mr-1" /> Approve
+            </Button>
+            <Button
+              variant="outline" size="sm" className="h-6 px-2 text-red-600 border-red-300"
+              onClick={() => transition.mutate("rejected")}
+              disabled={transition.isPending}
+            >
+              <XCircle className="h-3 w-3 mr-1" /> Reject
+            </Button>
+          </span>
+        )}
+        {run.status === "running" && (
+          <Button
+            variant="outline" size="sm" className="h-6 px-2 ml-auto text-red-600 border-red-300"
+            onClick={() => transition.mutate("cancelled")}
+            disabled={transition.isPending}
+          >
+            <Ban className="h-3 w-3 mr-1" /> Cancel
+          </Button>
+        )}
+      </div>
+      {run.errorMessage && (
+        <p className="px-2 pb-2 pl-8 text-xs text-red-600 dark:text-red-400 break-all">{run.errorMessage}</p>
+      )}
+      {expanded && (
+        <div className="border-t px-2 py-2 pl-8 space-y-1.5">
+          {detailLoading ? (
+            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+          ) : steps.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No step log recorded.</p>
+          ) : (
+            steps.map((s, i) => (
+              <div key={i} className="flex items-start gap-2 text-xs">
+                {s.status === "failed"
+                  ? <XCircle className="h-3.5 w-3.5 text-red-500 shrink-0 mt-0.5" />
+                  : s.status === "skipped"
+                  ? <Ban className="h-3.5 w-3.5 text-gray-400 shrink-0 mt-0.5" />
+                  : <CheckCircle className="h-3.5 w-3.5 text-green-500 shrink-0 mt-0.5" />}
+                <div className="min-w-0">
+                  <span className="font-medium">{s.stepName ?? s.actionType ?? `Step ${i + 1}`}</span>
+                  {s.actionType && s.stepName && <span className="text-muted-foreground"> · {s.actionType}</span>}
+                  {s.error && <p className="text-red-500 break-all">{s.error}</p>}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AutomationPanel({
+  caseData,
+  runs,
+  isLoading,
+  onRunPlaybook,
+}: {
+  caseData: CaseDetail;
+  runs: SoarRun[];
+  isLoading: boolean;
+  onRunPlaybook: () => void;
+}) {
+  const active = runs.filter((r) => r.status === "running" || r.status === "waiting_approval").length;
+  return (
+    <Card data-testid="panel-automation">
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Zap className="h-4 w-4 text-amber-500" />
+            Automation
+            {runs.length > 0 && (
+              <Badge variant="secondary" className="ml-1 text-xs">{runs.length}</Badge>
+            )}
+            {active > 0 && (
+              <Badge className="text-xs bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200" variant="secondary">
+                {active} active
+              </Badge>
+            )}
+          </CardTitle>
+          <Button size="sm" className="h-7" onClick={onRunPlaybook} data-testid="button-open-run-playbook">
+            <Play className="h-3.5 w-3.5 mr-1" />
+            Run Playbook
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Every SOAR playbook run that acted on this case{caseData.offenseId ? " or its linked offense" : ""}.
+        </p>
+      </CardHeader>
+      <CardContent>
+        {isLoading ? (
+          <div className="flex justify-center py-4">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : runs.length === 0 ? (
+          <div className="text-center py-4 text-sm text-muted-foreground space-y-1">
+            <Zap className="h-6 w-6 mx-auto opacity-40" />
+            <p>No automation has run against this case yet.</p>
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+            {runs.map((r) => <SoarRunItem key={r.id} run={r} caseId={caseData.id} />)}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Linked offense card ──────────────────────────────────────────────────────
+
+function LinkedOffenseCard({ offenseId }: { offenseId: string }) {
+  const [, setLocation] = useLocation();
+
+  const { data: offense } = useQuery<OffenseSummary>({
+    queryKey: [`/api/offenses/${offenseId}`],
+    queryFn: () => apiJson<OffenseSummary>(`/api/offenses/${offenseId}`),
+  });
+  const { data: narrative } = useQuery<{ content?: string } | null>({
+    queryKey: [`/api/offenses/${offenseId}/narrative`],
+    queryFn: () => apiJson<{ content?: string }>(`/api/offenses/${offenseId}/narrative`).catch(() => null),
+  });
+
+  return (
+    <Card data-testid="panel-linked-offense">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Shield className="h-4 w-4 text-red-500" />
+          Linked Offense
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        <button
+          className="text-left font-medium text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+          onClick={() => setLocation(`/offenses/${offenseId}`)}
+          data-testid="link-offense-detail"
+        >
+          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{offense?.title ?? `Offense ${offenseId.slice(0, 8)}…`}</span>
+        </button>
+        {offense && (
+          <div className="flex flex-wrap gap-2 items-center">
+            {offense.severity && <PriorityBadge priority={offense.severity} />}
+            {offense.status && (
+              <Badge variant="secondary" className="capitalize">{offense.status.replace(/_/g, " ")}</Badge>
+            )}
+            {offense.magnitude != null && (
+              <span className="text-xs text-muted-foreground">magnitude {offense.magnitude}</span>
+            )}
+            {offense.logCount != null && (
+              <span className="text-xs text-muted-foreground">{offense.logCount} events</span>
+            )}
+          </div>
+        )}
+        {narrative?.content && (
+          <div className="pt-1">
+            <p className="text-xs font-medium flex items-center gap-1 mb-1">
+              <Bot className="h-3.5 w-3.5 text-purple-500" />
+              AI Incident Narrative
+            </p>
+            <p className="text-xs text-muted-foreground whitespace-pre-wrap max-h-40 overflow-y-auto">
+              {narrative.content}
+            </p>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── AI case briefing ─────────────────────────────────────────────────────────
+
+function AiBriefingCard({ caseId, activities }: { caseId: string; activities: CaseActivity[] }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  // The latest persisted briefing — it lives on the timeline (engine-only
+  // "ai_summary" activity), so it survives reloads and is part of the record.
+  const latest = activities.find((a) => a.activityType === "ai_summary");
+
+  const generate = useMutation({
+    mutationFn: () => apiJson<{ summary: string }>(`/api/cases/${caseId}/ai-summary`, "POST"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+      toast({ title: "Briefing generated" });
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to generate briefing", description: err?.message || "Is an AI model configured?", variant: "destructive" });
+    },
+  });
+
+  return (
+    <Card data-testid="panel-ai-briefing">
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Bot className="h-4 w-4 text-purple-500" />
+            AI Briefing
+          </CardTitle>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7"
+            onClick={() => generate.mutate()}
+            disabled={generate.isPending}
+            data-testid="button-generate-briefing"
+          >
+            {generate.isPending
+              ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
+              : <Sparkles className="h-3.5 w-3.5 mr-1" />}
+            {latest ? "Refresh" : "Brief me"}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {latest ? (
+          <div>
+            <p className="text-xs whitespace-pre-wrap max-h-56 overflow-y-auto">{latest.content}</p>
+            <p className="text-[10px] text-muted-foreground mt-1">
+              {latest.newValue ? `${latest.newValue} · ` : ""}
+              {latest.createdAt && !isNaN(new Date(latest.createdAt).getTime()) ? new Date(latest.createdAt).toLocaleString() : ""}
+            </p>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Summarizes the timeline, evidence, and automation runs into a hand-off
+            briefing, saved to the case record.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 // ─── Case Detail Page ─────────────────────────────────────────────────────────
 
 export default function CaseDetailPage() {
@@ -356,6 +974,8 @@ export default function CaseDetailPage() {
 
   const [comment, setComment] = useState("");
   const [addEvidenceOpen, setAddEvidenceOpen] = useState(false);
+  const [runPlaybookOpen, setRunPlaybookOpen] = useState(false);
+  const [resolveOpen, setResolveOpen] = useState(false);
   // The timeline arrives with up to 500 activities; rendering them all at once
   // makes a long-lived case's page jank. Newest-first, expand on demand.
   const [activitiesShown, setActivitiesShown] = useState(50);
@@ -364,6 +984,34 @@ export default function CaseDetailPage() {
     queryKey: [`/api/cases/${caseId}`],
     queryFn: () => apiJson<CaseDetail>(`/api/cases/${caseId}`),
     refetchInterval: 30000,
+    enabled: !!caseId,
+  });
+
+  // Live updates: an event naming THIS case refreshes the page immediately —
+  // a SOAR run finishing, a teammate's comment, the SLA sweeper latching a
+  // breach. Polling stays as the dropped-socket fallback.
+  const ws = useWebSocket();
+  useEffect(() => {
+    if (!caseId) return;
+    const onEvent = (payload: any) => {
+      if (payload?.id && payload.id !== caseId) return;
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}/soar`] });
+    };
+    const unsubs = [
+      ws.subscribe("case:updated", onEvent),
+      ws.subscribe("case:sla-breached", onEvent),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [ws, caseId, queryClient]);
+
+  // What SOAR did to this case: every playbook run carrying this case's id or
+  // triggered by the case / its linked offense. Refreshes faster than the case
+  // itself so a running containment playbook reads live.
+  const { data: soarRuns = [], isLoading: soarLoading } = useQuery<SoarRun[]>({
+    queryKey: [`/api/cases/${caseId}/soar`],
+    queryFn: () => apiJson<SoarRun[]>(`/api/cases/${caseId}/soar`),
+    refetchInterval: 15000,
     enabled: !!caseId,
   });
 
@@ -463,6 +1111,7 @@ export default function CaseDetailPage() {
                 <h1 className="text-xl font-bold">{caseData.title}</h1>
                 <PriorityBadge priority={caseData.priority} />
                 <StatusBadge status={caseData.status} />
+                <DispositionBadge disposition={caseData.disposition} />
               </div>
               {caseData.description && (
                 <p className="text-sm text-muted-foreground max-w-2xl">{caseData.description}</p>
@@ -478,8 +1127,16 @@ export default function CaseDetailPage() {
           {/* Two-column layout */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
 
-            {/* Left column: Timeline + Comment box (2/3) */}
+            {/* Left column: Automation + Timeline + Comment box (2/3) */}
             <div className="lg:col-span-2 space-y-4">
+              {/* What SOAR did to this case — the automation record, front and center */}
+              <AutomationPanel
+                caseData={caseData}
+                runs={soarRuns}
+                isLoading={soarLoading}
+                onRunPlaybook={() => setRunPlaybookOpen(true)}
+              />
+
               {/* Timeline */}
               <Card>
                 <CardHeader className="pb-3">
@@ -566,8 +1223,14 @@ export default function CaseDetailPage() {
               </Card>
             </div>
 
-            {/* Right column: Info, Evidence, Quick Actions (1/3) */}
+            {/* Right column: Briefing, Offense, Info, Evidence, Quick Actions (1/3) */}
             <div className="space-y-4">
+              {/* AI hand-off briefing, persisted to the timeline */}
+              <AiBriefingCard caseId={caseData.id} activities={activities} />
+
+              {/* Linked offense — severity, live status, AI narrative, deep link */}
+              {caseData.offenseId && <LinkedOffenseCard offenseId={caseData.offenseId} />}
+
               {/* Case Info */}
               <Card>
                 <CardHeader className="pb-2">
@@ -596,17 +1259,11 @@ export default function CaseDetailPage() {
                       <Separator />
                     </>
                   )}
-                  {caseData.offenseId && (
+                  {caseData.disposition && (
                     <>
-                      <div className="flex justify-between items-center">
-                        <span className="text-muted-foreground">Linked Offense</span>
-                        <button
-                          className="font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-                          onClick={() => setLocation("/offenses")}
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          {caseData.offenseId.slice(0, 8)}…
-                        </button>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Disposition</span>
+                        <DispositionBadge disposition={caseData.disposition} />
                       </div>
                       <Separator />
                     </>
@@ -710,7 +1367,7 @@ export default function CaseDetailPage() {
                       variant="outline"
                       size="sm"
                       className="w-full text-green-600 border-green-300 hover:bg-green-50 dark:hover:bg-green-900/20"
-                      onClick={() => updateMutation.mutate({ status: "resolved" })}
+                      onClick={() => setResolveOpen(true)}
                       disabled={updateMutation.isPending}
                     >
                       <CheckCircle className="mr-2 h-4 w-4" />
@@ -719,6 +1376,16 @@ export default function CaseDetailPage() {
                   )}
                 </CardContent>
               </Card>
+
+              {/* One-click SOAR actions against the linked offense. The panel is
+                  styled for the dark offense/alert consoles, so force the dark
+                  variant scope here — this page is theme-aware and the panel is
+                  otherwise illegible in light mode. */}
+              {caseData.offenseId && (
+                <div className="dark">
+                  <SoarActionsPanel offenseId={caseData.offenseId} alertTitle={caseData.title} />
+                </div>
+              )}
 
               {/* Evidence Panel */}
               <Card>
@@ -778,7 +1445,30 @@ export default function CaseDetailPage() {
                             {ev.source && (
                               <p className="text-xs text-muted-foreground">src: {ev.source}</p>
                             )}
+                            {/* The captured value itself (log lines, an IP, a hash) —
+                                previously write-only: stored but never rendered. */}
+                            {ev.content && (
+                              <details className="mt-1">
+                                <summary className="text-xs text-blue-600 dark:text-blue-400 cursor-pointer select-none">
+                                  view content
+                                </summary>
+                                <pre className="text-[11px] font-mono whitespace-pre-wrap break-all bg-muted/50 rounded p-1.5 mt-1 max-h-40 overflow-y-auto">
+                                  {ev.content}
+                                </pre>
+                              </details>
+                            )}
                           </div>
+                          {ev.attachment && (
+                            <a
+                              href={`/api/cases/${caseData.id}/attachments/${ev.attachment.id}/download`}
+                              className="text-muted-foreground hover:text-blue-500 shrink-0 mt-0.5"
+                              aria-label={`Download ${ev.attachment.originalName}`}
+                              title={`Download ${ev.attachment.originalName}${ev.attachment.fileSize ? ` (${(ev.attachment.fileSize / 1024).toFixed(1)} KB)` : ""}`}
+                              download
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          )}
                           <button
                             className="text-muted-foreground hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-1"
                             onClick={() => {
@@ -805,6 +1495,24 @@ export default function CaseDetailPage() {
           onClose={() => setAddEvidenceOpen(false)}
           caseId={caseId}
           onAdded={() => {}}
+        />
+
+        <RunPlaybookDialog
+          open={runPlaybookOpen}
+          onClose={() => setRunPlaybookOpen(false)}
+          caseData={caseData}
+        />
+
+        <ResolveCaseDialog
+          open={resolveOpen}
+          onClose={() => setResolveOpen(false)}
+          pending={updateMutation.isPending}
+          onResolve={(disposition, resolutionNotes) => {
+            updateMutation.mutate(
+              { status: "resolved", disposition, resolutionNotes },
+              { onSuccess: () => setResolveOpen(false) },
+            );
+          }}
         />
       </div>
     </RoleGuard>
