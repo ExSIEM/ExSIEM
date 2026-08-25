@@ -406,7 +406,10 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
 // and deliberately will not touch.
 router.get("/log-sources/unknown-count", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    // requestTenantId, not the raw selector: a superadmin in the All-tenants
+    // view has req.tenantId deliberately unset, and the raw-read-then-400
+    // shape is the exact outage class alert-actions-all-tenants-view pins.
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     res.json(await countUnknownSources(tenantId));
   } catch (error: any) {
@@ -417,7 +420,7 @@ router.get("/log-sources/unknown-count", isAuthenticated, enforceTenantIsolation
 
 router.post("/log-sources/reattribute-unknown", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const maxRows = Number(req.body?.maxRows);
     const result = await reattributeUnknownSources(
