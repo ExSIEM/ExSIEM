@@ -5155,7 +5155,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 42. CyberArk PAM
-  if ((NG.has(6519138)||NG.has(7369321)||NG.has(7370359)||NG.has(7369581)||NG.has(6516845)) && /*lit:cyberark,privateark,pvwa,psm,cpm*/ /CyberArk|PrivateArk|PVWA|PSM|CPM/i.test(trimmed)) {
+  // The second test defers to parseCyberArkPAS below, which reads the Safe,
+  // the activity, the target account and the result — this one reads a user
+  // and copies the raw line into the message, and used to win by ordering.
+  // Must stay in step with the same condition inside the parser.
+  if ((NG.has(6519138)||NG.has(7369321)||NG.has(7370359)||NG.has(7369581)||NG.has(6516845)) && /*lit:cyberark,privateark,pvwa,psm,cpm*/ /CyberArk|PrivateArk|PVWA|PSM|CPM/i.test(trimmed)
+      && !(/\bSafe=/i.test(trimmed) && /\b(?:Activity|Requester)=/i.test(trimmed))) {
     const parsed = parseCyberArk(trimmed);
     if (parsed) return _memoHit(parseCyberArk, parsed);
   }
@@ -6790,7 +6795,11 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // ── Batch 168 — Privileged Session Management (CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion) ──
 
   // 1066. CyberArk PSM psm/session/record/target event
-  if ((NG.has(6519138)) && /*lit:cyberark*/ /cyberark/i.test(trimmed) && /psm|session|record|target/i.test(trimmed)) {
+  // The third test defers to parseCyberArkPAS below — this generic template's
+  // `target` keyword otherwise claims EPV vault records by ordering alone.
+  // Must stay in step with the same condition inside the parser.
+  if ((NG.has(6519138)) && /*lit:cyberark*/ /cyberark/i.test(trimmed) && /psm|session|record|target/i.test(trimmed)
+      && !(/\bSafe=/i.test(trimmed) && /\b(?:Activity|Requester)=/i.test(trimmed))) {
     const parsed = parseCyberArkPsmSyslog(trimmed); if (parsed) return _memoHit(parseCyberArkPsmSyslog, parsed);
   }
   // 1067. BeyondTrust PSM psm/session/recording/access event
@@ -8149,7 +8158,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseArconSyslog(trimmed); if (parsed) return _memoHit(parseArconSyslog, parsed);
   }
   // 870. CyberArk PTA threat analytics event
-  if ((NG.has(6519138)) && /*lit:cyberark*/ /\bcyberark\b/i.test(trimmed) && /\b(?:pta|threat|analytics)\b/i.test(trimmed)) {
+  // The third test defers EPV vault records to parseCyberArkPAS below.
+  // Must stay in step with the same condition inside the parser.
+  if ((NG.has(6519138)) && /*lit:cyberark*/ /\bcyberark\b/i.test(trimmed) && /\b(?:pta|threat|analytics)\b/i.test(trimmed)
+      && !(/\bSafe=/i.test(trimmed) && /\b(?:Activity|Requester)=/i.test(trimmed))) {
     const parsed = parseCyberarkPtaSyslog(trimmed); if (parsed) return _memoHit(parseCyberarkPtaSyslog, parsed);
   }
 
@@ -10672,7 +10684,11 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 411. CyberArk PAM syslog
-  if ((NG.has(6519138)||NG.has(6647917)) && /*lit:cyberark,epm*/ /\b(?:cyberark|CyberArk|EPM\b)\b/i.test(trimmed) && /\b(?:vault=|safe=|session_id=)\b/i.test(trimmed)) {
+  // The third test defers the EPV `Safe=/Activity=/Requester=` form to
+  // parseCyberArkPAS below — this parser is for the lower-case dialect, and
+  // its `safe=` test matches both. Must stay in step with the parser.
+  if ((NG.has(6519138)||NG.has(6647917)) && /*lit:cyberark,epm*/ /\b(?:cyberark|CyberArk|EPM\b)\b/i.test(trimmed) && /\b(?:vault=|safe=|session_id=)\b/i.test(trimmed)
+      && !(/\bSafe=/.test(trimmed) && /\b(?:Activity|Requester)=/i.test(trimmed))) {
     const parsed = parseCyberArkSyslog(trimmed);
     if (parsed) return _memoHit(parseCyberArkSyslog, parsed);
   }

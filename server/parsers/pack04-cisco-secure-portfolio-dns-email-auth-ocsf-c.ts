@@ -1427,6 +1427,12 @@ export function parseFalcosidekickSyslog(line: string): NormalizedLog | null {
 export function parseCyberArkPsmSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!(/cyberark/i.test(line) && /psm|session|record|target/i.test(line))) return null;
+  // Its `target` keyword matches `TargetAccount=`, so this four-field template
+  // claimed EPV vault records too — and at dispatch position 1066 it beat
+  // parseCyberArkPAS at 1148, which reads the Safe, the activity, the target
+  // account and the result. Defer when the record carries that vocabulary.
+  // Kept in step with the same condition in the dispatch pre-filter.
+  if (/\bSafe=/i.test(line) && /\b(?:Activity|Requester)=/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);

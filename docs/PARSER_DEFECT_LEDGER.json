@@ -1606,6 +1606,66 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "entra-id-protection-renamed-microsofts-fields-leaving-three-rules-dark",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "entra-id-protection-risk-event-type-in-the-verdict-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "azure-ad-risky-signin-rule-separator-class-excluded-key-equals-value",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cyberark-epv-records-claimed-by-three-thinner-parsers-running-earlier",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cyberark-pas-activity-capture-unbounded-on-space-delimited-lines",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cyberark-pas-never-read-result-or-target-account-unspaced",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cyberark-lowercase-dialect-printed-empty-assignments-and-empty-action",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cortex-xdr-user-name-unread-message-printed-user-question-mark",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cortex-xdr-never-read-its-own-blocked-verdict-or-remote-ip",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "defender-alerts-api-relateduser-and-computerdnsname-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
