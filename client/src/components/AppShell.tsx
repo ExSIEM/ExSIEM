@@ -12,6 +12,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
 import { NAV_SECTIONS, effectiveMinRole } from "@/lib/navigation";
 import { GlobalSearch } from "@/components/GlobalSearch";
+import { DashboardTabs } from "@/components/DashboardTabs";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
 import { LiveEpsWidget } from "@/components/LiveEpsWidget";
@@ -503,6 +504,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
           />
+          {/* Dashboard tab strip — renders only on dashboard routes */}
+          <DashboardTabs />
           <main className="flex-1 overflow-y-auto bg-gray-50 dark:bg-[#070b14]">
             {children}
           </main>
