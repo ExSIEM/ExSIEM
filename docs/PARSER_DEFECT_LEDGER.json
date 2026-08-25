@@ -1564,6 +1564,48 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "fmc-bracketed-snort-form-unread-no-tuple-no-sid-no-severity",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "fmc-classification-capture-stopped-at-first-space",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "fmc-policy-capture-unbounded-swallowed-the-rest-of-the-line",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "fmc-intrusion-detections-filed-info-when-not-inline-blocked",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-tap-generic-template-preempted-the-purpose-built-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-tap-read-only-snake-case-while-the-api-emits-camelcase",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "gcp-scc-resourcename-mined-for-a-project-id-then-discarded",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

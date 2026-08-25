@@ -7066,7 +7066,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // ── Batch 193 — Email Security Extended (Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext) ──
 
   // 1141. Proofpoint TAP extended proofpoint tap/click/message/campaign event
-  if ((NG.has(7369327)) && /*lit:proofpoint*/ /proofpoint/i.test(trimmed) && /tap|click|message|campaign/i.test(trimmed)) {
+  // The third test defers to the purpose-built parseProofpointTAPSyslog below,
+  // which reads sender, recipient, disposition and threat type — this generic
+  // template reads four fields and used to win the race by ordering alone.
+  // Must stay in step with the same condition inside the parser.
+  if ((NG.has(7369327)) && /*lit:proofpoint*/ /proofpoint/i.test(trimmed) && /tap|click|message|campaign/i.test(trimmed)
+      && !(/\b(?:threatType|threat_type|threatStatus|malwareScore|quarantineFolder|classification)\s*=/i.test(trimmed)
+           && /\b(?:sender|recipient)\s*=/i.test(trimmed))) {
     const parsed = parseProofpointTapExtSyslog(trimmed); if (parsed) return _memoHit(parseProofpointTapExtSyslog, parsed);
   }
   // 1142. Mimecast extended mimecast ttp/url/attachment/impersonation event

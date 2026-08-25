@@ -192,7 +192,22 @@ export function parseGCPSecurityCommandCenter(obj: any): NormalizedLog | null {
     source: "gcp-scc",
     level: levelMap[severity] ?? "info",
     category: "cloud_security",
-    message: `GCP SCC: ${category} — ${severity} ${state}${projectId ? ` in project ${projectId}` : ""}`,
+    // `resource` was computed and then used ONLY to mine a project id out of
+    // it, so a finding said "OPEN_FIREWALL — HIGH ACTIVE in project acme-prod"
+    // and never named the instance it was open on. The resource is the object
+    // of the finding: without it the record cannot be assigned, deduplicated
+    // against the next scan, or checked as fixed.
+    message: `GCP SCC: ${category} — ${severity} ${state}${projectId ? ` in project ${projectId}` : ""}`
+      + (finding.resourceName ? ` resource=${finding.resourceName}` : ""),
+    fields: {
+      ...(finding.resourceName ? { targetObject: String(finding.resourceName).slice(0, 256) } : {}),
+      ...(category ? { findingType: category.slice(0, 128) } : {}),
+      ...(finding.severity ? { vendorSeverity: severity.slice(0, 16) } : {}),
+      ...(finding.state ? { outcome: state.slice(0, 32) } : {}),
+      ...(projectId ? { accountId: projectId.slice(0, 64) } : {}),
+      ...(typeof finding.name === "string" && finding.name.includes("findings/")
+        ? { detectionId: finding.name.split("findings/").pop()!.slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "gcp-scc-json",
   };

@@ -1,0 +1,30 @@
+[
+  {
+    "label": "cisco-fmc-snort-bracketed-trojan",
+    "line": "<113>2026 Aug 24 09:00:00 fmc01 SFIMS: [Primary Detection Engine (a1b2c3d4-0000-1111-2222-333344445555)] [Rule: 1:2019401:5] [Impact: 2] [Classification: A Network Trojan was Detected] [Priority: 1] {TCP} 203.0.113.55:44321 -> 10.4.2.30:445 (snort_match)"
+  },
+  {
+    "label": "proofpoint-tap-syslog-malware-quarantined",
+    "line": "<134>2026 Aug 24 09:35:00 pptap ProofpointTAP: messageID=abc123@evil.example sender=attacker@evil.example recipient=finance@acme.com subject=\"Invoice overdue - action required\" threatType=attachment threatStatus=active classification=malware malwareScore=100 quarantineFolder=Blocked senderIP=203.0.113.77"
+  },
+  {
+    "label": "gcp-scc-open-firewall-finding",
+    "line": "{\"finding\":{\"name\":\"organizations/1/sources/2/findings/f1a2b3\",\"parent\":\"organizations/1/sources/2\",\"resourceName\":\"//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/bastion\",\"state\":\"ACTIVE\",\"category\":\"OPEN_FIREWALL\",\"severity\":\"HIGH\",\"eventTime\":\"2026-08-24T09:25:00Z\",\"createTime\":\"2026-08-24T09:25:00Z\",\"sourceProperties\":{\"Recommendation\":\"Restrict source ranges from 0.0.0.0/0\"}},\"resource\":{\"projectDisplayName\":\"acme-prod\",\"name\":\"//cloudresourcemanager.googleapis.com/projects/1234\"}}"
+  },
+  {
+    "label": "sophos-intercept-x-threat-detected",
+    "line": "{\"id\":\"evt-991\",\"type\":\"Event::Endpoint::Threat::Detected\",\"severity\":\"high\",\"when\":\"2026-08-24T09:10:00Z\",\"endpoint_id\":\"ep-55\",\"endpoint_type\":\"computer\",\"name\":\"Malware detected: 'Mal/Generic-S' at 'C:\\\\Users\\\\sam\\\\payload.exe'\",\"source\":\"sam@acme.com\",\"group\":\"Servers\",\"threat\":\"Mal/Generic-S\",\"location\":\"SRV-DB-02\",\"dhcp_status\":\"Static\"}"
+  },
+  {
+    "label": "onelogin-json-failed-auth",
+    "line": "{\"uuid\":\"ol-1\",\"event_type_id\":6,\"account_id\":12345,\"created_at\":\"2026-08-24T09:20:00Z\",\"user_id\":771,\"user_name\":\"Priya N\",\"actor_user_id\":771,\"actor_user_name\":\"priya@acme.com\",\"ipaddr\":\"203.0.113.99\",\"app_name\":\"AWS Console\",\"notes\":\"Failed authentication\",\"error_description\":\"Invalid password\",\"event_type_name\":\"user_login_failed\"}"
+  },
+  {
+    "label": "trellix-epo-threat-deleted",
+    "line": "<134>2026 Aug 24 09:05:00 epo01 EPOEvents: ThreatName=\"EICAR test file\" ThreatType=\"Virus\" ThreatSeverity=\"2\" ThreatActionTaken=\"Deleted\" SourceHostName=\"WKS-14\" SourceIPV4=\"10.4.9.14\" TargetUserName=\"CORP\\jdoe\" TargetFileName=\"C:\\Users\\jdoe\\Downloads\\eicar.com\" AnalyzerName=\"Trellix Endpoint Security\" DetectedUTC=\"2026-08-24T09:04:58Z\""
+  },
+  {
+    "label": "vmware-vcenter-login-session",
+    "line": "2026-08-24T09:30:00.123Z vc01.acme.local vpxd: info vpxd[07123] [Originator@6876 sub=[SSO][Vmacore] opID=abc123] Event [12345] [UserLoginSessionEvent] [User acme\\svc_backup@10.4.2.44 logged in as pyvmomi]"
+  }
+]

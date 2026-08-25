@@ -2636,20 +2636,52 @@ export function parseProofpointTAPSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/proofpoint.tap|proofpointTAP/i.test(line)) return null;
   if (line.trimStart().startsWith("{")) return null;
-  const threatType = line.match(/\bthreat_type=([^\s,;]+)/i)?.[1];
-  const disposition = line.match(/\bdisposition=([^\s,;]+)/i)?.[1];
+  // Proofpoint's SIEM API spells these in camelCase — `threatType`,
+  // `threatStatus`, `malwareScore` — and only the snake_case forms were read,
+  // so even when this parser did run it found nothing and rendered a bare
+  // "detected email from unknown". Both spellings now.
+  const threatType = line.match(/\bthreat_?[Tt]ype=([^\s,;]+)/i)?.[1];
+  const threatStatus = line.match(/\bthreat_?[Ss]tatus=([^\s,;]+)/i)?.[1];
+  const classification = line.match(/\bclassification=([^\s,;]+)/i)?.[1];
+  const disposition = line.match(/\bdisposition=([^\s,;]+)/i)?.[1]
+    ?? line.match(/\bquarantine_?[Ff]older=([^\s,;]+)/i)?.[1];
   const sender = line.match(/\b(?:sender|from)=([^\s,;]+)/i)?.[1];
   const recipient = line.match(/\b(?:recipient|to)=([^\s,;]+)/i)?.[1];
-  const subject = line.match(/\bsubject=([^;]+?)(?:;|$)/i)?.[1]?.trim();
-  const srcIp = extractIPs(line)[0];
+  const subject = line.match(/\bsubject="([^"]+)"/i)?.[1]?.trim()
+    ?? line.match(/\bsubject=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  // `malwareScore` is Proofpoint's own 0-100 verdict strength and drove
+  // nothing: a message scored 100 and quarantined as malware was `warn`, the
+  // same as a spammy newsletter.
+  const malwareScore = line.match(/\bmalware_?[Ss]core=(\d{1,3})\b/i)?.[1];
+  const phishScore = line.match(/\bphish_?[Ss]core=(\d{1,3})\b/i)?.[1];
+  const senderIp = line.match(/\bsender_?IP=([0-9a-fA-F.:]+)/i)?.[1];
+  const messageId = line.match(/\bmessage_?ID=([^\s,;]+)/i)?.[1];
+  const score = Math.max(Number(malwareScore ?? -1), Number(phishScore ?? -1));
+  const quarantined = /quarantine|blocked|discard/i.test(disposition ?? "");
   return {
     timestamp: new Date(),
     source: "proofpoint-tap",
-    level: threatType ? "warn" : "info",
+    level: score >= 70 || /malware|phish/i.test(classification ?? "") ? "error"
+      : threatType || threatStatus ? "warn" : "info",
     category: "email_security",
-    message: `Proofpoint TAP: ${disposition ?? "detected"} ${threatType ?? "email"} from ${sender ?? "unknown"}${subject ? ` — ${subject}` : ""}`,
-    sourceIp: safeIp(srcIp),
+    message: `Proofpoint TAP: ${disposition ?? threatStatus ?? "detected"} ${classification ?? threatType ?? "email"}`
+      + ` from ${sender ?? "unknown"}${recipient ? ` to ${recipient}` : ""}`
+      + `${subject ? ` — ${subject}` : ""}${score >= 0 ? ` score=${score}` : ""}`,
+    // `senderIP` is the sending relay — the pivot for a phishing wave — and
+    // was never read; extractIPs picked whatever address appeared first.
+    sourceIp: safeIp(senderIp ?? extractIPs(line)[0]),
     user: safeUser(recipient),
+    action: quarantined ? "block" : undefined,
+    fields: {
+      ...(sender ? { sender: sender.slice(0, 200) } : {}),
+      ...(recipient ? { recipient: recipient.slice(0, 200) } : {}),
+      ...(subject ? { subject: subject.slice(0, 200) } : {}),
+      ...(classification ? { threatType: classification.slice(0, 64) } : {}),
+      ...(threatType && !classification ? { threatType: threatType.slice(0, 64) } : {}),
+      ...(threatStatus ? { outcome: threatStatus.slice(0, 32) } : {}),
+      ...(score >= 0 ? { riskScore: score } : {}),
+      ...(messageId ? { messageId: messageId.slice(0, 200) } : {}),
+    },
     rawLine: line,
     parserUsed: "proofpoint-tap-syslog",
   };

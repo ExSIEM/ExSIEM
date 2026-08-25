@@ -2222,11 +2222,27 @@ export function parseFMC(line: string): NormalizedLog | null {
   //   'firepower SFIMS: Protocol: TCP, SrcIP: 192.168.1.100, DstIP: ...,
   //    SrcPort: 45123, DstPort: 80, ... GID: 1, SID: 2100498, ...,
   //    Message: "GPL ATTACK_RESPONSE ...", ..., InlineResult: Blocked'
-  const src = line.match(/\bSrcIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] ?? line.match(/\bSRC[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
-  const dst = line.match(/\bDstIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] ?? line.match(/\bDST[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
-  const dstPort = line.match(/\bDstPort[=:\s]+(\d+)/i)?.[1];
-  const proto = line.match(/\bProtocol[=:\s]+(\w+)/i)?.[1];
-  const sid = line.match(/\bSID[=:\s]+(\d+)/i)?.[1];
+  // Firepower also emits the BRACKETED Snort alert form, and none of it was
+  // read:
+  //   SFIMS: [Primary Detection Engine (…)] [Rule: 1:2019401:5] [Impact: 2]
+  //   [Classification: A Network Trojan was Detected] [Priority: 1] {TCP}
+  //   203.0.113.55:44321 -> 10.4.2.30:445
+  // A network-trojan detection against SMB therefore arrived with no source,
+  // no destination, no port, no signature id and no severity — `info`, below
+  // every threshold, with nothing to pivot on.
+  const snortTuple = line.match(
+    /\{(\w+)\}\s+([0-9a-fA-F.:]+?):(\d+)\s*->\s*([0-9a-fA-F.:]+?):(\d+)/);
+  // `[Rule: gid:sid:rev]` is the bracketed spelling of GID/SID.
+  const bracketRule = line.match(/\[Rule:\s*(\d+):(\d+)(?::(\d+))?\s*\]/i);
+  const impact = line.match(/\[Impact:\s*(\d+)\s*\]/i)?.[1];
+  const priority = line.match(/\[Priority:\s*(\d+)\s*\]/i)?.[1];
+  const src = line.match(/\bSrcIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] ?? line.match(/\bSRC[=:\s]+([0-9a-fA-F.:]+)/i)?.[1]
+    ?? snortTuple?.[2];
+  const dst = line.match(/\bDstIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] ?? line.match(/\bDST[=:\s]+([0-9a-fA-F.:]+)/i)?.[1]
+    ?? snortTuple?.[4];
+  const dstPort = line.match(/\bDstPort[=:\s]+(\d+)/i)?.[1] ?? snortTuple?.[5];
+  const proto = line.match(/\bProtocol[=:\s]+(\w+)/i)?.[1] ?? snortTuple?.[1];
+  const sid = line.match(/\bSID[=:\s]+(\d+)/i)?.[1] ?? bracketRule?.[2];
   // The SFIMS syslog form QUOTES the signature name and the FMC key-value form
   // does not — `Message=SERVER-WEBAPP Log4j JNDI remote code execution attempt`
   // runs unquoted to end of line. Only the quoted spelling was read, so on the
@@ -2237,25 +2253,59 @@ export function parseFMC(line: string): NormalizedLog | null {
   // this source. The unquoted capture ends at the next ` Key=` pair.
   const sigMsg = line.match(/\bMessage[=:\s]+"([^"]+)"/i)?.[1]
     ?? line.match(/\bMessage\s*[=:]\s*([^"\n]{1,300}?)(?=\s+[A-Z][A-Za-z_]{2,}\s*[=:]|$)/)?.[1]?.trim();
-  const gid = line.match(/\bGID[=:\s]+(\d+)/i)?.[1];
-  const classification = line.match(/\bClassification[=:\s]+([^\s,]{1,64})/i)?.[1];
+  const gid = line.match(/\bGID[=:\s]+(\d+)/i)?.[1] ?? bracketRule?.[1];
+  // The bracketed classification is a SENTENCE — "A Network Trojan was
+  // Detected" — and the old capture stopped at the first whitespace, so the
+  // category column read "A". Read to the closing bracket in that form; the
+  // key-value form ("attempted-admin") is unchanged.
+  const classification = line.match(/\[Classification:\s*([^\]]{1,96})\]/i)?.[1]?.trim()
+    ?? line.match(/\bClassification[=:\s]+([^\s,]{1,64})/i)?.[1];
   const inlineResult = line.match(/\bInlineResult[=:\s]+(\w+)/i)?.[1];
-  const policy = line.match(/(?:policy|rule)[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  // `[^"',\n]+` had no right-hand boundary, so on the bracketed form
+  // `[Rule: 1:2019401:5] [Impact: 2] …` the policy capture ran on and
+  // swallowed the remainder of the line — the whole alert as a "policy name".
+  // A `]` ends a bracketed field, and `[` begins the next one.
+  // …and the alternation includes `rule`, so on the bracketed form it captured
+  // `[Rule: 1:2019401:5]` — a SIGNATURE ID filed as a policy name. That is a
+  // different thing in Firepower, and the id is already carried as
+  // `signatureId`. When the bracketed rule matched, this is not a policy.
+  const policyRaw = line.match(/(?:policy|rule)[=:\s]+"?([^"',\n\][]+)"?/i)?.[1]?.trim();
+  const policy = bracketRule && policyRaw && /^\d+:\d+(?::\d+)?$/.test(policyRaw)
+    ? undefined : policyRaw;
   const action = inlineResult ?? line.match(/\b(AC_BLOCKED_BY|AC_ALLOW|BLOCKED|ALLOW|DENY)\b/i)?.[1];
   const isBlocked = /block|BLOCK|deny|DENY|drop/i.test(action || "");
   const isIntrusion = /\bSFIMS\b/i.test(line) || !!sid;
   return {
     timestamp: new Date(),
     source: "fmc",
-    level: isBlocked ? "warn" : "info",
+    // An intrusion event is a DETECTION, and in IDS (non-inline) mode nothing
+    // is blocked — so keying level on `isBlocked` alone filed every detection
+    // a sensor could only watch at `info`, below every alerting threshold. A
+    // network trojan against SMB at Priority 1 was informational. Firepower
+    // states its own severity twice: Priority 1 is its highest, and Impact 1
+    // and 2 mean the target is confirmed or potentially vulnerable — the two
+    // that say this one landed somewhere it could work.
+    level: (priority === "1" || impact === "1" || impact === "2") ? "error"
+      : isBlocked ? "warn"
+      : isIntrusion ? "warn"
+      : "info",
     category: isIntrusion ? "ids" : "firewall",
     message: sigMsg
       ? `${sigMsg} [SID ${sid || "?"}] ${action || ""} ${src || ""} -> ${dst || ""}`.trim()
       // `policy=` was appended whether or not a policy had been named, so a
       // record without one ended in an empty assignment — read as "the policy
       // was blank" rather than "none was stated".
-      : [action || "event",
+      // The bracketed form carries no `Message:` at all — its descriptive text
+      // IS the classification, and without it the record read "event
+      // 203.0.113.55 -> 10.4.2.30": a detection that never said what was
+      // detected, matching no rule keyed on a threat name.
+      : [classification ?? action ?? "event",
+         sid ? `[SID ${gid ?? "1"}:${sid}]` : "",
+         action && classification ? action : "",
          src && dst ? `${src} -> ${dst}` : "",
+         dstPort ? `port=${dstPort}` : "",
+         impact ? `impact=${impact}` : "",
+         priority ? `priority=${priority}` : "",
          policy ? `policy=${policy}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
@@ -2265,8 +2315,11 @@ export function parseFMC(line: string): NormalizedLog | null {
     fields: {
       ...(sigMsg ? { threatName: sigMsg.slice(0, 200) } : {}),
       ...(sid ? { signatureId: `${gid ?? "1"}:${sid}` } : {}),
-      ...(classification ? { category: classification.slice(0, 64) } : {}),
+      ...(classification ? { category: classification.slice(0, 96) } : {}),
       ...(policy ? { policyName: policy.slice(0, 128) } : {}),
+      // Firepower's own two severity statements, both previously unread.
+      ...(impact ? { impact: parseInt(impact) } : {}),
+      ...(priority ? { vendorSeverity: priority } : {}),
     },
     rawLine: line,
     parserUsed: "fmc",

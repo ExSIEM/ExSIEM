@@ -2802,6 +2802,17 @@ export function parseUpGuardSyslog(line: string): NormalizedLog | null {
 export function parseProofpointTapExtSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!(/proofpoint/i.test(line) && /tap|click|message|campaign/i.test(line))) return null;
+  // This is a fallback from the ~896-parser extended-syslog template: it reads
+  // a severity, a msg, a src and a hostname, and nothing else. It ran at
+  // dispatch position 1141 while the purpose-built parseProofpointTAPSyslog —
+  // which reads sender, recipient, disposition, threat type and subject — sat
+  // at 10638, so the generic one won every race. A quarantined malware
+  // attachment scoring 100 arrived as `info` with no sender, no recipient and
+  // the raw line as its message. When the record carries TAP's own field
+  // vocabulary, the specific parser must have it. Kept in step with the
+  // matching condition in the dispatch pre-filter.
+  if (/\b(?:threatType|threat_type|threatStatus|malwareScore|quarantineFolder|classification)\s*=/i.test(line)
+      && /\b(?:sender|recipient)\s*=/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);

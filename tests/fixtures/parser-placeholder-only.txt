@@ -931,7 +931,7 @@ parsePrivyaAISyslog
 parsePromptSecuritySyslog
 parseProofpointB233Syslog
 parseProofpointEmailExtSyslog
-parseProofpointSaSyslog
+parseProofpointTapExtSyslog
 parseProsperOpsSyslog
 parseProtectAISyslog
 parseProtectAiSyslog

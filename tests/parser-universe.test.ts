@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 237;    // may only grow
+  const FIXED_FLOOR = 244;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5807,7 +5807,7 @@ const covered = new Set<string>();
   // May only grow. Every realistic record added to the corpus raises it, and
   // this is the only coverage number that means a parser has been proven
   // against something a product actually sends.
-  const REALISTIC_FLOOR = 769;
+  const REALISTIC_FLOOR = 771;
   ok(realistic.size >= REALISTIC_FLOOR,
     `3bv: identities proven against a REALISTIC record ${realistic.size} >= floor ${REALISTIC_FLOOR}`);
   // The vacuity guard: if the synthetic classifier ever matches everything, the
@@ -7415,6 +7415,101 @@ const covered = new Set<string>();
     logName: "projects/acme-prod/logs/compute.googleapis.com%2Ffirewall" }));
   ok(fw?.action === "block" && fw?.sourceIp === "203.0.113.9",
     `3co: a firewall DENIED still renders its real verdict (got ${fw?.action}/${fw?.sourceIp})`);
+}
+
+// ── 3cp. A second syslog form, a generic parser that won by ordering ────────
+{
+  // Firepower emits intrusion events in a BRACKETED Snort form as well as the
+  // key-value one, and none of it was read: no source, no destination, no
+  // port, no signature id, no severity. A network trojan against SMB at
+  // Priority 1 arrived at `info`, below every threshold. `[Classification: A
+  // Network Trojan was Detected]` was captured by a pattern that stopped at
+  // the first space, so the category column read "A"; and the policy capture
+  // had no right-hand boundary, so it swallowed the rest of the line and filed
+  // the whole alert as a policy name.
+  const fmcB: any = parseLogLine(
+    "<113>2026 Aug 24 09:00:00 fmc01 SFIMS: [Primary Detection Engine (a1b2)] [Rule: 1:2019401:5] "
+    + "[Impact: 2] [Classification: A Network Trojan was Detected] [Priority: 1] {TCP} "
+    + "203.0.113.55:44321 -> 10.4.2.30:445 (snort_match)");
+  ok(fmcB?.parserUsed === "fmc",
+    `3cp: the bracketed Snort form is still an FMC record (got ${fmcB?.parserUsed})`);
+  ok(fmcB?.sourceIp === "203.0.113.55" && fmcB?.destinationIp === "10.4.2.30" && fmcB?.port === 445,
+    `3cp: the tuple the alert is about (got ${fmcB?.sourceIp} → ${fmcB?.destinationIp}:${fmcB?.port})`);
+  ok(fmcB?.level === "error",
+    `3cp: a Priority 1 / Impact 2 network trojan is not informational (got ${fmcB?.level})`);
+  ok(fmcB?.fields?.category === "A Network Trojan was Detected",
+    `3cp: the classification is a sentence, not its first letter (got ${fmcB?.fields?.category})`);
+  ok(fmcB?.fields?.signatureId === "1:2019401",
+    `3cp: [Rule: gid:sid:rev] is the signature id (got ${fmcB?.fields?.signatureId})`);
+  ok(fmcB?.fields?.impact === 2 && fmcB?.fields?.vendorSeverity === "1",
+    `3cp: Firepower's own two severity statements (got ${JSON.stringify(fmcB?.fields)})`);
+  // A signature id is not a policy name, and the capture must not run on.
+  ok(!fmcB?.fields?.policyName,
+    `3cp: the rule id is not filed as a policy (got ${fmcB?.fields?.policyName})`);
+  ok(!/Impact: 2/.test(String(fmcB?.fields?.policyName ?? "")),
+    `3cp: no capture swallows the rest of the line`);
+  ok(/Network Trojan/.test(String(fmcB?.message)),
+    `3cp: the record says what was detected (got ${fmcB?.message})`);
+  // Both forms that already worked must keep working — this added a form.
+  const fmcKv: any = parseLogLine("FMC: Priority=1 EventType=IntrusionEvent Classification=attempted-admin "
+    + "SrcIP=203.0.113.45 DstIP=10.20.4.17 SrcPort=51844 DstPort=443 Protocol=tcp Action=Blocked "
+    + "GID=1 SID=58722 Message=SERVER-WEBAPP Log4j JNDI remote code execution attempt");
+  ok(/Log4j JNDI remote code execution attempt/.test(String(fmcKv?.message))
+     && fmcKv?.fields?.category === "attempted-admin",
+    `3cp: the key-value form still reads its signature and classification (got ${fmcKv?.message})`);
+  const fmcQ: any = parseLogLine('firepower SFIMS: Protocol: TCP, SrcIP: 192.168.1.100, DstIP: 10.0.0.5, '
+    + 'SrcPort: 45123, DstPort: 80, GID: 1, SID: 2100498, Message: "GPL ATTACK_RESPONSE id check returned root", '
+    + 'InlineResult: Blocked');
+  ok(/GPL ATTACK_RESPONSE id check returned root/.test(String(fmcQ?.message)),
+    `3cp: the quoted SFIMS form still reads its signature (got ${fmcQ?.message})`);
+
+  // Proofpoint TAP: the generic extended-syslog template — which reads a
+  // severity, a msg, a src and a hostname, and nothing else — sat at dispatch
+  // position 1141 while the purpose-built parser sat at 10638, so the generic
+  // one won every race. A quarantined malware attachment scoring 100 arrived
+  // as `info` with no sender, no recipient and the raw line as its message.
+  const pp: any = parseLogLine(
+    '<134>2026 Aug 24 09:35:00 pptap ProofpointTAP: messageID=abc@evil.example '
+    + 'sender=attacker@evil.example recipient=finance@acme.com subject="Invoice overdue" '
+    + 'threatType=attachment threatStatus=active classification=malware malwareScore=100 '
+    + 'quarantineFolder=Blocked senderIP=203.0.113.77');
+  ok(pp?.parserUsed === "proofpoint-tap-syslog",
+    `3cp: the purpose-built TAP parser gets the record, not the four-field template (got ${pp?.parserUsed})`);
+  ok(pp?.level === "error",
+    `3cp: malware scored 100 and quarantined is not informational (got ${pp?.level})`);
+  ok(pp?.user === "finance@acme.com" && pp?.fields?.sender === "attacker@evil.example",
+    `3cp: who was targeted and who sent it (got ${pp?.user}/${pp?.fields?.sender})`);
+  ok(pp?.sourceIp === "203.0.113.77",
+    `3cp: senderIP is the relay to pivot a phishing wave on (got ${pp?.sourceIp})`);
+  ok(pp?.fields?.riskScore === 100 && pp?.fields?.threatType === "malware",
+    `3cp: Proofpoint's own verdict strength and class (got ${JSON.stringify(pp?.fields)})`);
+  ok(pp?.action === "block",
+    `3cp: a quarantined message was stopped (got ${pp?.action})`);
+  // A Proofpoint line WITHOUT the TAP field vocabulary must still reach the
+  // generic template — the deferral is scoped, not a removal.
+  const ppGeneric: any = parseLogLine(
+    "<134>2026 Aug 24 09:36:00 pptap proofpoint: campaign update msg=\"campaign 44 refreshed\" severity=low");
+  ok(ppGeneric?.parserUsed === "parseProofpointTapExtSyslog",
+    `3cp: a non-TAP Proofpoint line still reaches the extended template (got ${ppGeneric?.parserUsed})`);
+
+  // GCP SCC computed the resource and then used it only to mine a project id,
+  // so a finding named the problem and never the instance it was on — nothing
+  // to assign, deduplicate against the next scan, or check as fixed.
+  const scc: any = parseLogLine(JSON.stringify({ finding: {
+      name: "organizations/1/sources/2/findings/f1", parent: "organizations/1/sources/2",
+      resourceName: "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/bastion",
+      state: "ACTIVE", category: "OPEN_FIREWALL", severity: "HIGH",
+      eventTime: "2026-08-24T09:25:00Z" },
+    resource: { projectDisplayName: "acme-prod" } }));
+  ok(scc?.parserUsed === "gcp-scc-json",
+    `3cp: the SCC finding routes to its own parser (got ${scc?.parserUsed})`);
+  ok(scc?.fields?.targetObject === "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/bastion",
+    `3cp: WHICH instance the firewall is open on (got ${scc?.fields?.targetObject})`);
+  ok(/instances\/bastion/.test(String(scc?.message)),
+    `3cp: the resource reaches the message too (got ${scc?.message})`);
+  ok(scc?.fields?.findingType === "OPEN_FIREWALL" && scc?.fields?.vendorSeverity === "HIGH"
+     && scc?.fields?.detectionId === "f1",
+    `3cp: finding class, severity and id are columns (got ${JSON.stringify(scc?.fields)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
