@@ -5,7 +5,7 @@ import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
-  Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight,
+  Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
   RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
@@ -54,10 +54,36 @@ interface SidebarProps {
   criticalCount: number;
   branding?: BrandingConfig;
 }
+
+// Which nav sections are expanded. Nine sections × ~60 items rendered flat made
+// the sidebar a wall of tabs; like every other SIEM's console, each section
+// header is now a button that expands/collapses its group. Only OPERATIONS
+// starts open — everything else is one click away, and the group holding the
+// page you are ON is auto-expanded so the active item can never hide behind a
+// collapsed header.
+const OPEN_SECTIONS_KEY = "sidebar-open-sections";
+const DEFAULT_OPEN: Record<string, boolean> = { OPERATIONS: true };
+
 function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const [location] = useLocation();
   const { canAccess, role } = useRole();
   const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
+
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(OPEN_SECTIONS_KEY);
+      if (raw) return { ...DEFAULT_OPEN, ...JSON.parse(raw) };
+    } catch {}
+    return DEFAULT_OPEN;
+  });
+
+  const toggleSection = (label: string) => {
+    setOpenSections((prev) => {
+      const next = { ...prev, [label]: !prev[label] };
+      try { localStorage.setItem(OPEN_SECTIONS_KEY, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
 
   // Sidebar items are gated on the role that can actually OPEN the page — the
   // strictest of the section gate, the item's own gate and the page's RoleGuard
@@ -89,6 +115,18 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
       }),
     }))
     .filter((s) => s.items.length > 0);
+
+  // The section holding the current route stays visible: navigating (sidebar,
+  // ⌘K search, a deep link) into a collapsed group expands it. Transient by
+  // design — it is not written to localStorage, so a group the user closed
+  // stays closed next session unless they are on one of its pages again.
+  const activeSectionLabel = visibleSections.find((s) =>
+    s.items.some((i) => location === i.href || location.startsWith(i.href + "/")),
+  )?.label;
+  useEffect(() => {
+    if (!activeSectionLabel) return;
+    setOpenSections((prev) => (prev[activeSectionLabel] ? prev : { ...prev, [activeSectionLabel]: true }));
+  }, [activeSectionLabel]);
 
   return (
     <nav
@@ -142,15 +180,42 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
 
       {/* Nav sections */}
       <div className="flex-1 py-2 space-y-0.5 overflow-y-auto">
-        {visibleSections.map((section) => (
+        {visibleSections.map((section) => {
+          // The icon rail has no headers to click, so it shows every icon, as
+          // it always has; grouping only applies to the expanded sidebar.
+          const isOpen = collapsed ? true : (openSections[section.label] ?? false);
+          const hasCriticalBadge = section.items.some((i) => i.badge === "critical");
+          return (
           <div key={section.label}>
             {!collapsed && (
-              <p className="px-3 pt-3 pb-1 text-[9px] font-semibold tracking-[0.12em] text-slate-400 uppercase select-none">
-                {section.label}
-              </p>
+              <button
+                type="button"
+                onClick={() => toggleSection(section.label)}
+                aria-expanded={isOpen}
+                className={cn(
+                  "w-full flex items-center gap-1 px-3 pt-3 pb-1",
+                  "text-[9px] font-semibold tracking-[0.12em] uppercase select-none",
+                  "text-slate-400 hover:text-slate-200 transition-colors",
+                )}
+              >
+                <ChevronDown className={cn(
+                  "h-3 w-3 shrink-0 transition-transform duration-150",
+                  !isOpen && "-rotate-90",
+                )} />
+                <span className="flex-1 text-left truncate">{section.label}</span>
+                {!isOpen && hasCriticalBadge && criticalCount > 0 ? (
+                  <span className="shrink-0 rounded px-1 text-[9px] font-bold bg-red-500/20 text-red-400 font-mono">
+                    {criticalCount > 99 ? "99+" : criticalCount}
+                  </span>
+                ) : !isOpen ? (
+                  <span className="shrink-0 text-[9px] font-mono text-slate-600">
+                    {section.items.length}
+                  </span>
+                ) : null}
+              </button>
             )}
             {collapsed && <div className="my-1 mx-2 border-t border-white/[0.05]" />}
-            {section.items.map((item) => {
+            {isOpen && section.items.map((item) => {
               const isActive = location === item.href || location.startsWith(item.href + "/");
               const isCriticalBadge = item.badge === "critical";
               return (
@@ -183,7 +248,8 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
               );
             })}
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Live EPS indicator (expanded sidebar only) */}

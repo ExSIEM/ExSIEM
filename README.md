@@ -7173,7 +7173,7 @@ ExSIEM enforces a four-tier role hierarchy on both the backend (Express middlewa
 <ContentDevOnly>                      {/* hides UI elements below content_developer */}
 ```
 
-**Sidebar navigation** is automatically filtered by role — analysts see only operational pages; the `PLATFORM` section (users, tenants, billing, audit) is hidden from analysts and content developers.
+**Sidebar navigation** is automatically filtered by role — analysts see only operational pages; the `PLATFORM` section (users, tenants, billing, audit) is hidden from analysts and content developers. Sections are collapsible groups (click a header to expand it): a fresh browser opens only `OPERATIONS`, the group holding the page you are on auto-expands, and your open/closed choices persist per browser.
 
 #### Users (`/api/users/...`)
 
