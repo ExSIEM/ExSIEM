@@ -712,6 +712,27 @@ class WebSocketManager {
     this.broadcastToTenant(tenantId, "ueba:anomaly", anomaly);
   }
 
+  // ── Case events ─────────────────────────────────────────────────────────
+  // Emitted by caseRoutes/soarEngine after each successful case write so the
+  // queue and detail pages update live instead of on their next poll. Payloads
+  // stay small — clients react by invalidating their queries, not by patching
+  // caches from the wire.
+
+  notifyCaseCreated(tenantId: string, kase: any) {
+    this.broadcastToTenant(tenantId, "case:created", kase);
+    this.broadcastToChannel(tenantId, "cases", "case:created", kase);
+  }
+
+  notifyCaseUpdated(tenantId: string, kase: any) {
+    this.broadcastToTenant(tenantId, "case:updated", kase);
+    this.broadcastToChannel(tenantId, "cases", "case:updated", kase);
+  }
+
+  notifyCaseSlaBreached(tenantId: string, kase: any) {
+    this.broadcastToTenant(tenantId, "case:sla-breached", kase);
+    this.broadcastToChannel(tenantId, "cases", "case:sla-breached", kase);
+  }
+
   getConnectionCount(): number {
     return this.wss?.clients.size || 0;
   }

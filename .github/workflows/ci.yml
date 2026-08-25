@@ -1262,6 +1262,8 @@ jobs:
         run: npx tsx tests/ai-tenant-lock.test.ts
       - name: "Case command center (SOAR runs stamped with their case + recorded on its timeline, auto-case on every offense path, queue filters, UI panels)"
         run: npx tsx tests/case-command-center.test.ts
+      - name: "Live case events + SLA sweeper + configurable case SLA policy (WS emitters on every write, leader-only exactly-once breach latch, policy-driven deadlines)"
+        run: npx tsx tests/case-live-sla.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

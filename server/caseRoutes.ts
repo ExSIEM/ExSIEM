@@ -7,9 +7,10 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, getEffectiveTenantId, auditLog, SecurityEvents } from "./security";
 import { db } from "./db";
 import { safeDate } from "./lib/dates";
-import { tenants, users, offenses, alerts, soarPlaybookExecutions, soarPlaybooks } from "@shared/schema";
+import { tenants, users, offenses, alerts, soarPlaybookExecutions, soarPlaybooks, slaConfigurations } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
+import { wsManager } from "./websocket";
 import { requireAnalyst, requireAdmin } from "./rbac";
 import { escapeLike } from "./storage";
 
@@ -187,6 +188,18 @@ async function reconcileSlaBreached(caseId: string, tenantId: string, performedB
       `SLA breached — deadline ${new Date(c.slaDeadline!).toISOString()} passed with the case still ${c.status}`,
       performedBy, "false", "true",
     );
+  }
+}
+
+/** Fail-soft WS emission — a live-update hiccup must never fail the write it announces. */
+function emitCaseEvent(kind: "created" | "updated" | "sla-breached", tenantId: string | null | undefined, payload: any) {
+  try {
+    if (!tenantId) return;
+    if (kind === "created") wsManager.notifyCaseCreated(tenantId, payload);
+    else if (kind === "sla-breached") wsManager.notifyCaseSlaBreached(tenantId, payload);
+    else wsManager.notifyCaseUpdated(tenantId, payload);
+  } catch (err: any) {
+    caseLog.warn(`case:${kind} broadcast failed: ${err?.message ?? String(err)}`);
   }
 }
 
@@ -719,6 +732,7 @@ export function registerCaseRoutes(app: any) {
       await logActivity(id, tenantId, "note", `Case created: ${title}`, userId);
 
       const created = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
+      emitCaseEvent("created", tenantId, created[0]);
       res.status(201).json(created[0]);
     } catch (error: any) {
       caseLog.error(`POST /api/cases failed: ${error?.message ?? String(error)} code=${error?.code}`, { stack: error?.stack });
@@ -995,6 +1009,7 @@ export function registerCaseRoutes(app: any) {
       const updated = await db.select().from(cases)
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
         .limit(1);
+      emitCaseEvent("updated", tenantId, updated[0]);
       res.json(updated[0]);
     } catch (error: any) {
       caseLog.error(`PATCH /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1056,6 +1071,7 @@ export function registerCaseRoutes(app: any) {
         description: `Case ${id} deleted (${evidenceDeleted} evidence item(s) + ${activitiesDeleted} activity record(s) archived to case_deletions, restorable)`,
       }, req);
 
+      emitCaseEvent("updated", tenantId, { id, deleted: true });
       res.json({ message: "Case deleted", evidenceDeleted, activitiesDeleted, restorable: true });
     } catch (error: any) {
       caseLog.error(`DELETE /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1104,6 +1120,7 @@ export function registerCaseRoutes(app: any) {
         restored: true,
         description: `Case ${id} restored from the deletion archive`,
       }, req);
+      emitCaseEvent("created", tenantId, { id, restored: true });
       res.json({ message: "Case restored", caseId: id });
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/restore failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1139,6 +1156,7 @@ export function registerCaseRoutes(app: any) {
         .where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId)))
         .orderBy(desc(caseActivities.createdAt));
 
+      emitCaseEvent("updated", tenantId, { id, activity: true });
       res.status(201).json(activities[0]);
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/activities failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1224,6 +1242,7 @@ export function registerCaseRoutes(app: any) {
       await logActivity(id, tenantId, "evidence_added", `Evidence added: ${title}`, userId);
 
       const ev = await db.select().from(caseEvidence).where(eq(caseEvidence.id, evidenceId)).limit(1);
+      emitCaseEvent("updated", tenantId, { id, evidence: true });
       res.status(201).json(ev[0]);
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/evidence failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1280,6 +1299,7 @@ export function registerCaseRoutes(app: any) {
 
       await logActivity(id, tenantId, "note", `Evidence removed: ${ev[0].title}`, userId);
 
+      emitCaseEvent("updated", tenantId, { id, evidence: true });
       res.json({ message: "Evidence removed" });
     } catch (error: any) {
       caseLog.error(`DELETE /api/cases/:id/evidence/:evidenceId failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1312,6 +1332,7 @@ export function registerCaseRoutes(app: any) {
       const updated = await db.select().from(cases)
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
         .limit(1);
+      emitCaseEvent("updated", tenantId, updated[0]);
       res.json(updated[0]);
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/assign failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1396,12 +1417,9 @@ export async function autoCreateCaseForOffense(
 
     const priority = severity === "critical" ? "P1" : "P2";
     const now = new Date();
-    const slaDeadline = new Date(now);
-    if (severity === "critical") {
-      slaDeadline.setHours(slaDeadline.getHours() + 4);
-    } else {
-      slaDeadline.setHours(slaDeadline.getHours() + 24);
-    }
+    // Deadline from the tenant's SLA policy (resolution minutes per severity),
+    // falling back to the original hardcoded 4h/24h when no policy exists.
+    const slaDeadline = new Date(now.getTime() + (await getCaseSlaMinutes(tenantId, severity)) * 60_000);
 
     const id = randomUUID();
 
@@ -1482,10 +1500,76 @@ export async function autoCreateCaseForOffense(
 
     if (created) {
       caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority, bornClosed: offenseSettled });
+      emitCaseEvent("created", tenantId, { id, offenseId, title: offenseTitle, severity, status: offenseSettled ? "closed" : "open" });
     }
   } catch (err: any) {
     caseAutoLog.error(`Failed to auto-create case for offense ${offenseId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
+}
+
+// ─── Case SLA policy ──────────────────────────────────────────────────────────
+
+/** The deadlines used when no tenant policy exists — the platform's original
+ *  hardcoded behavior, preserved verbatim as the fallback. */
+export const CASE_SLA_FALLBACK_MINUTES: Record<string, number> = {
+  critical: 240,   // 4h  (P1)
+  high: 1440,      // 24h (P2)
+  medium: 4320,    // 72h
+  low: 4320,       // 72h
+};
+
+// Per-tenant policy cache. Sixty seconds keeps an offense storm from hammering
+// sla_configurations while still picking up a settings change within a minute.
+const slaPolicyCache = new Map<string, { at: number; minutes: Record<string, number> }>();
+const SLA_POLICY_CACHE_MS = 60_000;
+
+/**
+ * How many minutes a new case of this severity gets before its SLA deadline.
+ * Reads the tenant's default sla_configurations row (isDefault first, else the
+ * oldest) and uses its per-severity RESOLUTION minutes — the same policy the
+ * /sla-config page edits — falling back to the original hardcoded 4h/24h/72h
+ * when the tenant has no policy. Fails soft to the fallback: a policy-table
+ * hiccup must never block case creation.
+ */
+export async function getCaseSlaMinutes(tenantId: string | null | undefined, severity: string): Promise<number> {
+  const fallback = CASE_SLA_FALLBACK_MINUTES[severity] ?? CASE_SLA_FALLBACK_MINUTES.medium;
+  if (!tenantId) return fallback;
+  try {
+    const cached = slaPolicyCache.get(tenantId);
+    let minutes = cached && Date.now() - cached.at < SLA_POLICY_CACHE_MS ? cached.minutes : null;
+    if (!minutes) {
+      const rows = await db.select({
+        isDefault: slaConfigurations.isDefault,
+        critical: slaConfigurations.criticalResolutionMinutes,
+        high: slaConfigurations.highResolutionMinutes,
+        medium: slaConfigurations.mediumResolutionMinutes,
+        low: slaConfigurations.lowResolutionMinutes,
+      }).from(slaConfigurations)
+        .where(eq(slaConfigurations.tenantId, tenantId))
+        .orderBy(desc(slaConfigurations.isDefault), slaConfigurations.createdAt)
+        .limit(1);
+      const row = rows[0];
+      minutes = row
+        ? {
+            critical: row.critical ?? CASE_SLA_FALLBACK_MINUTES.critical,
+            high: row.high ?? CASE_SLA_FALLBACK_MINUTES.high,
+            medium: row.medium ?? CASE_SLA_FALLBACK_MINUTES.medium,
+            low: row.low ?? CASE_SLA_FALLBACK_MINUTES.low,
+          }
+        : { ...CASE_SLA_FALLBACK_MINUTES };
+      slaPolicyCache.set(tenantId, { at: Date.now(), minutes });
+    }
+    return minutes[severity] ?? fallback;
+  } catch (err: any) {
+    caseAutoLog.warn(`Case SLA policy lookup failed for tenant ${tenantId}: ${err?.message ?? String(err)}`);
+    return fallback;
+  }
+}
+
+/** Test/settings hook: drop the cached policy so the next case sees fresh values. */
+export function invalidateCaseSlaPolicyCache(tenantId?: string) {
+  if (tenantId) slaPolicyCache.delete(tenantId);
+  else slaPolicyCache.clear();
 }
 
 // ─── SOAR ↔ case bridge ───────────────────────────────────────────────────────
@@ -1583,6 +1667,7 @@ export async function recordPlaybookRunOnCase(
     await db.update(cases)
       .set({ activityCount: sql`${cases.activityCount} + 1`, updatedAt: new Date() })
       .where(tenantId ? and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)) : eq(cases.id, caseId));
+    emitCaseEvent("updated", tenantId, { id: caseId, playbookRun: run.executionId, playbookStatus: run.status });
   } catch (err: any) {
     caseAutoLog.warn(`recordPlaybookRunOnCase failed for case ${caseId}: ${err?.message ?? String(err)}`);
   }
@@ -1608,8 +1693,7 @@ export async function createCaseFromSoarAction(opts: {
     const tenantId = opts.tenantId ?? null;
     const severity = ["critical", "high", "medium", "low"].includes(opts.severity ?? "") ? opts.severity! : "medium";
     const now = new Date();
-    const slaDeadline = new Date(now);
-    slaDeadline.setHours(slaDeadline.getHours() + (severity === "critical" ? 4 : severity === "high" ? 24 : 72));
+    const slaDeadline = new Date(now.getTime() + (await getCaseSlaMinutes(tenantId, severity)) * 60_000);
     const id = randomUUID();
     const title = String(opts.title || `Case from playbook ${opts.playbookName}`).slice(0, 500);
     const description = (opts.description ? String(opts.description) : `Created by SOAR playbook "${opts.playbookName}" (execution ${opts.executionId})`).slice(0, 20000);
@@ -1660,10 +1744,12 @@ export async function createCaseFromSoarAction(opts: {
         resultId = id;
         created = true;
       });
+      if (created) emitCaseEvent("created", tenantId, { id, offenseId: opts.offenseId, title, severity, status: "open" });
       return resultId ? { caseId: resultId, created } : null;
     }
 
     await db.transaction(async (tx: typeof db) => { await insertCase(tx); });
+    emitCaseEvent("created", tenantId, { id, title, severity, status: "open" });
     return { caseId: id, created: true };
   } catch (err: any) {
     caseAutoLog.error(`createCaseFromSoarAction failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
