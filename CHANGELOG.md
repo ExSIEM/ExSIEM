@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1124.0] - 2026-08-25
+
+### Fixed
+- **Entra ID Protection writes Microsoft's own field names.** `riskEventType`, `riskState` and `riskDetail` were renamed in the message, leaving three shipped rules unable to match the source they were written for.
+- **"Azure AD Risky Sign-In" fires on syslog-style output.** Its separator class accepted `"`, `'`, whitespace and `:` between key and value, but not `=`.
+- **Entra ID Protection no longer puts the risk event type in the verdict column,** and no longer prints `?` in place of absent fields.
+- **CyberArk EPV records reach the parser that reads them.** Four generic extended-syslog parsers claimed them first; each now defers when the record carries the EPV vocabulary.
+- **CyberArk PAS reads the whole record** — a quoted `Activity=` no longer swallows the rest of the line, unspaced `TargetAccount=` is read, and `Result=` drives the level and verdict.
+- **The lower-case CyberArk dialect stops printing empty assignments** (`user= session= action=`) and an empty string as its verdict, and reads a quoted activity without truncating it.
+- **Cortex XDR reads `user_name`, its own BLOCKED/DETECTED verdict, and the remote address,** and prints no `?` fillers.
+- **Microsoft Defender reads `RelatedUser` and `ComputerDnsName`** from the alerts API, so an alert has a user and a machine.
+
+### Changed
+- 8 more realistic vendor records added to the parser corpus. Identities proven against a real record 771 → 773 (the PTA template lost its one "realistic" record, which was an EPV vault line it had been wrongly claiming — false coverage, now corrected).
+
 ## [2.1123.0] - 2026-08-25
 
 ### Four rules for one open Redis, and all four were dead
