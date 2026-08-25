@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1122.0] - 2026-08-25
+
+### Fixed
+- **Cisco FMC reads its bracketed Snort intrusion form.** Source, destination, port, protocol, `[Rule: gid:sid:rev]`, `[Impact]` and `[Priority]` were all unread; a Priority 1 network trojan rendered `info`.
+- **FMC classification is no longer truncated to its first word.** `[Classification: A Network Trojan was Detected]` filed a category of "A".
+- **FMC's policy capture is bounded.** It ran past the bracketed rule and swallowed the rest of the line, filing the whole alert as a policy name — and a signature id is not a policy.
+- **FMC intrusion detections are no longer informational when nothing was blocked.** An IDS-mode sensor blocks nothing by design; level now reads Firepower's own Priority and Impact.
+- **Proofpoint TAP records reach the purpose-built parser.** The four-field generic template pre-empted it by dispatch ordering. It now defers when the record carries TAP's field vocabulary, and still handles Proofpoint lines that do not.
+- **Proofpoint TAP reads the camelCase names its SIEM API emits** — `threatType`, `threatStatus`, `malwareScore`, `senderIP` — plus classification, subject and quarantine folder, with level driven by the score.
+- **GCP SCC keeps the finding's `resourceName`** instead of mining a project id out of it and discarding it.
+
+### Changed
+- 7 more realistic vendor records added to the parser corpus. Identities proven against a real record 769 → 771; never-run gap list 1288 → 1287.
+
 ## [2.1121.0] - 2026-08-23
 
 ### Fixed
