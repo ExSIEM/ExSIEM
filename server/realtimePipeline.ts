@@ -41,6 +41,7 @@ import { createChildLogger } from "./logger";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
+import { autoCreateCaseForOffense } from "./caseRoutes";
 import { enqueueAutoInvestigation } from "./autoInvestigationTrigger";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification } from "./integrationService";
@@ -3266,6 +3267,13 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
       enqueueNarrativeGeneration(offense.id, tenantId);
     }
 
+    // Auto-open the investigation case, exactly as manual escalation does
+    // (routes.ts). The helper itself gates on high/critical, dedupes under an
+    // advisory lock, and fails soft — a case that cannot be created must not
+    // cost log ingestion.
+    autoCreateCaseForOffense(offense.id, tenantId, String(offense.severity)).catch((err: any) =>
+      plog.warn(`auto-case for offense ${offense.id} failed: ${err?.message ?? String(err)}`));
+
     // Auto-investigate AI control-plane offenses. Gated inside the trigger
     // module (scope, severity, per-tenant rate cap, budget, dedup) so the hot
     // path pays only a synchronous eligibility check, and never throws — an
@@ -3511,6 +3519,8 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
       for (const aiOffense of created) {
         if (aiOffense.severity === "critical" || aiOffense.severity === "high") {
           enqueueNarrativeGeneration(aiOffense.id, tenantId);
+          autoCreateCaseForOffense(aiOffense.id, tenantId, String(aiOffense.severity)).catch((err: any) =>
+            plog.warn(`auto-case for AI offense ${aiOffense.id} failed: ${err?.message ?? String(err)}`));
         }
       }
     } catch (err: any) {

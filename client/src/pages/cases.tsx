@@ -25,8 +25,11 @@ import {
   UserCheck,
   XCircle,
   Filter,
+  Zap,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { useAuth } from "@/hooks/useAuth";
+import { cn } from "@/lib/utils";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -39,6 +42,7 @@ interface Case {
   priority: "critical" | "high" | "medium" | "low";
   severity: "critical" | "high" | "medium" | "low";
   category?: string;
+  disposition?: string | null;
   assignedTo?: string;
   offenseId?: string;
   tags?: string[];
@@ -51,6 +55,10 @@ interface Case {
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
+  /** SOAR digest attached by the list endpoint. */
+  soarRunCount?: number;
+  soarLastStatus?: string | null;
+  soarLastRunAt?: string | null;
 }
 
 interface CaseStats {
@@ -102,6 +110,80 @@ function StatusBadge({ status }: { status: string }) {
     <Badge variant="secondary" className={map[status] ?? ""}>
       {label[status] ?? status}
     </Badge>
+  );
+}
+
+// ─── Queue helpers ────────────────────────────────────────────────────────────
+
+/**
+ * The queue tabs a SOC front page needs: what's mine, what nobody owns, what's
+ * about to blow its SLA, what already has. Each maps to server-side filters so
+ * the counts and pages are true across the whole tenant, not the loaded slice.
+ */
+const QUEUE_TABS = [
+  { key: "active", label: "Active" },
+  { key: "mine", label: "My Cases" },
+  { key: "unassigned", label: "Unassigned" },
+  { key: "at_risk", label: "SLA At Risk" },
+  { key: "breached", label: "SLA Breached" },
+  { key: "all", label: "All" },
+] as const;
+type QueueTab = (typeof QUEUE_TABS)[number]["key"];
+
+/** Live SLA countdown cell — red once past, amber inside the 4-hour runway.
+ *  Settled cases report the historical truth: met when closed before the
+ *  deadline, missed when closed after it. */
+function SlaCell({ deadline, breached, status, closedAt }: { deadline?: string; breached: boolean; status: string; closedAt?: string }) {
+  if (!deadline || isNaN(new Date(deadline).getTime())) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+  if (status === "resolved" || status === "closed") {
+    const closedTime = closedAt ? new Date(closedAt).getTime() : NaN;
+    if (!isNaN(closedTime) && closedTime > new Date(deadline).getTime()) {
+      return <span className="text-xs text-red-600 font-medium">missed</span>;
+    }
+    return <span className="text-xs text-muted-foreground">{isNaN(closedTime) ? "—" : "met"}</span>;
+  }
+  const diff = new Date(deadline).getTime() - Date.now();
+  if (breached || diff <= 0) {
+    const over = Math.abs(diff);
+    const h = Math.floor(over / 3600000);
+    return (
+      <span className="flex items-center gap-1 text-xs text-red-600 font-semibold">
+        <Clock className="h-3.5 w-3.5 shrink-0" />
+        {h >= 48 ? `${Math.floor(h / 24)}d over` : h > 0 ? `${h}h over` : "breached"}
+      </span>
+    );
+  }
+  const h = Math.floor(diff / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  const atRisk = diff < 4 * 3600000;
+  return (
+    <span className={cn("flex items-center gap-1 text-xs", atRisk ? "text-amber-600 font-medium" : "text-muted-foreground")}>
+      <Clock className="h-3.5 w-3.5 shrink-0" />
+      {h >= 48 ? `${Math.floor(h / 24)}d` : h > 0 ? `${h}h ${m}m` : `${m}m`}
+    </span>
+  );
+}
+
+/** Compact "what automation did" cell: run count + newest run's state. */
+function SoarCell({ count, lastStatus }: { count?: number; lastStatus?: string | null }) {
+  if (!count) return <span className="text-xs text-muted-foreground">—</span>;
+  const color =
+    lastStatus === "failed" ? "text-red-500"
+    : lastStatus === "completed_with_errors" ? "text-yellow-600"
+    : lastStatus === "running" ? "text-blue-500"
+    : lastStatus === "waiting_approval" ? "text-amber-500"
+    : "text-green-600";
+  const title =
+    lastStatus === "waiting_approval" ? "latest run awaiting approval"
+    : lastStatus ? `latest run ${String(lastStatus).replace(/_/g, " ")}`
+    : "playbook runs";
+  return (
+    <span className={cn("flex items-center gap-1 text-xs font-medium", color)} title={title}>
+      <Zap className="h-3.5 w-3.5 shrink-0" />
+      {count}
+    </span>
   );
 }
 
@@ -424,7 +506,11 @@ export default function Cases() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const myUserId: string | undefined =
+    (user as any)?.id ?? (user as any)?.claims?.sub ?? undefined;
 
+  const [queueTab, setQueueTab] = useState<QueueTab>("active");
   const [statusFilter, setStatusFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [search, setSearch] = useState("");
@@ -443,13 +529,24 @@ export default function Cases() {
   // instead of receiving one capped slice with no way to reach the rest.
   const CASES_PAGE_SIZE = 25;
   const [casePage, setCasePage] = useState(0);
-  useEffect(() => { setCasePage(0); }, [debouncedSearch, statusFilter, priorityFilter]);
+  useEffect(() => { setCasePage(0); }, [debouncedSearch, statusFilter, priorityFilter, queueTab]);
+  // The selection refers to visible rows; changing page or filter would leave it
+  // pointing at off-screen cases a bulk action then silently hits.
+  useEffect(() => { setSelected(new Set()); }, [casePage, debouncedSearch, statusFilter, priorityFilter, queueTab]);
 
-  // Build query params
+  // Build query params — the queue tab contributes server-side filters so its
+  // pages and totals are true across the whole tenant, not the loaded slice.
   const params = new URLSearchParams();
   if (statusFilter !== "all") params.set("status", statusFilter);
   if (priorityFilter !== "all") params.set("priority", priorityFilter);
   if (debouncedSearch) params.set("search", debouncedSearch);
+  if (queueTab === "active" || queueTab === "mine" || queueTab === "unassigned" || queueTab === "at_risk") {
+    params.set("active", "true");
+  }
+  if (queueTab === "mine" && myUserId) params.set("assignedTo", myUserId);
+  if (queueTab === "unassigned") params.set("unassigned", "true");
+  if (queueTab === "at_risk") params.set("sla", "at_risk");
+  if (queueTab === "breached") params.set("sla", "breached");
   params.set("limit", String(CASES_PAGE_SIZE));
   params.set("offset", String(casePage * CASES_PAGE_SIZE));
   const queryStr = params.toString();
@@ -591,6 +688,27 @@ export default function Cases() {
                 </div>
               </div>
 
+              {/* Queue tabs — the SOC working sets, filtered server-side */}
+              <div className="flex flex-wrap gap-1 mt-2" role="tablist" aria-label="Case queues">
+                {QUEUE_TABS.map((t) => (
+                  <button
+                    key={t.key}
+                    role="tab"
+                    aria-selected={queueTab === t.key}
+                    data-testid={`queue-tab-${t.key}`}
+                    onClick={() => setQueueTab(t.key)}
+                    className={cn(
+                      "px-3 py-1 rounded-full text-xs font-medium transition-colors",
+                      queueTab === t.key
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-muted text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
               <div className="flex flex-col sm:flex-row gap-2 mt-2">
                 <div className="relative flex-1">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -602,7 +720,16 @@ export default function Cases() {
                   />
                 </div>
 
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <Select
+                  value={statusFilter}
+                  onValueChange={(v) => {
+                    setStatusFilter(v);
+                    // The active-scoped tabs exclude resolved/closed, so picking a
+                    // settled status there would always show a misleading empty
+                    // page — jump to All, where the status filter can match.
+                    if ((v === "resolved" || v === "closed") && queueTab !== "all") setQueueTab("all");
+                  }}
+                >
                   <SelectTrigger className="w-[150px]">
                     <Filter className="mr-1 h-4 w-4 text-muted-foreground" />
                     <SelectValue placeholder="Status" />
@@ -665,6 +792,7 @@ export default function Cases() {
                         <TableHead className="w-28">Status</TableHead>
                         <TableHead className="w-32">Assigned To</TableHead>
                         <TableHead className="w-28">SLA</TableHead>
+                        <TableHead className="w-16" title="SOAR playbook runs against this case">SOAR</TableHead>
                         <TableHead className="w-24">Offense</TableHead>
                         <TableHead className="w-32">Created</TableHead>
                         <TableHead className="w-20">Actions</TableHead>
@@ -689,11 +817,23 @@ export default function Cases() {
                           </TableCell>
                           <TableCell>
                             <div className="font-medium">{c.title}</div>
-                            {c.category && (
-                              <div className="text-xs text-muted-foreground capitalize">
-                                {c.category.replace(/_/g, " ")}
-                              </div>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {c.category && (
+                                <span className="text-xs text-muted-foreground capitalize">
+                                  {c.category.replace(/_/g, " ")}
+                                </span>
+                              )}
+                              {c.disposition && (
+                                <Badge variant="outline" className="text-[10px] px-1 py-0 capitalize">
+                                  {c.disposition.replace(/_/g, " ")}
+                                </Badge>
+                              )}
+                              {(c.tags ?? []).slice(0, 3).map((t) => (
+                                <Badge key={t} variant="secondary" className="text-[10px] px-1 py-0">
+                                  {t}
+                                </Badge>
+                              ))}
+                            </div>
                           </TableCell>
                           <TableCell>
                             <PriorityBadge priority={c.priority} />
@@ -705,20 +845,10 @@ export default function Cases() {
                             {userLabel(c.assignedTo)}
                           </TableCell>
                           <TableCell>
-                            {c.slaDeadline ? (
-                              <div className="flex items-center gap-1">
-                                {c.slaBreached && (
-                                  <Clock className="h-3.5 w-3.5 text-red-500 shrink-0" />
-                                )}
-                                <span
-                                  className={`text-xs ${c.slaBreached ? "text-red-600 font-medium" : "text-muted-foreground"}`}
-                                >
-                                  {c.slaDeadline && !isNaN(new Date(c.slaDeadline).getTime()) ? new Date(c.slaDeadline).toLocaleDateString() : "—"}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">—</span>
-                            )}
+                            <SlaCell deadline={c.slaDeadline} breached={c.slaBreached} status={c.status} closedAt={c.closedAt} />
+                          </TableCell>
+                          <TableCell>
+                            <SoarCell count={c.soarRunCount} lastStatus={c.soarLastStatus} />
                           </TableCell>
                           <TableCell>
                             {c.offenseId ? (
@@ -726,7 +856,7 @@ export default function Cases() {
                                 className="font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setLocation(`/offenses`);
+                                  setLocation(`/offenses/${c.offenseId}`);
                                 }}
                               >
                                 <ExternalLink className="inline h-3 w-3 mr-0.5" />

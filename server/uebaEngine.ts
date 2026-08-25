@@ -47,6 +47,7 @@ import {
 import { eq, and, desc, sql, gte, count, inArray } from "drizzle-orm";
 import { triageAnomaly } from "./bladeAI";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
+import { autoCreateCaseForOffense } from "./caseRoutes";
 import { recordOffenseLogMappings } from "./offenseEvidence";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
@@ -201,6 +202,11 @@ export async function createBladeOffense(anomaly: any, triage: any | null, tenan
 
     // Phase-3 incident narrative (BLADE offenses here are always high/critical).
     enqueueNarrativeGeneration(outcome.id, tenantId);
+
+    // Auto-open the investigation case (helper gates on high/critical, dedupes
+    // under an advisory lock, fails soft).
+    autoCreateCaseForOffense(outcome.id, tenantId, String(anomaly.severity)).catch((e: any) =>
+      log.warn(`auto-case for BLADE offense ${outcome.id} failed: ${e?.message ?? String(e)}`));
   } catch (e: any) {
     log.warn(`createBladeOffense failed: ${e?.message ?? String(e)}`);
   }

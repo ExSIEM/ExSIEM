@@ -1260,6 +1260,8 @@ jobs:
         run: npx tsx tests/ai-tenant-lock.test.ts
       - name: "Sidebar sections collapse (grouped nav, active group auto-expands, icon rail exempt)"
         run: npx tsx tests/sidebar-collapsible-sections.test.ts
+      - name: "Case command center (SOAR runs stamped with their case + recorded on its timeline, auto-case on every offense path, queue filters, UI panels)"
+        run: npx tsx tests/case-command-center.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

@@ -386,6 +386,12 @@ async function startServer(): Promise<void> {
   // Custom playbook icons (data-URL, validated/size-capped at the routes).
   db.execute(sql.raw("ALTER TABLE soar_playbooks ADD COLUMN IF NOT EXISTS icon TEXT"))
     .catch((e: any) => startLog.warn(`soar_playbooks icon column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Case ↔ SOAR linkage: which investigation case a run acted on, resolved at
+  // insert. Fresh installs get it from shared/schema.ts; this backfills existing
+  // DBs so a bare-metal upgrade that skips db:push doesn't break every
+  // execution insert/read (drizzle enumerates the column on all of them).
+  db.execute(sql.raw("ALTER TABLE soar_playbook_executions ADD COLUMN IF NOT EXISTS case_id VARCHAR"))
+    .catch((e: any) => startLog.warn(`soar_playbook_executions case_id column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Playbook version history (snapshots for diff/revert). Fresh installs get it
   // from shared/schema.ts; this backfills existing DBs.
   db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS soar_playbook_versions (
