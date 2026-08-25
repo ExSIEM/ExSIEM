@@ -535,15 +535,66 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
     return res.status(403).json({ error: "Access denied: you do not have permission to access another tenant's data" });
   }
 
-  // Add tenant ID to user object and request for downstream processing
-  if (userTenantId) {
-    user.tenantId = userTenantId;
+  // ── MSSP analyst tenant switching (grant-based) ───────────────────────────
+  // A non-superadmin whose account holds explicit rows in user_tenant_grants
+  // may switch their tenant VIEW through the same X-Selected-Tenant channel
+  // the superadmin switcher uses — and ONLY that channel (?tenantId/body stay
+  // rejected above; one honest path, not three). Everything here is fail-loud
+  // and fail-closed: an ungranted or unknown selection is a 403, a lookup
+  // error is a 403, "all" stays superadmin-only, and the common request (no
+  // selection, or the home tenant selected) never touches the database.
+  // isSuperAdmin stays false in a switched view — per-row checks confine the
+  // request to exactly the one granted tenant. Non-session auth (api_key
+  // requests carry no switcher) gets no switching either way.
+  let effectiveTenantId = userTenantId;
+  const analystHeaderSel = (req.headers["x-selected-tenant"] as string) || "";
+  if (analystHeaderSel && analystHeaderSel !== userTenantId && (req as any).authMethod !== "api_key") {
+    if (analystHeaderSel === "all" || analystHeaderSel === "*") {
+      return res.status(403).json({ error: "The all-tenants view requires superadmin" });
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(analystHeaderSel)) {
+      return res.status(400).json({ error: "Invalid tenant selector" });
+    }
+    const { userMayViewTenant } = await import("./tenantGrants");
+    if (!(await userMayViewTenant(user.id ?? user.claims?.sub, analystHeaderSel))) {
+      return res.status(403).json({ error: "Access denied: your account has no grant for the selected tenant" });
+    }
+    effectiveTenantId = analystHeaderSel;
+    // A grant is VIEW/TRIAGE only. The switch rewrites the effective tenant but
+    // leaves the account's HOME role — and downstream RBAC (requireRole,
+    // requirePermission) reads user.role — so without this an admin granted a
+    // customer "view" would pass requireAdmin IN that customer's tenant and
+    // could manage its users/config, and even a plain analyst would get full
+    // WRITE. Clamp the effective role to at most analyst in a switched view:
+    // viewer stays viewer, analyst stays analyst, and content_developer/admin
+    // collapse to analyst so they can read and triage the customer but cannot
+    // perform admin/content actions there. The home-tenant role is untouched —
+    // this mutation lives on the per-request user object, and both auth paths
+    // re-stamp role from the DB on the next request. superadmin never reaches
+    // this branch.
+    if (user.role === "admin" || user.role === "content_developer") {
+      user.role = "analyst";
+    }
+    (req as any).grantSwitched = true;
   }
-  (req as any).tenantId = userTenantId;
+
+  // Add tenant ID to user object and request for downstream processing.
+  // homeTenantId preserves the account's REAL tenant across a switched view —
+  // consumers that must reason about the analyst themselves (grant lists, the
+  // sweep allowlist) read it instead of the mutated effective tenant.
+  if (effectiveTenantId) {
+    user.tenantId = effectiveTenantId;
+  }
+  (req as any).tenantId = effectiveTenantId;
+  (req as any).homeTenantId = userTenantId;
   (req as any).isSuperAdmin = false;
 
   // Per-tenant IP allow/block enforcement (superadmins exempt above as recovery
   // authority). Blocks the request when the tenant's active rules deny this client IP.
+  // Deliberately keyed on the analyst's HOME tenant even in a switched view:
+  // their own organization's access policy governs their console access — an
+  // MSSP analyst working from the MSSP's network is not in every customer's
+  // IP allowlist, and the customer's rules gate the CUSTOMER's users.
   if (!(await passesIpAccessGate(req, userTenantId))) {
     return res.status(403).json({ error: "Access denied: your IP address is not permitted by your organization's access policy." });
   }
@@ -750,6 +801,9 @@ const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   // chain-of-custody record, so who opened, changed, and assigned it is a
   // compliance question the audit API must answer.
   'case_created', 'case_updated', 'case_assigned', 'case_deleted',
+  // Who may see WHICH customer tenants is itself a security posture — every
+  // grant-set change must be queryable, not a rotating log line.
+  'tenant_grants_updated',
   'alert_created', 'alert_updated', 'alert_deleted',
   'ioc_created', 'ioc_updated', 'ioc_deleted',
   'dashboard_created', 'dashboard_updated', 'dashboard_deleted', 'dashboard_shared',
@@ -924,6 +978,7 @@ export const SecurityEvents = {
   OFFENSE_CREATED: 'offense_created',
   OFFENSE_UPDATED: 'offense_updated',
   OFFENSE_DELETED: 'offense_deleted',
+  TENANT_GRANTS_UPDATED: 'tenant_grants_updated',
   CASE_CREATED: 'case_created',
   CASE_UPDATED: 'case_updated',
   CASE_ASSIGNED: 'case_assigned',

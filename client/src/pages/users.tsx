@@ -33,7 +33,9 @@ import {
   KeyRound,
   Eye,
   EyeOff,
-  Bot
+  Bot,
+  Building2,
+  Loader2
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { isUnauthorizedError } from "@/lib/authUtils";
@@ -57,6 +59,94 @@ const updateUserSchema = createUserSchema.partial().extend({
 type CreateUserForm = z.infer<typeof createUserSchema>;
 type UpdateUserForm = z.infer<typeof updateUserSchema>;
 
+// ─── MSSP tenant-access dialog (superadmin only) ──────────────────────────────
+// Grants a non-superadmin account the right to switch its tenant VIEW to the
+// checked tenants (the isolation middleware enforces the grant server-side on
+// every request). The user's own home tenant is implicit and not listed.
+function TenantGrantsDialog({ user, onClose }: { user: any | null; onClose: () => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+
+  const { data: tenants = [] } = useQuery<any[]>({
+    queryKey: ["/api/tenants"],
+    enabled: !!user,
+  });
+  const { data: current = [], isLoading } = useQuery<Array<{ tenantId: string }>>({
+    queryKey: [`/api/users/${user?.id}/tenant-grants`],
+    enabled: !!user,
+  });
+
+  useEffect(() => {
+    if (user) setChecked(new Set(current.map((g) => g.tenantId)));
+  }, [user?.id, current.length]);
+
+  const save = useMutation({
+    mutationFn: () => apiJson(`/api/users/${user.id}/tenant-grants`, "PUT", { tenantIds: Array.from(checked) }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/users/${user?.id}/tenant-grants`] });
+      toast({ title: "Tenant access updated", description: `${user.email ?? user.id} may now view ${checked.size} additional tenant(s)` });
+      onClose();
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to update tenant access", description: err?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  const selectable = (Array.isArray(tenants) ? tenants : []).filter((t: any) => t.id !== user?.tenantId);
+
+  return (
+    <Dialog open={!!user} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Building2 className="h-5 w-5" />
+            Tenant Access — {user?.email ?? user?.id}
+          </DialogTitle>
+          <DialogDescription>
+            Grants view/triage access: in a granted tenant this user acts at
+            analyst level (read and triage) and cannot manage that tenant's
+            users or configuration, whatever their home role. Checked tenants
+            appear in their switcher and are enforced server-side on every
+            request; their home tenant is always included.
+          </DialogDescription>
+        </DialogHeader>
+        {isLoading ? (
+          <div className="flex justify-center py-6"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+        ) : selectable.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4">No other tenants exist yet.</p>
+        ) : (
+          <div className="space-y-1 max-h-72 overflow-y-auto py-2">
+            {selectable.map((t: any) => (
+              <label key={t.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                <Checkbox
+                  checked={checked.has(t.id)}
+                  onCheckedChange={(on) => {
+                    setChecked((prev) => {
+                      const next = new Set(prev);
+                      if (on) next.add(t.id); else next.delete(t.id);
+                      return next;
+                    });
+                  }}
+                  aria-label={`Grant access to tenant ${t.name}`}
+                />
+                <span className="truncate">{t.name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose} disabled={save.isPending}>Cancel</Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending || isLoading} data-testid="button-save-tenant-grants">
+            {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Save Access
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function Users() {
   const { user: currentUser } = useAuth();
   const { toast } = useToast();
@@ -69,6 +159,7 @@ export default function Users() {
   const [resetPasswordUser, setResetPasswordUser] = useState<User | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
+  const [tenantGrantsUser, setTenantGrantsUser] = useState<any | null>(null);
 
   // Role guard is handled by <RoleGuard minimum="admin"> below
 
@@ -614,6 +705,17 @@ export default function Users() {
                           >
                             <Bot className="h-3 w-3" />
                           </Button>
+                          {(currentUser as any)?.role === 'superadmin' && user.role !== 'superadmin' && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setTenantGrantsUser(user)}
+                              title="Tenant access (MSSP grants)"
+                              data-testid={`tenant-grants-btn-${user.id}`}
+                            >
+                              <Building2 className="h-3 w-3" />
+                            </Button>
+                          )}
                           <Button
                             variant="outline"
                             size="sm"
@@ -633,6 +735,8 @@ export default function Users() {
           </CardContent>
         </Card>
       </main>
+
+      <TenantGrantsDialog user={tenantGrantsUser} onClose={() => setTenantGrantsUser(null)} />
 
       {/* Edit User Dialog */}
       <Dialog open={!!editingUser} onOpenChange={() => setEditingUser(null)}>

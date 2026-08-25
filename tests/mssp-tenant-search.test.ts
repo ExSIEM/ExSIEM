@@ -42,14 +42,18 @@ const routes = read("server/routes.ts");
 const page = read("client/src/pages/log-search.tssx".replace(".tssx", ".tsx"));
 
 console.log("\n=== honest scope: explicit, refused loudly, authoritative ===");
-ok(/if \(\(scopeAll \|\| \(rawTenantIds && rawTenantIds\.length > 0\)\) && !\(req as any\)\.isSuperAdmin\) \{\s*\n?\s*return res\.status\(403\)\.json\(\{ message: "Cross-tenant search scope requires superadmin" \}\);/.test(routes),
-  "a non-superadmin asking for cross-tenant scope gets a 403 — never a silent search of their own tenant");
+ok(/if \(scopeAll && !\(req as any\)\.isSuperAdmin\) \{\s*\n?\s*return res\.status\(403\)\.json\(\{ message: "The all-tenants view requires superadmin" \}\);/.test(routes),
+  "the all-tenants aggregate stays superadmin-only — refused with a 403, never silently rescoped");
+ok(/Cross-tenant search scope requires superadmin or tenant grants covering every selected tenant/.test(routes) &&
+   /const ungranted = rawTenantIds\.filter\(\(t: any\) => typeof t !== "string" \|\| !allowedSweep\.has\(t\)\);/.test(routes),
+  "a granted MSSP analyst may sweep EXACTLY their granted set (+ home) — anything outside is a loud 403, and a grant-lookup error fails closed");
 ok(/const effectiveSearchTenantId = scopeAll \? null : \(req as any\)\.tenantId;/.test(routes),
   "scopeAll aggregates for a VERIFIED superadmin regardless of the top-bar header (per-request authoritative)");
 ok(!/tenantId: tenantFilter/.test(page) && !/tenantFilter/.test(page),
   "the page's dead body.tenantId path — the silently-outranked dropdown — is gone entirely");
-ok(/\{isSuperAdmin && \(\s*\n?\s*<div className="space-y-2">\s*\n?\s*<label className="text-sm font-medium">Tenant Scope<\/label>/.test(page),
-  "the scope control renders ONLY for superadmins — single-tenant users no longer see a knob that does nothing");
+ok(/\{canScopeTenants && \(\s*\n?\s*<div className="space-y-2">\s*\n?\s*<label className="text-sm font-medium">Tenant Scope<\/label>/.test(page) &&
+   /const canScopeTenants = isSuperAdmin \|\| grantList\.length > 0;/.test(page),
+  "the scope control renders only for superadmins and grant-holding MSSP analysts — single-tenant users still see no knob that does nothing");
 ok(/enabled: isSuperAdmin,/.test(page),
   "…and the tenant-list fetch is superadmin-only (no more error banner or wasted call for analysts)");
 ok(/data-testid="search-scope-chip"/.test(page) && /Searching: <span className="font-medium text-foreground">your tenant<\/span>/.test(page),

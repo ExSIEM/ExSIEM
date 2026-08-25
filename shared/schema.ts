@@ -3404,6 +3404,23 @@ export const purpleTeamRuns = pgTable("purple_team_runs", {
 ]);
 
 // SLA Configurations
+// MSSP analyst tenant grants — which OTHER tenants a non-superadmin account may
+// switch its view to. The isolation middleware honors a tenant-view selection
+// for a non-superadmin ONLY when a row here grants it (fail-closed: no row, no
+// lookup, or a lookup error all mean "not granted" → 403). Grants are managed
+// exclusively by superadmins and every change is durably audited. A user's own
+// home tenant needs no row. Superadmins need no rows (full switcher already).
+export const userTenantGrants = pgTable("user_tenant_grants", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  grantedBy: varchar("granted_by"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  uniqueIndex("uq_user_tenant_grant").on(table.userId, table.tenantId),
+  index("idx_user_tenant_grants_user").on(table.userId),
+]);
+
 export const slaConfigurations = pgTable("sla_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
