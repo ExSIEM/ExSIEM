@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1127.0] - 2026-08-26
+
+### Changed
+- **The installer supports Ubuntu 24.04 LTS only.** `check_ubuntu()` matched a floor (`major >= 24`), which accepted the untested interim releases (24.10, 25.04, 25.10) and any future LTS. It now matches `24.04` exactly. Every 24.04 point release (24.04.1 … 24.04.4) reports `VERSION_ID=24.04` and is still accepted; the `ID=ubuntu` requirement is unchanged, since Fedora 41 also parses to a major ≥ 24.
+- **Nine documents advertised "Ubuntu 24.04 LTS (or newer)"** — a support claim the installer refuses at its first check. README, CONTRIBUTING, `docs/DEPLOYMENT.md`, `docs/UBUNTU_DEPLOYMENT.md`, `docs/UBUNTU_24_COMPATIBILITY.md` and `docs/DESIGN-PARTNERS.md` now state 24.04 LTS, with the reasoning for the exact match written where an operator will read it.
+- **Installer error messages** name the single supported release rather than a floor, and still distinguish "could not identify this operating system" from "this Ubuntu is not the supported one".
+
+### Added
+- `tests/installer-os-detection.test.sh` grew to 26 assertions: 24.10, 25.04, 25.10 and 26.04 must be refused; the 24.04 point-release line must be accepted; and no install document may promise "24.04 or newer" outside a quotation (quoted spans are stripped first, so historical error messages and deliberate contrasts remain legal).
+
 ## [2.1126.0] - 2026-08-26
 
 ### Fixed
