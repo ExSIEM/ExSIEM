@@ -48,6 +48,7 @@ import {
 // ONE authorization entry point: it decides revocation AND capability together,
 // so a caller cannot consult one and forget the other.
 import { authorizeAgentAction } from "./aiAgentRevocation";
+import { offenseCreationAllowed } from "./offenseStormBreaker";
 
 const log = createChildLogger("agentic-ai");
 
@@ -418,6 +419,10 @@ reg({
     // offenses.severity is a CHECK'd enum — normalize or the insert throws.
     const sevRaw = String(params.severity || "medium").toLowerCase();
     const severity = ["critical", "high", "medium", "low"].includes(sevRaw) ? sevRaw : "medium";
+    // Storm backstop: the planner LLM is an automated creator like any other.
+    if (!offenseCreationAllowed(ctx.tenantId, "ai-analyst")) {
+      return { actionName: "create_ticket", success: false, duration: Date.now() - t0, summary: "Suppressed: per-tenant automated offense rate cap reached (OFFENSE_RATE_MAX_PER_MIN)", data: null };
+    }
     const [offense] = await db.insert(offenses).values({ tenantId: ctx.tenantId, title: params.title, description: params.description, severity, status: "open", category: "ai_investigation", createdBy: ctx.userId, source: "ai-analyst" } as any).returning();
     if (!offense) return { actionName: "create_ticket", success: false, duration: Date.now() - t0, summary: "Failed to create offense", data: null };
     return { actionName: "create_ticket", success: true, duration: Date.now() - t0, summary: `Created "${params.title}" (${offense.id})`, data: { offenseId: offense.id } };

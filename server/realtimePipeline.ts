@@ -42,6 +42,7 @@ import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { autoCreateCaseForOffense } from "./caseRoutes";
+import { offenseCreationAllowed } from "./offenseStormBreaker";
 import { enqueueAutoInvestigation } from "./autoInvestigationTrigger";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification } from "./integrationService";
@@ -3205,6 +3206,12 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         }
       }
 
+      // Storm backstop: only the INSERT of a brand-new offense (and its case/
+      // narrative/broadcast fan-out) is gated per tenant — the stitch/link
+      // branches above never are, so evidence keeps accreting onto existing
+      // offenses even while the breaker is open.
+      if (!offenseCreationAllowed(tenantId, "correlation_engine")) return;
+
       const [created] = await tx.insert(offenses).values({
         tenantId,
         title: `Auto: ${alert.title}`,
@@ -3489,15 +3496,21 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
     try { wsManager.broadcastToTenant(tenantId, "ai_insight", insight); }
     catch (err: any) { plog.warn(`WebSocket insight broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
   }
-  // Build a single batch of offense rows for all qualifying threats
+  // Build the qualifying offense rows, deduped WITHIN the batch by title: a
+  // model that emits the same threat for several logs in one analysis batch
+  // describes one incident, not N.
   const offenseRows: any[] = [];
+  const batchTitles = new Set<string>();
   for (let i = 0; i < insertedInsights.length; i++) {
     const t = normalized[i];
     const score = parseFloat(t.threatScore); // already clamped to [0,10]
     if (t.severity === "critical" || score >= threshold) {
+      const title = `AI: ${t.title}`;
+      if (batchTitles.has(title)) continue;
+      batchTitles.add(title);
       offenseRows.push({
         tenantId,
-        title: `AI: ${t.title}`,
+        title,
         description: `${t.description}\n\nSource IP: ${log.sourceIp || "N/A"}`,
         severity: t.severity,
         status: "open",
@@ -3512,19 +3525,56 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
       });
     }
   }
-  if (offenseRows.length > 0) {
+  // Find-or-reuse per row, exactly as every other automated engine does
+  // (correlation, BLADE, stitching): an open AI offense with the same title in
+  // the last 24h absorbs the recurrence — severity rolled UP, never down, and
+  // last_updated refreshed — instead of forking a duplicate. This path was the
+  // ONLY offense creator with no dedup at all, and on a live estate it minted
+  // thousands of identical "AI: …" offenses in minutes; the resulting fan-out
+  // (auto-case, narrative, broadcasts) and open-offense bloat throttled log
+  // ingestion itself, because the flush loop awaits offense stitching.
+  // Serialized per (tenant, title) with the same advisory-lock pattern as
+  // uebaEngine.createBladeOffense, so concurrent workers reuse one row.
+  for (const row of offenseRows) {
     try {
-      const created = await storage.createOffenses(offenseRows);
-      pipelineStats.offensesCreated += created.length;
-      for (const aiOffense of created) {
-        if (aiOffense.severity === "critical" || aiOffense.severity === "high") {
-          enqueueNarrativeGeneration(aiOffense.id, tenantId);
-          autoCreateCaseForOffense(aiOffense.id, tenantId, String(aiOffense.severity)).catch((err: any) =>
-            plog.warn(`auto-case for AI offense ${aiOffense.id} failed: ${err?.message ?? String(err)}`));
+      const incomingRank = row.severity === "critical" ? 4 : row.severity === "high" ? 3
+        : row.severity === "medium" ? 2 : row.severity === "low" ? 1 : 0;
+      const outcome = await db.transaction(async (tx: typeof db) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId + ":ai-offense:" + row.title}))`);
+        const existing: any = await tx.execute(sql`
+          SELECT id FROM offenses
+          WHERE tenant_id = ${tenantId} AND source LIKE 'ai/%' AND title = ${row.title}
+            AND status IN ('open','investigating') AND last_updated >= NOW() - INTERVAL '24 hours'
+          ORDER BY last_updated DESC
+          LIMIT 1`);
+        const rows = (existing.rows ?? existing ?? []) as any[];
+        if (rows.length > 0) {
+          const id = rows[0].id as string;
+          await tx.execute(sql`
+            UPDATE offenses SET
+              severity = CASE
+                WHEN (CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) >= ${incomingRank}
+                THEN severity ELSE ${row.severity} END,
+              last_updated = NOW()
+            WHERE id = ${id} AND status IN ('open', 'investigating')`);
+          return { id, created: false };
+        }
+        // Storm backstop: gate only the INSERT of a NEW offense — the reuse
+        // branch above stays open so recurrences keep refreshing the incident.
+        if (!offenseCreationAllowed(tenantId, "ai_batch")) return null;
+        const [inserted] = await tx.insert(offenses).values(row as any).returning();
+        return inserted ? { id: inserted.id as string, created: true } : null;
+      });
+      if (outcome?.created) {
+        pipelineStats.offensesCreated++;
+        if (row.severity === "critical" || row.severity === "high") {
+          enqueueNarrativeGeneration(outcome.id, tenantId);
+          autoCreateCaseForOffense(outcome.id, tenantId, String(row.severity)).catch((err: any) =>
+            plog.warn(`auto-case for AI offense ${outcome.id} failed: ${err?.message ?? String(err)}`));
         }
       }
     } catch (err: any) {
-      plog.error(`saveAIInsight batch offense create error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      plog.error(`saveAIInsight offense find-or-create error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 }

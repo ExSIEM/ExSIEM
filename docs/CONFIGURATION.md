@@ -257,6 +257,31 @@ The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regar
 
 ---
 
+## Offense Storm Breaker
+
+Offense creation is the most amplified write in the platform: every new offense
+fans out into case auto-creation, an AI narrative job, WebSocket broadcasts and
+notification dispatch, and the correlation flush loop waits on offense
+stitching — so a detection engine minting offenses without bound doesn't just
+make noise, it throttles log ingestion and the UI with it. The breaker caps how
+fast **automated** creators (correlation engine, AI insight batch, alert
+stitching, BLADE/UEBA, SOAR `create_ticket`, AI-analyst `create_ticket`) may
+INSERT *new* offense rows, per tenant, cluster-wide. Linking new alerts and
+evidence onto **existing** offenses is never capped, and offenses created by a
+person in the UI are never capped.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OFFENSE_RATE_MAX_PER_MIN` | `60` | Maximum new automated offenses per tenant per minute, fleet-wide. `0` (or negative) disables the breaker. The default is one brand-new incident per second sustained for a minute — beyond any triage capacity; a genuine storm runs far hotter. |
+
+Suppressed creations are counted on `/metrics` as
+`exsiem_offenses_rate_limited_total` and logged (once per tenant per minute).
+Nothing is lost that matters: the alerts and logs behind a suppressed offense
+are already persisted, and the next qualifying event after the window rolls
+re-opens an offense.
+
+---
+
 ## Public Address
 
 | Variable | Default | Description |

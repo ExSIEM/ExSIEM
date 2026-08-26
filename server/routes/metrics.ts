@@ -29,6 +29,7 @@ import { getWorkerRecycles, getFleetIngestTotals } from "../cluster";
 import { trippedBreakerCount } from "../lib/circuitBreaker";
 import { getOtlpExportStats } from "../otlpExporter";
 import { getNotificationsSuppressed } from "../realtimePipeline";
+import { getOffenseStormStats } from "../offenseStormBreaker";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -238,6 +239,16 @@ export function renderPrometheus(): string {
   out += line("exsiem_notifications_suppressed_total",
     "Non-critical notifications suppressed by the per-tenant fan-out cap, node-wide. Non-zero means pages/SMS were withheld.",
     "counter", fleet.available ? fleet.notifySuppressed : getNotificationsSuppressed());
+
+  // ── Offense storm breaker (OFFENSE_RATE_MAX_PER_MIN, default 60/min/tenant) ──
+  // Automated offense creations suppressed by the per-tenant cap. Non-zero means
+  // a detection engine tried to open new incidents faster than any SOC can
+  // triage — a storm was contained. Alerts/evidence still persist and stitch
+  // onto existing offenses; only NEW offense rows (and their case/narrative/
+  // broadcast fan-out) were withheld.
+  out += line("exsiem_offenses_rate_limited_total",
+    "Automated offense creations suppressed by the per-tenant offense storm breaker (this worker).",
+    "counter", getOffenseStormStats().suppressedTotal);
 
   // ── Outbound circuit breakers (opt-in, OUTBOUND_BREAKER_ENABLED) ─────────────
   // How many per-destination breakers are actively short-circuiting a failing

@@ -29,6 +29,7 @@ import { extractIOCs, MITRE_TACTICS } from "./mitreAttackLibrary";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 import { recordOffenseLogMappings } from "./offenseEvidence";
+import { offenseCreationAllowed } from "./offenseStormBreaker";
 
 const log = createChildLogger("alert-stitching");
 
@@ -552,6 +553,10 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             // early-returns on a null author, so a stitched offense that loses
             // createdBy silently stops generating narratives. Comments inline
             // here pushed that distance to 492 and turned a live invariant red.
+            // Storm backstop: only the INSERT of a NEW offense is gated — the
+            // linkToExisting branches above keep working while the breaker is
+            // open, so a storm's alerts still stitch onto existing incidents.
+            if (!offenseCreationAllowed(alert.tenantId, "alert_stitching")) return [null];
             const alertIocs = (alert as any).iocs;
             const stitchedIocCount = Array.isArray(alertIocs) ? alertIocs.length : 0;
             const [newOffense] = await tx.insert(offenses).values({
