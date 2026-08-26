@@ -409,34 +409,47 @@ export const modelConfigurations = pgTable("model_configurations", {
   index("idx_model_configurations_model").on(table.modelId),
 ]);
 
+// ── The ONE AI task registry (V70-AI-002, V71-AI-001) ─────────────────────────
+// Schema enum, provider routing, the task-test route, and the UI all derive
+// from THIS list. It has drifted twice, in both directions: the provider kept
+// a hand-copied narrower list that rejected persistable report_generation /
+// triage assignments as "Unknown task type" (V70), and after that was unified
+// the table's own enum below still carried entity_profiling that this list
+// lacked — persistable again, unroutable again (V71). Defined ABOVE the table
+// so the table's enum can reference it directly; nothing may list task types
+// by hand anywhere else.
+export const AI_TASK_TYPES = [
+  "log_ingestion",           // Preprocessing and parsing incoming logs
+  "log_search",              // Natural language log queries
+  "threat_analysis_low",     // Threat analysis for low severity (score 1-3)
+  "threat_analysis_medium",  // Threat analysis for medium severity (score 4-6)
+  "threat_analysis_high",    // Threat analysis for high severity (score 7-8)
+  "threat_analysis_critical",// Threat analysis for critical severity (score 9-10)
+  "ioc_extraction",          // Extract indicators of compromise
+  "rule_generation",         // Generate correlation rules / SOAR playbooks from descriptions
+  "correlation_rule_generation", // Generate correlation rules from patterns
+  "report_generation",       // Generate security reports
+  "anomaly_detection",       // Detect anomalies in patterns
+  "misp_correlation",        // Correlate with MISP threat intel
+  "triage",                  // Initial alert triage and categorization
+  "incident_response",       // Incident response recommendations
+  "compliance_checking",     // Compliance posture checking
+  "vulnerability_assessment",// Vulnerability assessment narratives
+  "forensic_analysis",       // Forensic analysis assistance
+  "entity_profiling",        // ML entity profiling and artifact stitching
+  "parser_generation",       // Generate custom log parsers from sample lines
+] as const;
+
+export type AiTaskType = typeof AI_TASK_TYPES[number];
+
 // AI Task Assignments - Maps models to specific platform tasks with custom prompts
 export const aiTaskAssignments = pgTable("ai_task_assignments", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
-  taskType: text("task_type", {
-    enum: [
-      "log_ingestion",           // Preprocessing and parsing incoming logs
-      "log_search",              // Natural language log queries
-      "threat_analysis_low",     // Threat analysis for low severity (score 1-3)
-      "threat_analysis_medium",  // Threat analysis for medium severity (score 4-6)
-      "threat_analysis_high",    // Threat analysis for high severity (score 7-8)
-      "threat_analysis_critical",// Threat analysis for critical severity (score 9-10)
-      "ioc_extraction",          // Extract indicators of compromise
-      "rule_generation",         // Generate correlation rules from descriptions
-      "correlation_rule_generation", // Advertised by AI_TASK_TYPES; was absent here
-      "report_generation",       // Generate security reports
-      "anomaly_detection",       // Detect anomalies in patterns
-      "misp_correlation",        // Correlate with MISP threat intel
-      "triage",                  // Initial alert triage and categorization
-      "incident_response",        // Incident response recommendations
-      "compliance_checking",      // Advertised by AI_TASK_TYPES; was absent here
-      "vulnerability_assessment", // Advertised by AI_TASK_TYPES; was absent here
-      "forensic_analysis",        // Advertised by AI_TASK_TYPES; was absent here
-      "entity_profiling",         // ML entity profiling and artifact stitching
-      "parser_generation"         // Generate custom log parsers from sample lines
-    ]
-  }).notNull(),
+  // Derived from the canonical registry above — a task type cannot be
+  // persistable here without being routable everywhere else.
+  taskType: text("task_type", { enum: AI_TASK_TYPES }).notNull(),
   systemPrompt: text("system_prompt").notNull(), // Task-specific instructions embedded in every request
   priority: integer("priority").default(1).notNull(), // If multiple models assigned to same task
   isEnabled: boolean("is_enabled").default(true).notNull(),
@@ -715,29 +728,8 @@ export type AiModelStatus = typeof aiModelStatus.$inferSelect;
 export type InsertAiTaskAssignment = z.infer<typeof insertAiTaskAssignmentSchema>;
 export type AiTaskAssignment = typeof aiTaskAssignments.$inferSelect;
 
-// Task types for AI model assignment
-export const AI_TASK_TYPES = [
-  "log_ingestion",
-  "log_search", 
-  "threat_analysis_low",
-  "threat_analysis_medium",
-  "threat_analysis_high",
-  "threat_analysis_critical",
-  "ioc_extraction",
-  "rule_generation",
-  "correlation_rule_generation",
-  "report_generation",
-  "anomaly_detection",
-  "misp_correlation",
-  "triage",
-  "incident_response",
-  "compliance_checking",
-  "vulnerability_assessment",
-  "forensic_analysis",
-  "parser_generation"
-] as const;
-
-export type AiTaskType = typeof AI_TASK_TYPES[number];
+// AI_TASK_TYPES and AiTaskType are defined ABOVE the aiTaskAssignments table
+// (the one canonical registry the table's enum derives from — V71-AI-001).
 
 // New AI model artifact and job types
 export const insertModelArtifactSchema = createInsertSchema(modelArtifacts).omit({

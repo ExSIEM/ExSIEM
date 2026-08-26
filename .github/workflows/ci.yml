@@ -719,6 +719,8 @@ jobs:
         run: npx tsx tests/v70-ai-soar-fixes.test.ts
       - name: BLADE noise valves (baseline warm-up mints only critical; per-cycle offense cap; alerts and reuse never gated; unknown estate age never suppresses)
         run: npx tsx tests/blade-noise-control.test.ts
+      - name: V71 fixes (health probes exact-match + finite auth; analysis path GPT-5 dialect + strict rawContent; one task registry incl. entity_profiling; NL log-search intent contract; trigger-field allowlist on AI drafts)
+        run: npx tsx tests/v71-fixes.test.ts
       - name: 'API-key strict write-floor (opt-in: unmapped writes require manage:*; default coarse floor preserved; mapped paths unchanged)'
         run: npx tsx tests/api-key-strict-write-floor.test.ts
       - name: 'Deception SPA reserved roots (fail-closed: honeypots can''t shadow any SPA client route; built-in decoy paths stay registerable)'

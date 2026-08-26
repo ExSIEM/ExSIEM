@@ -36,6 +36,7 @@ import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLi
 import { requireScope } from "../apiKeyService";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
+import { parseNlSearchIntent, NL_SEARCH_SYSTEM_PROMPT } from "../lib/nlSearchIntent";
 import { getBudgetStatus, setMonthlyBudget } from "../aiTokenBudget";
 import {
   logIngestionSources,
@@ -4675,13 +4676,72 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     
     const { query, storageBackend, maxResults } = validation.data;
     const t0 = Date.now();
-    
+
     // Build search conditions from query text
     const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
-    
+
     // Parse structured query tokens: severity:high, source:firewall, ip:10.0.0.1
     const tokens = query.match(/(\w+):(\S+)/g) || [];
     let freeText = query;
+
+    // ── V71-AI-003: genuinely AI-assisted for natural language ──────────────
+    // This route advertised AI search but ran only the token grammar above
+    // plus one literal ILIKE: "Show failed authentication events from <ip>"
+    // returned total 0 while "ip:<ip> source:sshd" found all eight — a silent
+    // investigation blind spot, with the configured log_search model never
+    // invoked. Now: token syntax stays the exact advanced mode; a token-less
+    // multi-word query is translated by the tenant's log_search assignment
+    // into a STRICT, Zod-validated intent (lib/nlSearchIntent.ts — the model
+    // never writes SQL or field names; the server builds parameterized
+    // conditions from allowlisted predicates). On model failure or no
+    // assignment, the literal search still runs — labeled mode:
+    // "literal_fallback", never silently presented as AI.
+    let searchMode: "structured" | "ai" | "literal" | "literal_fallback" =
+      tokens.length > 0 ? "structured" : "literal";
+    let normalizedFilters: Record<string, unknown> | null = null;
+    let aiInterpretation: string | null = null;
+    let modelInvoked = false;
+    const looksNatural = tokens.length === 0 && query.trim().split(/\s+/).length >= 3;
+    if (looksNatural) {
+      try {
+        const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
+        const resp = await aiModelProvider.chat(
+          [
+            { role: "system", content: NL_SEARCH_SYSTEM_PROMPT },
+            { role: "user", content: `<UNTRUSTED_QUERY>\n${query}\n</UNTRUSTED_QUERY>` },
+          ],
+          { tenantId, userId, taskType: "log_search", maxTokens: 400, temperature: 0, reasoningEffort: "low" },
+        );
+        modelInvoked = true;
+        const parsed = parseNlSearchIntent(resp?.content ?? "");
+        if (parsed.intent) {
+          const it = parsed.intent;
+          if (it.sourceIp) conditions.push(eq(securityLogs.sourceIp, it.sourceIp));
+          if (it.destinationIp) conditions.push(eq(securityLogs.destinationIp, it.destinationIp));
+          if (it.source) conditions.push(ilike(securityLogs.source, `%${it.source}%`));
+          if (it.level) conditions.push(eq(securityLogs.level, it.level));
+          if (it.category) conditions.push(ilike(securityLogs.category, `%${it.category}%`));
+          if (it.user) conditions.push(ilike(securityLogs.user, `%${it.user}%`));
+          if (it.lastHours) conditions.push(sql`${securityLogs.timestamp} >= NOW() - (${it.lastHours} * INTERVAL '1 hour')`);
+          if (it.freeText) {
+            const term = "%" + it.freeText + "%";
+            conditions.push(sql`(${securityLogs.message} ILIKE ${term} OR ${securityLogs.source} ILIKE ${term} OR ${securityLogs.category} ILIKE ${term})`);
+          }
+          searchMode = "ai";
+          freeText = ""; // conditions came from the validated intent, not the raw sentence
+          const { interpretation, ...filters } = it;
+          normalizedFilters = filters;
+          aiInterpretation = interpretation ?? null;
+        } else {
+          searchMode = "literal_fallback";
+          siemLog.warn(`ai-log-search intent parse failed (${parsed.error}) — literal fallback`);
+        }
+      } catch (aiErr: any) {
+        // No assignment / model down / budget cap — literal, and say so.
+        searchMode = "literal_fallback";
+        siemLog.warn(`ai-log-search model translation unavailable (${aiErr?.message ?? String(aiErr)}) — literal fallback`);
+      }
+    }
     
     for (const token of tokens) {
       const [field, value] = token.split(":");
@@ -4757,6 +4817,16 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     res.json({
       backend: storageBackend || "local",
       query,
+      // How this search actually ran (V71-AI-003): "structured" = the exact
+      // token grammar; "ai" = model-translated intent (see normalizedFilters);
+      // "literal" = single-term substring; "literal_fallback" = natural
+      // language attempted but the model was unavailable/unparseable, so a
+      // literal substring ran instead — the caller must not read an empty
+      // result in this mode as "AI found nothing".
+      mode: searchMode,
+      modelInvoked,
+      ...(normalizedFilters ? { normalizedFilters } : {}),
+      ...(aiInterpretation ? { interpretation: aiInterpretation } : {}),
       results: logs,
       total: countResult?.count || logs.length,
       // This handler runs a plain SQL ILIKE/equality search — there is no model

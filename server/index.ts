@@ -565,9 +565,17 @@ async function startServer(): Promise<void> {
     "/services/collector", "/api/hec", "/api/agents/logs", "/api/logs/ingest",
     "/api/otlp", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces",
     "/v1/logs", "/v1/metrics", "/v1/traces",
-    "/health", "/api/health", "/ready", "/api/readiness", "/alive", "/api/liveness",
   ];
+  // Health/liveness probes are EXACT paths, never prefixes (V71-OPS-001): with
+  // "/api/health" in the startsWith list, the admin-gated /api/health/detailed
+  // also skipped session/Passport — req.isAuthenticated was never installed,
+  // isAuthenticated threw TypeError, and the request HUNG with no response.
+  // The ingest paths above genuinely need prefix semantics; probes do not.
+  const FAST_LANE_EXACT = new Set([
+    "/health", "/api/health", "/ready", "/api/readiness", "/alive", "/api/liveness",
+  ]);
   const onFastLane = (p: string) => {
+    if (FAST_LANE_EXACT.has(p)) return true;
     for (const x of FAST_LANE_PREFIXES) if (p.startsWith(x)) return true;
     return false;
   };
