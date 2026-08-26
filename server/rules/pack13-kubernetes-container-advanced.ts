@@ -620,21 +620,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Batch 63: Kubernetes Advanced ────────────────────────────────────────
   {
-    name: "Kubernetes etcd Direct Access",
-    description: "Detects direct access to Kubernetes etcd datastore which could expose all cluster secrets.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(etcd.*direct.*access|etcdctl.*get.*secret|etcd.*port.*2379.*connect.*unauthori[sz]ed|etcd.*cert.*bypass|etcd.*endpoint.*direct.*query|k8s.*etcd.*extract.*secret|etcd.*backup.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Kubernetes etcd Direct Access Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.007"],
-  },
-  {
     name: "Kubernetes Network Policy Bypass",
     description: "Detects attempts to bypass Kubernetes network policies for unauthori[sz]ed lateral movement.",
     ruleType: "pattern_match",
@@ -848,21 +833,6 @@ export const RULES_PACK13: SeedRule[] = [
     alertTitle: "Rogue IPv6 Router Advertisement Detected",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1557"],
-  },
-  {
-    name: "DHCP Starvation or Rogue DHCP Server",
-    description: "Detects DHCP starvation attacks or rogue DHCP server activity.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DHCP.*starv.*detect|rogue.*DHCP.*server|DHCP.*pool.*exhaust|DHCP.*snooping.*violation|rogue.*DHCP.*offer|DHCP.*discover.*flood|DHCP.*spoof.*detect|DHCP.*flood.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Network",
-    alertTitle: "DHCP Starvation or Rogue Server Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
   },
 
   // ── Batch 67: Endpoint Detection Advanced ────────────────────────────────

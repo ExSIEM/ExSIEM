@@ -1257,21 +1257,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1110"],
   },
   {
-    name: "Windows Scheduled Task Created for Persistence",
-    description: "Detects scheduled task creation (EventID 4698) used for persistent code execution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4698\\b|EventID=4698|TaskContent.*\\.exe|TaskName.*persistence|scheduled.*task.*created)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Windows Scheduled Task Created (4698)",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.005"],
-  },
-  {
     name: "Account Lockout Detected",
     description: "Detects account lockout events (EventID 4740) indicating brute force attacks.",
     ruleType: "pattern_match",
@@ -1653,7 +1638,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects process execution from /tmp or /var/tmp which is suspicious on production systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(exe=\\/tmp\\/|key=tmp_exec|comm.*\\/tmp\\/|exe.*\\/var\\/tmp\\/|execution.*from.*\\/tmp|syscall=59.*\\/tmp)" },
+      // 2.1138.0 absorbed "Linux /tmp Directory Execution", which this rule
+      // already covered except for two things: /dev/shm, the other
+      // world-writable directory a payload lands in and the one an attacker
+      // who reads a blog post picks precisely because /tmp is watched, and
+      // the chmod +x that has to happen before any of it runs.
+      { field: "message", operator: "regex", value: "(?i)(exe=\\/tmp\\/|key=tmp_exec|comm.*\\/tmp\\/|exe.*\\/var\\/tmp\\/|execution.*from.*\\/tmp|syscall=59.*\\/tmp|(?:exe|comm|proctitle)=[^\\n]{0,3}\\/dev\\/shm\\/|\\bchmod\\b[^\\n]{0,20}\\+x[^\\n]{0,40}(?:\\/tmp\\/|\\/dev\\/shm\\/))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

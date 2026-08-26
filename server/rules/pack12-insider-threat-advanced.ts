@@ -1323,7 +1323,19 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects attempts to bypass IEEE 802.1X network access control authentication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(802\\.1X.*bypass|NAC.*802\\.1X.*bypass|EAP.*bypass.*detect|802\\.1X.*auth.*circumvent|network.*access.*control.*802\\.1X.*bypass|RADIUS.*802\\.1X.*bypass)" },
+      // Switches log 802.1X in their own facility codes and nothing else.
+      // %DOT1X-5-FAIL and %AUTHMGR-5-FAIL are the supplicant failing; the
+      // BYPASS is what happens next, and it has a name in the configuration --
+      // the port drops into the guest or auth-fail VLAN, or MAC Authentication
+      // Bypass admits a device that never spoke EAP at all. MAB is the
+      // technique, not the mitigation: a printer's MAC is printed on the
+      // printer.
+      // The mnemonic, not the facility. The first draft matched any %DOT1X or
+      // %AUTHMGR message id, and %DOT1X-5-SUCCESS is every laptop that
+      // authenticated this morning — 100 of 100 benign samples. A switch says
+      // what happened in the mnemonic (FAIL, ERR, VIOLATION), never in the
+      // facility name.
+      { field: "message", operator: "regex", value: "(?i)(%(?:DOT1X|AUTHMGR|MAB|EPM)\\w{0,12}-\\d-[A-Z_]{0,12}(?:FAIL|ERR|VIOLATION|UNAUTH|DENY)[A-Z_]{0,16}|\\b(?:guest|auth[\\s_-]?fail|critical|restricted)[\\s_-]?vlan\\b[^\\n]{0,60}(?:assign|authoriz|fallback|move)|\\bMAB\\b[^\\n]{0,60}(?:success|authoriz|permit)[^\\n]{0,40}(?:no\\b[^\\n]{0,20}(?:eap|supplicant)|unknown)|dot1x[^\\n]{0,50}(?:bypass|circumvent|disabled)|802\\.1[Xx][^\\n]{0,50}(?:bypass|circumvent)|Access-Accept[^\\n]{0,80}(?:mac[\\s_-]?auth|MAB)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1437,21 +1449,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "Linux Kernel Privilege Escalation Exploit",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1068"],
-  },
-  {
-    name: "Linux /tmp Directory Execution",
-    description: "Detects execution of binaries from /tmp or other world-writable directories, common in malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/tmp/.*execute|/tmp/.*\\.sh.*exec|/var/tmp/.*exec.*binary|/tmp/.*compiled.*exec|process.*exec.*from.*/tmp|/dev/shm/.*execute|/tmp/.*dropper.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Binary Executed from /tmp or World-Writable Directory",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.004"],
   },
   {
     name: "SSH Daemon Configuration Modification",

@@ -3,6 +3,138 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1138.0] - 2026-08-26
+
+### Three of this release's rewrites were duplicates, and the scenarios caught them
+
+Worth putting first because it is a method failure, not a rule failure.
+
+- **DHCP already had the right split.** `DHCP Starvation Attack` counts DISCOVERs
+  per unique MAC; `DHCP Pool Exhausted` reads the server saying `no free leases`.
+  Count and verdict, already in place. Rescoping a third rule to starvation made
+  it a third copy — its scenario fired all three at once.
+- **`/tmp` execution already had a PROVEN rule.** `Execution from Temporary
+  Directory` reads `exe=/tmp/` and `comm` straight off the auditd record. The
+  rewrite landed on the same evidence.
+- **Scheduled tasks already had four rules.** `Windows EventID 4698 Scheduled
+  Task Created` matched 4698 next to the words "scheduled task", which is the
+  text of event 4698.
+
+The tell was available before any of them was written. `rules:names --rule
+"<name>"` lists a rule's nearest neighbours at any score — it exists precisely
+for this, and was added two releases ago after the same mistake. It was run for
+six of the seven rewrites here and skipped for these three.
+
+Nothing was lost. Each survivor took what its duplicate knew first: the Cisco
+facility codes (`%DHCPD-4-POOL_EXHAUSTED`, `%DHCP_SNOOPING-4-RATE_LIMIT_
+EXCEEDED`) went to the two DHCP rules, and `/dev/shm` plus the `chmod +x` that
+precedes execution went to the temp-directory rule.
+
+### A rename, which is a defect class the audits cannot see
+
+`Email Thread Hijacking for Collection` counted many distinct messages read by
+one user. That is **collection**, not thread hijacking — and `Email Thread
+Hijacking Attack`, which reads a reply chain with a payload injected into it,
+sits directly beside it and is PROVEN. The name promised a technique the rule
+never detected, and no name audit or evidence audit can find that, because both
+compare rules to each other rather than to what they claim.
+
+It is now **`Mailbox Collection via Bulk Message Access`** and reads
+`MailItemsAccessed` — the Unified Audit Log operation recording that a message
+was read — plus the EWS `SyncFolderItems`/`GetItem` and Graph `/messages` forms.
+Renaming through `RETIRED_RULE_NAMES` keeps a seeded database's row rather than
+orphaning it.
+
+It also gained the condition that makes it correct. `MailItemsAccessed` fires
+when **anyone** reads a message, the owner included, so a threshold of ten
+distinct messages per user would have alerted on everybody who read their inbox
+this morning. The audit record carries `LogonType`: 0 is the owner, 1 an admin,
+2 a delegate. Only the last two are a finding. A benign template holds the
+owner's own reads open on the other side.
+
+### The same mistake as last release, twice more
+
+Both caught by benign templates written for the rule being changed, both fixed
+before shipping, both the identical shape: matching a **field** where the
+**value** is the finding.
+
+- `%DOT1X-5-SUCCESS` is every laptop that authenticated this morning. The first
+  draft of the 802.1X rule matched any `%DOT1X` or `%AUTHMGR` facility code —
+  100 of 100 benign samples. A switch says what happened in the *mnemonic*
+  (`FAIL`, `ERR`, `VIOLATION`), never in the facility name.
+- `PutImage` on its own is every CI run in the estate — again 100 of 100. The
+  finding is the **mutable tag**: an image pushed over `latest` or `prod` reaches
+  every node that restarts, without anyone deploying anything. Making a
+  repository mutable again, or deleting images out of it, are the other two
+  routes to the same place and keep looser context.
+
+### An allow-list that never excluded anything
+
+`Container Image from Untrusted Registry` held this:
+
+    pull.*from.*registry(?!.*ecr|.*gcr|.*acr|.*docker\.io)
+
+The lookahead sits after an unbounded gap, where almost any line satisfies it, so
+the exclusion had never excluded a single pull. It now sits on the registry host
+itself, which is the only place the answer lives — self-hosted Harbor, Nexus and
+Artifactory are allowed by name because most estates run one, and that list is
+the first thing to narrow when tuning.
+
+`Container Registry Image Poisoning` was deliberately kept beside it rather than
+merged: poisoning a registry and pulling from a bad one are different halves of
+the same supply chain, and a responder answers them in different places.
+
+### The rest of the retirements
+
+- **Kubernetes anonymous access** looked like a legitimate tier — five attempts
+  at high, one successful privileged call at critical — and was not. The
+  survivor carries a `not_regex` for `/healthz`, `/livez` and `/readyz`; the
+  retired rule did not, so its counter was fed by every health probe an
+  unauthenticated load balancer makes. A tier whose lower rung counts liveness
+  checks is not a tier.
+- **802.1X**, **service-account interactive login**, **etcd direct access** and
+  **audit-log forwarding** were each the same rule twice, one bounded and one in
+  prose.
+- **Two smart-contract duplicates** were absorbed rather than dropped. Between
+  them they named integer overflow and the two primitives that actually drain a
+  wallet: `setApprovalForAll`, which is the approval an NFT phishing site asks
+  for, and a replayed `permit` signature, which is how an approval granted once
+  gets used again. "NFT Marketplace" was also product-flavoured — a chain log
+  does not say which marketplace it came from.
+
+### The other rewrites
+
+`IEEE 802.1X Authentication Bypass` now reads what a bypass looks like in the
+configuration: the port falling into a guest or auth-fail VLAN, or MAC
+Authentication Bypass admitting a device that never spoke EAP. MAB is the
+technique, not the mitigation — a printer's MAC is printed on the printer.
+
+`Log Forwarding Agent Stopped` reads systemd's own `Stopped` and `Main process
+exited` lines and Windows event 7036 naming the agent. An attacker silencing
+telemetry looks exactly like an agent crashing, so the rule reads the stop and
+leaves the intent to a responder.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| detection efficacy | 884/884 | **900/900** (floor 636) |
+| false positives, clean corpus | 0.00% | **0.00%** |
+| alert multiplicity (mean / worst / covered) | 1.47 / 4 / 831 | **1.46 / 4 / 843** |
+| rules PROVEN | 615 | **621** |
+| rules UNTESTED | 843 | **824** |
+| critical + UNTESTED | 112 | **111** |
+| high + UNTESTED | 543 | **527** |
+| prose-chain conditions (ratchet) | 825 | **809** |
+| shipped rules | 1,483 | **1,470** |
+
+Every gate was run on a reseeded database — `test:gate` (3,117 invariants),
+efficacy, both benches, `rules:healthy`, `rules:reachable`, `rules:deadbranch`,
+`rules:collide`, `rules:verify`, `parsers:claims` and `repo-integrity` — all
+green. Nothing here was exercised against a live customer estate; the corpora are
+curated, and the false-positive rate is a lower bound on noise rather than a
+guarantee.
+
 ## [2.1137.0] - 2026-08-26
 
 ### Fixed

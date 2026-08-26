@@ -242,21 +242,6 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1098"],
   },
-  {
-    name: "Kubernetes API Server Anonymous Access Attempt",
-    description: "Detects unauthenticated requests to the Kubernetes API server, which may indicate misconfiguration or active probing.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(system:anonymous|anonymous.*unauthori[sz]ed|401.*anonymous)" },
-    ],
-    ruleLogic: { threshold: 5 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Kubernetes Anonymous API Access Attempts",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1592"],
-  },
 
   // ── Database Security Rules ────────────────────────────────────────────────
   {
@@ -491,7 +476,13 @@ export const RULES_PACK02: SeedRule[] = [
       // Survivor of the three scheduled-task rules. Also fixes a gap all three
       // shared: `crontab -e` adding `/tmp/.x.sh` matched none of them, because the
       // path list said "temp" and Linux says "tmp".
-      { field: "message", operator: "regex", value: "(?i)((schtasks[^\\n]{0,40}/?create|at\\.exe[^\\n]{0,20}add|New-ScheduledTask|Register-ScheduledTask|crontab\\s+-e|cron[^\\n]{0,10}added)[^\\n]{0,300}(\\btemp|/tmp/|\\bappdata|programdata|%public%|\\\\Users\\\\Public|http:|https:|\\\\\\\\|\\bpowershell|cmd\\.exe|\\bwscript|\\bcscript|\\bmshta|\\brundll32)|Task\\s+Scheduler[^\\n]{0,30}new[^\\n]{0,20}task)" },
+      // 2.1138.0 folded in a bounded event-4698 branch from "Windows Scheduled
+      // Task Created for Persistence", retired in the same release. That rule
+      // matched 4698 bare, which is every scheduled task any administrator or
+      // installer ever creates. Requiring the task CONTENT to name a shell, a
+      // world-writable path or a URL is what turns the event into a finding, and
+      // it is the same test this rule already applied to the schtasks form.
+      { field: "message", operator: "regex", value: "(?i)((schtasks[^\\n]{0,40}/?create|at\\.exe[^\\n]{0,20}add|New-ScheduledTask|Register-ScheduledTask|crontab\\s+-e|cron[^\\n]{0,10}added)[^\\n]{0,300}(\\btemp|/tmp/|\\bappdata|programdata|%public%|\\\\Users\\\\Public|http:|https:|\\\\\\\\|\\bpowershell|cmd\\.exe|\\bwscript|\\bcscript|\\bmshta|\\brundll32)|Task\\s+Scheduler[^\\n]{0,30}new[^\\n]{0,20}task|(?:^|Event\\s?ID\\D{0,4}|EventID=)4698\\b[^\\n]{0,300}(?:\\\\Users\\\\Public|\\\\AppData|\\\\Temp\\\\|%public%|\\bpowershell|cmd\\.exe|\\bmshta|\\brundll32|https?:))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1228,7 +1219,10 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // joining the wifi. The explicit exhaustion phrasings stay in the
       // alternation so a server that DOES report the outcome (ISC "no free
       // leases", Windows 1063 "scope is 100% full") counts too.
-      { field: "message", operator: "regex", value: "(?i)(dhcpdiscover|dhcprequest|dhcp.*(no free leases|pool.*exhaust|scope.*(100%|\\bfull))|\\byersinia\\b|dhcp.*starvation)" },
+      // 2.1138.0: DHCP snooping's own rate-limit trap, from the same retired
+      // rule. It fires exactly when a port is sending DISCOVERs faster than
+      // policy allows, which is what this rule counts by hand.
+      { field: "message", operator: "regex", value: "(?i)(dhcpdiscover|dhcprequest|dhcp.*(no free leases|pool.*exhaust|scope.*(100%|\\bfull))|\\byersinia\\b|dhcp.*starvation|%DHCP_SNOOPING-\\d-(?:DHCP_SNOOPING_RATE_LIMIT_EXCEEDED|ERRDISABLE_WARNING))" },
     ],
     // The client MAC is the entity: a starvation run is hundreds of spoofed MACs,
     // while normal churn in a small office is a handful of real devices. 60
@@ -1250,7 +1244,11 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // Split out from the starvation counter deliberately: this is a SINGLE
       // authoritative server verdict, so it must fire on one event rather than
       // wait for a threshold that a server-side summary line will never reach.
-      { field: "message", operator: "regex", value: "(?i)(no free leases|dhcp.*pool.*(\\bexhaust|\\bdeplet)|scope.*is\\s*100%\\s*full|no ip addresses (are )?available|address pool.*(\\bexhaust|\\bempty))" },
+      // 2.1138.0: the Cisco facility codes arrived from "DHCP Starvation or
+      // Rogue DHCP Server", retired in the same release. A server announcing
+      // POOL_EXHAUSTED in its own message id is the same fact as the English
+      // sentence beside it, and IOS writes the id and not the sentence.
+      { field: "message", operator: "regex", value: "(?i)(no free leases|dhcp.*pool.*(\\bexhaust|\\bdeplet)|scope.*is\\s*100%\\s*full|no ip addresses (are )?available|address pool.*(\\bexhaust|\\bempty)|%DHCPD?[\\s_-]?\\d?-\\d-(?:POOL_EXHAUSTED|OUT_OF_ADDRESSES|NO_FREE_LEASES))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

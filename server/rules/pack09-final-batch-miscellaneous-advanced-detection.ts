@@ -1118,11 +1118,27 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1213.002"],
   },
   {
-    name: "Email Thread Hijacking for Collection",
+    name: "Mailbox Collection via Bulk Message Access",
     description: "Detects reading of email threads without user consent for intelligence collection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.*thread.*read.*covert|mailbox.*access.*delegated.*unauth|email.*intelligence.*collect|inbox.*access.*covert.*spy|EWS.*email.*read.*bulk.*unauth)" },
+      // RENAMED, because the old name described a technique the rule never
+      // detected. Thread hijacking is 'Email Thread Hijacking Attack' next door
+      // -- a reply chain with a payload injected into it -- and that rule is
+      // PROVEN. What this one's threshold actually models is COLLECTION: one
+      // actor reading many distinct messages, counted per user with uniqueField
+      // email_id. So it now reads the records that say a message was read.
+      // MailItemsAccessed is the Unified Audit Log operation for exactly that,
+      // EWS writes GetItem and SyncFolderItems, and Graph writes the /messages
+      // path.
+      { field: "message", operator: "regex", value: "(?i)(\\bMailItemsAccessed\\b|Operation[\"'\\s:=]{1,4}\"?MailItemsAccessed|(?:EWS|Exchange[\\s_-]?Web[\\s_-]?Services)[^\\n]{0,60}(?:GetItem|SyncFolderItems|FindItem)\\b|\\b(?:GetItem|SyncFolderItems)\\b[^\\n]{0,60}(?:mailbox|impersonat|Delegate)|graph\\.microsoft\\.com[^\\n]{0,70}/(?:me|users/[^/\\s]{1,60})/(?:messages|mailFolders)|\\bMailboxLogin\\b[^\\n]{0,60}(?:Delegate|Admin))" },
+      // The discriminator, and the rule is wrong without it. MailItemsAccessed
+      // fires when anyone reads a message INCLUDING the mailbox owner, so a
+      // threshold of ten distinct messages per user would alert on everybody
+      // who read their inbox this morning. The audit record carries LogonType:
+      // 0 is the owner, 1 is an admin, 2 is a delegate. Only the last two are a
+      // finding, and EWS impersonation is the same fact under another name.
+      { field: "message", operator: "regex", value: "(?i)(\"?Logon[\\s_-]?Type\"?[\\s:=']{1,4}\"?[12]\\b|\\bDelegate\\b|\\bExchangeImpersonation\\b|\\bimpersonat)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user", uniqueField: "email_id" },
     timeWindowMinutes: 30,

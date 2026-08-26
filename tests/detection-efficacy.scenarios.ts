@@ -1228,4 +1228,26 @@ export const SCENARIOS: Scenario[] = [
   // multiplicity worst case is measuring the scenario rather than the library.
   { technique: "T1059.001", desc: "PowerSploit credential cmdlet executed", line: "<13>Aug 26 11:35:00 ws-4471 Sysmon: Process Create: CommandLine: powershell.exe Invoke-Mimikatz -DumpCreds -Verbose" },
   { technique: "T1021.002", desc: "SharpRDP used for remote execution", line: "<13>Aug 26 11:36:00 ws-4471 Sysmon: Process Create: CommandLine: SharpRDP.exe computername=srv-12 command=\"cmd.exe /c whoami\" username=CORP\\svc-admin" },
+
+  // ── 2.1138.0 — the high tier, third pass ─────────────────────────────────
+  // Ten more retirements, and one RENAME: "Email Thread Hijacking for
+  // Collection" counted messages read, which is collection and not hijacking,
+  // so it is now "Mailbox Collection via Bulk Message Access" and reads the
+  // Unified Audit Log operation that records exactly that.
+  { technique: "T1200", desc: "Switch drops a port into the auth-fail VLAN", line: "<134>Aug 26 14:01:00 sw-acc07 %AUTHMGR-5-FAIL: Authorization failed or unapplied for client (aabb.ccdd.eeff) on Interface Gi1/0/14 AuditSessionID 0A04010900000... — auth-fail vlan 999 assigned" },
+  { technique: "T1200", desc: "MAC Authentication Bypass admits a device that never spoke EAP", line: "<134>Aug 26 14:02:00 ise01 radius: Access-Accept for aa-bb-cc-dd-ee-ff via MAB, no EAP supplicant present, NetworkDeviceName sw-acc07, AuthorizationProfile PermitAccess" },
+  { technique: "T1525", desc: "Node pulls an image from a registry outside the allow-list", line: "<134>Aug 26 14:05:00 k8s-node07 kubelet: Pulling image \"registry.evil-cdn.top:5000/acme/api:1.4\" for pod payments/api-7d9f" },
+  { technique: "T1525", desc: "Existing production tag overwritten in ECR", line: '{"eventSource":"ecr.amazonaws.com","eventName":"PutImage","requestParameters":{"repositoryName":"acme/api","imageTag":"latest"},"userIdentity":{"userName":"svc-ci"},"sourceIPAddress":"10.9.9.9"}' },
+  { technique: "T1498", desc: "DHCP scope exhausted by a discover flood", line: "<134>Aug 26 14:10:00 dhcp01 dhcpd: %DHCPD-4-POOL_EXHAUSTED: no free leases remaining on subnet 10.20.30.0/24 — 812 DISCOVER in 60s from unique MACs" },
+  { technique: "T1498", desc: "Snooping rate-limit trips on a DHCP flood", line: "<134>Aug 26 14:11:00 sw-acc07 %DHCP_SNOOPING-4-DHCP_SNOOPING_RATE_LIMIT_EXCEEDED: The interface Gi1/0/14 is receiving more than the threshold of DHCP packets per second" },
+  { technique: "T1059.004", desc: "auditd records an execve out of /tmp", line: '<85>Aug 26 14:15:00 web01 audit: type=EXECVE msg=audit(1756216500.4:912): argc=1 exe="/tmp/.x/kdevtmpfsi" comm="kdevtmpfsi" uid=33' },
+  { technique: "T1222.002", desc: "Payload made executable in /dev/shm", line: "<85>Aug 26 14:16:00 web01 bash: www-data : COMMAND=/bin/chmod +x /dev/shm/.s/beacon" },
+  { technique: "T1562.001", desc: "Log forwarder stopped on a server", line: "<85>Aug 26 14:20:00 srv-12 systemd: Stopped filebeat.service - Filebeat sends log files to Logstash or directly to Elasticsearch." },
+  { technique: "T1562.001", desc: "rsyslog exits on a signal", line: "<85>Aug 26 14:21:00 srv-13 rsyslogd: [origin software=\"rsyslogd\"] exiting on signal 15." },
+  { technique: "T1114.002", desc: "Unified Audit Log records bulk mailbox reads", line: '{"CreationTime":"2026-08-26T14:25:00","Operation":"MailItemsAccessed","Workload":"Exchange","UserId":"svc-mail@corp.com","MailboxOwnerUPN":"cfo@corp.com","ClientInfoString":"Client=WebServices;ExchangeWebServices","LogonType":2,"OperationCount":41}' },
+  { technique: "T1114.002", desc: "EWS SyncFolderItems against a delegated mailbox", line: "<134>Aug 26 14:26:00 exch01 EWS: SyncFolderItems for mailbox cfo@corp.com by svc-mail@corp.com, Delegate access, 214 items returned" },
+  { technique: "T1053.005", desc: "Scheduled task registered through the COM API", line: "<13>Aug 26 14:30:00 ws-4471 PowerShell: $s=New-Object -ComObject Schedule.Service; $s.Connect(); $f.RegisterTaskDefinition('Updater',$td,6,$null,$null,3)" },
+  { technique: "T1053.005", desc: "Event 4698 with a task that launches PowerShell from Public", line: "<13>Aug 26 14:31:00 ws-4471 Microsoft-Windows-Security-Auditing: 4698 A scheduled task was created. Task Name: \\Updater TaskContent: <Command>powershell.exe</Command><Arguments>-nop -w hidden -f C:\\Users\\Public\\u.ps1</Arguments>" },
+  { technique: "T1195", desc: "NFT approval handed to an unknown operator", line: "<134>Aug 26 14:35:00 chain-mon forta: setApprovalForAll on 0x41c2ab collection granted to unknown operator 0x9f2b4a1c — wallet drain pattern, 14 tokens moved" },
+  { technique: "T1195", desc: "Integer overflow reported in a contract mint", line: "<134>Aug 26 14:36:00 chain-mon forta: integer overflow in contract 0x41c2ab mint() — supply wrapped, 2^256-1 tokens issued" },
 ];

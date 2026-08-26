@@ -1090,7 +1090,16 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects containers being pulled from untrusted or unknown registries bypassing security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pull.*from.*registry(?!.*ecr|.*gcr|.*acr|.*docker\\.io)|image.*pull.*unknown.*registry|untrusted.*image.*pull|container.*pull.*external.*source)" },
+      // An allow-list expressed as a negative lookahead on the REGISTRY HOST,
+      // which is the only place the answer lives. The old pattern tried this
+      // and got it backwards: `pull.*from.*registry(?!.*ecr|.*gcr)` puts the
+      // lookahead after an unbounded gap, where it is satisfied by almost any
+      // line, so the exclusion never excluded anything. Here the lookahead sits
+      // on the host itself. Self-hosted Harbor, Nexus and Artifactory are
+      // allowed by name because most estates run one and the rule would
+      // otherwise fire on every internal deploy -- narrow that list to the real
+      // hostnames when tuning.
+      { field: "message", operator: "regex", value: "(?i)((?:pull\\w{0,3}|image|from)[\\s:=\"\\']{1,6}(?!(?:docker\\.io|index\\.docker\\.io|[a-z0-9.-]{0,40}\\.dkr\\.ecr\\.|gcr\\.io|[a-z0-9-]{0,20}\\.pkg\\.dev|[a-z0-9-]{0,30}\\.azurecr\\.io|quay\\.io|registry\\.k8s\\.io|ghcr\\.io|public\\.ecr\\.aws|mcr\\.microsoft\\.com|harbor|nexus|artifactory|localhost))[a-z0-9][a-z0-9.-]{2,50}\\.[a-z]{2,10}(?::[0-9]{2,5})?/[a-z0-9])" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,

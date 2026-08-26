@@ -136,6 +136,90 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1138.0 ─────────────────────────────────────────────────────────────
+  // Ten retirements, seven rewrites, two folds and — a first for this sequence
+  // — one RENAME. The rename is the interesting entry, because it is a defect
+  // class the audits could not see: a rule whose name describes a technique it
+  // does not detect. "Email Thread Hijacking for Collection" counted many
+  // distinct messages read by one user, which is COLLECTION and not hijacking;
+  // the actual thread-hijacking rule sits beside it and is PROVEN. Renaming it
+  // through this map keeps a seeded database's row rather than orphaning it.
+  "Email Thread Hijacking for Collection": "Mailbox Collection via Bulk Message Access",
+  //
+  // The Kubernetes anonymous-access pair looked like a legitimate tier — five
+  // attempts at high, one successful privileged call at critical — and is not.
+  // The survivor carries a not_regex for /healthz, /livez and /readyz; this one
+  // did not, so its counter was fed by every health probe an unauthenticated
+  // load balancer makes, which is a lot of them. A tier whose lower rung counts
+  // liveness checks is not a tier.
+  "Kubernetes API Server Anonymous Access Attempt": "Kubernetes API Server Anonymous Access",
+  // Both prose. The survivor was rewritten on the switch facility codes
+  // (%DOT1X, %AUTHMGR, %MAB) and on what a bypass actually looks like in the
+  // configuration: the port falling into a guest or auth-fail VLAN, or MAC
+  // Authentication Bypass admitting a device that never spoke EAP.
+  "802.1X Authentication Bypass Attempt": "IEEE 802.1X Authentication Bypass",
+  // The survivor's old pattern tried an allow-list and got it backwards:
+  // `pull.*from.*registry(?!.*ecr|.*gcr)` puts the lookahead after an unbounded
+  // gap, where almost any line satisfies it, so the exclusion never excluded
+  // anything. It now sits on the registry host itself, which is the only place
+  // the answer lives.
+  "Container Image Pulled from Untrusted Registry": "Container Image from Untrusted Registry",
+  // The survivor already reads the svc_/sa_ prefix beside logon type 2, 10 or
+  // 11. This described that.
+  "Service Account Used for Interactive Login": "Service Account Interactive Login",
+  // The survivor is PROVEN and reads etcdctl with --insecure or a /registry
+  // path, and port 2379 beside an unauthenticated verdict. Every branch of this
+  // one was inside it.
+  "Kubernetes etcd Direct Access": "Kubernetes etcd Unauthorized Access",
+  // Both were prose about /tmp; the survivor was rewritten on the auditd record
+  // itself, because a syscall line writes exe="/tmp/..." and never writes the
+  // word "execute" next to it.
+  "Linux - Suspicious /tmp Execution": "Linux /tmp Directory Execution",
+  // The same rule with a different noun. The survivor now reads systemd's own
+  // Stopped and "Main process exited" lines and Windows event 7036 naming the
+  // agent, rather than a sentence about log shipping.
+  "Audit Log Forwarding Stopped": "Log Forwarding Agent Stopped",
+  // Matched event 4698 BARE — every scheduled task any administrator or
+  // installer ever creates. The survivor gained a 4698 branch that requires the
+  // task content to name a shell, a world-writable path or a URL, which is the
+  // test it already applied to the schtasks form.
+  "Windows Scheduled Task Created for Persistence": "Suspicious Scheduled Task Created",
+  //
+  // ── Three retirements the SCENARIOS found, not the audits ────────────────
+  //
+  // Worth recording as a method note rather than three separate entries. Each
+  // of these was a rule this release had just REWRITTEN, and in each case the
+  // rewrite turned out to duplicate something already in the library. The tell
+  // was available beforehand — `rules:names --rule "<name>"` lists a rule's
+  // nearest neighbours at any score — and the pre-flight was run for six of the
+  // seven rewrites and skipped for these. It is the third release in a row that
+  // has cost a retraction, and the fix is not a better audit: it is running the
+  // one that exists, every time, before writing a pattern.
+  //
+  // DHCP had FOUR rules. "DHCP Starvation Attack" counts DISCOVERs per unique
+  // MAC and "DHCP Pool Exhausted" reads the server saying so — the correct
+  // count-versus-verdict split, already in place. Rescoping this one to
+  // starvation made it a third. Its Cisco facility codes (%DHCPD-4-POOL_
+  // EXHAUSTED, %DHCP_SNOOPING-4-RATE_LIMIT) went into those two first.
+  "DHCP Starvation or Rogue DHCP Server": "DHCP Starvation Attack",
+  // "Execution from Temporary Directory" is PROVEN and reads exe=/tmp/ and
+  // comm on the auditd record. The rewrite here landed on the same evidence.
+  // /dev/shm and the chmod +x that precedes execution were the only two things
+  // it added, and both went into the survivor.
+  "Linux /tmp Directory Execution": "Execution from Temporary Directory",
+  // A fourth scheduled-task rule, matching 4698 next to the words "scheduled
+  // task" — which is the text of event 4698. The survivor's new 4698 branch
+  // requires the task CONTENT to name a shell or a world-writable path.
+  "Windows EventID 4698 Scheduled Task Created": "Suspicious Scheduled Task Created",
+  //
+  // Two smart-contract duplicates against a PROVEN rule, absorbed rather than
+  // dropped: between them they named integer overflow and the two primitives
+  // that actually drain a wallet — setApprovalForAll, which is the approval an
+  // NFT phishing site asks for, and a replayed permit signature, which is how
+  // an approval granted once gets used again. "NFT Marketplace" was also
+  // product-flavoured: a chain log does not say which marketplace it came from.
+  "Smart Contract Exploit Attempt": "Web3/Blockchain Smart Contract Exploit",
+  "NFT Marketplace Smart Contract Exploit": "Web3/Blockchain Smart Contract Exploit",
   // ── 2.1135.0 ─────────────────────────────────────────────────────────────
   // Sixteen retirements against seven rewrites, the widest ratio so far, and
   // the high tier is still not clean. A pattern in the NAMES is now obvious

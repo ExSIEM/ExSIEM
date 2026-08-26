@@ -612,21 +612,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTechniqueIds: ["T1071"],
   },
   {
-    name: "Linux - Suspicious /tmp Execution",
-    description: "Detects binaries executed from /tmp directory, often used to store malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(exec.*\\/tmp\\/.*binary|process.*exec.*from.*tmp|/tmp/.*malware.*exec|binary.*executed.*tmp.*dir|auditd.*execve.*\\/tmp\\/)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Binary Executed from /tmp Directory - Possible Malware",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
-  {
     name: "Linux Ptrace Anti-Debug Detection Attempt",
     description: "Detects malware using ptrace system calls for anti-debugging or process injection.",
     ruleType: "pattern_match",
@@ -980,7 +965,14 @@ export const RULES_PACK08: SeedRule[] = [
       // On-chain monitoring names the mechanism: reentrancy, an oracle price
       // manipulated, a delegatecall into attacker-controlled code, or an unlimited
       // ERC-20 approval, which is what a drainer asks a victim to sign.
-      { field: "message", operator: "regex", value: "(?i)(\\breentran\\w{2,4}\\b|flash[\\s_-]?loan[^\\n]{0,40}(attack|exploit|drain|manipulat)|(price[\\s_-]?)?oracle[^\\n]{0,30}manipulat|(smart[\\s_-]?contract|DeFi|protocol)[^\\n]{0,50}(drain|exploit|rug[\\s_-]?pull|unauthori[sz]ed[\\s_-]?withdraw)|\\bselfdestruct\\b[^\\n]{0,40}(call|invok)|\\bdelegatecall\\b[^\\n]{0,40}(untrusted|attacker|arbitrary)|(unlimited|infinite)[\\s_-]?(token[\\s_-]?)?approval)" },
+      // 2.1138.0 absorbed "Smart Contract Exploit Attempt" and "NFT Marketplace
+      // Smart Contract Exploit". Both were duplicates of this rule, but between
+      // them they named four things it did not read: integer overflow, an
+      // unprotected initializer or upgrade path, and — from the NFT side — the
+      // two primitives that actually drain a wallet. setApprovalForAll is the
+      // approval an NFT phishing site asks for, and a replayed permit signature
+      // is how an approval granted once is used again.
+      { field: "message", operator: "regex", value: "(?i)(\\breentran\\w{2,4}\\b|flash[ _-]?loan[^\\n]{0,40}(attack|exploit|drain|manipulat)|oracle[^\\n]{0,30}manipulat|(smart[ _-]?contract|DeFi)[^\\n]{0,50}(drain|exploit|rug.?pull|unauthori[sz]ed)|\\bselfdestruct\\b[^\\n]{0,40}(call|invok)|\\bdelegatecall\\b[^\\n]{0,40}(untrusted|attacker|arbitrary)|(unlimited|infinite)[^\\n]{0,10}approval|integer[ _-]?(over|under)flow[^\\n]{0,30}contract|setApprovalForAll[^\\n]{0,90}(drain|attacker|phish|unauthori|unknown operator)|signature[ _-]?(replay|reuse))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1523,21 +1515,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Network Access Control (NAC) ─────────────────────────────────────────
-  {
-    name: "802.1X Authentication Bypass Attempt",
-    description: "Detects attempts to bypass 802.1X port-based Network Access Control.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(802\\.1X.*bypass.*attempt|EAP.*bypass.*NAC|802\\.1X.*fail.*direct.*access|NAC.*bypass.*port.*auth|dot1x.*bypass.*detect)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_mac" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "802.1X Network Access Control Bypass Attempt",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
-  },
   {
     name: "RADIUS Server Authentication Anomaly",
     description: "Detects anomalous RADIUS authentication patterns indicating attack or misconfiguration.",

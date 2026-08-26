@@ -1477,4 +1477,28 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug 26 11:3{i}:00 ws-447{i} Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Logon Type: 2 Account Name: jdoe{i} Source Network Address: -` },
   { id: "sysinternals-psexec-help", bucket: "policy", why: "Admins run PsExec legitimately, and the tooling rule is a 'this tool ran' rule by design. Kept as POLICY rather than counted against the rate, because whether PsExec should alert is a judgement about someone else's estate.",
     line: `<13>Aug 26 11:3{i}:00 srv-1{i} Sysmon: Process Create: CommandLine: psexec.exe \\\\srv-1{i} -s -accepteula cmd /c ipconfig /all` },
+
+  // ── 2.1138.0 ──────────────────────────────────────────────────────────────
+  // Three of this release's rewrites needed a decoy that is one field away from
+  // the attack: a registry host that IS on the allow-list, an image tag that is
+  // versioned rather than mutable, and a mailbox read by the person who owns the
+  // mailbox. The last one is why that rule gained a second condition — without
+  // it, a threshold of ten distinct messages alerts on everyone who read their
+  // inbox this morning.
+  { id: "dot1x-normal-auth", bucket: "clean", why: "Every laptop authenticates to the switch each morning and the facility code is the same one. The rule reads a FAILURE that lands the port in a guest or auth-fail VLAN, or MAB admitting a device with no supplicant.",
+    line: `<134>Aug 26 14:0{i}:00 sw-acc07 %DOT1X-5-SUCCESS: Authentication successful for client (aabb.ccdd.ee0{i}) on Interface Gi1/0/1{i} AuditSessionID 0A040109` },
+  { id: "image-pull-allowed-registry", bucket: "clean", why: "Nodes pull from the sanctioned registry constantly. The allow-list is a lookahead on the registry HOST, which is the only place the answer lives.",
+    line: `<134>Aug 26 14:0{i}:00 k8s-node0{i} kubelet: Pulling image "123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/api:1.4.{i}" for pod payments/api-7d9f` },
+  { id: "ecr-versioned-push", bucket: "clean", why: "Every CI run pushes an image. The poisoning rule reads a MUTABLE tag being overwritten — latest, prod, stable — because that is what silently reaches a node on the next restart.",
+    line: `{"eventSource":"ecr.amazonaws.com","eventName":"PutImage","requestParameters":{"repositoryName":"acme/api","imageTag":"1.4.{i}"},"userIdentity":{"userName":"svc-ci"},"sourceIPAddress":"10.4.1.{i}"}` },
+  { id: "dhcp-ack-normal-lease", bucket: "clean", why: "A DHCP server issues leases all day. The starvation rules read the pool running out, or the snooping rate-limit tripping.",
+    line: `<134>Aug 26 14:1{i}:00 dhcp01 dhcpd: DHCPACK on 10.20.30.{i} to aa:bb:cc:dd:ee:0{i} (ws-447{i}) via eth0 lease 43200s` },
+  { id: "tmp-write-no-exec", bucket: "clean", why: "Package managers and installers write to /tmp on every run. The rule reads an execve WITH the path, or the chmod +x that precedes one.",
+    line: `<85>Aug 26 14:1{i}:00 web01 apt: Fetched 41{i} kB in 1s — unpacking archive to /tmp/apt-dpkg-install-9f2b/` },
+  { id: "log-agent-normal-start", bucket: "clean", why: "Agents restart on upgrade and on reboot, and systemd logs both halves. The rule reads the stop.",
+    line: `<85>Aug 26 14:2{i}:00 srv-1{i} systemd: Started filebeat.service - Filebeat sends log files to Logstash or directly to Elasticsearch.` },
+  { id: "mailbox-owner-reads-own-mail", bucket: "clean", why: "MailItemsAccessed fires when anyone reads a message including the owner. LogonType 0 is the owner; the rule needs 1 (admin) or 2 (delegate), which is the whole difference between collection and a Tuesday.",
+    line: `{"CreationTime":"2026-08-26T14:2{i}:00","Operation":"MailItemsAccessed","Workload":"Exchange","UserId":"jdoe{i}@corp.com","MailboxOwnerUPN":"jdoe{i}@corp.com","LogonType":0,"OperationCount":3}` },
+  { id: "nft-marketplace-listing", bucket: "clean", why: "setApprovalForAll is how every legitimate marketplace listing works — the seller approves the marketplace contract. The rule needs a drain, an attacker or an unknown operator beside it.",
+    line: `<134>Aug 26 14:3{i}:00 chain-mon forta: setApprovalForAll on 0x41c2ab granted to OpenSea Seaport 0x00000000000000adc04c56bf30ac9d3c0aaf14dc by owner` },
 ];

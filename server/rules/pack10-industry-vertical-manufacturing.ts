@@ -1546,21 +1546,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "Service Account Used for Interactive Login",
-    description: "Detects service accounts being used for interactive logins, which may indicate credential compromise or insider misuse.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(service.*account.*interactive.*login|svc.*account.*rdp.*login|service.*account.*console.*logon|svc.*user.*interactive.*session|service.*account.*user.*logon.*type.*2|service.*account.*direct.*login)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Anomalous Activity",
-    alertTitle: "Service Account Interactive Login Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.003"],
-  },
 
   // ── OT/ICS Protocol Deep Coverage ────────────────────────────────────────────
   {

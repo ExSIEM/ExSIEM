@@ -805,21 +805,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Audit Log Forwarding Stopped",
-    description: "Detects when syslog forwarding, log shipping, or SIEM connector stops sending events, blinding security monitoring.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(syslog.*forward.*stopped|log.*shipping.*failed|SIEM.*connector.*down|NXLog.*stopped|Filebeat.*stopped|log.*collection.*agent.*offline)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Log Forwarding Agent Stopped or Offline",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.006"],
-  },
-  {
     name: "Password Policy Violation - Password Reuse",
     description: "Detects use of previously used passwords which violates password policy and increases credential compromise risk.",
     ruleType: "pattern_match",
@@ -942,26 +927,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     outputSeverity: "critical",
     outputCategory: "Impact",
     alertTitle: "Cryptocurrency Wallet Drain Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
-  },
-  {
-    name: "Smart Contract Exploit Attempt",
-    description: "Detects attempted exploitation of smart contract vulnerabilities such as reentrancy attacks and integer overflow.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The `flash.*loan.*attack` and `oracle.*manipulation` branches moved out to
-      // "DeFi Flash Loan Attack", which is named for them — carrying both meant
-      // one drained pool raised two criticals. What is left is what only this
-      // rule reads: reentrancy, integer overflow, delegatecall injection,
-      // selfdestruct, and an unprotected initializer or upgrade path.
-      { field: "message", operator: "regex", value: "(?i)(reentrancy[^\\n]{0,30}(attack|exploit|guard)|smart[\\s_-]?contract[^\\n]{0,40}(exploit|vulnerab|attack|drain)|integer[\\s_-]?(overflow|underflow)[^\\n]{0,30}contract|delegatecall[^\\n]{0,30}(inject|hijack|arbitrary)|selfdestruct[^\\n]{0,30}(call|invoked)|(unchecked|unprotected)[^\\n]{0,20}(external[\\s_-]?call|initializer|upgrade))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Smart Contract Exploit Attempt Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1657"],
   },
@@ -1695,21 +1660,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Docker Socket Mounted in Container",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1611"],
-  },
-  {
-    name: "Container Image Pulled from Untrusted Registry",
-    description: "Detects container image pulls from registries not in the organization's approved list, potentially pulling malicious images.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(docker.*pull.*untrusted|image.*pull.*unapproved.*registry|container.*image.*unknown.*source|registry.*not.*approved.*pull)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Container Image Pulled from Untrusted Registry",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.002"],
   },
   {
     name: "Writable Host Path Mounted in Container",

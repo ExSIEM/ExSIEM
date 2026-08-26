@@ -1301,7 +1301,19 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized pushes to container registries that could poison images.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*registry.*push.*unauth|ECR.*image.*push.*unauthori[sz]ed|docker.*hub.*push.*malicious|image.*tag.*latest.*overwrite|registry.*image.*tamper)" },
+      // The PUSH side, deliberately kept apart from the pull rule: poisoning a
+      // registry and pulling from a bad one are different halves of the same
+      // supply chain and a responder answers them in different places. ECR's
+      // PutImage is the CloudTrail name; an existing tag being overwritten is
+      // the part that matters, because a mutable `latest` means every node that
+      // restarts gets the new image without anyone deploying anything.
+      // PutImage on its own is every CI run in the estate — it fired on 100 of
+      // 100 benign samples in the first draft. The finding is the MUTABLE tag:
+      // an image pushed over latest or prod reaches every node that restarts,
+      // without anyone deploying anything. Making a repository mutable again,
+      // or deleting images out of it, are the other two ways to the same
+      // place, and those keep the looser context.
+      { field: "message", operator: "regex", value: "(?i)(PutImage[^\\n]{0,160}imageTag[^\\n]{0,4}(?:latest|prod|stable|main|master)\\b|(?:BatchDeleteImage|PutImageTagMutability)[^\\n]{0,120}(?:repositoryName|registryId)|docker push[^\\n]{0,80}:(?:latest|prod|stable|main)\\b|(?:image|tag|manifest)[^\\n]{0,40}(?:overwrit|mutat|replac)\\w{0,4}[^\\n]{0,40}(?:latest|existing tag|same digest)|registry[^\\n]{0,50}(?:tamper|poison|unauthori[sz]ed push)|(?:harbor|quay|nexus|artifactory)[^\\n]{0,60}push[^\\n]{0,40}(?:unauthori[sz]ed|unapproved|denied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

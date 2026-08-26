@@ -65,21 +65,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552"],
   },
-  {
-    name: "NFT Marketplace Smart Contract Exploit",
-    description: "Detects exploitation of NFT marketplace smart contract vulnerabilities for unauthorized asset transfers.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NFT.*marketplace.*exploit|opensea.*smart.*contract.*exploit|NFT.*unauthori[sz]ed.*transfer.*bulk|NFT.*contract.*drain|NFT.*signature.*replay|NFT.*marketplace.*vulnerability.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Financial Crime",
-    alertTitle: "NFT Marketplace Smart Contract Exploit",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
-  },
 
   // ── AI/ML System Security ──────────────────────────────────────────────────────
   {
@@ -924,21 +909,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Windows EventID 4698 Scheduled Task Created",
-    description: "Detects creation of scheduled tasks via Event ID 4698, used for persistence and lateral movement.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4698\\b.*scheduled.*task|event.*4698.*task.*create|scheduled.*task.*created.*4698|windows.*task.*scheduler.*new.*task.*event|4698.*task.*register)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "Scheduled Task Created (Windows EventID 4698)",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.005"],
-  },
-  {
     name: "Windows EventID 4720/4722 Account Created and Enabled",
     description: "Detects rapid account creation and enabling sequences via Event IDs 4720 and 4722, indicating unauthorized account creation.",
     ruleType: "sequence",
@@ -1145,7 +1115,14 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects when log forwarding agents (Filebeat, Fluentd, NXLog) stop sending logs indicating potential tampering.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(filebeat.*stopped|fluentd.*agent.*down|nxlog.*service.*stop|log.*forwarder.*offline|syslog.*agent.*not.*sending|log.*collection.*agent.*failure|winlogbeat.*stopped)" },
+      // Absorbed 'Audit Log Forwarding Stopped', which was the same rule with a
+      // different noun. Rewritten on what stops a service rather than a
+      // sentence about one: systemd's own Stopped/Main process exited lines,
+      // Windows event 7036 naming the agent, and rsyslog announcing its exit.
+      // The point of this rule is that an attacker silencing telemetry looks
+      // exactly like an agent crashing, so it reads the stop and leaves the
+      // intent to a responder.
+      { field: "message", operator: "regex", value: "(?i)((?:Stopped|Stopping|Failed to start|Main process exited|Deactivated successfully)[^\\n]{0,80}\\b(?:filebeat|winlogbeat|metricbeat|auditbeat|fluentd|fluent-bit|nxlog|rsyslogd?|syslog-ng|splunkd|SplunkForwarder|wazuh-agent|osqueryd|vector)\\b|\\b(?:filebeat|winlogbeat|fluentd|fluent-bit|nxlog|rsyslogd?|syslog-ng|splunkd|wazuh-agent|osqueryd)\\b[^\\n]{0,70}(?:stopped|exiting on signal|shutting down|service stopped|terminated)|\\b7036\\b[^\\n]{0,80}(?:nxlog|splunk|beat|wazuh|osquery)[^\\n]{0,40}stopped)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 15,
