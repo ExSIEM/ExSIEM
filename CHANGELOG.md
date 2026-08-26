@@ -3,6 +3,104 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1139.0] - 2026-08-26
+
+### The V71 external validation, answered
+
+V71 confirmed the V70 repairs live — the model test sent
+`max_completion_tokens` and passed against a GPT-5-compatible relay,
+`report_generation`/`triage` routed, an offense-triggered SOAR dry run came
+back `ok:true` and its approved execution tagged the offense and linked the
+case, and a disabled playbook was refused with 409 before any execution row
+existed. Five new defects were reproduced; all five verified against this
+tree and fixed.
+
+### Fixed
+
+- **V71-OPS-001 (High) — `/api/health/detailed` hung instead of answering.**
+  Root cause was subtler than route ordering: the machine-ingest fast lane
+  matched paths by PREFIX, and `/api/health` was in that list — so the
+  admin-gated `/api/health/detailed` also skipped session/Passport,
+  `req.isAuthenticated` was never installed, the bare call threw an unhandled
+  TypeError, and the connection hung until client timeout (reproduced at 8s
+  and 30s) — the diagnostics endpoint dead exactly when an operator needs it.
+  Health/liveness probes are now EXACT-match fast-lane paths (the ingest
+  prefixes keep prefix semantics), and `isAuthenticated` guards the method's
+  existence first: a request without Passport gets a finite 401, never a hang.
+
+- **V71-AI-002 (High) — the offense AI summary served provider transport JSON
+  as analysis.** Two compounding gaps: `aiService`'s own request builder
+  hand-wrote `max_tokens: 2000` (bypassing the dialect helper, so GPT-5
+  spent the whole budget on hidden reasoning and returned an empty message),
+  and `extractContent`'s `JSON.stringify` fallback laundered that empty
+  provider payload into non-empty "prose" — which the V69 prose path then
+  served at confidence 0.75. The builder now uses `buildOpenAIChatTokenParams`
+  (the same helper as runtime inference and the model test), and every
+  provider branch's `rawContent` uses the STRICT assistant-text extractor —
+  an empty completion is empty, so the route falls through to the
+  deterministic evidence template instead of fabricating a summary.
+
+- **V71-AI-001 (Medium) — `entity_profiling` persistable but unroutable.**
+  A THIRD hand-written task list: the `ai_task_assignments` table's own enum
+  carried `entity_profiling` while the canonical `AI_TASK_TYPES` (which the
+  provider and test route consume since V70) lacked it. The canonical list
+  now includes `entity_profiling`, lives ABOVE the table, and the table enum
+  DERIVES from it — nothing persistable can be unroutable, in either
+  direction, ever again.
+
+- **V71-AI-003 (Medium) — "AI-powered log search" never invoked a model.**
+  "Show failed authentication events from 198.51.100.44" returned HTTP 200,
+  `total: 0`, model never called, while `ip:… source:sshd` found all eight
+  events — a silent investigation blind spot. A token-less multi-word query
+  is now translated by the tenant's `log_search` assignment into a STRICT
+  Zod-validated intent (`server/lib/nlSearchIntent.ts`): the model emits only
+  allowlisted keys (`.strict()` rejects anything extra — a smuggled `sql` key
+  is a parse failure), the server builds parameterized conditions from its
+  own predicates, and the response reports `mode` ("structured" | "ai" |
+  "literal" | "literal_fallback"), `modelInvoked`, `normalizedFilters`, and
+  the model's one-line interpretation. Model unavailable or unparseable →
+  the literal search still runs, labeled `literal_fallback` — never silently
+  presented as AI. Token syntax stays the exact advanced mode, unchanged.
+
+- **V71-SOAR-001 (Medium) — an offense-seeded AI draft shipped
+  `{{triggerData.message}}`,** a field offense hydration never supplies; the
+  (correct) V70 dry run then blocked a draft that had been saved and
+  described as executable. `server/lib/soarTriggerContract.ts` now publishes
+  the per-trigger-type field contract (kept in lockstep with the engine's
+  hydration — the gate asserts every contract field appears in the hydration
+  code). The generator teaches the allowlist in its prompt, repairs the
+  unambiguous alias in place (`message` → `description`), turns any other
+  unknown field into a BLOCKING error, and the draft carries
+  `isValid`/`blockingErrors` — an invalid draft is never described as
+  executable.
+
+### Gate
+
+`tests/v71-fixes.test.ts` — 42 assertions, wired into CI, no DB needed:
+exact-vs-prefix fast-lane split, the finite-401 auth guard, the dialect-aware
+builder with strict `rawContent` on every branch, single-registry derivation
+with `entity_profiling` listed exactly once, the NL intent contract
+(fence-stripping, `warning`→`warn` normalization, extra-key/SQL rejection,
+no-filter rejection, explicit fallback mode), and the trigger-contract
+lockstep checks. Five red-proofs — re-adding `/api/health` to the prefix
+list, feeding permissive extraction into `rawContent`, deleting
+`entity_profiling`, deleting the `message` alias, and dropping `.strict()` —
+each turned the suite red before restoration.
+
+### Verified
+
+`tsc` clean; `v71-fixes` 42/42. Against the sandbox PostgreSQL:
+`v69-ai-soar-fixes` 33/33, `v70-ai-soar-fixes` 19/19, `blade-noise-control`
+16/16, `soar-ai-playbook-generation`, `soar-tag-isolate-noop` 10/10,
+`offense-storm-breaker` 42/42, `offense-title-stitch` 38/38,
+`ai-output-clamp`, `ai-provider-fixes` 15/15, `ai-task-acl` 10/10,
+`security-regression` all invariants. `readme-claims-match-source` and
+`first-run-docs-coverage` green on the cut. Not exercised here: a live
+GPT-5 relay or a live natural-language search against a running model — the
+NL path was validated at the contract layer (parser + route wiring + explicit
+fallback), and its end-to-end behavior should be confirmed against the next
+live validation's relay.
+
 ## [2.1138.0] - 2026-08-26
 
 ### Three of this release's rewrites were duplicates, and the scenarios caught them

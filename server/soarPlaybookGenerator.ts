@@ -31,6 +31,7 @@
 
 import { aiModelProvider } from "./aiModelProvider";
 import { compileSoarLogQuery } from "./lib/soarLogQuery";
+import { allowedTriggerFields, TRIGGER_FIELD_ALIASES, OFFENSE_TRIGGER_FIELDS } from "./lib/soarTriggerContract";
 
 // ── Engine action catalog ────────────────────────────────────────────────────
 // Mirrors the executeStep switch in server/soarEngine.ts. `config` documents
@@ -178,6 +179,14 @@ export interface GeneratedPlaybookDraft {
   explanation: string;
   warnings: string[];
   modelUsed?: string;
+  /**
+   * V71-SOAR-001: false when the draft references trigger-context fields the
+   * executor will never hydrate for its seed type — blockingErrors lists each.
+   * An invalid draft is still returned (and may be saved, always disabled) so
+   * the operator can repair it, but it must never be DESCRIBED as executable.
+   */
+  isValid: boolean;
+  blockingErrors: string[];
 }
 
 // ── Prompt ───────────────────────────────────────────────────────────────────
@@ -193,7 +202,7 @@ ${actions}
 
 EXECUTION MODEL:
 - Steps run strictly in order (stepOrder 1..N). Each step has onSuccess ("continue", "skip_next", "end") and onFailure ("stop", "continue", "retry").
-- {{triggerData.<field>}} placeholders interpolate fields from the triggering alert/offense/log (common fields: sourceIp, destinationIp, hostname, user, severity, category, message). {{<var>}} reads variables from set_variable or prior step outputs (enrichmentResult, queryResults).
+- {{triggerData.<field>}} placeholders interpolate fields from the triggering entity. For an OFFENSE-triggered playbook use ONLY: ${OFFENSE_TRIGGER_FIELDS.join(", ")} (note: there is NO triggerData.message on an offense — use triggerData.description). For alert-triggered: id, alertId, title, description, severity, category. {{<var>}} reads variables from set_variable or prior step outputs (enrichmentResult, queryResults).
 - A "condition" step with trueAction/falseAction is how you branch: e.g. enrich first, then condition on "enrichmentResult.found == true" before containment.
 - Trigger types: ${TRIGGER_TYPES.join(", ")}. For alert_based/offense_based, triggerConditions is an object like { "severity": ["critical","high"], "category": "malware" } describing when to fire.
 - Categories: ${CATEGORIES.join(", ")}.
@@ -371,6 +380,7 @@ const clamp = (v: any, lo: number, hi: number, dflt: number) => {
 
 export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "offense" | "alert"): GeneratedPlaybookDraft {
   const warnings: string[] = [];
+  const blockingErrors: string[] = [];
   if (!raw || typeof raw !== "object") throw new Error("AI output was not an object");
 
   const rawSteps: any[] = Array.isArray(raw.steps) ? raw.steps : [];
@@ -404,6 +414,37 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
         actionConfig[urlKey] = "";
         warnings.push(`Cleared placeholder endpoint in "${s.name ?? actionType}".${urlKey} — fill in the real endpoint before enabling.`);
       }
+    }
+    // V71-SOAR-001: a seeded draft may reference ONLY the trigger-context
+    // fields the executor actually hydrates (lib/soarTriggerContract.ts —
+    // kept in lockstep with the engine). The one unambiguous alias class is
+    // repaired in place ({{triggerData.message}} → {{triggerData.description}}
+    // etc.); anything else unknown becomes a BLOCKING error on the draft —
+    // the V71 reproduction shipped a message reference the dry run then had
+    // to reject after the draft was already saved and presented as executable.
+    if (seedEntityType) {
+      const allowed = new Set(allowedTriggerFields(seedEntityType));
+      const repair = (v: any): any => {
+        if (typeof v === "string") {
+          return v.replace(/\{\{\s*triggerData\.(\w+)\s*\}\}/g, (whole, field) => {
+            if (allowed.has(field)) return whole;
+            const alias = TRIGGER_FIELD_ALIASES[field];
+            if (alias && allowed.has(alias)) {
+              warnings.push(`Step "${s.name ?? actionType}": {{triggerData.${field}}} is not in the ${seedEntityType} trigger context — repaired to {{triggerData.${alias}}}.`);
+              return `{{triggerData.${alias}}}`;
+            }
+            blockingErrors.push(`Step "${s.name ?? actionType}": {{triggerData.${field}}} is not a field the ${seedEntityType} trigger hydrates (allowed: ${[...allowed].join(", ")}) — this template cannot resolve at execution.`);
+            return whole;
+          });
+        }
+        if (Array.isArray(v)) return v.map(repair);
+        if (v && typeof v === "object") {
+          for (const k of Object.keys(v)) v[k] = repair(v[k]);
+          return v;
+        }
+        return v;
+      };
+      for (const k of Object.keys(actionConfig)) actionConfig[k] = repair(actionConfig[k]);
     }
     // V70-SOAR-001: an offense-seeded draft whose tag_entity explicitly
     // targets "alert" fails at run time ("no alert found") and the intended
@@ -481,5 +522,7 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
     explanation: String(raw.explanation ?? "").slice(0, 4000),
     warnings,
     modelUsed,
+    isValid: blockingErrors.length === 0,
+    blockingErrors,
   };
 }

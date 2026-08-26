@@ -14,6 +14,7 @@
 
 import { createChildLogger } from "./logger";
 import { guardedFetch } from "./lib/ssrfGuard";
+import { buildOpenAIChatTokenParams } from "./aiModelProvider";
 const aiLog = createChildLogger("ai-service");
 
 export interface AIModelConfig {
@@ -79,7 +80,12 @@ function buildOpenAICompatibleRequest(modelName: string, prompt: string) {
   return {
     model: modelName,
     messages: [{ role: "user" as const, content: prompt }],
-    max_tokens: 2000,
+    // V71-AI-002: dialect-aware budget via the SAME helper runtime inference
+    // and the model test use. This builder hand-wrote max_tokens: 2000, which
+    // a GPT-5/o-series model spends entirely on hidden reasoning
+    // (finish_reason "length", empty visible message) — so the analysis paths
+    // got empty completions from the very model whose /test had just passed.
+    ...buildOpenAIChatTokenParams(modelName, 2000),
     temperature: 0.2,
   };
 }
@@ -215,7 +221,10 @@ export async function callAIForAnalysis(
       if (!response.ok) throw new Error(`Anthropic API: ${response.status} ${response.statusText}`);
       const data = await response.json();
       const content = extractContent(data);
-      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name, rawContent: content };
+      // rawContent is analyst-facing (V71-AI-002): STRICT extraction only —
+      // extractContent's stringify fallback would launder an empty completion
+      // into "prose" that is really serialized provider transport JSON.
+      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name, rawContent: extractAssistantText(data) };
     }
 
     // ── Cloud: Google Gemini ──────────────────────────────────────────────
@@ -236,7 +245,10 @@ export async function callAIForAnalysis(
       if (!response.ok) throw new Error(`Google AI API: ${response.status} ${response.statusText}`);
       const data = await response.json();
       const content = extractContent(data);
-      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name, rawContent: content };
+      // rawContent is analyst-facing (V71-AI-002): STRICT extraction only —
+      // extractContent's stringify fallback would launder an empty completion
+      // into "prose" that is really serialized provider transport JSON.
+      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name, rawContent: extractAssistantText(data) };
     }
 
     // ── Cloud: OpenAI ─────────────────────────────────────────────────────
@@ -255,7 +267,7 @@ export async function callAIForAnalysis(
       if (!response.ok) throw new Error(`OpenAI API: ${response.status} ${response.statusText}`);
       const data = await response.json();
       const openaiContent = extractContent(data);
-      return { success: true, threats: parseThreatsFromContent(openaiContent), modelUsed: model.name, rawContent: openaiContent };
+      return { success: true, threats: parseThreatsFromContent(openaiContent), modelUsed: model.name, rawContent: extractAssistantText(data) };
     }
 
     // ── Local / On-Premise: Ollama, vLLM, llamafile, LM Studio, etc. ──────
@@ -361,7 +373,8 @@ export async function callAIForAnalysis(
         success: true,
         threats: parseThreatsFromContent(localContent),
         modelUsed: `${modelType}/${model.name}`,
-        rawContent: localContent,
+        // STRICT visible-text only (V71-AI-002) — never serialized transport JSON.
+        rawContent: extractAssistantText(data),
       };
     }
 

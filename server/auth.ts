@@ -902,8 +902,13 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   const userId = user?.claims?.sub;
   const userEmail = user?.claims?.email;
 
-  // Check if user is authenticated via OIDC SSO
-  if (!req.isAuthenticated() || !user?.expires_at) {
+  // Check if user is authenticated via OIDC SSO. Guard the method's EXISTENCE
+  // first (V71-OPS-001): on any request that reached here without Passport
+  // middleware (a fast-lane path, a misordered registration), req.isAuthenticated
+  // is undefined and the bare call threw TypeError — surfaced as an unhandled
+  // rejection, never an HTTP response, so the caller hung until client timeout.
+  // Missing method = not authenticated: a finite 401, not a hang.
+  if (typeof (req as any).isAuthenticated !== "function" || !req.isAuthenticated() || !user?.expires_at) {
     // Log unauthorized access attempt
     auditLog(
       SecurityEvents.UNAUTHORIZED_ACCESS,
