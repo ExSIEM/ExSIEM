@@ -1287,6 +1287,8 @@ jobs:
         run: npx tsx tests/mssp-tenant-grants.test.ts
       - name: "Offense delete detaches its case (ON DELETE SET NULL in all three places + boot repair of deployed DBs; never CASCADE)"
         run: npx tsx tests/offense-delete-detaches-case.test.ts
+      - name: "Universal exact-title offense stitch (identical open incident absorbs recurrences across every automated creator; advisory-locked concurrency collapse; breaker gates creation, never stitching)"
+        run: npx tsx tests/offense-title-stitch.test.ts
       - name: "Tiering drain reaches every object under a fully tied sort key (id tie-breaker; offset pagination cannot skip)"
         run: npx tsx tests/tiering-drain-tie-ordering.test.ts
 

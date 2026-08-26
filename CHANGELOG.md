@@ -3,6 +3,80 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1131.0] - 2026-08-26
+
+### One issue, one open offense
+
+The offense-storm remediation (2.1130.0) capped how FAST automated offense
+creation can run and gave the AI batch path the per-engine dedup it lacked.
+What it did not give the platform is a shared notion of "this incident is
+already open": dedup was per-engine (correlation keys on its rule, BLADE and
+the AI batch on their own (tenant, title) guards), two creators had none at
+all — SOAR `create_ticket` and the AI-analyst `create_ticket` tool — and no
+creator recognized an identical incident opened by a *different* engine. The
+affected estate showed the residue directly: 1,843 open `soar_playbook`
+offenses, overwhelmingly byte-identical titles from the same re-triggering
+playbook, each dragging its own auto-created case into the case queue. One
+recurring issue flooded both queues with copies of itself.
+
+### Added
+
+- **`server/offenseTitleStitch.ts` — the universal exact-title stitch.** One
+  advisory-locked (`hashtext(tenant + ":title-stitch:" + title)`)
+  find-or-create by exact (tenant, title): an open/investigating offense with
+  the same title from the last 24h absorbs a recurrence — severity rolled UP,
+  never down; `last_updated` refreshed so the incident visibly re-fired; the
+  roll-up is gated on the offense still being active, so a concurrent close
+  falls through to a fresh create instead of burying the recurrence in a
+  settled incident. The existing offense already owns its auto-created case,
+  so absorbing the recurrence also keeps the case queue clean. The storm
+  breaker still gates the INSERT branch; stitching is never rate-limited.
+  Titles are engine-prefixed ("Auto:", "SOAR:", "AI:", "BLADE:"), so an
+  exact-title match across sources is the same issue reported again, not a
+  coincidence.
+
+- **Wired into every automated creator.** SOAR `create_ticket`, the
+  AI-analyst `create_ticket` tool, and the AI insight batch call the helper
+  (the AI path's 2.1130.0 per-engine guard is subsumed by it); the correlation
+  engine and the alert-stitching engine, whose creation lives inside larger
+  transactions holding the pipeline's source-log and rule locks, mirror the
+  same probe inline under the same lock key, taken AFTER those locks — one
+  global order (log → rule → title) keeps every path deadlock-free. The
+  correlation mirror is also the only dedup that reaches rule-less alerts:
+  agent detections call `createOffenseFromAlert` with no `correlationRuleId`,
+  so the per-rule guard never saw them. BLADE keeps its own guard — its
+  titles carry the entity id and are unique to it by construction.
+
+- **SOAR/AI ticket actions report the stitch.** `create_ticket` output now
+  carries `reusedExisting`, and the AI-analyst tool's summary says "Stitched
+  into existing open offense" — a playbook author can see the flood-control
+  working instead of wondering where the ticket went.
+
+### Gate
+
+`tests/offense-title-stitch.test.ts` — 23 assertions, wired into CI's
+DB-backed job (fail-closed via `tests/_require-live-db.ts`, per V67). The live
+half runs against a real PostgreSQL: same title absorbs / new title creates,
+severity rolls up and never down, a closed offense never re-accretes, the
+breaker refuses a new title while stitching keeps working — and the decisive
+red-proof is behavioral, not textual: deleting the advisory lock made 8
+concurrent same-title creators fork **3** offenses where the shipped code
+produces exactly **1**, live, before being restored. The 2.1130.0 storm gate
+holds at 42 assertions, reshaped to pin the new wiring (helper-gated creators
+vs. inline-gated ones, and the helper's own breaker-before-insert ordering).
+
+### Verified
+
+`tsc` clean. Against the sandbox PostgreSQL (`tools/sandbox-postgres.sh`):
+`offense-title-stitch` 23/23, `offense-storm-breaker` 42/42,
+`offense-delete-detaches-case` 10/10,
+`soar-tag-isolate-noop` 10/10, `case-command-center` 47/47,
+`security-regression` all invariants, `ai-agent-capability-provenance`,
+`ai-agent-identity-system`, `ai-provider-fixes` green.
+`readme-claims-match-source` and `first-run-docs-coverage` green on the cut.
+Not exercised here: a live re-triggering playbook against a production estate;
+the 1,843-offense figure is from the affected deployment that motivated this.
+
 ## [2.1130.0] - 2026-08-26
 
 ### The incident: one creator without dedup, and everything downstream of it

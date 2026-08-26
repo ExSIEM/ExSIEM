@@ -553,6 +553,24 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             // early-returns on a null author, so a stitched offense that loses
             // createdBy silently stops generating narratives. Comments inline
             // here pushed that distance to 492 and turned a live invariant red.
+            // Universal exact-title stitch: an identical incident already
+            // OPEN — whichever engine raised it — absorbs this alert instead
+            // of a new row. linkToExisting rolls severity, re-points the
+            // alert and refreshes the stitch index, exactly as the log/rule
+            // branches above. Lock key matches offenseTitleStitch so every
+            // title-stitch user serializes on the same guard; taken AFTER
+            // the log and rule locks (global order log → rule → title).
+            {
+              await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${stTenant + ":title-stitch:" + alert.title}))`);
+              const t = await tx.execute(sql`
+                SELECT id FROM offenses
+                WHERE tenant_id = ${stTenant} AND title = ${alert.title}
+                  AND status IN ('open','investigating')
+                  AND last_updated >= NOW() - INTERVAL '24 hours'
+                ORDER BY last_updated DESC LIMIT 1`);
+              const tr = ((t as any).rows ?? (t as any) ?? []) as any[];
+              if (tr.length > 0 && await linkToExisting(tr[0].id)) return [null];
+            }
             // Storm backstop: only the INSERT of a NEW offense is gated — the
             // linkToExisting branches above keep working while the breaker is
             // open, so a storm's alerts still stitch onto existing incidents.
