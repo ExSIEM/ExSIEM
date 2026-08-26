@@ -52,6 +52,7 @@ import { recordOffenseLogMappings } from "./offenseEvidence";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 import { isPrivateOrReservedIp } from "./ipScope";
+import { offenseCreationAllowed } from "./offenseStormBreaker";
 
 const log = createChildLogger("blade");
 
@@ -159,6 +160,10 @@ export async function createBladeOffense(anomaly: any, triage: any | null, tenan
         return { id: locked.rows[0].id as string, created: false };
       }
 
+      // Storm backstop: only the INSERT of a NEW offense is gated — the
+      // cross-engine attach and same-title reuse branches above stay open
+      // while the breaker is, so anomalies keep enriching existing incidents.
+      if (!offenseCreationAllowed(tenantId, "blade_engine")) return null;
       const [inserted] = await tx.insert(offenses).values({
         tenantId,
         title,
