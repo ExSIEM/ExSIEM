@@ -318,6 +318,40 @@ check_root() {
     [[ $EUID -eq 0 ]] || { print_error "Run as root: sudo bash install.sh"; exit 1; }
 }
 
+# ── OS identity ────────────────────────────────────────────────────────────────
+# `lsb_release` is a python3 script from the OPTIONAL `lsb-release` package. It
+# is absent from every minimal Ubuntu image — the cloud/container/debootstrap
+# bases a new operator is most likely to start from. The installer used it as
+# its only source of OS identity, so a genuine Ubuntu 24.04 host was told
+# "Ubuntu 24.04 LTS or newer required" and refused to install, with the offered
+# escape hatch named EXSIEM_ALLOW_UNSUPPORTED_OS — on a fully supported OS.
+#
+# /etc/os-release is the systemd-standard file, present on every Ubuntu image
+# with no package to install, so it is the primary source and lsb_release is
+# only a fallback. EXSIEM_OS_RELEASE_FILE exists so
+# tests/installer-os-detection.test.sh can exercise the host matrix without a
+# container per case; production always reads /etc/os-release.
+_os_release_field() {
+    local key="$1" file="${EXSIEM_OS_RELEASE_FILE:-/etc/os-release}" line value
+    [[ -r "$file" ]] || return 1
+    # Parsed, never sourced: /etc/os-release is shell-shaped but is not ours,
+    # and sourcing it would execute whatever a derivative put in there.
+    line=$(grep -m1 "^${key}=" "$file" 2>/dev/null) || return 1
+    value=${line#*=}
+    value=${value%\"}; value=${value#\"}      # strip optional double quotes
+    value=${value%\'}; value=${value#\'}      # …or single quotes
+    [[ -n "$value" ]] || return 1
+    printf '%s' "$value"
+}
+
+# Ubuntu release codename (noble, plucky, …) for apt repositories that key off
+# it. Same order as above: os-release first, lsb_release only if it is missing.
+_ubuntu_codename() {
+    _os_release_field VERSION_CODENAME && return 0
+    command -v lsb_release &>/dev/null && lsb_release -c -s 2>/dev/null && return 0
+    return 1
+}
+
 # ── OS check ───────────────────────────────────────────────────────────────────
 check_ubuntu() {
     # Escape hatch for CI / non-production images (e.g. testing the rest of the
@@ -328,10 +362,32 @@ check_ubuntu() {
         print_warning "This is UNSUPPORTED: TimescaleDB/glibc/Node mismatches may break the install."
         return 0
     fi
-    command -v lsb_release &>/dev/null || { print_error "Ubuntu 24.04 LTS or newer required. (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"; exit 1; }
-    local ver major
-    ver=$(lsb_release -rs)
-    major=${ver%.*}
+
+    local id="" ver="" major
+    id=$(_os_release_field ID || true)
+    ver=$(_os_release_field VERSION_ID || true)
+    if [[ -z $ver ]] && command -v lsb_release &>/dev/null; then
+        id=$(lsb_release -is 2>/dev/null | tr '[:upper:]' '[:lower:]')
+        ver=$(lsb_release -rs 2>/dev/null)
+    fi
+
+    # Say what is actually wrong. The old message blamed the Ubuntu version even
+    # when the real problem was that nothing could report a version at all.
+    if [[ -z $ver ]]; then
+        print_error "Could not identify this operating system: neither /etc/os-release nor lsb_release reported a version."
+        print_error "ExSIEM requires Ubuntu 24.04 LTS or newer.  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+        exit 1
+    fi
+
+    # The version number alone is not enough: Fedora 41 and Ubuntu 24.04 both
+    # parse to a major >= 24, and only one of them is supported.
+    if [[ -n $id && $id != "ubuntu" ]]; then
+        print_error "Ubuntu 24.04 LTS or newer required. This host reports: ${id} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+        exit 1
+    fi
+
+    major=${ver%%.*}
+    [[ $major =~ ^[0-9]+$ ]] || { print_error "Ubuntu 24.04 LTS or newer required. Unrecognised version: $ver  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"; exit 1; }
     # 22.04 dropped: TimescaleDB / glibc / Node version mismatches caused too many install failures.
     [[ $major -ge 24 ]] || { print_error "Ubuntu 24.04 LTS or newer required. Current: $ver  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"; exit 1; }
     print_success "Ubuntu $ver"
@@ -1215,18 +1271,33 @@ install_postgresql() {
         && [[ -s "${_tsdb_keyring}.tmp" ]]; then
         mv "${_tsdb_keyring}.tmp" "$_tsdb_keyring"
         chmod 644 "$_tsdb_keyring"
-        echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
-            > "$_tsdb_list"
-        # Prove apt accepts the repo NOW (key actually matches what the repo is
-        # signed with, release is supported, packagecloud reachable). If not,
-        # take the repo back out and restore a working index rather than leave
-        # a time bomb for every later apt operation and the next install run.
-        if apt-get update -qq 2>/dev/null; then
-            _tsdb_repo_ok=true
+        # The codename came from `lsb_release -c -s` alone. On a minimal image
+        # that expands to the EMPTY string, so the apt line was written
+        # malformed ("…/ubuntu/  main"), apt-get update then failed, and the
+        # block below removed the repo — costing TimescaleDB on a host where it
+        # was perfectly installable. Resolve it the same way check_ubuntu does,
+        # and if nothing can name the release, skip the repo deliberately
+        # instead of writing a line that cannot work.
+        local _tsdb_codename
+        _tsdb_codename=$(_ubuntu_codename || true)
+        if [[ -z $_tsdb_codename ]]; then
+            print_warning "Could not determine the Ubuntu release codename — skipping the TimescaleDB repository and continuing without it."
+            rm -f "$_tsdb_keyring"
+            _tsdb_repo_ok=false
         else
-            print_warning "TimescaleDB apt repository failed verification after adding — removing it and continuing without TimescaleDB."
-            rm -f "$_tsdb_list" "$_tsdb_keyring"
-            apt-get update -qq 2>/dev/null || true
+            echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ ${_tsdb_codename} main" \
+                > "$_tsdb_list"
+            # Prove apt accepts the repo NOW (key actually matches what the repo is
+            # signed with, release is supported, packagecloud reachable). If not,
+            # take the repo back out and restore a working index rather than leave
+            # a time bomb for every later apt operation and the next install run.
+            if apt-get update -qq 2>/dev/null; then
+                _tsdb_repo_ok=true
+            else
+                print_warning "TimescaleDB apt repository failed verification after adding — removing it and continuing without TimescaleDB."
+                rm -f "$_tsdb_list" "$_tsdb_keyring"
+                apt-get update -qq 2>/dev/null || true
+            fi
         fi
     else
         rm -f "${_tsdb_keyring}.tmp" 2>/dev/null || true
