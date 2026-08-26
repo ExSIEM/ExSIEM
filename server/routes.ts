@@ -74,7 +74,7 @@ import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { claudeService } from './claudeService';
-import { aiModelProvider } from './aiModelProvider';
+import { aiModelProvider, buildOpenAIChatTokenParams } from './aiModelProvider';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat, refreshIocCache } from './realtimePipeline';
@@ -694,7 +694,12 @@ async function testAiModel(model: any) {
           messages: [
             { role: "user", content: "Hello, this is a connectivity test. Please respond with 'OK'." }
           ],
-          max_tokens: 64,
+          // V70-AI-001: dialect-aware budget via the same helper runtime
+          // inference uses — GPT-5/o-series deployments require
+          // max_completion_tokens and burn a max_tokens budget on hidden
+          // reasoning, returning an empty completion the (correct) V69 check
+          // then reports as degraded: a healthy model looked unusable.
+          ...buildOpenAIChatTokenParams(modelName, 64),
           temperature: 0.1,
         };
         // Use testEndpoint for the actual request
@@ -707,7 +712,11 @@ async function testAiModel(model: any) {
           messages: [
             { role: "user", content: "Hello, this is a connectivity test. Please respond with 'OK'." }
           ],
-          max_tokens: 64,
+          // V70-AI-001: shared dialect-aware budget — GPT-5/o-series names get
+          // max_completion_tokens; everything else keeps max_tokens. The model
+          // test and runtime inference had diverged here, so a GPT-5-family
+          // endpoint could only pass /test through a translating proxy.
+          ...buildOpenAIChatTokenParams(modelName, 64),
           temperature: 0.1,
         };
         // Normalize endpoint: if the user supplied a base URL (no chat/completions path),
@@ -19121,7 +19130,22 @@ Be specific, actionable, and concise. Use security terminology.`;
         context.severity = (off as any).severity;
         context.title    = (off as any).title;
         context.sourceIp = (off as any).sourceIp ?? (off as any).source_ip ?? null;
+        // V70-SOAR-001: mirror the EXECUTOR's trigger hydration so the dry run
+        // resolves the same {{triggerData.*}} templates a real offense-triggered
+        // run now resolves — a dry run that can't see what execution sees
+        // reports false unresolved templates (or worse, hides real ones).
+        const ipMatch = /Source IP:\s*([0-9a-fA-F:.]+)/.exec((off as any).description ?? "");
+        context.triggerData = {
+          id: (off as any).id, offenseId: (off as any).id,
+          title: (off as any).title, description: (off as any).description,
+          severity: (off as any).severity, category: (off as any).category,
+          status: (off as any).status, riskScore: (off as any).riskScore,
+          source: (off as any).source,
+          ...(ipMatch && ipMatch[1] !== "N/A" ? { sourceIp: ipMatch[1] } : {}),
+          ...(inputData ?? {}),
+        };
       }
+      if (!context.triggerData) context.triggerData = { ...(inputData ?? {}) };
 
       // Load steps in order
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
@@ -19178,16 +19202,30 @@ Be specific, actionable, and concise. Use security terminology.`;
         };
       });
 
+      // V70-SOAR-001: unresolved templates are a BLOCKING preflight result,
+      // not a footnote. A saved draft whose required parameters stay
+      // unresolved under the trigger context it will actually run with fails
+      // at its first step in production — after review and approval, the
+      // worst possible time. With trigger hydration in place, anything still
+      // unresolved here will be unresolved at execution too.
+      const blockingErrors = plan
+        .filter((p: any) => p.unresolvedTemplates.length > 0)
+        .map((p: any) => ({ stepNumber: p.stepNumber, name: p.name, actionType: p.actionType, unresolvedTemplates: p.unresolvedTemplates }));
+
       res.json({
         playbookId: req.params.id,
         playbookName: playbook.name,
         dryRun: true,
+        ok: blockingErrors.length === 0,
+        blockingErrors,
         requiresApproval: !!(playbook as any).requiresApproval,
         contextProvided: { offenseId, alertId, inputData },
         contextResolved: { severity: context.severity, title: context.title, sourceIp: context.sourceIp, offenseId: context.offenseId },
         stepCount: steps.length,
         plan,
-        notes: "No side effects were performed. Submit POST /api/soar/playbooks/:id/execute to run for real.",
+        notes: blockingErrors.length === 0
+          ? "No side effects were performed. Submit POST /api/soar/playbooks/:id/execute to run for real."
+          : "BLOCKING: one or more steps have unresolved template parameters under this trigger context — execution would fail at those steps. Fix the templates (or supply the missing inputData fields) before enabling/executing.",
       });
     } catch (error: any) {
       routeLog.error(`Error dry-running playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -19210,6 +19248,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
       if ((playbook as any).tenantId !== tenantId) return res.status(403).json({ message: "Forbidden" });
+
+      // V70-SOAR-002: refuse a disabled playbook HERE, before any execution
+      // row exists — the approval-gated path included. Without this, a
+      // disabled draft minted a waiting_approval row, a second admin's
+      // approval returned 200, and the async resume's "Playbook is disabled"
+      // rejection was only logged — the record sat at status "approved" with
+      // zero steps forever, no permitted transition out, misleading audit.
+      if ((playbook as any).isEnabled === false) {
+        return res.status(409).json({ message: "Playbook is disabled — enable it before executing. No execution was created." });
+      }
 
       if ((playbook as any).requiresApproval) {
         // Create pending execution record — will run after approval via PATCH
@@ -19360,7 +19408,24 @@ Be specific, actionable, and concise. Use security terminology.`;
           existing.triggerEntityType ?? undefined,
           existing.inputData ?? {},
           req.params.id,
-        ).catch((err: any) => routeLog.error(`Resume playbook ${existing.playbookId} failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+        ).catch(async (err: any) => {
+          routeLog.error(`Resume playbook ${existing.playbookId} failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+          // V70-SOAR-002 defense in depth: a resume that throws before the
+          // engine promotes the row (disabled/deleted playbook, engine
+          // refusal) must not park the execution at "approved" forever.
+          // Atomically mark THIS record terminal failed with the reason —
+          // guarded on it still being "approved", so a run the engine DID
+          // promote to running is never clobbered by this catch.
+          try {
+            await storage.updateSoarPlaybookExecutionIfStatus(req.params.id, "approved", {
+              status: "failed",
+              errorMessage: `Approval resume failed before execution started: ${err?.message ?? String(err)}`,
+              completedAt: new Date(),
+            });
+          } catch (persistErr: any) {
+            routeLog.error(`Could not mark execution ${req.params.id} failed after resume error: ${persistErr?.message ?? String(persistErr)}`);
+          }
+        });
       }
       res.json(execution);
     } catch (error: any) {

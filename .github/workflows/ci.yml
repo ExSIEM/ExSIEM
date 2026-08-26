@@ -715,6 +715,10 @@ jobs:
         run: npx tsx tests/offense-storm-breaker.test.ts
       - name: V69 AI/SOAR fixes (offense AI summary never fabricates a benign verdict from a parse gap; SOAR query_logs grammar executable by generator AND engine; model health test requires nonempty assistant content)
         run: npx tsx tests/v69-ai-soar-fixes.test.ts
+      - name: V70 AI/SOAR fixes (offense trigger hydration + tag_entity normalization + blocking dry-run; GPT-5 dialect in model test; one task registry; disabled playbooks refused before execution rows exist)
+        run: npx tsx tests/v70-ai-soar-fixes.test.ts
+      - name: BLADE noise valves (baseline warm-up mints only critical; per-cycle offense cap; alerts and reuse never gated; unknown estate age never suppresses)
+        run: npx tsx tests/blade-noise-control.test.ts
       - name: 'API-key strict write-floor (opt-in: unmapped writes require manage:*; default coarse floor preserved; mapped paths unchanged)'
         run: npx tsx tests/api-key-strict-write-floor.test.ts
       - name: 'Deception SPA reserved roots (fail-closed: honeypots can''t shadow any SPA client route; built-in decoy paths stay registerable)'

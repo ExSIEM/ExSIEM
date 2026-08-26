@@ -287,7 +287,7 @@ export async function generatePlaybookDraft(
     throw new Error("The AI model's response was not valid JSON — try rephrasing the description");
   }
 
-  return validateDraft(raw, (response as any)?.modelUsed);
+  return validateDraft(raw, (response as any)?.modelUsed, opts.offense ? "offense" : undefined);
 }
 
 // Refine an EXISTING playbook: the model receives the current definition and
@@ -369,7 +369,7 @@ const clamp = (v: any, lo: number, hi: number, dflt: number) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt;
 };
 
-export function validateDraft(raw: any, modelUsed?: string): GeneratedPlaybookDraft {
+export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "offense" | "alert"): GeneratedPlaybookDraft {
   const warnings: string[] = [];
   if (!raw || typeof raw !== "object") throw new Error("AI output was not an object");
 
@@ -403,6 +403,20 @@ export function validateDraft(raw: any, modelUsed?: string): GeneratedPlaybookDr
       } else if (typeof u === "string" && /example\.(com|org|net)|your[-_]?/i.test(u)) {
         actionConfig[urlKey] = "";
         warnings.push(`Cleared placeholder endpoint in "${s.name ?? actionType}".${urlKey} — fill in the real endpoint before enabling.`);
+      }
+    }
+    // V70-SOAR-001: an offense-seeded draft whose tag_entity explicitly
+    // targets "alert" fails at run time ("no alert found") and the intended
+    // offense tag is never applied — the model copies the catalog's
+    // "alert|offense" example verbatim. Normalize the target to the seeded
+    // trigger entity; the engine already falls back to the trigger entity
+    // when the field is ABSENT, so a wrong explicit value is strictly worse
+    // than none.
+    if (actionType === "tag_entity") {
+      const seed = seedEntityType ?? (String(raw.triggerType ?? "") === "offense_based" ? "offense" : undefined);
+      if (seed && typeof actionConfig.entityType === "string" && actionConfig.entityType.length > 0 && actionConfig.entityType !== seed) {
+        warnings.push(`Step "${s.name ?? actionType}": tag_entity targeted "${actionConfig.entityType}" but this draft is ${seed}-triggered — normalized to "${seed}".`);
+        actionConfig.entityType = seed;
       }
     }
     // V69-SOAR-001: a query_logs step whose query does not compile against the

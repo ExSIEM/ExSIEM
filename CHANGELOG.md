@@ -3,6 +3,113 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1136.0] - 2026-08-26
+
+### The V70 external validation, answered — plus BLADE noise valves
+
+The V70 first-user validation confirmed the V69 repairs working in the field
+(the degraded empty-completion detection and the executable `query_logs`
+grammar both behaved as designed — its generated structured query matched
+seven stored events) and reproduced four new defects, each verified against
+this tree before fixing. The same estate's first night also showed BLADE
+minting 1,484 open offenses (and 1,648 auto-created cases) in nine hours —
+correct behavior at a volume no analyst can triage.
+
+### Fixed
+
+- **V70-SOAR-001 (High) — offense-triggered playbook runs now see their
+  offense.** The AI generator templates `{{triggerData.sourceIp}}` /
+  `{{triggerData.title}}`, but the ordinary offense `/execute` request carries
+  only `{triggerEntityId, triggerEntityType}` — `triggerData` stayed empty,
+  every template stayed unresolved, and a reviewed, enabled, two-person-
+  approved automation died at its first step ("No IOC specified for
+  enrichment"). Three repairs, one contract:
+  - the EXECUTOR hydrates `triggerData` from the trigger entity — offense
+    (id, title, description, severity, category, status, riskScore, source,
+    and `sourceIp` recovered from the "Source IP:" line every automated
+    creator writes into the description) or alert — with the caller's
+    explicit `inputData` still winning per key;
+  - the GENERATOR normalizes a `tag_entity` step whose explicit `entityType`
+    contradicts the seeded trigger entity (the model copies the catalog's
+    "alert|offense" example verbatim; the engine already defaults correctly
+    when the field is absent, so a wrong explicit value is strictly worse
+    than none);
+  - the DRY RUN hydrates `context.triggerData` exactly like execution and
+    returns `ok:false` with per-step `blockingErrors` when templates remain
+    unresolved — a blocking preflight verdict, not a footnote below a plan
+    that "would execute".
+
+- **V70-SOAR-002 (Medium) — a disabled playbook can no longer park an
+  execution at "approved" forever.** `/execute` refused nothing: a disabled
+  draft minted a `waiting_approval` row, a second admin's approval returned
+  HTTP 200, and the async resume's "Playbook is disabled" rejection was only
+  logged — the record sat at `approved`, zero steps, no permitted transition
+  out. `/execute` now rejects a disabled playbook with 409 before ANY
+  execution row exists (approval-gated path included), and — defense in
+  depth — an approval-resume failure atomically marks that execution
+  terminal `failed` with the reason, guarded on it still being `approved` so
+  a run the engine did promote is never clobbered.
+
+- **V70-AI-001 (Medium) — the model health test speaks the GPT-5 dialect.**
+  The test built every OpenAI-compatible body with `max_tokens: 64`;
+  GPT-5/o-series endpoints spend that budget on hidden reasoning and return
+  an empty completion, which the (correct) V69 check then reported as
+  degraded — a healthy configured model looked unusable without a
+  translating proxy. The Azure and OpenAI-compatible test branches now build
+  their budget via `buildOpenAIChatTokenParams`, the same dialect-aware
+  helper runtime inference uses (`max_completion_tokens` for the reasoning
+  family); Anthropic/Google/Ollama keep their own correct native fields.
+
+- **V70-AI-002 (Medium) — one AI task registry.** `shared/schema` accepted
+  `report_generation` and `triage` assignments (HTTP 201, persisted) while
+  `aiModelProvider` kept a hand-copied narrower list that rejected their
+  tests as "Unknown task type" — persistable-but-dead configuration. The
+  provider now re-exports the shared registry (`chat()` is generic over
+  task type, so every persistable assignment is routable), and the two lists
+  cannot drift again.
+
+### Added — BLADE (UEBA) noise valves
+
+Everything BLADE did that night was "correct": thin baselines make every
+entity look anomalous, BLADE titles carry the entity id so the exact-title
+stitch rightly cannot collapse distinct entities, and each high/critical
+offense drags an auto-created case with it. Correct, and useless at
+~190 offenses/hour. Two valves, both leaving ALERTS untouched (every anomaly
+still persists, is visible, and stitches — only offense/case minting is
+shaped), decision logic in dependency-free `server/lib/bladeNoise.ts`:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `BLADE_BASELINE_WARMUP_DAYS` | `7` | While the tenant's log estate is younger than this, only **critical** anomalies mint offenses. `0` disables. An UNKNOWN estate age (probe failure) never suppresses. |
+| `BLADE_OFFENSE_MAX_PER_CYCLE` | `10` | At most this many NEW BLADE offenses per tenant per 5-minute sweep — still 120/hour, beyond any triage pace. `0` disables. Reuse of an existing offense is never capped. |
+
+Suppressions surface as `exsiem_blade_offenses_suppressed_total` and one
+warn log per tenant per sweep window. The per-cycle counter counts only
+offenses actually created — reuse and suppressed attempts consume no budget.
+
+### Gates
+
+`tests/v70-ai-soar-fixes.test.ts` (19 assertions) and
+`tests/blade-noise-control.test.ts` (16 assertions), both wired into CI, no
+DB needed. Red-proofs, one per defect: dropping the executor hydration,
+bypassing the disabled-playbook check, and re-narrowing the task registry
+each turned the V70 gate red; flipping the warm-up default off and bypassing
+the BLADE gate each turned the noise gate red; all restored green.
+
+### Verified
+
+`tsc` clean. `v70-ai-soar-fixes` 19/19, `blade-noise-control` 16/16; against
+the sandbox PostgreSQL: `soar-ai-playbook-generation`,
+`soar-tag-isolate-noop` 10/10, `soar-notify-blocked-url-silent-success`
+25/25, `v69-ai-soar-fixes` 33/33, `offense-title-stitch` 38/38,
+`offense-storm-breaker` 42/42, `case-command-center` 47/47, `case-live-sla`
+28/28, `security-regression` all invariants. `readme-claims-match-source`
+and `first-run-docs-coverage` green on the cut. Not exercised here: a live
+GPT-5 endpoint or model relay — the dialect fix reuses the already-gated
+helper and was validated against the report's captured evidence; and no live
+14-day baseline run — the warm-up valve's live effect is bounded by
+construction (critical still mints, alerts unaffected).
+
 ## [2.1135.0] - 2026-08-26
 
 ### Six duplicate pairs differed by one filler word
