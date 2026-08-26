@@ -28,7 +28,11 @@
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { offenseCreationAllowed, getOffenseStormStats, offenseRateMaxPerMin, _resetOffenseStormBreaker } from "../server/offenseStormBreaker";
+import {
+  offenseCreationAllowed, getOffenseStormStats, offenseRateMaxPerMin,
+  aiInsightBroadcastAllowed, aiInsightBroadcastMaxPerMin, getAiInsightBroadcastsSuppressed,
+  _resetOffenseStormBreaker,
+} from "../server/offenseStormBreaker";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -128,11 +132,32 @@ console.log("\n=== the AI insight path carries the dedup the other engines alrea
     "within-batch duplicate titles collapse to one offense row before the DB is ever asked");
 }
 
+console.log("\n=== the ai_insight broadcast throttle sheds the push, not the data ===");
+{
+  process.env.AI_INSIGHT_BROADCAST_MAX_PER_MIN = "3";
+  _resetOffenseStormBreaker();
+  const sent = Array.from({ length: 5 }, (_, i) => aiInsightBroadcastAllowed("tenant-a", T0 + i));
+  ok(sent.slice(0, 3).every(Boolean) && sent.slice(3).every((r) => r === false),
+    "first 3 pushes in the window go out; 4 and 5 are shed (cap 3)");
+  ok(getAiInsightBroadcastsSuppressed() === 2, "each shed push is counted");
+  ok(aiInsightBroadcastAllowed("tenant-b", T0 + 10) === true, "another tenant's feed is unaffected");
+  ok(aiInsightBroadcastAllowed("tenant-a", T0 + 60_000) === true, "the next window pushes again");
+  delete process.env.AI_INSIGHT_BROADCAST_MAX_PER_MIN;
+  ok(aiInsightBroadcastMaxPerMin() === 120, "unset env falls back to the documented default of 120/min");
+  const rp = readFileSync(join(ROOT, "server", "realtimePipeline.ts"), "utf8");
+  const gateIdx = rp.indexOf("aiInsightBroadcastAllowed(");
+  const pushIdx = rp.indexOf('broadcastToTenant(tenantId, "ai_insight"');
+  ok(gateIdx >= 0 && pushIdx >= 0 && gateIdx < pushIdx,
+    "saveAIInsights consults the throttle BEFORE the ai_insight push it protects");
+}
+
 console.log("\n=== suppressions are observable, not silent ===");
 {
   const metrics = readFileSync(join(ROOT, "server", "routes", "metrics.ts"), "utf8");
   ok(metrics.includes("exsiem_offenses_rate_limited_total") && metrics.includes("getOffenseStormStats"),
     "/metrics exposes exsiem_offenses_rate_limited_total from the breaker's counter");
+  ok(metrics.includes("exsiem_ai_insight_broadcasts_suppressed_total") && metrics.includes("getAiInsightBroadcastsSuppressed"),
+    "/metrics exposes exsiem_ai_insight_broadcasts_suppressed_total from the throttle's counter");
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);

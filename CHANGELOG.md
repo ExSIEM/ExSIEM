@@ -3,6 +3,102 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1130.0] - 2026-08-26
+
+### The incident: one creator without dedup, and everything downstream of it
+
+A live estate on 2.1127.0 reported "UI lagging" and ingest at ~15 EPS against a
+benchmarked ~19,000. On the box: **372,826 open offenses, all `source =
+'ai/gpt-4o'`**, growing at ~200/minute; 102,659 auto-created cases; one ingest
+worker pinned at 100% of a core while the machine sat 90% idle.
+
+Offense creation is the most amplified write in the platform. Each new offense
+fans out into case auto-creation, an AI narrative job, an auto-investigation
+eligibility check, WebSocket broadcasts and notification dispatch — and the
+correlation flush loop **awaits** offense stitching (bounded by
+`OFFENSE_STITCH_MAX` slots). So an unbounded creator is self-reinforcing: more
+offenses → bigger open-offense set → slower dedup probes on every alert →
+stalled flush loop → ingest and UI starve together.
+
+`saveAIInsights` was that creator: the only automated offense path with no
+dedup of any kind. Every AI-flagged log at or above the tenant threshold minted
+a fresh offense row — no advisory lock, no find-or-reuse, no fingerprint —
+while the correlation engine, BLADE and the stitching engine each carried
+exactly that guard.
+
+### Fixed
+
+- **AI-batch offense dedup.** `saveAIInsights` now collapses duplicate titles
+  within each batch, then runs an advisory-locked (tenant, title)
+  find-or-reuse: an open AI offense with the same title in the last 24h absorbs
+  the recurrence (severity rolled up, never down; `last_updated` refreshed)
+  instead of forking a duplicate — the `createBladeOffense` pattern, applied to
+  the one engine that lacked it.
+
+- **Offense storm breaker** (`server/offenseStormBreaker.ts`). Every automated
+  creator — correlation engine, AI insight batch, alert stitching, BLADE/UEBA,
+  SOAR `create_ticket` (fails the action visibly in the run log), and the
+  AI-analyst `create_ticket` tool — asks `offenseCreationAllowed()` immediately
+  before its NEW-offense INSERT. The cap is per tenant per minute
+  (`OFFENSE_RATE_MAX_PER_MIN`, default 60; 0 disables), **cluster-wide** via
+  `ClusterRateLimiter` so it is not multiplied by the worker count. Only new
+  rows are gated: stitch/link/roll-up branches stay open so evidence keeps
+  accreting onto existing offenses mid-storm, and offenses a human creates in
+  the UI are never gated. Suppressions are counted
+  (`exsiem_offenses_rate_limited_total`, with a per-source breakdown in
+  `getOffenseStormStats()`) and logged once per tenant per minute — the breaker
+  cannot itself become the log flood.
+
+- **AI-insight broadcast throttle.** The same incident's other half: every
+  insight was pushed to every open browser tab as an `ai_insight` WebSocket
+  message the moment it persisted — a sustained ~2.5 msg/s feed under analysis
+  load, and the analyst's browser burned a third of a core re-rendering a
+  stream no human can read, **after** the server was healthy again. Pushes are
+  now shed past `AI_INSIGHT_BROADCAST_MAX_PER_MIN` (default 120/min/tenant;
+  0 disables). Only the live push is shed: the rows persist and the insight
+  views fetch on demand. Shed pushes surface as
+  `exsiem_ai_insight_broadcasts_suppressed_total`.
+
+### Gate
+
+`tests/offense-storm-breaker.test.ts` — 42 assertions, wired into CI. The
+breaker's window behavior runs under fixed clocks (cap, tenant isolation,
+window roll, operator opt-out, garbage-env fallback); the wiring is asserted
+from source with each gate required to appear **before** the INSERT it protects
+(a gate moved below its insert is dead code and fails); the AI dedup's
+advisory-lock seed, `source LIKE 'ai/%'` reuse probe and within-batch collapse
+are pinned; and both /metrics counters are required. Every pin was shown to
+fail by reintroducing its defect — deleting the stitching gate, renaming the
+lock seed, and removing the broadcast shed each turned the suite red before
+being restored.
+
+### Recovery, for an estate already flooded
+
+The upgrade stops the minting; it does not close what a storm already opened.
+On the affected estate:
+
+```sql
+UPDATE offenses SET status='closed', resolved_at=now()
+  WHERE status IN ('open','investigating') AND source LIKE 'ai/%';
+UPDATE cases c SET status='closed', closed_at=now(), closed_by='system',
+    disposition='false_positive', resolution_notes='AI offense storm cleanup'
+  FROM offenses o
+  WHERE c.offense_id=o.id AND c.status='open' AND o.source LIKE 'ai/%';
+VACUUM ANALYZE offenses;  VACUUM ANALYZE cases;
+```
+
+then restart. The vacuum matters: after closing ~380k rows the planner must see
+that the open set is small again.
+
+### Verified
+
+`tsc` clean; the gate 42/42; `ai-output-clamp`, `ai-provider-fixes`,
+`soar-ai-playbook-generation`, `first-run-docs-coverage`,
+`readme-claims-match-source` green; `soar-tag-isolate-noop` and
+`offense-delete-detaches-case` 10/10 each against the sandbox PostgreSQL
+(`tools/sandbox-postgres.sh`). The incident numbers above are from the affected
+deployment; a storm replay against a production-sized estate was not run here.
+
 ## [2.1129.0] - 2026-08-26
 
 ### Fixed

@@ -102,10 +102,53 @@ export function getOffenseStormStats(): { suppressedTotal: number; bySource: Rec
   return { suppressedTotal, bySource: Object.fromEntries(suppressedBySource) };
 }
 
+// ── AI-insight broadcast throttle ────────────────────────────────────────────
+// The same incident's other half. Every AI insight is pushed to every open
+// browser tab as an "ai_insight" WebSocket message the moment it persists.
+// During the storm that was a sustained ~2.5 msg/s feed into the client — the
+// analyst's browser burned a third of a core re-rendering a stream no human
+// can read, and the UI lagged even while the SERVER was healthy. The rows are
+// in the database either way; the pages that list insights fetch on demand.
+// The live push is a convenience, so past a per-tenant rate it is shed first.
+//
+//   AI_INSIGHT_BROADCAST_MAX_PER_MIN — cap per tenant per minute (default
+//                                      120, i.e. 2/s). 0 or negative disables
+//                                      the throttle (unbounded, old behavior).
+//
+// Suppressed broadcasts are counted (exsiem_ai_insight_broadcasts_suppressed_
+// total on /metrics). Only the WebSocket push is shed — persistence, offense
+// evaluation, and everything downstream are untouched.
+
+export function aiInsightBroadcastMaxPerMin(): number {
+  const raw = process.env.AI_INSIGHT_BROADCAST_MAX_PER_MIN;
+  if (raw === undefined || raw === "") return 120;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? n : 120;
+}
+
+const broadcastLimiter = new ClusterRateLimiter("ai-insight-broadcast", WINDOW_MS);
+let broadcastsSuppressed = 0;
+
+/** Ask permission to push one ai_insight WebSocket message for `tenantId`. */
+export function aiInsightBroadcastAllowed(tenantId: string | null | undefined, nowMs: number = Date.now()): boolean {
+  const cap = aiInsightBroadcastMaxPerMin();
+  if (cap <= 0) return true;
+  if (broadcastLimiter.tryConsume(tenantId || "default", cap, nowMs)) return true;
+  broadcastsSuppressed++;
+  return false;
+}
+
+/** Metrics: ai_insight broadcasts shed since process start. */
+export function getAiInsightBroadcastsSuppressed(): number {
+  return broadcastsSuppressed;
+}
+
 /** Test hook: clear counters and limiter windows. */
 export function _resetOffenseStormBreaker(): void {
   suppressedTotal = 0;
   suppressedBySource.clear();
   lastTripWarn.clear();
   limiter._reset();
+  broadcastsSuppressed = 0;
+  broadcastLimiter._reset();
 }
