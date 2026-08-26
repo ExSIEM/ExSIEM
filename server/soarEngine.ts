@@ -45,7 +45,7 @@ import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
 import { dispatchContainment } from "./containmentDispatch";
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
-import { offenseCreationAllowed } from "./offenseStormBreaker";
+import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -580,24 +580,29 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           const sevSource = config.severity ?? config.priority;
           const ticketSeverity = OFFENSE_SEVERITIES.includes(String(sevSource))
             ? String(sevSource) : "high";
-          // Storm backstop: an auto-triggered playbook minting tickets in a loop
-          // is exactly the flood the breaker exists for. Failing the ACTION (not
-          // silently skipping) puts the suppression in the run log where the
-          // playbook's author will look.
-          if (!offenseCreationAllowed(context.tenantId, "soar_playbook")) {
-            throw new Error("create_ticket suppressed: per-tenant automated offense rate cap reached (OFFENSE_RATE_MAX_PER_MIN)");
-          }
-          const [offense] = await db.insert(offenses).values({
+          // Exact-title stitch + storm backstop in one guard: a re-triggering
+          // playbook re-raising the same ticket absorbs into the open offense
+          // it already created (severity rolled up, last_updated refreshed)
+          // instead of flooding the queue — the affected estate held 1,843
+          // open soar_playbook offenses, overwhelmingly identical titles. A
+          // genuinely new title still asks the breaker; a refusal fails the
+          // ACTION (not silently) so the suppression lands in the run log
+          // where the playbook's author will look.
+          const ticketTitle = stripUnresolved(rawTitle);
+          const ticket = await findOrCreateOffenseByTitle(context.tenantId, ticketTitle, {
             tenantId: context.tenantId,
-            title: stripUnresolved(rawTitle),
+            title: ticketTitle,
             description: stripUnresolved(rawDesc),
             severity: ticketSeverity,
             status: "open",
             source: "soar_playbook",
             category: config.category || "other",
             lastUpdated: new Date(),
-          } as any).returning();
-          output = { offenseId: offense.id, title: offense.title };
+          }, { breakerSource: "soar_playbook" });
+          if (!ticket) {
+            throw new Error("create_ticket suppressed: per-tenant automated offense rate cap reached (OFFENSE_RATE_MAX_PER_MIN)");
+          }
+          output = { offenseId: ticket.id, title: ticketTitle, reusedExisting: !ticket.created };
         }
         break;
       }

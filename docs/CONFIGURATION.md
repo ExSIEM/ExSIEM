@@ -281,6 +281,14 @@ Nothing is lost that matters: the alerts and logs behind a suppressed offense
 are already persisted, and the next qualifying event after the window rolls
 re-opens an offense.
 
+In front of the breaker sits the **universal exact-title stitch**: before any
+automated creator inserts a new offense, an open/investigating offense with
+the exact same title from the last 24 hours — whichever engine created it —
+absorbs the recurrence instead (severity rolled up, never down; last-updated
+refreshed). One recurring issue is one open offense with one case, not a queue
+of copies. Stitching is never rate-limited; only genuinely new titles ask the
+breaker. There is no knob for this — it is how offense creation works.
+
 ---
 
 ## Public Address

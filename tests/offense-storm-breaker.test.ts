@@ -99,35 +99,44 @@ console.log("\n=== every automated creator asks the breaker before a NEW offense
   // (file, expected source tag, a string that anchors that file's NEW-offense
   // INSERT). The gate call must exist AND appear BEFORE the insert anchor, so
   // a gate moved below the insert — dead code — also fails.
-  const sites: Array<[string, string, string]> = [
-    ["server/realtimePipeline.ts", '"correlation_engine"', "title: `Auto: ${alert.title}`"],
-    ["server/realtimePipeline.ts", '"ai_batch"', "saveAIInsight offense find-or-create error"],
-    ["server/alertStitchingEngine.ts", '"alert_stitching"', "const [newOffense] = await tx.insert(offenses)"],
-    ["server/uebaEngine.ts", '"blade_engine"', 'source: "blade_engine"'],
-    ["server/soarEngine.ts", '"soar_playbook"', 'source: "soar_playbook"'],
-    ["server/agenticAI.ts", '"ai-analyst"', 'category: "ai_investigation"'],
+  // Three creators gate via offenseCreationAllowed() directly (their creation
+  // lives inside a larger transaction); three go through the universal
+  // exact-title stitch helper, which itself asks the breaker before any NEW
+  // insert (pinned below and in tests/offense-title-stitch.test.ts). Either
+  // way the gate must exist AND appear BEFORE the insert/call it protects.
+  const sites: Array<[string, string, string, string]> = [
+    ["server/realtimePipeline.ts", "offenseCreationAllowed", '"correlation_engine"', "title: `Auto: ${alert.title}`"],
+    ["server/realtimePipeline.ts", "findOrCreateOffenseByTitle", '"ai_batch"', "saveAIInsight offense find-or-create error"],
+    ["server/alertStitchingEngine.ts", "offenseCreationAllowed", '"alert_stitching"', "const [newOffense] = await tx.insert(offenses)"],
+    ["server/uebaEngine.ts", "offenseCreationAllowed", '"blade_engine"', 'source: "blade_engine"'],
+    ["server/soarEngine.ts", "findOrCreateOffenseByTitle", '"soar_playbook"', 'source: "soar_playbook"'],
+    ["server/agenticAI.ts", "findOrCreateOffenseByTitle", '"ai-analyst"', 'category: "ai_investigation"'],
   ];
-  for (const [file, tag, anchor] of sites) {
+  for (const [file, gateFn, tag, anchor] of sites) {
     const src = readFileSync(join(ROOT, file), "utf8");
-    // Find the offenseCreationAllowed call whose argument list carries this tag.
-    const re = new RegExp(`offenseCreationAllowed\\([^)]*${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+    // Find the gate call whose vicinity carries this tag (helper calls pass
+    // the tag as breakerSource in the options object).
+    const re = new RegExp(`${gateFn}\\([\\s\\S]{0,600}?${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
     const m = re.exec(src);
     const gateForTag = m ? m.index : -1;
     const anchorIdx = src.indexOf(anchor);
-    ok(gateForTag >= 0, `${file} gates its ${tag} creation via offenseCreationAllowed()`);
+    ok(gateForTag >= 0, `${file} gates its ${tag} creation via ${gateFn}()`);
     ok(anchorIdx >= 0, `${file} still contains its NEW-offense anchor (${anchor.slice(0, 40)}…) — update this gate if the creator moved`);
     ok(gateForTag >= 0 && anchorIdx >= 0 && gateForTag < anchorIdx,
       `${file}: the ${tag} gate appears BEFORE the insert it protects`);
   }
+  const stitchSrc = readFileSync(join(ROOT, "server", "offenseTitleStitch.ts"), "utf8");
+  const stitchGate = stitchSrc.indexOf("offenseCreationAllowed(");
+  const stitchInsert = stitchSrc.indexOf("tx.insert(offenses)");
+  ok(stitchGate >= 0 && stitchInsert >= 0 && stitchGate < stitchInsert,
+    "offenseTitleStitch.ts (the shared helper) asks the breaker BEFORE its NEW-offense insert, so helper users inherit the cap");
 }
 
 console.log("\n=== the AI insight path carries the dedup the other engines already had ===");
 {
   const src = readFileSync(join(ROOT, "server", "realtimePipeline.ts"), "utf8");
-  ok(src.includes(':ai-offense:'),
-    "find-or-reuse is serialized under the (tenant, title) advisory lock — the same pattern as createBladeOffense");
-  ok(/source LIKE 'ai\/%'/.test(src),
-    "the reuse probe matches any AI model's open offense with the same title (source LIKE 'ai/%')");
+  ok(/findOrCreateOffenseByTitle\(tenantId, row\.title, row/.test(src),
+    "find-or-reuse goes through the universal exact-title stitch (advisory-locked, breaker-gated) — see tests/offense-title-stitch.test.ts");
   ok(/batchTitles/.test(src),
     "within-batch duplicate titles collapse to one offense row before the DB is ever asked");
 }
