@@ -29,6 +29,8 @@ import { deleteSecureBackup, getSecureBackupHistory } from "../server/secureBack
 import { ensureBackupTable } from "../server/backupService";
 import { sql } from "drizzle-orm";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 const ok = (c: any, m: string) => { if (c) { passed++; console.log("  ✅", m); } else { failed++; fails.push(m); console.log("  ❌", m); } };
@@ -47,7 +49,7 @@ async function insertRow(id: string, storagePath: string): Promise<void> {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-simulation CI job)."); process.exit(0); }
+  if (!requireLiveDb("the secure backup-delete honesty exercise")) return;
 
   await ensureBackupTable();
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, ${T}, ${T + "@local"}) ON CONFLICT (id) DO NOTHING`);

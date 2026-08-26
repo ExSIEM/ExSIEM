@@ -17,6 +17,8 @@ import { sql } from "drizzle-orm";
 import { storage } from "../server/storage";
 import { randomUUID } from "crypto";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 const ok = (c: any, m: string) => { if (c) { passed++; console.log("  ✅", m); } else { failed++; fails.push(m); console.log("  ❌", m); } };
@@ -36,7 +38,7 @@ async function addOffense(firstSeen: Date, lastUpdated: Date): Promise<void> {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-simulation CI job)."); process.exit(0); }
+  if (!requireLiveDb("the report offense-window exercise")) return;
 
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, ${T}, ${T + "@local"}) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`DELETE FROM offenses WHERE tenant_id = ${T}`);

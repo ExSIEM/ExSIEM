@@ -18,6 +18,8 @@ import { healthCheck } from "../server/routes/health";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(c: any, m: string) { if (c) { passed++; console.log("  ✅ " + m); } else { failed++; fails.push(m); console.log("  ❌ " + m); } }
@@ -32,7 +34,7 @@ function mockRes() {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  if (!requireLiveDb("the V16 audit-fix exercise")) return;
   await db.execute(sql`INSERT INTO users (id,email,first_name,last_name,is_active) VALUES ('system','system@exsiem.local','E','S',false) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO tenants (id,name,contact_email) VALUES (${T},${T},${T+'@local'}) ON CONFLICT (id) DO NOTHING`);
   // `cases` is created by a boot migration (caseRoutes.ts), not drizzle-kit push.

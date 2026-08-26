@@ -23,6 +23,8 @@ import { db } from "../server/db";
 import { fireIocAlert } from "../server/realtimePipeline";
 import { sql } from "drizzle-orm";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 const ok = (cond: any, msg: string) => { if (cond) { passed++; console.log("  ✅", msg); } else { failed++; fails.push(msg); console.log("  ❌", msg); } };
@@ -42,7 +44,7 @@ async function alertRows(): Promise<{ n: number; dup: number }> {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-simulation CI job)."); process.exit(0); }
+  if (!requireLiveDb("the IPv6-variant IOC dedup exercise")) return;
 
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, ${T}, ${T + "@local"}) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`DELETE FROM alerts WHERE tenant_id = ${T}`);

@@ -45,6 +45,8 @@ import syslogWorker from "../server/syslogWorker";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) {
@@ -105,7 +107,7 @@ async function cleanup() {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  if (!requireLiveDb("the acceptance end-to-end exercise")) return;
 
   // ══ ITEM 1: readiness 503 → 200 only after rules load ══════════════════════
   console.log("\n── Item 1: readiness 503 → 200 only after rules load ──");

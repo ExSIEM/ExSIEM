@@ -41,6 +41,8 @@ import { sql } from "drizzle-orm";
 import { runTieringCycle } from "../server/storageTieringEngine";
 import { getSweepCoverageGaps, _resetSweepCoverage } from "../server/sweepCoverage";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) {
@@ -54,10 +56,7 @@ const ORPHAN_ID = "orphan-null-tenant-row";
 const OWNED_ID = "orphan-owned-twin-row";
 
 async function main() {
-  if (!process.env.DATABASE_URL) {
-    console.log("WARN  DATABASE_URL not set — skipping (needs a live schema'd DB).");
-    return;
-  }
+  if (!requireLiveDb("the orphan-log and tiering sweep exercise")) return;
 
   // ── 1. Orphan rows re-enter the lifecycle ─────────────────────────────────
   console.log("\n=== orphan (tenant_id IS NULL) logs ===");

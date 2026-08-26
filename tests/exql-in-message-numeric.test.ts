@@ -20,6 +20,8 @@ import { executeExQL } from "../server/exqlEngine";
 import { randomUUID } from "crypto";
 import { purgeTenantVia } from "./_tenant-cleanup";
 
+import { requireLiveDb } from "./_require-live-db";
+
 const TENANT = "9a9a9a9a-1b1b-2c2c-3d3d-4e4e4e4e4e4e";
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -53,7 +55,7 @@ async function count(query: string): Promise<number> {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping (runs in the db-simulation CI job)."); process.exit(0); }
+  if (!requireLiveDb("the numeric in-message ExQL exercise")) return;
   await seed();
 
   // The headline: message IN <numeric list> must substring-match the 3 lines that

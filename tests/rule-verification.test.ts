@@ -44,6 +44,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+import { requireLiveDb } from "./_require-live-db";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 const LEDGER = join(__dirname, "fixtures", "rule-verification-ledger.json");
@@ -52,10 +54,7 @@ let passed = 0;
 const failures: string[] = [];
 const ok = (cond: boolean, msg: string) => { if (cond) passed++; else failures.push(msg); };
 
-if (!process.env.DATABASE_URL) {
-  console.log("⚠️  DATABASE_URL not set — skipping rule verification gate.");
-  process.exit(0);
-}
+if (!requireLiveDb("the rule-verification exercise")) process.exit(0);
 
 // The gate runs the CLI rather than importing it. Importing the .mjs from this
 // .ts hangs under the test loader with no output at all — and running the actual

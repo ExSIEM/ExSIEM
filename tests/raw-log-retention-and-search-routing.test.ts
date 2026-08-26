@@ -38,6 +38,8 @@ import { parseExQLQuery } from "../server/exqlEngine";
 import { runTieringCycle } from "../server/storageTieringEngine";
 import { searchColdTier } from "../server/coldTierQuery";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) {
@@ -54,10 +56,7 @@ const RAW_LINE =
   'src=198.51.100.56:35057:X1 dst=10.4.19.22:23:X0 proto=tcp/telnet';
 
 async function main() {
-  if (!process.env.DATABASE_URL) {
-    console.log("WARN  DATABASE_URL not set — skipping (needs a live schema'd DB).");
-    return;
-  }
+  if (!requireLiveDb("the raw-log retention and search-routing exercise")) return;
 
   // ── 1. Search routing ──────────────────────────────────────────────────────
   console.log("\n=== ExQL shortcut routing ===");

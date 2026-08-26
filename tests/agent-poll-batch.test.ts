@@ -17,6 +17,8 @@ import { db } from "../server/db";
 import { storage } from "../server/storage";
 import { sql } from "drizzle-orm";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
@@ -33,7 +35,7 @@ async function sentAtOf(id: string): Promise<number> {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  if (!requireLiveDb("the agent poll-batch exercise")) return;
   const agentId = randomUUID(), u1 = randomUUID(), u2 = randomUUID();
   const p1 = randomUUID(), p2 = randomUUID(), alreadySent = randomUUID();
 
