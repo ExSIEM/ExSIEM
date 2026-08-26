@@ -286,8 +286,13 @@ automated creator inserts a new offense, an open/investigating offense with
 the exact same title from the last 24 hours — whichever engine created it —
 absorbs the recurrence instead (severity rolled up, never down; last-updated
 refreshed). One recurring issue is one open offense with one case, not a queue
-of copies. Stitching is never rate-limited; only genuinely new titles ask the
-breaker. There is no knob for this — it is how offense creation works.
+of copies — this is what keeps case management free of duplicate cases, since
+every high/critical offense auto-creates one. Stitching is never rate-limited;
+only genuinely new titles ask the breaker.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OFFENSE_TITLE_STITCH_ENABLED` | `true` | The exact-title stitch. **On by default** so recurring issues do not flood the offense queue and case management with duplicates. Set to `false` (also accepts `0`/`off`) to disable — every automated occurrence then opens its own offense (and, when high/critical, its own case); the storm breaker still caps the rate. Only an explicit false value disables it: unset or unrecognized values keep it on. |
 
 ---
 

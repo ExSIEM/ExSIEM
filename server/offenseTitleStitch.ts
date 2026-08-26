@@ -45,6 +45,21 @@ const slog = createChildLogger("title-stitch");
 
 export const TITLE_STITCH_WINDOW_HOURS = 24;
 
+/**
+ * The stitch is ON by default — it is what keeps one recurring issue from
+ * flooding the offense queue AND case management with duplicates (every
+ * high/critical offense auto-creates a case, so duplicate offenses are
+ * duplicate cases). An operator who wants every automated occurrence as its
+ * own offense/case can set OFFENSE_TITLE_STITCH_ENABLED=false; only an
+ * explicit false/0/off disables it, so an unset or garbled value stays safe.
+ * Read per call (at most once per offense creation) so the gate stays
+ * testable and an edited unit file takes effect on restart.
+ */
+export function titleStitchEnabled(): boolean {
+  const raw = (process.env.OFFENSE_TITLE_STITCH_ENABLED ?? "").trim().toLowerCase();
+  return !(raw === "false" || raw === "0" || raw === "off");
+}
+
 export interface TitleStitchOutcome {
   id: string;
   /** false = absorbed into an existing open offense (nothing new created). */
@@ -73,14 +88,21 @@ export async function findOrCreateOffenseByTitle(
   const incomingRank = sevRank(severity);
   try {
     return await db.transaction(async (tx: typeof db) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId + ":title-stitch:" + title}))`);
-      const existing: any = await tx.execute(sql`
+      // The lock is taken (and useful) only while stitching is on: with the
+      // stitch disabled every caller creates unconditionally, and there is
+      // nothing to serialize — creation falls straight through to the
+      // breaker-gated insert below.
+      const stitchOn = titleStitchEnabled();
+      if (stitchOn) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId + ":title-stitch:" + title}))`);
+      }
+      const existing: any = stitchOn ? await tx.execute(sql`
         SELECT id FROM offenses
         WHERE tenant_id = ${tenantId} AND title = ${title}
           AND status IN ('open','investigating')
           AND last_updated >= NOW() - (${windowHours} * INTERVAL '1 hour')
         ORDER BY last_updated DESC
-        LIMIT 1`);
+        LIMIT 1`) : { rows: [] };
       const rows = (existing.rows ?? existing ?? []) as any[];
       if (rows.length > 0) {
         const id = rows[0].id as string;

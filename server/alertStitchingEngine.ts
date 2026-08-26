@@ -30,6 +30,7 @@ import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 import { recordOffenseLogMappings } from "./offenseEvidence";
 import { offenseCreationAllowed } from "./offenseStormBreaker";
+import { titleStitchEnabled } from "./offenseTitleStitch";
 
 const log = createChildLogger("alert-stitching");
 
@@ -560,7 +561,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             // branches above. Lock key matches offenseTitleStitch so every
             // title-stitch user serializes on the same guard; taken AFTER
             // the log and rule locks (global order log → rule → title).
-            {
+            if (titleStitchEnabled()) {
               await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${stTenant + ":title-stitch:" + alert.title}))`);
               const t = await tx.execute(sql`
                 SELECT id FROM offenses
