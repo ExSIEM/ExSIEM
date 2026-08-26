@@ -72,6 +72,25 @@ console.log("\n=== a clock time (HH:MM:SS) must not be mistaken for a bare IPv6 
   ok(looksLikeExQL("events at 12:30:45 last 1h") === true, "HH:MM:SS + `last N` is still ExQL (not tripped as IPv6)");
 }
 
+console.log("\n=== a prose-wrapped time window is a sentence, not a query ===");
+{
+  // Found live against /api/logs/ai-search (2026-08-26): "any errors in the
+  // last 4 hours" matched the weak `last N <unit>` signal — the engine's own
+  // time grammar accepts spelled-out units, and the NL guard is verb-based, so
+  // a verbless sentence ran VERBATIM: its prose words became keyword filters
+  // that no message contains, and a tenant holding 5,264 matching error
+  // events answered "no results". The article is the tell: typed ExQL says
+  // `last 4h`, a sentence says "in THE last 4 hours". Leading prose
+  // quantifiers (any/all) mark a sentence the same way.
+  ok(looksLikeExQL("any errors in the last 4 hours") === false, "'any errors in the last 4 hours' → NL (translator)");
+  ok(looksLikeExQL("all warnings from the last 7 days") === false, "'all warnings from the last 7 days' → NL");
+  ok(looksLikeExQL("errors during the last 24 hours") === false, "'errors during the last 24 hours' → NL");
+  // …while every compact typed form keeps its ExQL routing.
+  ok(looksLikeExQL("sshd last 1h") === true, "bare keyword + compact window stays ExQL");
+  ok(looksLikeExQL("logs last 4h") === true, "source + window stays ExQL");
+  ok(looksLikeExQL("level=error last 4h") === true, "field op value stays ExQL");
+}
+
 console.log(`\n=== search-bare-indicator-routing: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
 console.log("✅ Bare IP/hash/CVE indicators are rewritten to their field pivots; structured ExQL still runs verbatim.");

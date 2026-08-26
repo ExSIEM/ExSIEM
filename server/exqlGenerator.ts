@@ -356,7 +356,20 @@ export function looksLikeExQL(query: string): boolean {
   // ExQL when it does NOT read as an NL request. The heuristic/LLM translator
   // maps NL intent (average/unique/most-common/per/how-many) to the right
   // sources, shortcuts, and aggregations, which running it verbatim would miss.
-  const nlRequest = /\b(show|give|find|display|list\s+all|how\s+many|number\s+of|average|mean|median|sum\s+of|total\s+of|most\s+(common|frequent)|least\s+(common|frequent)|rarest|uncommon|unusual|unique|distinct|per\s+\w+|which|what|who|whom)\b/i.test(q);
+  // The verbs above are not the only NL tells. A verbless sentence — "any
+  // errors in the last 4 hours" — sailed past this guard, matched the weak
+  // `last N <unit>` signal below (the engine's time grammar accepts
+  // spelled-out units), and ran VERBATIM: its prose words became keyword
+  // filters no message contains, and a tenant holding thousands of matching
+  // error events answered "no results" (found live, 2026-08-26). The article
+  // is the tell — typed ExQL says `last 4h`, a sentence says "in THE last 4
+  // hours" — and a leading prose quantifier (any/all) marks a sentence the
+  // same way. Strong forms (pipe, field:value, source prefix) returned true
+  // long before this point, so these markers only ever reroute the weak zone.
+  const nlRequest =
+    /\b(show|give|find|display|list\s+all|how\s+many|number\s+of|average|mean|median|sum\s+of|total\s+of|most\s+(common|frequent)|least\s+(common|frequent)|rarest|uncommon|unusual|unique|distinct|per\s+\w+|which|what|who|whom)\b/i.test(q) ||
+    /\bthe\s+last\s+\d/i.test(q) ||    // "in/from/over/during the last 4 hours"
+    /^\s*(?:any|all)\b/i.test(q);      // leading prose quantifier
   if (nlRequest) return false;
   // A bare ATT&CK technique id (not already the mitre:/technique:/ttp: shortcut)
   // is an NL hunt request — let the translator map it to the mitre: shortcut.
