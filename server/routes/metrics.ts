@@ -29,7 +29,7 @@ import { getWorkerRecycles, getFleetIngestTotals } from "../cluster";
 import { trippedBreakerCount } from "../lib/circuitBreaker";
 import { getOtlpExportStats } from "../otlpExporter";
 import { getNotificationsSuppressed } from "../realtimePipeline";
-import { getOffenseStormStats } from "../offenseStormBreaker";
+import { getOffenseStormStats, getAiInsightBroadcastsSuppressed } from "../offenseStormBreaker";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -249,6 +249,9 @@ export function renderPrometheus(): string {
   out += line("exsiem_offenses_rate_limited_total",
     "Automated offense creations suppressed by the per-tenant offense storm breaker (this worker).",
     "counter", getOffenseStormStats().suppressedTotal);
+  out += line("exsiem_ai_insight_broadcasts_suppressed_total",
+    "ai_insight WebSocket pushes shed by the per-tenant broadcast throttle (this worker). Rows persist regardless; only the live push is shed.",
+    "counter", getAiInsightBroadcastsSuppressed());
 
   // ── Outbound circuit breakers (opt-in, OUTBOUND_BREAKER_ENABLED) ─────────────
   // How many per-destination breakers are actively short-circuiting a failing

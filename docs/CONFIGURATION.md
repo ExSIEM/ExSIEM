@@ -273,6 +273,7 @@ person in the UI are never capped.
 | Variable | Default | Description |
 |---|---|---|
 | `OFFENSE_RATE_MAX_PER_MIN` | `60` | Maximum new automated offenses per tenant per minute, fleet-wide. `0` (or negative) disables the breaker. The default is one brand-new incident per second sustained for a minute — beyond any triage capacity; a genuine storm runs far hotter. |
+| `AI_INSIGHT_BROADCAST_MAX_PER_MIN` | `120` | Maximum `ai_insight` WebSocket pushes per tenant per minute. Past the cap the live push is shed — the insight rows persist and the UI's lists fetch on demand — so an AI analysis burst cannot drown open browser tabs (during the storm above, ~2.5 msg/s made the *client* the bottleneck while the server was healthy). `0` disables the throttle. Shed pushes surface as `exsiem_ai_insight_broadcasts_suppressed_total`. |
 
 Suppressed creations are counted on `/metrics` as
 `exsiem_offenses_rate_limited_total` and logged (once per tenant per minute).

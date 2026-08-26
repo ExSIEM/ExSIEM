@@ -42,7 +42,7 @@ import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { autoCreateCaseForOffense } from "./caseRoutes";
-import { offenseCreationAllowed } from "./offenseStormBreaker";
+import { offenseCreationAllowed, aiInsightBroadcastAllowed } from "./offenseStormBreaker";
 import { enqueueAutoInvestigation } from "./autoInvestigationTrigger";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification } from "./integrationService";
@@ -3491,8 +3491,13 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
   // Handle per-threat side effects (offense creation + broadcast) using returned rows
   const tenant = await getCachedTenant(tenantId);
   const threshold = tenant?.autoOffenseThreshold || 8.0;
-  // Broadcast all insights immediately (synchronous, no await needed)
+  // Broadcast insights immediately (synchronous, no await needed) — but shed
+  // the push past the per-tenant rate cap: during an analysis storm this loop
+  // fed every open browser tab ~2.5 msg/s and the CLIENT became the bottleneck
+  // while the server was healthy. The rows are persisted regardless; the
+  // insight views fetch on demand, so only the live convenience is shed.
   for (const insight of insertedInsights) {
+    if (!aiInsightBroadcastAllowed(tenantId)) continue; // shed + counted, never sent
     try { wsManager.broadcastToTenant(tenantId, "ai_insight", insight); }
     catch (err: any) { plog.warn(`WebSocket insight broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
   }
