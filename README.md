@@ -8751,7 +8751,17 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Endpoint agent (XDR) | [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) · [agent/README.md](agent/README.md) |
 | Threat intel & IOCs | [docs/THREAT_INTELLIGENCE_GUIDE.md](docs/THREAT_INTELLIGENCE_GUIDE.md) |
 | Security & hardening | [SECURITY.md](SECURITY.md) · [docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md](docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md) |
+| External audit records (what reproduced, what did not, and why) | [docs/V66_VALIDATION_RECORD.md](docs/V66_VALIDATION_RECORD.md) · [docs/BUILD62_AUDIT_RECORD.md](docs/BUILD62_AUDIT_RECORD.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+Every external audit gets a written disposition per finding — including the ones that
+turn out **not** to be defects. The Version 66 record is the current example: of 23
+reported test failures, one was a genuine self-inflicted defect (deleting an offense
+failed once nearly every offense had an auto-created case, because `cases.offense_id`
+carried no `ON DELETE` rule — now `SET NULL`, with a boot repair for already-deployed
+databases), two were stale tests over correct product code, four did not reproduce, and
+the rest were environment blockers. A finding that does not reproduce is recorded as not
+reproducing, with the evidence — not quietly patched to look responsive.
 
 ---
 
