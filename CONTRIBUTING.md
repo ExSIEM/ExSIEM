@@ -163,6 +163,40 @@ We welcome contributions in these areas:
 
 ## Testing Guidelines
 
+### Running the database-backed gates in a sandbox (no systemd)
+
+Three external reviews in a row could not run the live half of the DB-backed
+gates, and each reported the same cause. V67 put it plainly: provisioning
+PostgreSQL "stalled in the `ssl-cert` post-install operation". That is not an
+ExSIEM failure. It is what `apt install postgresql` does in a container with no
+systemd and no TTY — the postinst asks debconf a question, debconf waits on a
+terminal that is not there, and it hangs. (`install.sh` is immune: it exports
+`DEBIAN_FRONTEND=noninteractive` before its first apt call. A hand-run
+`apt install` in a sandbox is not.)
+
+```bash
+npm run build                                   # dist/index.js must exist
+eval "$(bash tools/sandbox-postgres.sh)"        # exports DATABASE_URL + SESSION_SECRET
+npx tsx tests/offense-delete-detaches-case.test.ts
+bash tools/sandbox-postgres.sh --stop
+```
+
+The script initialises a private cluster under `/tmp` and starts it with
+`pg_ctl` — no systemd, no debconf, nothing written outside its data directory.
+It also handles the three things that reliably bite in a sandbox: PostgreSQL
+refuses to run as root (so the cluster runs as `nobody`), `/var/run/postgresql`
+is usually not writable (so the socket directory is redirected), and a killed
+container leaves a stale `postmaster.pid` that makes `pg_ctl` refuse to start.
+
+**`drizzle-kit push` alone is not enough**, and this is the step most likely to
+be missed. 56 tables — `cases` among them — are created by the server at boot
+and are listed in `BOOT_CREATED_TABLES` in `drizzle.config.ts` precisely so the
+push never proposes dropping them. On a push-only database the case gates fail
+with `relation "cases" does not exist`, which reads like a product bug and is
+not one; CI avoids it because the app boots in the same job first. The script
+does the same: it boots the built server once, waits for the tables, and stops
+it.
+
 ### Testing the installer on non-Ubuntu-24 images (CI only)
 
 `install.sh` refuses to run unless the host is Ubuntu 24.04 LTS — exactly that
