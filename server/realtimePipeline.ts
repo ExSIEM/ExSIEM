@@ -43,7 +43,7 @@ import { getSuppressionRules, shouldSuppress, recordSuppressionHit, buildSuppres
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { autoCreateCaseForOffense } from "./caseRoutes";
 import { offenseCreationAllowed, aiInsightBroadcastAllowed } from "./offenseStormBreaker";
-import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
+import { findOrCreateOffenseByTitle, titleStitchEnabled } from "./offenseTitleStitch";
 import { enqueueAutoInvestigation } from "./autoInvestigationTrigger";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification } from "./integrationService";
@@ -3215,7 +3215,7 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
       // the lock key matches offenseTitleStitch so all title-stitch users
       // serialize on the same guard. Taken AFTER the log and rule locks —
       // one global order (log → rule → title) keeps the paths deadlock-free.
-      {
+      if (titleStitchEnabled()) {
         const autoTitle = `Auto: ${alert.title}`;
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId + ":title-stitch:" + autoTitle}))`);
         const sameTitle: any = await tx.execute(sql`

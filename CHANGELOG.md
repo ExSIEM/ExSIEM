@@ -3,6 +3,46 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1132.0] - 2026-08-26
+
+### Changed
+
+- **The exact-title offense stitch (2.1131.0) is now a setting — on by
+  default.** `OFFENSE_TITLE_STITCH_ENABLED=false` (also `0`/`off`) disables
+  it for operators who want every automated occurrence of an issue as its own
+  offense — and, for high/critical, its own auto-created case. The default
+  stays ON because the stitch is what keeps case management free of duplicate
+  cases, and the parsing is deliberately asymmetric: **only an explicit false
+  value disables it**. Unset, empty or unrecognized values keep the
+  protection, so a typo in a unit file cannot silently re-open the
+  duplicate-case flood. The switch is honored at every stitch site — the
+  shared helper (`offenseTitleStitch.ts`, used by SOAR `create_ticket`, the
+  AI-analyst `create_ticket` tool and the AI insight batch) and both inline
+  mirrors (correlation engine, alert-stitching engine). With the stitch off,
+  the helper skips the advisory lock too (there is nothing to serialize) and
+  falls straight through to the storm-breaker-gated insert, so the rate cap
+  still holds in either mode.
+
+### Gate
+
+`tests/offense-title-stitch.test.ts` grew to **38 assertions**. New pins: the
+parsing contract (unset → ON; `false`/`0`/`off` → OFF, case- and
+whitespace-insensitive; `true`/`1`/garbage → ON), both inline mirrors
+consulting `titleStitchEnabled()`, and a live PostgreSQL exercise of the
+switch itself — ON absorbs the recurrence, OFF opens its own offense (two
+open rows, as configured), back ON stitches again with no third row. Shown to
+fail by flipping the default to off, which turns 14 assertions red at once;
+restored green. (The parsing block lives in the DB-gated half of the file
+because importing the helper pulls in `server/db`, which refuses to load
+without `DATABASE_URL` — the no-DB partial run still runs every source pin.)
+
+### Verified
+
+`tsc` clean. Against the sandbox PostgreSQL: `offense-title-stitch` 38/38,
+`offense-storm-breaker` 42/42. `readme-claims-match-source`,
+`first-run-docs-coverage` green on the cut. `docs/CONFIGURATION.md` and
+`.env.example` document the new variable.
+
 ## [2.1131.0] - 2026-08-26
 
 ### One issue, one open offense

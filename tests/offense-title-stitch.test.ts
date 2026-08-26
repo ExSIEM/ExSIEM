@@ -76,7 +76,10 @@ console.log("\n=== source: every creator stitches by title before creating ===")
   const asGate = as.indexOf('offenseCreationAllowed(alert.tenantId, "alert_stitching")');
   ok(asProbe >= 0 && asGate >= 0 && asProbe < asGate,
     "alertStitchingEngine.ts: the create-new branch probes same-title open offenses before creating");
+  ok(/if \(titleStitchEnabled\(\)\)/.test(rp) && /if \(titleStitchEnabled\(\)\)/.test(as),
+    "both inline mirrors honor the OFFENSE_TITLE_STITCH_ENABLED switch, same as the helper");
 }
+
 
 if (!requireLiveDb("the exact-title stitch behaviour")) {
   // partial run — requireLiveDb has already said so (and fails in CI)
@@ -87,8 +90,23 @@ if (!requireLiveDb("the exact-title stitch behaviour")) {
 
 const { sql } = await import("drizzle-orm");
 const { db } = await import("../server/db");
-const { findOrCreateOffenseByTitle } = await import("../server/offenseTitleStitch");
+const { findOrCreateOffenseByTitle, titleStitchEnabled } = await import("../server/offenseTitleStitch");
 const { _resetOffenseStormBreaker } = await import("../server/offenseStormBreaker");
+
+console.log("\n=== the stitch is a setting: ON by default, explicit-false to disable ===");
+{
+  delete process.env.OFFENSE_TITLE_STITCH_ENABLED;
+  ok(titleStitchEnabled() === true, "unset → ON (the default protects case management out of the box)");
+  for (const v of ["false", "0", "off", " FALSE "]) {
+    process.env.OFFENSE_TITLE_STITCH_ENABLED = v;
+    ok(titleStitchEnabled() === false, `explicit '${v.trim()}' → OFF`);
+  }
+  for (const v of ["true", "1", "yes", "banana"]) {
+    process.env.OFFENSE_TITLE_STITCH_ENABLED = v;
+    ok(titleStitchEnabled() === true, `'${v}' → stays ON (only an explicit false/0/off disables the valve)`);
+  }
+  delete process.env.OFFENSE_TITLE_STITCH_ENABLED;
+}
 
 const T = "title-stitch-tenant";
 const TITLE = "SOAR: Block malicious IP 203.0.113.7";
@@ -137,6 +155,23 @@ console.log("\n=== live: concurrent duplicates collapse to one row (the advisory
   ok(created === 1, `8 concurrent same-title creators produced exactly 1 new offense (got ${created})`);
   ok(new Set(results.map((r) => r?.id)).size === 1, "…and all 8 callers were handed the same offense id");
   ok((await openCount(CONC)) === 1, "…confirmed in the table");
+}
+
+console.log("\n=== live: the off switch really turns it off (and back on) ===");
+{
+  await db.execute(sql`DELETE FROM offenses WHERE tenant_id=${T}`);
+  const SW = "SOAR: switch check";
+  const a = await findOrCreateOffenseByTitle(T, SW, row("medium", SW));
+  ok(a?.created === true, "stitch ON: first occurrence creates");
+  process.env.OFFENSE_TITLE_STITCH_ENABLED = "false";
+  const b = await findOrCreateOffenseByTitle(T, SW, row("medium", SW));
+  ok(b?.created === true && b?.id !== a?.id,
+    "stitch OFF: the identical recurrence opens its OWN offense — the operator asked for every occurrence separately");
+  ok((await openCount(SW)) === 2, "…two open offenses exist, as configured");
+  delete process.env.OFFENSE_TITLE_STITCH_ENABLED;
+  const c = await findOrCreateOffenseByTitle(T, SW, row("medium", SW));
+  ok(c?.created === false, "back ON: the next recurrence stitches again (into the most recent open offense)");
+  ok((await openCount(SW)) === 2, "…and no third row appeared");
 }
 
 console.log("\n=== live: the breaker gates creation but never stitching ===");
