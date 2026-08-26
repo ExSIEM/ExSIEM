@@ -8751,7 +8751,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Endpoint agent (XDR) | [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) · [agent/README.md](agent/README.md) |
 | Threat intel & IOCs | [docs/THREAT_INTELLIGENCE_GUIDE.md](docs/THREAT_INTELLIGENCE_GUIDE.md) |
 | Security & hardening | [SECURITY.md](SECURITY.md) · [docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md](docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md) |
-| External audit records (what reproduced, what did not, and why) | [docs/V66_VALIDATION_RECORD.md](docs/V66_VALIDATION_RECORD.md) · [docs/BUILD62_AUDIT_RECORD.md](docs/BUILD62_AUDIT_RECORD.md) |
+| External audit records (what reproduced, what did not, and why) | [docs/V67_VALIDATION_RECORD.md](docs/V67_VALIDATION_RECORD.md) · [docs/V66_VALIDATION_RECORD.md](docs/V66_VALIDATION_RECORD.md) · [docs/BUILD62_AUDIT_RECORD.md](docs/BUILD62_AUDIT_RECORD.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 Every external audit gets a written disposition per finding — including the ones that
@@ -8762,6 +8762,19 @@ carried no `ON DELETE` rule — now `SET NULL`, with a boot repair for already-d
 databases), two were stale tests over correct product code, four did not reproduce, and
 the rest were environment blockers. A finding that does not reproduce is recorded as not
 reproducing, with the evidence — not quietly patched to look responsive.
+
+The Version 67 review checked that remediation and confirmed it, but made a fair
+objection: with no database configured, the new offence-deletion gate exited **0**
+having run only its source checks, so a green told you nothing about whether a real
+`DELETE` had actually preserved the case. That has two halves, and both are fixed. The
+[Version 67 record](docs/V67_VALIDATION_RECORD.md) closes the three open items with live
+PostgreSQL evidence — the deletion detaches a real case (10/10, including the repair of
+a database still in the pre-fix state), the tiering drain runs (11/11), and the
+multi-node exhaustion the previous review had called a confirmed defect does **not**
+reproduce (8,000 events, 80/80 batches, zero unclassified errors). And a database-backed
+gate can no longer report a pass for an exercise it skipped: in CI a missing
+`DATABASE_URL` now fails the job instead of quietly going green, while a laptop without
+PostgreSQL still runs the source half and says plainly that it is a partial run.
 
 ---
 
