@@ -738,7 +738,11 @@ export function parseSophosInterceptXSyslog(line: string): NormalizedLog | null 
     source: "sophos-intercept-x",
     level: lvl,
     category: "threat",
-    message: `Sophos ${threatType} detected on ${device} file=${file} action=${action} sha256=${sha256.slice(0, 12)}`,
+    // A TRUNCATED HASH IS NOT A HASH. It matches no IOC list, no threat-intel
+    // lookup and no rule — "Known Malware Hash Executed" requires
+    // [a-f0-9]{32,64} — and it is worse than an absent one because it looks
+    // present. The full digest goes in the searchable text.
+    message: `Sophos ${threatType} detected on ${device} file=${file} action=${action} sha256=${sha256}`,
     user: safeUser(user),
     hostname: device,
     action,

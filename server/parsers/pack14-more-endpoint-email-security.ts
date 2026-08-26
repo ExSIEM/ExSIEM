@@ -1513,7 +1513,10 @@ export function parseCiscoThreatGridJson(obj: any): NormalizedLog | null {
     source: "cisco-threat-grid",
     level: isMalicious ? "error" : score >= 50 ? "warn" : "info",
     category: "malware_analysis",
-    message: `Cisco Threat Grid: score ${score}/100 [${verdict}] ${filename || sha256.slice(0, 16) + "..."}${indicators ? ` — ${indicators} threat indicator(s)` : ""}`,
+    // The sample's digest appeared only as a 16-character stub, and only when
+    // the record carried no filename — so a sandbox verdict of "malicious"
+    // never published the hash it was a verdict ON.
+    message: `Cisco Threat Grid: score ${score}/100 [${verdict}] ${filename || "sample"}${indicators ? ` — ${indicators} threat indicator(s)` : ""}${sha256 ? ` sha256=${sha256}` : ""}`,
     // The sample hash is the whole reason a sandbox verdict exists — it is what
     // the record pivots on against every other source. `iocs` is populated
     // post-parse from the MESSAGE, and the message shows the filename whenever
@@ -3628,7 +3631,17 @@ export function parseSophosInterceptXJson(obj: any): NormalizedLog | null {
     source: "sophos-intercept-x",
     level: lvl,
     category: "threat",
-    message: `Sophos ${name || type} device=${device} action=${action} sha256=${String(sha256).slice(0, 12)}`,
+    // A TRUNCATED HASH IS NOT A HASH. It matches no IOC list, no threat-intel
+    // lookup and no rule — "Known Malware Hash Executed" requires
+    // [a-f0-9]{32,64} — and it is worse than an absent one because it looks
+    // present. The full digest goes in the searchable text.
+    // `device=` and `action=` were emitted whether or not the record stated
+    // them, so a detection with neither ended `device= action=` — blank rather
+    // than absent.
+    message: [`Sophos ${name || type}`,
+              device ? `device=${device}` : "",
+              action ? `action=${action}` : "",
+              sha256 ? `sha256=${String(sha256)}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     hostname: device,
     action,

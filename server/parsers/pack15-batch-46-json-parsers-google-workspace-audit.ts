@@ -1422,7 +1422,11 @@ export function parseTrellixATDJson(obj: any): NormalizedLog | null {
     // this is — and it was dropped entirely. The sha256 is deliberately shown as
     // a 16-char prefix for readability, which is display, not data: the full
     // digest goes to iocs, which is what extractLogHashes reads.
-    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity}${_atdMalwareName(obj) ? ` malware=${_atdMalwareName(obj)}` : ""} md5=${md5 ?? "?"} sha256=${sha256 ? sha256.slice(0, 16) + "..." : "?"}`,
+    // A TRUNCATED HASH IS NOT A HASH. It matches no IOC list, no threat-intel
+    // lookup and no rule — "Known Malware Hash Executed" requires
+    // [a-f0-9]{32,64} — and it is worse than an absent one because it looks
+    // present. The full digest goes in the searchable text.
+    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity}${_atdMalwareName(obj) ? ` malware=${_atdMalwareName(obj)}` : ""} ${md5 ? ` md5=${md5}` : ""}${sha256 ? ` sha256=${sha256}` : ""}`,
     // `Summary.Ips` is the network the detonation actually reached out to —
     // the sandbox's C2 observation, and the single most pivotable thing in an
     // ATD report. It was dropped, so a confirmed-malicious sample told the

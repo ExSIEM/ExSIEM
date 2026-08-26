@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 258;    // may only grow
+  const FIXED_FLOOR = 264;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7727,6 +7727,100 @@ const covered = new Set<string>();
     `3cr: absent fields are absent, not "?" (got ${ls?.message})`);
   ok(/host=WEB-SRV-07/.test(String(ls?.message)),
     `3cr: the host it did state survives (got ${ls?.message})`);
+}
+
+// ── 3cs. A truncated hash is not a hash ────────────────────────────────────
+// Four parsers rendered the SHA-256 as a stub — 8, 12, 12 and 16 characters,
+// two of them with a trailing "..." to look deliberate. A partial digest
+// matches no IOC list, no threat-intel lookup and no rule ("Known Malware Hash
+// Executed" requires [a-f0-9]{32,64}), and it is worse than an absent one
+// because it reads as present. On the two Sophos parsers it was destroying the
+// indicator outright: `extractHashIocs` works off the rendered text, so a
+// ransomware detection carrying a full digest published NO file hash at all.
+{
+  const H = "7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069";
+  const sophosSys: any = parseLogLine(
+    `2026 Aug 26 10:00:00 sophos: type=ransomware name="Mal/Generic-S" device=SRV-DB-02 `
+    + `file=C:\\tmp\\evil.exe action=blocked user=corp\\sam sha256=${H}`);
+  ok(sophosSys?.parserUsed === "parseSophosInterceptXSyslog",
+    `3cs: the Sophos syslog record routes to its parser (got ${sophosSys?.parserUsed})`);
+  ok(String(sophosSys?.message).includes(H),
+    `3cs: the whole digest, not a stub (got ${sophosSys?.message})`);
+  ok(Array.isArray(sophosSys?.iocs) && sophosSys.iocs.includes(`sha256:${H}`),
+    `3cs: a ransomware detection publishes its file hash as an indicator (got ${JSON.stringify(sophosSys?.iocs)})`);
+
+  const sophosJson: any = parseLogLine(JSON.stringify({ sophos: true, type: "ransomware",
+    name: "Mal/Generic-S", device: "SRV-DB-02", action: "blocked", sha256: H,
+    when: "2026-08-26T10:00:00Z" }));
+  ok(String(sophosJson?.message).includes(H)
+     && Array.isArray(sophosJson?.iocs) && sophosJson.iocs.includes(`sha256:${H}`),
+    `3cs: the JSON sibling too (got ${sophosJson?.message} / ${JSON.stringify(sophosJson?.iocs)})`);
+  // …and it stops printing fields the record never stated.
+  ok(!/\w+=(?:\s|$)/.test(String(sophosJson?.message)),
+    `3cs: no empty assignments (got ${sophosJson?.message})`);
+
+  // Trellix ATD rendered `sha256=<16 chars>...`, so the sample's SHA-256 never
+  // became an indicator at all — only its MD5 did.
+  const atd: any = parseLogLine(JSON.stringify({ Summary: { JobId: 88213, TaskId: 154902,
+    MalwareName: "GenericRXAA-AA!9C1B0FF6F0A9",
+    Subject: { Name: "invoice_08082026.exe", Type: "PE32 executable",
+      md5: "9c1b0ff6f0a97e5a4c2b3d4e5f60718a", sha256: H },
+    Verdict: { Severity: "5", Description: "Malicious" } } }));
+  ok(String(atd?.message).includes(H) && !/\.\.\./.test(String(atd?.message)),
+    `3cs: Trellix publishes the whole digest (got ${atd?.message})`);
+  ok(Array.isArray(atd?.iocs) && atd.iocs.includes(`sha256:${H}`),
+    `3cs: and it reaches the indicator list (got ${JSON.stringify(atd?.iocs)})`);
+  // The MD5 it always had must survive alongside it.
+  ok(atd?.iocs?.includes("md5:9c1b0ff6f0a97e5a4c2b3d4e5f60718a"),
+    `3cs: the MD5 is not displaced by the SHA-256 (got ${JSON.stringify(atd?.iocs)})`);
+  // A record with no digest must not gain a `sha256=` with nothing after it.
+  const atdNoHash: any = parseLogLine(JSON.stringify({ Summary: { JobId: 1, TaskId: 2,
+    Subject: { Name: "doc.pdf", Type: "PDF" }, Verdict: { Severity: "1", Description: "Clean" } } }));
+  ok(!/sha256=(?:\s|$)/.test(String(atdNoHash?.message))
+     && !/md5=\?/.test(String(atdNoHash?.message)),
+    `3cs: no empty or "?" digest on a record that carried none (got ${atdNoHash?.message})`);
+
+  // Santa's whole record is "this binary ran or was denied, here is its
+  // digest", and the digest was not in the message at all.
+  const santa: any = parseLogLine(
+    `[2026-08-26T10:00:00.000Z] I santad: action=EXEC|decision=DENY|reason=BINARY|`
+    + `explain=blocked by rule|sha256=${H}|path=/Users/Shared/.update_helper|args=-silent|uid=502`);
+  ok(String(santa?.message).includes(H),
+    `3cs: Santa names the binary it denied (got ${santa?.message})`);
+
+  // ── The mailbox rule that said nothing about itself ──────────────────────
+  // A Unified Audit Log New-InboxRule rendered as "New-InboxRule by
+  // jdoe@example.com": a rule was created, and nothing about what it does.
+  // `Parameters[]` is the whole substance — here `DeleteMessage=True` and
+  // `SubjectContainsWords=invoice;payment`, a rule that silently deletes
+  // anything mentioning invoices or payments, which is the textbook
+  // business-email-compromise persistence step. ForwardTo and RedirectTo, the
+  // exfiltration destinations, live in the same array.
+  const rule: any = parseLogLine(JSON.stringify({ CreationTime: "2026-07-21T09:40:12",
+    Id: "d4e5f6a7", Operation: "New-InboxRule", RecordType: 1, ResultStatus: "True",
+    Workload: "Exchange", UserId: "jdoe@example.com", ClientIP: "185.220.101.44",
+    Parameters: [{ Name: "DeleteMessage", Value: "True" },
+                 { Name: "SubjectContainsWords", Value: "invoice;payment" }] }));
+  ok(rule?.parserUsed === "office365",
+    `3cs: the audit record routes to the Office 365 parser (got ${rule?.parserUsed})`);
+  ok(/DeleteMessage=True/.test(String(rule?.message))
+     && /SubjectContainsWords=invoice;payment/.test(String(rule?.message)),
+    `3cs: what the mailbox rule actually does (got ${rule?.message})`);
+  ok(rule?.user === "jdoe@example.com" && rule?.sourceIp === "185.220.101.44",
+    `3cs: who created it and from where (got ${rule?.user}/${rule?.sourceIp})`);
+  // A forwarding rule names its destination, and that must survive too.
+  const fwd: any = parseLogLine(JSON.stringify({ CreationTime: "2026-07-21T09:41:00",
+    Operation: "New-InboxRule", RecordType: 1, ResultStatus: "True", Workload: "Exchange",
+    UserId: "jdoe@example.com",
+    Parameters: [{ Name: "ForwardTo", Value: "attacker@evil.example" }] }));
+  ok(/ForwardTo=attacker@evil\.example/.test(String(fwd?.message)),
+    `3cs: the forwarding destination is in the record (got ${fwd?.message})`);
+  // An operation with no parameters must not gain trailing noise.
+  const plain: any = parseLogLine(JSON.stringify({ CreationTime: "2026-07-21T09:42:00",
+    Operation: "MailboxLogin", RecordType: 2, ResultStatus: "True", Workload: "Exchange",
+    UserId: "jdoe@example.com" }));
+  ok(String(plain?.message).trim() === "MailboxLogin by jdoe@example.com",
+    `3cs: a parameterless operation is unchanged (got ${plain?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -2156,7 +2156,11 @@ export function parseCiscoSecureEndpointSyslog(line: string): NormalizedLog | nu
   const level = disposition === "Malicious" ? "error" : disposition === "Unknown" ? "warn" : "info";
   return {
     timestamp: ts, source: "cisco-secure-endpoint", level, category: "edr",
-    message: `Cisco Secure Endpoint: host=${hostname ?? host} event=${event ?? "?"}${file ? ` file=${file}` : ""}${disposition ? ` disposition=${disposition}` : ""}${sha256 ? ` sha256=${sha256.substring(0, 8)}...` : ""}`,
+    // A TRUNCATED HASH IS NOT A HASH. It matches no IOC list, no threat-intel
+    // lookup and no rule — "Known Malware Hash Executed" requires
+    // [a-f0-9]{32,64} — and it is worse than an absent one because it looks
+    // present. The full digest goes in the searchable text.
+    message: `Cisco Secure Endpoint: host=${hostname ?? host} event=${event ?? "?"}${file ? ` file=${file}` : ""}${disposition ? ` disposition=${disposition}` : ""}${sha256 ? ` sha256=${sha256}` : ""}`,
     hostname: hostname ?? host, rawLine: line, parserUsed: "parseCiscoSecureEndpointSyslog",
   };
 }

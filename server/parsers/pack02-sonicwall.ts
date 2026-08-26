@@ -995,6 +995,23 @@ export function parseOffice365(obj: any): NormalizedLog | null {
       const base = `${obj.Operation || ""} by ${obj.UserId || "unknown"}`;
       const pol = Array.isArray(obj.PolicyDetails) ? obj.PolicyDetails : [];
       const bits: string[] = [];
+      // `Parameters[]` is WHAT THE OPERATION DID, and it was dropped whole. A
+      // New-InboxRule record rendered as "New-InboxRule by jdoe@example.com" —
+      // a rule was created, and nothing about what it does. The parameters on
+      // this very record are `DeleteMessage=True` and
+      // `SubjectContainsWords=invoice;payment`: a mailbox rule that silently
+      // deletes anything mentioning invoices or payments, which is the
+      // textbook business-email-compromise persistence step. ForwardTo,
+      // RedirectTo and ForwardAsAttachmentTo — the exfiltration destinations —
+      // live in the same array. Without it the record cannot be triaged at
+      // all, and no rule keyed on the rule's behaviour can match.
+      if (Array.isArray(obj.Parameters)) {
+        for (const p of obj.Parameters.slice(0, 8)) {
+          if (p?.Name === undefined) continue;
+          const v = p?.Value === undefined || p.Value === null ? "" : String(p.Value).slice(0, 120);
+          bits.push(v ? `${p.Name}=${v}` : String(p.Name));
+        }
+      }
       // Purview's own DLP audit feed uses a FLAT shape — PolicyName / RuleName /
       // SensitiveInfoType / Severity / Actions at the top level, with no
       // PolicyDetails array. The nested-only reader returned early on it, so a
@@ -2991,7 +3008,11 @@ export function parseSanta(line: string): NormalizedLog | null {
     source: "santa",
     level: deny ? "warn" : "info",
     category: "endpoint",
-    message: `Santa ${kv.action ?? "EXEC"} ${kv.decision ?? ""}${kv.reason ? ` (${kv.reason})` : ""}: ${kv.path ?? ""}${kv.args ? ` ${kv.args}` : ""}`.substring(0, 400),
+    // Santa's whole record is "this binary was allowed or denied, and here is
+    // its digest". The digest never reached the message, so the one field that
+    // identifies WHICH binary — the IOC an analyst pivots on and the thing
+    // "Known Malware Hash Executed" matches — was invisible to every rule.
+    message: `Santa ${kv.action ?? "EXEC"} ${kv.decision ?? ""}${kv.reason ? ` (${kv.reason})` : ""}: ${kv.path ?? ""}${kv.args ? ` ${kv.args}` : ""}${kv.sha256 ? ` sha256=${kv.sha256}` : ""}`.substring(0, 400),
     user: safeUser(kv.user),
     application: kv.path,
     action: deny ? "block" : "allow",

@@ -1690,6 +1690,42 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "four-parsers-truncated-the-sha256-to-a-stub-in-the-message",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sophos-intercept-x-truncation-destroyed-the-file-hash-indicator",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "trellix-atd-published-no-sha256-indicator-only-the-md5",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "santa-never-put-the-denied-binarys-digest-in-the-message",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "office365-audit-dropped-the-parameters-array-whole",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sophos-intercept-x-json-emitted-empty-device-and-action-assignments",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
