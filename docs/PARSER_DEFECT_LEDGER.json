@@ -1726,6 +1726,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "windows-4698-dropped-taskcontent-the-persistence-payload",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "suricata-alert-message-was-the-signature-alone-classtype-dropped",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "suricata-allowed-verdict-absent-from-the-text-on-a-c2-beacon",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kube-score-reported-counts-and-named-no-failing-check",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kube-score-static-analyser-asserted-an-admission-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

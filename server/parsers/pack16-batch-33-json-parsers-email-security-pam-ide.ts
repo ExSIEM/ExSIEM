@@ -1504,14 +1504,41 @@ export function parseWindowsScheduledTaskEvent(obj: any): NormalizedLog | null {
   const eidStr = String(eid);
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "persistence", desc: `Scheduled Task Event ${eidStr}` };
   const isSuspicious = /\\AppData|Temp\\|\\Public\\|PowerShell|cmd\.exe|wscript|cscript|mshta/i.test(taskName + (taskContent ?? ""));
+  // `TaskContent` is the task DEFINITION, and it was read for the suspicion
+  // test above and then thrown away. So a 4698 rendered the task NAME — which
+  // on a persistence event is the attacker's lie, chosen to look like
+  // Microsoft's own (`\Microsoft\Windows\UpdateOrchestrator\SysHelper`) — and
+  // dropped the Command, which is the truth: `C:\Users\Public\svchost.exe -w
+  // hidden`, a fake svchost in a world-writable directory, run hidden at
+  // logon. Every rule that matches a masquerading binary or a suspicious
+  // command line was reading the lie and never the truth.
+  const cmd = typeof taskContent === "string"
+    ? taskContent.match(/<Command>\s*([^<]{1,400})\s*<\/Command>/i)?.[1]?.trim() : undefined;
+  const args = typeof taskContent === "string"
+    ? taskContent.match(/<Arguments>\s*([^<]{1,400})\s*<\/Arguments>/i)?.[1]?.trim() : undefined;
+  const runAs = typeof taskContent === "string"
+    ? taskContent.match(/<UserId>\s*([^<]{1,120})\s*<\/UserId>/i)?.[1]?.trim() : undefined;
+  const trigger = typeof taskContent === "string"
+    ? taskContent.match(/<(LogonTrigger|BootTrigger|TimeTrigger|CalendarTrigger|EventTrigger|IdleTrigger|RegistrationTrigger)\b/i)?.[1] : undefined;
   return {
     timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
     source: computer ?? "windows",
     level: isSuspicious ? "error" : evt.level,
     category: evt.category,
-    message: `[EventID ${eid}] ${evt.desc} — task=${taskName}${user ? ` by=${user}` : ""}`,
+    message: [`[EventID ${eid}] ${evt.desc} — task=${taskName}`,
+              user ? `by=${user}` : "",
+              cmd ? `command="${cmd}${args ? ` ${args}` : ""}"` : "",
+              trigger ? `trigger=${trigger}` : "",
+              runAs ? `runAs=${runAs}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     hostname: computer,
+    fields: {
+      taskName: String(taskName).slice(0, 256),
+      ...(cmd ? { commandLine: `${cmd}${args ? ` ${args}` : ""}`.slice(0, 500) } : {}),
+      ...(cmd ? { fileName: cmd.split("\\").pop()!.slice(0, 128) } : {}),
+      ...(trigger ? { triggerType: trigger.slice(0, 32) } : {}),
+      ...(runAs ? { targetUser: runAs.slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "windows-scheduled-task",
   };

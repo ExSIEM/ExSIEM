@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 264;    // may only grow
+  const FIXED_FLOOR = 269;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7821,6 +7821,108 @@ const covered = new Set<string>();
     UserId: "jdoe@example.com" }));
   ok(String(plain?.message).trim() === "MailboxLogin by jdoe@example.com",
     `3cs: a parameterless operation is unchanged (got ${plain?.message})`);
+}
+
+// ── 3ct. The task name is the lie; the command is the truth ────────────────
+{
+  const byName = new Map((OUT_OF_BOX_RULES as any[]).map((r: any) => [r?.name, r]));
+  const firesOn = (ruleName: string, message: string): boolean | string => {
+    const rule = byName.get(ruleName);
+    if (!rule) return `rule "${ruleName}" is not in the library`;
+    const conds = (rule.conditions ?? []).filter(
+      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
+    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+    for (const c of conds) {
+      const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
+      let re: RegExp;
+      try { re = new RegExp(body, c.value.startsWith("(?i)") ? "i" : ""); }
+      catch (e: any) { return `bad regex: ${e?.message}`; }
+      if (!re.test(message)) return false;
+    }
+    return true;
+  };
+
+  // A 4698 rendered the task NAME and dropped `TaskContent`, which the parser
+  // read for its own suspicion test and then threw away. On a persistence
+  // event the name is the attacker's choice — made to look like Microsoft's
+  // own — and the Command is what actually runs. Here the name is
+  // `\Microsoft\Windows\UpdateOrchestrator\SysHelper` and the command is
+  // `C:\Users\Public\svchost.exe -w hidden`: a fake svchost in a
+  // world-writable directory, launched hidden at logon. Every rule matching a
+  // masquerading binary was reading the lie and never the truth.
+  const task: any = parseLogLine(JSON.stringify({ EventID: 4698, Channel: "Security",
+    TimeCreated: "2026-08-07T15:52:41.1234567Z", Computer: "DC-01.acme.local",
+    SubjectUserName: "svc_deploy", SubjectDomainName: "CORP",
+    TaskName: "\\Microsoft\\Windows\\UpdateOrchestrator\\SysHelper",
+    TaskContent: '<?xml version="1.0" encoding="UTF-16"?><Task version="1.4">'
+      + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
+      + '<Actions Context="Author"><Exec><Command>C:\\Users\\Public\\svchost.exe</Command>'
+      + "<Arguments>-w hidden</Arguments></Exec></Actions></Task>" }));
+  ok(task?.parserUsed === "windows-scheduled-task",
+    `3ct: the 4698 routes to the scheduled-task parser (got ${task?.parserUsed})`);
+  ok(/C:\\Users\\Public\\svchost\.exe -w hidden/.test(String(task?.message)),
+    `3ct: what the task actually runs (got ${task?.message})`);
+  ok(task?.fields?.commandLine === "C:\\Users\\Public\\svchost.exe -w hidden"
+     && task?.fields?.fileName === "svchost.exe",
+    `3ct: the command and the binary are columns (got ${JSON.stringify(task?.fields)})`);
+  ok(task?.fields?.triggerType === "LogonTrigger",
+    `3ct: persistence at logon is stated (got ${task?.fields?.triggerType})`);
+  ok(task?.level === "error" && task?.user === "svc_deploy",
+    `3ct: a task under \\Public is not routine, and names who made it (got ${task?.level}/${task?.user})`);
+  ok(firesOn("Process Masquerading as System Process", String(task?.message)) === true,
+    `3ct: the masquerading rule sees the fake svchost (msg=${task?.message})`);
+  // A task with no TaskContent must not gain an empty command.
+  const bare: any = parseLogLine(JSON.stringify({ EventID: 4699, Channel: "Security",
+    Computer: "DC-01", SubjectUserName: "admin", TaskName: "\\Acme\\Cleanup" }));
+  ok(!/command=/.test(String(bare?.message)) && !/trigger=/.test(String(bare?.message)),
+    `3ct: no command on a record that carried no definition (got ${bare?.message})`);
+
+  // Suricata: the message was the signature alone. `alert.category` is
+  // Suricata's own classification of what the signature MEANS, and
+  // `alert.action` is the harsher fact — on a C2 beacon, "allowed" means the
+  // sensor was not inline and the beacon went through.
+  const c2: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-09T14:22:31.847382+0000",
+    event_type: "alert", src_ip: "10.44.2.117", src_port: 51820, dest_ip: "203.0.113.45",
+    dest_port: 443, proto: "TCP", app_proto: "tls", in_iface: "ens5",
+    alert: { action: "allowed", gid: 1, signature_id: 2027863, rev: 4,
+      signature: "ET MALWARE Cobalt Strike Beacon Observed",
+      category: "Malware Command and Control Activity Detected", severity: 1 } }));
+  ok(/category="Malware Command and Control Activity Detected"/.test(String(c2?.message)),
+    `3ct: Suricata's own classtype is in the text (got ${c2?.message})`);
+  ok(/action=allowed/.test(String(c2?.message)),
+    `3ct: the beacon was ALLOWED through, and the text says so (got ${c2?.message})`);
+  ok(firesOn("Connection to Known Malware C2 Infrastructure", String(c2?.message)) === true,
+    `3ct: the C2 rule matches the classtype (msg=${c2?.message})`);
+  ok(c2?.sourceIp === "10.44.2.117" && c2?.destinationIp === "203.0.113.45",
+    `3ct: both ends survive (got ${c2?.sourceIp} → ${c2?.destinationIp})`);
+  // A non-alert EVE record has no signature and must keep its own summary.
+  const dns: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-09T14:23:00.000000+0000",
+    event_type: "dns", src_ip: "10.44.2.117", dest_ip: "10.44.0.2", proto: "UDP",
+    dns: { type: "query", rrname: "evil.example", rrtype: "A" } }));
+  ok(!/category="/.test(String(dns?.message)) && String(dns?.message).length > 0,
+    `3ct: a non-alert record keeps its own summary (got ${dns?.message})`);
+
+  // kube-score reported COUNTS and named nothing — "critical=1 warnings=1"
+  // says a deployment failed a check without saying which, so the finding
+  // cannot be triaged or assigned.
+  const ks: any = parseLogLine(JSON.stringify({ object_name: "apps/v1/Deployment/payments-api",
+    type_meta: { kind: "Deployment", apiVersion: "apps/v1" },
+    object_meta: { name: "payments-api", namespace: "prod-payments" },
+    checks: [{ check: { name: "Container Security Context User Group ID",
+        id: "container-security-context-user-group-id", target_type: "Pod" }, grade: 1,
+        comments: [{ path: "payments-api", summary: "The container is running with a low user ID" }] },
+      { check: { name: "Container Resources", id: "container-resources", target_type: "Pod" },
+        grade: 5, comments: [] }] }));
+  ok(/Container Security Context User Group ID/.test(String(ks?.message)),
+    `3ct: the failing check is named (got ${ks?.message})`);
+  ok(/running with a low user ID/.test(String(ks?.message)),
+    `3ct: and its remediation summary comes with it (got ${ks?.message})`);
+  ok(ks?.fields?.namespace === "prod-payments"
+     && ks?.fields?.findingType === "container-security-context-user-group-id",
+    `3ct: namespace and check id are columns (got ${JSON.stringify(ks?.fields)})`);
+  // kube-score is a static analyser: it grades a manifest and admits nothing.
+  ok(!ks?.action,
+    `3ct: a static analyser renders no admission verdict (got ${ks?.action})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

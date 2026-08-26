@@ -349,8 +349,32 @@ export function parseKubeScoreJson(obj: any): NormalizedLog | null {
     source: "kube-score",
     level: lvl,
     category: "k8s-policy",
-    message: `[KubeScore] ${kind || "resource"}/${obj.object_name || ""} critical=${criticalCount} warnings=${warningCount}`,
-    action: criticalCount > 0 || warningCount > 0 ? "deny" : "allow",
+    // The message reported COUNTS and named nothing: "critical=1 warnings=1"
+    // says a deployment failed a check without saying which, so the finding
+    // cannot be triaged, assigned or matched. The failing checks carry their
+    // own names and remediation summaries ("Container Security Context User
+    // Group ID" / "The container is running with a low user ID"), and those
+    // are the finding.
+    message: [`[KubeScore] ${kind || "resource"}/${obj.object_name || ""}`,
+              obj.object_meta?.namespace ? `namespace=${obj.object_meta.namespace}` : "",
+              `critical=${criticalCount} warnings=${warningCount}`,
+              ...failedChecks.slice(0, 3).map((c: any) => {
+                const name = c?.check?.name ?? c?.check?.id;
+                const detail = Array.isArray(c?.comments) && c.comments[0]?.summary
+                  ? `: ${String(c.comments[0].summary).slice(0, 120)}` : "";
+                return name ? `[${c.grade === 1 ? "critical" : "warning"}] ${name}${detail}` : "";
+              })].filter(Boolean).join(" "),
+    // kube-score is a STATIC ANALYSER. It reads a manifest and grades it; it
+    // admits nothing and rejects nothing — an admission controller does that,
+    // and that is a different record. `deny` claimed the deployment had been
+    // stopped when the finding only says it scores badly, and the workload is
+    // running.
+    fields: {
+      criticalCount, warningCount,
+      ...(obj.object_meta?.namespace ? { namespace: String(obj.object_meta.namespace).slice(0, 96) } : {}),
+      ...(obj.object_name ? { targetObject: String(obj.object_name).slice(0, 200) } : {}),
+      ...(failedChecks[0]?.check?.id ? { findingType: String(failedChecks[0].check.id).slice(0, 96) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "kube-score-json",
   };

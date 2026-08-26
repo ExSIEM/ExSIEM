@@ -2913,7 +2913,20 @@ export function parseSuricataEVE(obj: any): NormalizedLog | null {
     // fingerprinting C2 over TLS), the HTTP method/host/URL/status, and the DNS
     // query. A tls record naming a malicious SNI and a known-bad JA3 matched
     // nothing at all.
-    message: obj.alert?.signature || _suricataEveSummary(obj),
+    // …and on an ALERT the message was the signature ALONE. `alert.category` is
+    // Suricata's own classification of what the signature means — "Malware
+    // Command and Control Activity Detected" — and it was dropped, so a rule
+    // keyed on the classtype rather than on one vendor's signature wording
+    // could not match. `alert.action` matters just as much and for a harsher
+    // reason: on a C2 beacon "allowed" means the sensor was inline-less or in
+    // IDS mode and THE BEACON WENT THROUGH. It reaches the verdict column, but
+    // the text an analyst reads said only that a signature fired.
+    message: obj.alert?.signature
+      ? [obj.alert.signature,
+         obj.alert.category ? `category="${String(obj.alert.category).slice(0, 160)}"` : "",
+         obj.alert.action ? `action=${obj.alert.action}` : "",
+         obj.app_proto ? `app_proto=${obj.app_proto}` : ""].filter(Boolean).join(" ")
+      : _suricataEveSummary(obj),
     sourceIp: safeIp(obj.src_ip),
     destinationIp: safeIp(obj.dest_ip),
     port: safePort(obj.dest_port),
