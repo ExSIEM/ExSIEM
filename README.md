@@ -28,6 +28,11 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
+Need more than ~25k EPS on one node? `SYSLOG_STAGING_TABLE=true` switches batch
+ingest to an unlogged staging table with a background drain — measured 7.6×
+ingest throughput on the same host, at the cost of a bounded crash-loss window
+(see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
+
 **In the box:** 3,881 log parsers · 1,470 detection rules mapped to MITRE ATT&CK
 (1,390 out-of-box · 49 cloud · 31 AI/MCP), of which **1,449 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment

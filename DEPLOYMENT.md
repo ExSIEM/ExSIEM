@@ -424,6 +424,23 @@ curl -w "@curl-format.txt" -o /dev/null -s "https://yourdomain.com"
 pm2 monit
 ```
 
+### High-EPS ingest (staging-table mode)
+
+Past roughly 25k sustained events/sec on one node, enable staging-table
+ingest in `.env`:
+
+```bash
+SYSLOG_STAGING_TABLE=true
+```
+
+COPY then lands in an unlogged, index-free staging table and a background
+drain moves rows into the indexed `security_logs` table (measured 9.5k →
+72k EPS on the same 4-vCPU host — see BENCHMARKS.md). The trade-off: rows
+still in staging when PostgreSQL crashes are lost (unlogged tables are
+truncated by crash recovery), and new rows become query-visible after a
+short drain lag (≤ ~1s at defaults). Tuning knobs and the full durability
+contract: `docs/CONFIGURATION.md` → "High-Throughput Ingest".
+
 ## Troubleshooting
 
 ### Common Issues

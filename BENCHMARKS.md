@@ -127,3 +127,39 @@ That is exactly why this benchmark exists and runs the real pipeline instead of 
 - **Synthetic (but realistic) corpus.** Five real log shapes with realistic cardinality;
   real-world compression ratios will vary with log mix (repetitive machine logs often
   compress better than this corpus, free-text worse).
+
+---
+
+## Appendix: staging-mode ingest (measured 2026-08-26)
+
+A separate measurement of the `SYSLOG_STAGING_TABLE=true` ingest mode, run
+outside the main harness above (different host, smaller corpus — do not compare
+its absolute numbers against the tables above; the paired comparison on the
+same host is the result).
+
+**Method:** `tools/bench-ingest-worker.ts` (the same deterministic 100k-event
+mixed corpus and 5,000-row batching the main harness uses, PG-only, no
+ClickHouse dual-write), run twice on one host — once against the default
+indexed `security_logs` COPY path, once with `SYSLOG_STAGING_TABLE=true`
+writing to the unlogged staging table. Row counts verified persisted =
+accepted in the target table for both runs.
+
+| Configuration | Sustained EPS | Verified rows |
+|---|---:|---:|
+| Default path (indexed `security_logs`, WAL) | 9,516 | 100,000 / 100,000 |
+| `SYSLOG_STAGING_TABLE=true` (unlogged staging) | 72,109 | 100,000 / 100,000 |
+
+**Honesty notes:**
+
+- Host was a 4-vCPU / 15 GB container with stock PostgreSQL 16 — a *different,
+  slower* environment than the VM in the tables above (its default-path number
+  is 9.5k EPS vs 19k above). Only the 7.6× *ratio* between the two paired runs
+  transfers; neither absolute number does.
+- The staging run measures acceptance into the staging table. Rows become
+  query-visible only after the background drain (≤ `STAGING_FLUSH_MS` + drain
+  time), and rows still in staging at a PostgreSQL crash are lost — that
+  durability trade is the mode's contract (see `docs/CONFIGURATION.md` →
+  "High-Throughput Ingest"), not a hidden cost of the number.
+- Sustained drain throughput on this host was not separately measured; the
+  drain's own ceiling (lanes × per-lane rate) bounds what the mode sustains
+  *end-to-end* over long runs.

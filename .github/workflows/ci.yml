@@ -86,6 +86,13 @@ jobs:
       # the reference, but not the install guides.
       - name: First-run settings are documented in every install guide
         run: npx tsx tests/first-run-docs-coverage.test.ts
+      # The 7.6x staging-ingest lever and the CH-primary read posture were
+      # env-var opt-ins documented nowhere an operator reads. Every tuning
+      # knob the staging flusher and ExQL engine read from process.env must
+      # have a CONFIGURATION.md entry; the two mode switches must also reach
+      # README/DEPLOYMENT/.env.example.
+      - name: Performance-mode settings are documented
+        run: npx tsx tests/perf-mode-docs-coverage.test.ts
       # The product asserting something it has not verified: a wizard certifying
       # production readiness, an investigation report that looks model-written
       # when no model answered, an ingestion probe reporting green on a platform

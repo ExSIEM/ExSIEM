@@ -156,6 +156,49 @@ Eager flush triggers when any lane reaches **50% of max size**.
 
 ---
 
+## High-Throughput Ingest (staging table)
+
+Off by default. `SYSLOG_STAGING_TABLE=true` routes batch-ingest COPY into the
+UNLOGGED `security_logs_staging` table (no btree indexes, no WAL), and a
+background drain (`server/stagingFlusher.ts`) moves rows into the indexed
+`security_logs` table in large CTE batches.
+
+**The trade is durability for throughput.** PostgreSQL truncates unlogged
+tables during crash recovery, so rows still sitting in staging when the
+database crashes are lost — the exposure is bounded by the drain lag (rows
+become query-visible after at most `STAGING_FLUSH_MS` plus drain time). Rows
+already drained to `security_logs` have normal WAL durability. This is the
+same class of trade purpose-built log stores make by default; ExSIEM keeps it
+opt-in. Worth it past ~25k sustained EPS. Measured on one 4-vCPU host, same
+corpus and batching: 9.5k EPS default path → 72k EPS staging path (see the
+staging-mode appendix in [BENCHMARKS.md](../BENCHMARKS.md) for method and
+caveats).
+
+| Variable | Default | Description |
+|---|---|---|
+| `SYSLOG_STAGING_TABLE` | `false` | The mode switch. `true` sends batch-ingest COPY to the unlogged staging table and starts the background drain. Anything else keeps the default direct-to-`security_logs` path. |
+| `STAGING_FLUSH_MS` | `500` | How often the drain wakes. Also the ceiling on how long a newly ingested row can stay invisible to queries. |
+| `STAGING_BATCH_MAX` | `100000` | Rows each drain lane moves per CTE call. |
+| `STAGING_LANES` | `4` | Parallel drain workers (one PG connection each). Sustained drain ≈ ~30k rows/sec per lane; size so drain keeps pace with ingest. |
+| `STAGING_MAX_DRAIN_MS` | `4000` | Per-cycle drain time budget; the drain yields when it is spent even if staging is not empty. |
+| `STAGING_CONTINUOUS_DRAIN` | `true` | After draining a full batch, re-run immediately instead of waiting for the next tick. Set `false` to strictly pace drains at `STAGING_FLUSH_MS`. |
+
+---
+
+## ExQL Cross-Tier Query Planner
+
+How ExQL decides which storage tiers answer a query. The chosen plan is
+visible on every result's `plan` field.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CH_FANOUT_DAYS` | `30` | Time ranges reaching further back than this fan out to ClickHouse (when enabled) and the Parquet cold tier. The effective boundary is the smaller of this and the tenant's warm-retention days, so rows tiered out of PostgreSQL are never invisible. |
+| `EXQL_CH_PRIMARY` | *(off)* | `on`/`1`/`true`: consult ClickHouse for **every** time-bounded row query, not only past the fan-out boundary — the petabyte-scale posture where PostgreSQL shrinks to a hot buffer. Merge semantics are unchanged (PG rows win on id overlap), so enabling this can only add rows PG no longer retains. |
+| `EXQL_CH_GROUP_CAP` | `5000` | Most-frequent groups read from ClickHouse for a long-range `count by` (clamped 1–100000). Hitting the cap is detected and reported as a truncation warning on the result rather than silently dropping groups. |
+| `EXQL_CACHE_TTL_MS` | `10000` | Result-cache TTL for config/reference sources (rules, parsers, …). Log queries are never cached — logs are live. |
+
+---
+
 ## Go Processor (enterprise firehose lane)
 
 The Go processor (`go-processor/`) consumes `exsiem.raw-logs` from Redpanda/Kafka,
