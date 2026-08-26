@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1137.0] - 2026-08-26
+
+### Fixed
+- **Windows scheduled-task events publish what the task runs.** `TaskContent` was read for a suspicion check and discarded, so a 4698 named the task and not its Command — and the task name on a persistence event is chosen to look legitimate. Command, Arguments, trigger type and RunAs principal now reach the message and typed fields.
+- **Suricata alerts carry the classtype and the action.** The message was the signature alone; `alert.category` and `alert.action` — the latter being how you know a C2 beacon was allowed through — were absent from the text.
+- **kube-score names the failing check.** It reported only counts, so a finding could not be triaged or assigned; the check name and its remediation summary are the finding.
+- **kube-score no longer asserts an admission verdict.** It is a static analyser: it grades a manifest and admits nothing.
+
 ## [2.1136.0] - 2026-08-26
 
 ### The V70 external validation, answered — plus BLADE noise valves
