@@ -35,7 +35,12 @@ const PROSE_STOPWORDS = new Set([
   "which", "who", "what", "how", "why", "please", "give", "display", "return", "only",
   "current", "tenant", "event", "events", "log", "logs", "entry", "entries", "record",
   "records", "recent", "last", "today", "yesterday", "week", "month", "year", "day",
-  "hour", "hours", "days", "critical", "error", "warning", "warn", "info", "debug",
+  // Severity words in both numbers: the singulars were always here, but the
+  // plurals survived as literal keywords — "any errors in the last 4 hours"
+  // searched the message text for the word "errors" ANDed with the derived
+  // level filter and returned zero rows over a tenant full of error events.
+  "hour", "hours", "days", "critical", "error", "errors", "warning", "warnings",
+  "warn", "info", "debug",
   "labeled", "labelled", "named", "called", "tagged", "about", "related", "involving",
   "it", "its", "my", "our", "us", "we", "you",
   // Ordinary question verbs and fillers. Without these a sentence with no

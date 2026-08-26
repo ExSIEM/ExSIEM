@@ -76,6 +76,18 @@ console.log("\n=== prose with no literal does not become a match-everything quer
   // But a real content word is still worth searching for.
   const kw = keywordFromProse("anything about mimikatz");
   ok(kw === "mimikatz", `a lone content word is kept (got "${kw}")`);
+
+  // Pluralised severity words are grammar too. "any errors in the last 4
+  // hours" is a fully understood severity+time question — the singular
+  // "error" was already a stopword, but the plural survived as a literal
+  // keyword, ANDed with the derived level filter in the translated query,
+  // and returned zero rows over a tenant holding 5,264 matching error
+  // events (found live against the /api/logs/ai-search route, 2026-08-26).
+  // The exact false negative this module's header warns about.
+  ok(keywordFromProse("any errors in the last 4 hours") === "",
+    "pluralised severity prose ('errors') yields no keyword");
+  ok(keywordFromProse("show warnings from today") === "",
+    "…and 'warnings' likewise");
 }
 
 console.log("\n=== the term list is bounded ===");
