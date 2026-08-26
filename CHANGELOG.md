@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1129.0] - 2026-08-26
+
+### Fixed
+- **CrowdStrike Falcon puts the command line in the message.** It was a typed field only, and detection rules resolve `message` — so three credential-dumping rules were dark on detections whose command line names the technique, including "LSASS Memory Dump via Comsvcs.dll". Measured: rule firings across the realistic corpus 668 → 675, entirely those three rules.
+- **The flattened CrowdStrike branch carries more than the detection name,** which is all its message used to hold.
+- **The Falcon message no longer emits empty assignments** (`file="" disposition=""`) for fields the record did not state.
+- **CrowdStrike LogScale no longer prints `?` fillers** for the file, parent and user that a NetworkConnectIP4 or DnsRequest record never carries.
+
 ## [2.1128.0] - 2026-08-26
 
 ### Five credential-stuffing rules were password spraying under other names
