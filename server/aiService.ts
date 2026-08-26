@@ -42,6 +42,17 @@ export interface AIAnalysisResult {
   error?: string;
   modelUsed?: string;
   isRuleBased?: boolean;
+  /**
+   * The model's verbatim text, kept alongside the parsed threats (V69-AI-001).
+   * parseThreatsFromContent is a STRUCTURED-threat extractor; callers that
+   * prompt for prose (the offense summary asks for markdown) get an empty
+   * threats array whenever the prose doesn't parse — which is a parsing gap,
+   * not an absence of threats. Discarding the text forced those callers to
+   * invent a conclusion; one invented "no specific threats identified" on a
+   * live high-severity brute-force offense. Present ONLY as clearly-labeled
+   * untrusted analysis output: it is model text influenced by ingested logs.
+   */
+  rawContent?: string;
 }
 
 const LOCAL_MODEL_TYPES = new Set([
@@ -81,6 +92,29 @@ function extractContent(data: any): string {
   if (data?.response) return data.response;
   if (typeof data === "string") return data;
   return JSON.stringify(data);
+}
+
+/**
+ * STRICT assistant-text extractor for health checks (V69-AI-002). Unlike
+ * extractContent above, this has NO JSON.stringify last resort — that fallback
+ * makes literally any HTTP-200 body look like non-empty content, which is
+ * exactly how the model test reported green on an empty completion. Returns ""
+ * when the provider produced no visible assistant text. Also understands
+ * Ollama's native /api/chat shape ({message:{content}}), which the inference
+ * paths never see (they use the OpenAI-compatible /v1 endpoint).
+ */
+export function extractAssistantText(data: any): string {
+  if (typeof data?.choices?.[0]?.message?.content === "string") return data.choices[0].message.content;
+  if (typeof data?.choices?.[0]?.text === "string") return data.choices[0].text;
+  if (typeof data?.message?.content === "string") return data.message.content;
+  if (data?.content) {
+    if (Array.isArray(data.content)) return data.content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("");
+    if (typeof data.content === "string") return data.content;
+  }
+  if (typeof data?.candidates?.[0]?.content?.parts?.[0]?.text === "string") return data.candidates[0].content.parts[0].text;
+  if (typeof data?.response === "string") return data.response;
+  if (typeof data === "string") return data;
+  return "";
 }
 
 function parseThreatsFromContent(content: string): ThreatInsight[] {
@@ -181,7 +215,7 @@ export async function callAIForAnalysis(
       if (!response.ok) throw new Error(`Anthropic API: ${response.status} ${response.statusText}`);
       const data = await response.json();
       const content = extractContent(data);
-      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name };
+      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name, rawContent: content };
     }
 
     // ── Cloud: Google Gemini ──────────────────────────────────────────────
@@ -202,7 +236,7 @@ export async function callAIForAnalysis(
       if (!response.ok) throw new Error(`Google AI API: ${response.status} ${response.statusText}`);
       const data = await response.json();
       const content = extractContent(data);
-      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name };
+      return { success: true, threats: parseThreatsFromContent(content), modelUsed: model.name, rawContent: content };
     }
 
     // ── Cloud: OpenAI ─────────────────────────────────────────────────────
@@ -220,7 +254,8 @@ export async function callAIForAnalysis(
       });
       if (!response.ok) throw new Error(`OpenAI API: ${response.status} ${response.statusText}`);
       const data = await response.json();
-      return { success: true, threats: parseThreatsFromContent(extractContent(data)), modelUsed: model.name };
+      const openaiContent = extractContent(data);
+      return { success: true, threats: parseThreatsFromContent(openaiContent), modelUsed: model.name, rawContent: openaiContent };
     }
 
     // ── Local / On-Premise: Ollama, vLLM, llamafile, LM Studio, etc. ──────
@@ -321,10 +356,12 @@ export async function callAIForAnalysis(
       }
 
       const data = await response.json();
+      const localContent = extractContent(data);
       return {
         success: true,
-        threats: parseThreatsFromContent(extractContent(data)),
+        threats: parseThreatsFromContent(localContent),
         modelUsed: `${modelType}/${model.name}`,
+        rawContent: localContent,
       };
     }
 
