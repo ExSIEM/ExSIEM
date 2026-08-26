@@ -41,7 +41,14 @@ export const cases = pgTable("cases", {
     enum: ["true_positive", "false_positive", "benign", "duplicate"],
   }),
   assignedTo: varchar("assigned_to").references(() => users.id),
-  offenseId: varchar("offense_id").references(() => offenses.id),
+  // ON DELETE SET NULL — deleting an offense DETACHES its case, it never
+  // destroys it (a case is the investigation record: evidence + chain of
+  // custody), and it never blocks the delete. Without a rule the FK defaulted
+  // to NO ACTION, so once auto-case creation began firing from every offense
+  // path, any `DELETE FROM offenses` for a high/critical offense raised 23503
+  // and failed. Matches what the application already does by hand on both
+  // delete paths (storage.ts deleteOffense, retentionEngine purge).
+  offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "set null" }),
   tags: jsonb("tags").default([]),
   slaDeadline: timestamp("sla_deadline"),
   slaBreached: boolean("sla_breached").default(false),
@@ -276,7 +283,7 @@ export function registerCaseRoutes(app: any) {
           category TEXT,
           disposition TEXT,
           assigned_to VARCHAR REFERENCES users(id),
-          offense_id VARCHAR REFERENCES offenses(id),
+          offense_id VARCHAR REFERENCES offenses(id) ON DELETE SET NULL,
           tags JSONB DEFAULT '[]',
           sla_deadline TIMESTAMP,
           sla_breached BOOLEAN DEFAULT false,
@@ -410,6 +417,30 @@ export function registerCaseRoutes(app: any) {
         uploaded_by: "VARCHAR",
         created_at: "TIMESTAMP DEFAULT NOW()",
       });
+
+      // Repair the offense FK rule on databases created before it carried one.
+      // CREATE TABLE IF NOT EXISTS silently no-ops on an existing table, so a
+      // deployed install keeps the original NO ACTION rule — under which
+      // deleting any offense that has a case fails with 23503 (foreign key
+      // violation) instead of detaching the case. Same self-heal contract as
+      // healMissingColumns: diff the live shape, repair only when wrong.
+      try {
+        const fkRule: any = await db.execute(sql`
+          SELECT confdeltype FROM pg_constraint WHERE conname = 'cases_offense_id_fkey' LIMIT 1
+        `);
+        const rule = (fkRule.rows ?? [])[0]?.confdeltype;
+        // 'a' = NO ACTION (the broken default), 'n' = SET NULL (what we want).
+        if (rule && rule !== "n") {
+          await db.execute(sql`ALTER TABLE cases DROP CONSTRAINT cases_offense_id_fkey`);
+          await db.execute(sql`
+            ALTER TABLE cases ADD CONSTRAINT cases_offense_id_fkey
+              FOREIGN KEY (offense_id) REFERENCES offenses(id) ON DELETE SET NULL
+          `);
+          caseLog.warn("Repaired cases.offense_id foreign key: ON DELETE NO ACTION -> SET NULL (deleting an offense now detaches its case instead of failing)");
+        }
+      } catch (fkErr: any) {
+        caseLog.warn(`cases.offense_id FK rule repair skipped: ${fkErr?.message ?? String(fkErr)}`);
+      }
 
       // Indexes (best-effort, ignore if already exist)
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_tenant ON case_deletions(tenant_id, deleted_at)`);

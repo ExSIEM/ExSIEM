@@ -108,7 +108,17 @@ async function main() {
   const bus = read("server/liveLogBus.ts");
   ok(/withSseSessionCheck\(auth,/.test(bus), "the /api/logs/live heartbeat calls withSseSessionCheck");
   const rt = read("server/routes.ts");
-  ok(/subscribeLiveLogs\(tenantId, res, \{[\s\S]{0,120}\}, auth\)/.test(rt), "/api/logs/live passes an auth object into subscribeLiveLogs");
+  // Ground truth, not a copy of the call's current shape: the previous regex
+  // capped the options object at 120 characters, so adding one more filter
+  // field (sourceTypeFilter, 127 chars) failed the gate while the security
+  // property — auth passed as the 4th argument — was completely intact. Match
+  // the options object however many fields it grows, and assert on the
+  // argument that matters.
+  {
+    const call = /subscribeLiveLogs\(\s*tenantId,\s*res,\s*\{[\s\S]*?\}\s*,\s*(\w+)\s*\)/.exec(rt);
+    ok(!!call && call[1] === "auth",
+      `/api/logs/live passes an auth object into subscribeLiveLogs (4th arg = ${call?.[1] ?? "MISSING"})`);
+  }
   ok(/withSseSessionCheck\(_sseAuth,/.test(rt), "the threat-map SSE interval revalidates via withSseSessionCheck");
   // Both routes derive the session from the request (not client input).
   ok(/sessionId:\s*req\.sessionID/.test(rt) && /sessionStore:\s*req\.sessionStore/.test(rt),

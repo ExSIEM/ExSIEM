@@ -352,7 +352,12 @@ async function main(): Promise<void> {
     ok((r.parserUsed ?? "").includes("identity-protection"),
        `parserUsed=identity-protection (got ${r.parserUsed})`);
     ok(r.level === "error", `leakedCredentials + high + atRisk → error (got ${r.level})`);
-    ok(r.action === "leakedCredentials", `riskEventType → action`);
+    ok(r.fields?.findingType === "leakedCredentials",
+       `riskEventType → fields.findingType (got ${r.fields?.findingType})`);
+    ok(/riskEventType=leakedCredentials/.test(r.message ?? ""),
+       `…and the message carries Microsoft's own spelling for the shipped rules`);
+    ok(r.action === undefined,
+       `action stays a VERDICT column — Identity Protection detects, it never allows/denies (got ${r.action})`);
     ok(r.user === "bob@corp.com", `userPrincipalName → user`);
   }
 
@@ -481,7 +486,12 @@ async function main(): Promise<void> {
     ok((r.parserUsed ?? "").includes("identity-protection"),
        `parserUsed=identity-protection (got ${r.parserUsed})`);
     ok(r.level === "error", `atypicalTravel + high → error`);
-    ok(r.action === "atypicalTravel", `action surfaces atypicalTravel`);
+    ok(r.fields?.findingType === "atypicalTravel",
+       `atypicalTravel surfaced in fields.findingType (got ${r.fields?.findingType})`);
+    ok(/riskEventType=atypicalTravel/.test(r.message ?? ""),
+       `…and in the message, so the Azure AD Risky Sign-In rules match`);
+    ok(r.action === undefined,
+       `action is not polluted with a risk type (got ${r.action})`);
     ok((r.message ?? "").includes("Moscow") || (r.message ?? "").includes("RU"),
        `current location in message`);
   }
