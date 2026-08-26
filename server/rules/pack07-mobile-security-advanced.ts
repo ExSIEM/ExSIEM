@@ -1542,21 +1542,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1098.001"],
   },
   {
-    name: "Azure Managed Identity Used from External Network",
-    description: "Detects Azure Managed Identity tokens being used from external/unexpected IP ranges.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Managed.*Identity.*external.*IP|Azure.*MSI.*token.*external.*use|VM.*Managed.*Identity.*outside.*Azure|MSI.*credential.*non-Azure.*IP|managed.*identity.*suspicious.*location)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Azure Managed Identity Used from External Network",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
-  },
-  {
     name: "GCP Service Account Key Exported",
     description: "Detects export of GCP service account private keys which can enable persistent access.",
     ruleType: "pattern_match",

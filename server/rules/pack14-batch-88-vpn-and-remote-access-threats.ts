@@ -12,21 +12,6 @@ import type { SeedRule } from "./types";
 export const RULES_PACK14: SeedRule[] = [
   // ── Batch 88: VPN and Remote Access Threats ───────────────────────────────────
   {
-    name: "VPN Credential Stuffing Attack",
-    description: "Detects credential stuffing attacks against VPN endpoints",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vpn.*credential.*stuff|vpn.*multiple.*auth.*fail|ssl.*vpn.*password.*spray|anyconnect.*auth.*failure.*bulk|pulse.*vpn.*brute.*force|fortivpn.*mass.*auth.*fail|vpn.*many.*users.*fail|remote.*access.*spray)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "VPN Credential Stuffing Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.004"],
-  },
-  {
     name: "Unauthorized RDP Lateral Movement",
     description: "Detects suspicious RDP lateral movement between internal hosts",
     ruleType: "pattern_match",
@@ -898,7 +883,8 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects successful su command escalation to root on Linux systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Successful su for root|su[^\\n]{0,80}root[^\\n]{0,80}success|su\\[[^\\]]*\\][^\\n]{0,80}Successful su for root|pam_unix[^\\n]{0,80}su[^\\n]{0,80}session[^\\n]{0,80}root|su[^\\n]{0,80}session[^\\n]{0,80}opened[^\\n]{0,80}root)" },
+      // The successful counterpart. Kept at high and deliberately not lowered: a root shell obtained through su is worth a row on the queue even when it is routine, and the benign corpus carries it in the POLICY bucket rather than as a false positive, because whether an admin using su should alert is a judgement about someone else's risk appetite.
+      { field: "message", operator: "regex", value: "(?i)(Successful su for [^\\n]{1,20}by\\b|\\bsu\\b[^\\n]{0,20}\\(to root\\)[^\\n]{0,40}\\bon\\b|pam_unix\\(su(?:-l)?:session\\)[^\\n]{0,80}session opened for user root|session opened for user root[^\\n]{0,60}by [^\\n]{1,20}\\(uid=[1-9]|\\bsu\\b[^\\n]{0,30}(?:to root|root)[^\\n]{0,30}(?:succeeded|successful))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1741,7 +1727,8 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects sudo attempts by users not in sudoers file indicating privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user NOT in sudoers|NOT in sudoers|sudo.*NOT.*sudoers|sudoers.*not.*permitted|sudo.*user.*not.*in.*sudoers)" },
+      // A FAILED sudo, which is a different finding from 'Sudo Rights Abuse for Privilege Escalation' next door -- that one reads GTFOBins and NOPASSWD:ALL, the successful shape. Every branch here is sudo's own wording, and the old pattern's five prose alternatives were all subsets of the first one.
+      { field: "message", operator: "regex", value: "(?i)(\\buser NOT in sudoers\\b|\\bis not allowed to execute\\b|\\bcommand not allowed\\b|\\b[0-9]{1,2} incorrect password attempts?\\b|pam_unix\\(sudo(?:-i)?:auth\\)[^\\n]{0,70}authentication failure|sudo[^\\n]{0,40}\\bNOT in sudoers\\b|a password is required[^\\n]{0,30}sudo|sudo[^\\n]{0,50}\\bno tty present\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1786,7 +1773,8 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects failed su/sudo attempts to escalate privileges.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FAILED su for root|su.*FAILED.*root|su.*authentication.*failure.*root|pam.*su.*FAILED|su.*fail.*root)" },
+      // The su and polkit half of the same question, kept separate from the sudo rule because the two write nothing in common. Debian writes 'FAILED su for root by jdoe', Red Hat writes 'BAD SU', PAM writes its own line, and pkexec answers 'Not authorized'. The old pattern's five branches were five spellings of one prose idea and none of them were what any of those actually say.
+      { field: "message", operator: "regex", value: "(?i)(FAILED SU \\(to [^)\\n]{1,24}\\)|\\bFAILED su for\\b|\\bBAD SU\\b|pam_unix\\(su(?:-l)?:auth\\)[^\\n]{0,70}authentication failure|Error executing command as another user[^\\n]{0,40}Not authorized|\\bpolkit\\b[^\\n]{0,70}(?:not authorized|Authentication failed)|\\brunas\\b[^\\n]{0,40}(?:denied|failed)[^\\n]{0,30}(?:administrator|elevat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

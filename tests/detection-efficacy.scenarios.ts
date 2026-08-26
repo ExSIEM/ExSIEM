@@ -1185,4 +1185,23 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1485", desc: "HermeticWiper identified on a Ukrainian host", line: "<134>Aug 25 10:40:00 srv-12 edr: HermeticWiper identified — signed EaseUS partition driver dropped as C:\\Windows\\System32\\drivers\\9f2b.sys, MBR overwrite attempted" },
   { technique: "T1204.002", desc: "Cylance quarantines an unsafe file", line: "<134>Aug 25 10:45:00 ws-4471 cylance: Event Type: Threat, Event Name: threat_found, Device Name: ws-4471, File Name: invoice.exe, Cylance Score: -100, Status: Quarantined, Classification: Malware, Sub-classification: Trojan" },
   { technique: "T1071.001", desc: "Zscaler blocks a URL in a malicious category", line: "<134>Aug 25 10:50:00 zscaler-nss zscaler: action=Blocked reason=Threat urlcategory=Malicious URLs threatname=HTML.Phish.Generic url=hxxp://acme-login.top/ user=jdoe@acme.com" },
+
+  // ── 2.1128.0 — the sweep moves into the HIGH tier ────────────────────────
+  // Fifteen rules retired against six rewritten, because the high tier holds a
+  // duplicate class the critical tier mostly did not: a rule for a technique
+  // another rule already detects under a different NAME for the same behaviour.
+  // Credential stuffing was five rules describing what the password-spray rule
+  // already counts. What survives here is what the survivors could not see.
+  { technique: "T1557.002", desc: "Switch Dynamic ARP Inspection denies a forged ARP", line: "<134>Aug 26 09:01:00 sw-core01 %SW_DAI-4-DHCP_SNOOPING_DENY: 1 Invalid ARPs (Req) on Gi1/0/12, vlan 20.([aabb.ccdd.eeff/10.20.30.40/0000.0000.0000/10.20.30.1/09:01:00 UTC])" },
+  { technique: "T1557.002", desc: "arpwatch reports a MAC flip flop", line: "<134>Aug 26 09:02:00 mon01 arpwatch: flip flop 10.20.30.40 aa:bb:cc:dd:ee:ff (11:22:33:44:55:66) on eth0" },
+  { technique: "T1548.003", desc: "sudo refuses a user who is not in sudoers", line: "<85>Aug 26 09:05:00 web01 sudo: jdoe : user NOT in sudoers ; TTY=pts/0 ; PWD=/home/jdoe ; USER=root ; COMMAND=/bin/bash" },
+  { technique: "T1548", desc: "su to root fails", line: "<85>Aug 26 09:06:00 web01 su: FAILED su for root by jdoe on pts/2" },
+  { technique: "T1548", desc: "pkexec refuses to run as another user", line: "<85>Aug 26 09:07:00 web01 pkexec: Error executing command as another user: Not authorized" },
+  { technique: "T1548", desc: "su to root succeeds", line: "<85>Aug 26 09:08:00 web01 su: Successful su for root by jdoe" },
+  { technique: "T1110.004", desc: "Entra ID Protection reports leaked credentials", line: "<134>Aug 26 09:10:00 aad-conn azure: riskEventType: leakedCredentials, riskLevel: high, userPrincipalName: jdoe@acme.com, detectedDateTime: 2026-08-26T09:10:00Z" },
+  { technique: "T1110.004", desc: "Okta blocks a sign-in on a breached password", line: "<134>Aug 26 09:11:00 okta-sys okta: security.threat.detected — sign-in blocked for jdoe@acme.com, password found in a third party breach (Breached Credential Protection)" },
+  { technique: "T1552.005", desc: "Function app mints a managed-identity token", line: "<134>Aug 26 09:15:00 func-app azure: outbound GET http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/ from node process 4412" },
+  { technique: "T1552.005", desc: "Process reads both App Service MSI environment variables", line: "<134>Aug 26 09:16:00 func-app appsvc: process 4412 read IDENTITY_ENDPOINT and IDENTITY_HEADER from the environment, then issued a token request by hand" },
+  { technique: "T1195.002", desc: "Lambda gains a layer from a foreign account", line: '{"eventSource":"lambda.amazonaws.com","eventName":"UpdateFunctionConfiguration","requestParameters":{"functionName":"acme-api","layers":["arn:aws:lambda:us-east-1:999988887777:layer:helper:3"]},"sourceIPAddress":"10.9.9.9"}' },
+  { technique: "T1546", desc: "Lambda runtime hook injected through the environment", line: '{"eventSource":"lambda.amazonaws.com","eventName":"UpdateFunctionConfiguration","requestParameters":{"functionName":"acme-api","environment":{"variables":{"AWS_LAMBDA_EXEC_WRAPPER":"/tmp/wrap.sh"}}},"sourceIPAddress":"10.9.9.9"}' },
 ];

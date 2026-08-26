@@ -345,21 +345,6 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1548"],
   },
   {
-    name: "Azure Managed Identity Credential Theft",
-    description: "Detects attempts to steal Azure Managed Identity tokens from the Instance Metadata Service endpoint.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254.*metadata.*token.*azure|MSI.*endpoint.*token.*steal|managed.*identity.*token.*exfil|IMDS.*azure.*credential|curl.*169\\.254\\.169\\.254.*azure)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Azure Managed Identity Token Theft Attempt",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
-  },
-  {
     name: "Cloud Secrets Manager Bulk Retrieval",
     description: "Detects bulk retrieval of secrets from AWS Secrets Manager, Azure Key Vault, or GCP Secret Manager indicating a compromised identity.",
     ruleType: "threshold",
@@ -1145,12 +1130,8 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects unauthorized modifications to Lambda function code which could indicate backdoor insertion.",
     ruleType: "pattern_match",
     conditions: [
-      // Field ORDER. CloudTrail writes `eventSource: lambda.amazonaws.com` BEFORE
-      // `eventName: UpdateFunctionCode`, so `UpdateFunctionCode.*lambda` had the
-      // right two words in the wrong sequence and could not match a real record.
-      // Both orders now, plus AddPermission with a wildcard principal — the way a
-      // Lambda is actually backdoored for anyone to invoke.
-      { field: "message", operator: "regex", value: "(?i)((UpdateFunctionCode|CreateFunction|UpdateFunctionConfiguration|AddPermission)[^\\n]{0,400}lambda|lambda[^\\n]{0,400}(UpdateFunctionCode|CreateFunction|AddPermission[^\\n]{0,200}(\\*|\\bAllowAll))|lambda[^\\n]{0,40}(\\bbackdoor|reverse[\\s_]?shell)|PutFunctionCode)" },
+      // Absorbed 'AWS Lambda Function Code Injection', which was a dead prose chain but named three things this rule did not read: a malicious LAYER (a layer is code, and PublishLayerVersion plus a layer ARN from an account that is not yours is the supply-chain form of this attack), environment-variable injection (Lambda's env is where the runtime hooks live -- AWS_LAMBDA_EXEC_WRAPPER and LD_PRELOAD both run attacker code before the handler), and an unauthorised trigger. Retiring a rule must not lose a token, so those went in first.
+      { field: "message", operator: "regex", value: "(?i)((UpdateFunctionCode|CreateFunction|UpdateFunctionConfiguration|AddPermission)[^\\n]{0,400}lambda|lambda[^\\n]{0,400}(UpdateFunctionCode|CreateFunction|AddPermission[^\\n]{0,200}(\\*|\\bAllowAll))|lambda[^\\n]{0,40}(\\bbackdoor|reverse[\\s_]?shell)|PutFunctionCode|PublishLayerVersion|(?:Layers|layer)[^\\n]{0,60}arn:aws:lambda:[^\\n]{0,40}:layer:|(?:UpdateFunctionConfiguration|CreateFunction)[^\\n]{0,240}(?:AWS_LAMBDA_EXEC_WRAPPER|LD_PRELOAD))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1504,21 +1485,6 @@ export const RULES_PACK05: SeedRule[] = [
   },
 
   // ── Endpoint Persistence Techniques ──────────────────────────────────────
-  {
-    name: "Windows Run Key Persistence Added",
-    description: "Detects new entries added to Windows Run/RunOnce registry keys for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Microsoft.*Windows.*CurrentVersion.*Run.*new|HKLM.*CurrentVersion.*Run.*added|registry.*run.*key.*persistence|autorun.*registry.*new.*entry)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "Windows Run Key Persistence Mechanism Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
   {
     name: "Scheduled Task Created via API",
     description: "Detects scheduled task creation using COM APIs or direct WMI bypassing command-line logging.",

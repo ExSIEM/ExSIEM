@@ -136,6 +136,86 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1128.0 ─────────────────────────────────────────────────────────────
+  // The sweep moved off the critical tier and into HIGH, where the duplicate
+  // density turned out to be worse, and where a second class shows up that the
+  // critical tier mostly did not: rules for a technique that ANOTHER rule
+  // already detects under a different name for the same behaviour. Credential
+  // stuffing is the example worth stating, below.
+  //
+  // Registry Run keys, THREE rules. The survivor is PROVEN, reads event 4657
+  // and every spelling of a registry write next to CurrentVersion\Run, and
+  // carries a not_regex so `reg query` does not read as persistence. The other
+  // two described it.
+  "Registry Persistence via Run Key Modification": "Windows Registry Run Key Persistence",
+  "Windows Run Key Persistence Added": "Windows Registry Run Key Persistence",
+  // Two GraphQL rules whose names are IDENTICAL once filler words are dropped
+  // — the name audit scored them 1.00, the highest pair in the library. The
+  // survivor reads `__schema {`, IntrospectionQuery and `__type(name`; this one
+  // read `__schema.*query`. Its two non-introspection ideas, depth-limit and
+  // batching abuse, were prose-only and never matched: GraphQL DoS is a real
+  // technique with no rule of its own, which is a lead recorded here rather
+  // than a token lost.
+  "GraphQL Introspection and Abuse": "GraphQL Introspection Abuse",
+  // A strict subset at a lower threshold. `nltest.*domain.*trust` matches the
+  // same line as the survivor's `nltest.*/domain_trusts`, and enumeration is by
+  // nature repeated, which is why the survivor counts three from one source
+  // rather than paging on the first.
+  "Active Directory Trust Relationship Enumeration": "Active Directory Forest Trust Enumeration",
+  // Absorbed rather than merely dropped: this named a malicious LAYER, an
+  // injected environment variable and an unauthorised trigger, none of which the
+  // survivor read. PublishLayerVersion, a foreign layer ARN, and the two Lambda
+  // runtime hooks (AWS_LAMBDA_EXEC_WRAPPER, LD_PRELOAD) went into it first.
+  "AWS Lambda Function Code Injection": "AWS Lambda Function Code Modification",
+  // DoH twice. The survivor is PROVEN and reads the resolver hostnames and
+  // /dns-query next to a scripting user-agent; this one read
+  // `DNS.*over.*HTTPS.*bypass`. Its distinct idea — DoH used to evade corporate
+  // filtering, a policy question rather than a threat one — was never detectable
+  // from the prose it was written in, and is recorded here as a gap.
+  "DNS-over-HTTPS (DoH) Abuse": "DoH (DNS over HTTPS) C2 Tunneling",
+  //
+  // ── The credential-stuffing cluster: five rules for password spraying ─────
+  //
+  // Spray and stuffing are indistinguishable in an authentication log. Both
+  // look like many distinct usernames failing from one source, and "Password
+  // Spray - Failed Logins to Multiple Accounts" already counts exactly that —
+  // PROVEN, critical, threshold 10 grouped by source IP with uniqueField user.
+  // Four rules were describing that same event and reaching it through prose:
+  //
+  //   credential.*stuff.*internal.*app      login.*fail.*many.*different.*user
+  //   streaming.*platform.*credential.*stuff    API.*auth.*failure.*mass
+  //
+  // "Streaming Platform Credential Stuffing" is also SECTOR-FLAVOURED, the class
+  // named in the 2.1118.0 entry below: a log line does not say which industry it
+  // came from.
+  //
+  // What actually separates stuffing from spraying is that the password was
+  // already known to be breached — so "Credential Stuffing List Match" survives
+  // and was rewritten on the systems that say so (Entra's leakedCredentials,
+  // Okta Breached Credential Protection, Auth0 pwd_leak, an HIBP lookup).
+  "Credential Stuffing Against Internal Application": "Password Spray - Failed Logins to Multiple Accounts",
+  "Credential Stuffing Against Web Application": "Password Spray - Failed Logins to Multiple Accounts",
+  "Streaming Platform Credential Stuffing": "Password Spray - Failed Logins to Multiple Accounts",
+  "Mass API Enumeration with Credential Stuffing": "Password Spray - Failed Logins to Multiple Accounts",
+  "VPN Credential Stuffing Attack": "VPN Brute Force",
+  //
+  // ── Azure managed identity: four rules, two survivors ────────────────────
+  //
+  // "Cloud Instance Metadata Service (IMDS) Abuse" is PROVEN and owns
+  // 169.254.169.254 beside a fetch tool. "Azure Managed Identity Token Theft"
+  // survives scoped to what that rule does NOT read: Azure's identity endpoints
+  // and the App Service MSI environment pairs. These two were prose for the same
+  // thing, one of them cross-cloud but adding nothing the IMDS rule lacked.
+  "Azure Managed Identity Credential Theft": "Azure Managed Identity Token Theft",
+  "Cloud Workload Identity Token Theft": "Cloud Instance Metadata Service (IMDS) Abuse",
+  // WITHDRAWN, and the reason is a limit rather than a duplicate. The detection
+  // it wanted is real and good: a managed-identity token used from an IP that is
+  // not Azure's. It cannot be written here, because deciding "not Azure's" needs
+  // an IP-range lookup against a published service-tag list, and a correlation
+  // condition is a regex over a message. `Managed.*Identity.*external.*IP` was
+  // never going to do it. Left as a recorded gap for an enrichment that can hold
+  // a range list, not replaced with another rule that also cannot.
+  "Azure Managed Identity Used from External Network": null,
   // ── 2.1124.0 ─────────────────────────────────────────────────────────────
   // The cluster sweep continued into the vendor and malware-family space, and
   // the same rule held: in every pair below one copy was bounded and the other

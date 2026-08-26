@@ -7312,8 +7312,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const compat = read("docs/UBUNTU_24_COMPATIBILITY.md");
   ok(/Node\.js 22/.test(compat) && !/Node\.js 20 LTS \(upgraded from 18\)/.test(compat),
     "docs/UBUNTU_24_COMPATIBILITY.md must state Node.js 22, not the stale Node 20 LTS (F-010)");
-  ok(/Ubuntu 24\.04 LTS or newer/.test(compat) && !/Ubuntu 20\.04\+ through 24\.04/.test(compat),
-    "docs/UBUNTU_24_COMPATIBILITY.md must require Ubuntu 24.04+ (matches check_ubuntu), not 20.04+ (F-010)");
+  // The phrase this used to demand — "Ubuntu 24.04 LTS or newer" — went stale the
+  // other way round, and the gate went red on main for it in 2.1128.0. check_ubuntu
+  // accepts 24.04 and NOTHING else, so "or newer" was never the policy; the doc had
+  // already been corrected to "24.04 LTS only" and the assertion had not.
+  ok(/Ubuntu 24\.04 LTS only/.test(compat) && !/Ubuntu 20\.04\+ through 24\.04/.test(compat),
+    "docs/UBUNTU_24_COMPATIBILITY.md must require Ubuntu 24.04 LTS ONLY (matches check_ubuntu), not 20.04+ or 'or newer' (F-010)");
+  // Finding the stale phrase turned up the worse defect underneath it: the support
+  // matrix listed 20.04 and 22.04 as "Full Support / Tested" while the installer
+  // exits on both. An operator reading that table provisions a host the install
+  // refuses. The table now says what check_ubuntu does.
+  const matrixRow = compat.match(/^\|\s*2[02]\.04 LTS\s*\|([^|]*)\|/m);
+  ok(!matrixRow || /reject|unsupported|not supported/i.test(matrixRow[1]),
+    `docs/UBUNTU_24_COMPATIBILITY.md: the support matrix must not advertise 20.04/22.04 as supported — check_ubuntu exits on them  [row says "${matrixRow?.[1]?.trim()}"]`);
 }
 
 // ── 511. Agent README states TLS verification is ON by default (F-012) ──
@@ -17467,7 +17478,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 863;
+  const CEILING = 846;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

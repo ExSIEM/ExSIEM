@@ -1008,21 +1008,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1558.002"],
   },
-  {
-    name: "Credential Stuffing Against Internal Application",
-    description: "Detects credential stuffing attacks against internal web applications.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(credential.*stuff.*internal.*app|login.*fail.*known.*breach.*password|internal.*app.*credential.*list.*attack|breached.*credential.*test.*internal|pwned.*password.*internal.*app)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip", uniqueField: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Credential Stuffing Attack on Internal Application",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.004"],
-  },
 
   // ── MITRE ATT&CK - Discovery Extended (TA0007) ────────────────────────────
   {

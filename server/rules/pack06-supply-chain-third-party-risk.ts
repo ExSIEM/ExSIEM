@@ -538,21 +538,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Mass API Enumeration with Credential Stuffing",
-    description: "Detects credential stuffing attacks against authentication APIs.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(credential.*stuffing.*API|API.*auth.*failure.*mass|login.*API.*bulk.*attempt|credential.*list.*API.*attack|API.*authentication.*rapid.*fail)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "API Credential Stuffing Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.004"],
-  },
-  {
     name: "JWT Token Manipulation Attack",
     description: "Detects JWT token manipulation including algorithm confusion (none alg) and key confusion attacks.",
     ruleType: "pattern_match",

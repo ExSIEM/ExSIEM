@@ -518,6 +518,13 @@ export const RULES_PACK08: SeedRule[] = [
       // an interpreter one-liner. Restarting a service, running apt and tailing a
       // log are all quiet now.
       { field: "message", operator: "regex", value: "(?i)((\\bUSER|TARGET_USER)=root[^\\n]{0,90}COMMAND=[^\\n]{0,50}(/(\\bbin|\\bsbin|usr/bin)/(\\bbash|\\bsh|\\bzsh|\\bksh|\\bcsh|\\bdash|\\bfish|\\bsu|\\bscreen|\\btmux|\\bnc|\\bncat|\\bsocat|\\bperl|python[\\d.]{0,4}|\\bruby|\\benv)\\b|-i\\b|-s\\b)|COMMAND=[^\\n]{0,50}/(\\bbin|usr/bin)/(\\bbash|\\bsh|\\bzsh|\\bdash|\\bsu)\\b[^\\n]{0,90}(\\bUSER|TARGET_USER)=root|sudo\\s{1,3}-[is]\\b|sudo\\s{1,3}su\\b|sudo[^\\n]{0,30}\\b(bash|sh|zsh)\\s{1,3}-[ic]\\b|sudo[^\\n]{0,40}(\\bnsenter|\\bunshare)[^\\n]{0,30}(\\bbash|\\bsh)\\b)" },
+      // sudo logs the REQUESTED command whether it runs or not, so a denial
+      // carries `USER=root ... COMMAND=/bin/bash` word for word — and this rule
+      // was reporting "Sudo Escalation to Root Shell" on attempts sudo refused.
+      // Found in 2.1128.0 by a scenario written for the FAILURE rule next door:
+      // both fired on one denied line, at high, saying opposite things. The
+      // outcome is only ever in these words, never in the command.
+      { field: "message", operator: "not_regex", value: "(?i)(user NOT in sudoers|is not allowed to execute|command not allowed|incorrect password attempts?|authentication failure|a password is required|no tty present)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

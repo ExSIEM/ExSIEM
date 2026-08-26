@@ -105,21 +105,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110.003"],
   },
-  {
-    name: "Credential Stuffing Against Web Application",
-    description: "Detects credential stuffing attacks using breached credential pairs against web applications.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(credential.*stuffing.*detect|breached.*credential.*login.*attempt|login.*fail.*many.*different.*user|credential.*stuff.*automation|account.*takeover.*credential.*breach.*detect|stuffing.*attack.*login)" },
-    ],
-    ruleLogic: { threshold: 100, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Credential Stuffing Attack Against Web Application",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.004"],
-  },
 
   // ── Specific Protocol Exploitation ────────────────────────────────────────────
   {
@@ -706,12 +691,8 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects theft or abuse of Azure Managed Identity tokens from IMDS endpoint.",
     ruleType: "pattern_match",
     conditions: [
-      // Was firing on an AWS posture line, because `IMDS.*token.*steal` matched a
-      // report about EC2 IMDSv1. An AZURE rule accusing an AWS instance is the
-      // wrong-framework class invariant 844 exists for. It now needs Azure, MSI or
-      // managed-identity next to the theft, or the Azure metadata token endpoint
-      // itself — which is a different path from the AWS one.
-      { field: "message", operator: "regex", value: "(?i)((azure|\\bMSI\\b|managed[\\s_-]?identity)[^\\n]{0,60}token[^\\n]{0,40}(steal|stol|theft|exfil|abuse)|token[^\\n]{0,40}(steal|stol|theft|exfil)[^\\n]{0,40}(azure|\\bMSI\\b|managed[\\s_-]?identity)|169\\.254\\.169\\.254[^\\n]{0,60}(identity\\/oauth2|metadata\\/identity)|managed[\\s_-]?identity[^\\n]{0,40}escalat)" },
+      // Scoped so it does NOT restate 'Cloud Instance Metadata Service (IMDS) Abuse', which is PROVEN and already owns 169.254.169.254 next to a fetch tool. What that rule does not read is Azure's IDENTITY endpoints: the /metadata/identity/oauth2/token path with a resource, and the App Service and Functions environment pair -- IDENTITY_ENDPOINT with IDENTITY_HEADER, MSI_ENDPOINT with MSI_SECRET -- which is how a compromised function app mints a token without touching the link-local address at all. The header pair matters because reading one without the other is normal SDK behaviour; a process reading BOTH is assembling the request by hand.
+      { field: "message", operator: "regex", value: "(?i)(metadata/identity/oauth2/token|\\bIDENTITY_ENDPOINT\\b[^\\n]{0,80}\\bIDENTITY_HEADER\\b|\\bIDENTITY_HEADER\\b[^\\n]{0,80}\\bIDENTITY_ENDPOINT\\b|\\bMSI_ENDPOINT\\b[^\\n]{0,80}\\bMSI_SECRET\\b|\\bMSI_SECRET\\b[^\\n]{0,80}\\bMSI_ENDPOINT\\b|\\bhimds\\b[^\\n]{0,60}(?:token|challenge)|/var/opt/azcmagent/tokens/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1219,21 +1219,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "GraphQL Introspection and Abuse",
-    description: "Detects GraphQL API abuse including introspection queries for enumeration and deeply nested queries for DoS.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(__schema.*query|__type.*query|graphql.*introspection|graphql.*depth.*limit.*exceed|graphql.*batching.*abuse|graphql.*dos)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "GraphQL Introspection or Abuse Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595.002"],
-  },
-  {
     name: "Insecure Deserialization Exploitation",
     description: "Detects exploitation of insecure deserialization vulnerabilities in Java, PHP, Python, and .NET applications.",
     ruleType: "pattern_match",

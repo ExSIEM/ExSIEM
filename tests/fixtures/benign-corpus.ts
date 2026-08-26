@@ -1435,4 +1435,23 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug 25 10:3{i}:00 jenkins01 jenkins: 10.4.1.{i} - jdoe [25/Aug/2026:10:30:00 +0000] "GET /jenkins/job/acme-api/41{i}/console HTTP/1.1" 200 88{i}1` },
   { id: "mysql-normal-outfile-report", bucket: "policy", why: "Analysts export query results with INTO OUTFILE legitimately. The rule needs the destination to be a webroot, an ssh directory or a script extension.",
     line: `<134>Aug 25 10:3{i}:00 db01 mysqld: Query  SELECT order_id, total FROM sales WHERE day = '2026-08-2{i}' INTO OUTFILE '/var/lib/mysql-files/sales-2{i}.csv'` },
+
+  // ── 2.1128.0 ──────────────────────────────────────────────────────────────
+  // Two of these are POLICY rather than clean, and the distinction is the whole
+  // reason that bucket exists: an admin using su, or a Lambda being redeployed,
+  // is real administrative activity that a reasonable org might or might not
+  // want on a queue. Calling those false positives would be a judgement about
+  // someone else's risk appetite. The rest are clean by any standard.
+  { id: "arpwatch-new-station", bucket: "clean", why: "arpwatch announces every host it has not seen before, which is every new laptop and phone. The rule reads a flip flop, a bogon or a switch's own deny — a MAC that changed, not one that arrived.",
+    line: `<134>Aug 26 09:0{i}:00 mon01 arpwatch: new station 10.20.30.{i} aa:bb:cc:dd:ee:0{i} on eth0` },
+  { id: "sudo-successful-admin", bucket: "policy", why: "Admins use sudo all day and this is what success looks like. The failure rule needs sudo's own refusal wording; the escalation rule needs the outcome NOT to be a refusal.",
+    line: `<85>Aug 26 09:0{i}:00 web01 sudo: svc-deploy : TTY=pts/{i} ; PWD=/opt/acme ; USER=root ; COMMAND=/usr/bin/systemctl restart acme-api` },
+  { id: "su-session-closed", bucket: "clean", why: "Every su session that opens also closes, and PAM logs both. The rule reads the opening, and only for root.",
+    line: `<85>Aug 26 09:0{i}:00 web01 su: pam_unix(su-l:session): session closed for user postgres` },
+  { id: "entra-signin-no-risk", bucket: "clean", why: "Entra ID Protection scores every sign-in and nearly all of them come back clean. The rule reads the leakedCredentials risk event, not the field that names it.",
+    line: `<134>Aug 26 09:1{i}:00 aad-conn azure: SignInLogs — userPrincipalName: jdoe{i}@acme.com, riskState: none, riskLevelDuringSignIn: none, resultType: 0` },
+  { id: "azure-sdk-token-normal", bucket: "clean", why: "The Azure SDK acquires managed-identity tokens constantly and reads one environment variable at a time. The rule needs the identity endpoint path itself, or a process holding BOTH halves of the MSI pair.",
+    line: `<134>Aug 26 09:1{i}:00 func-app appsvc: Azure.Identity DefaultAzureCredential acquired a token for https://storage.azure.com/ via ManagedIdentityCredential, cached {i}59s` },
+  { id: "lambda-normal-deploy", bucket: "policy", why: "Every CI pipeline that ships a Lambda calls UpdateFunctionCode. This rule is a 'the function changed' rule by design and always was — the layer and runtime-hook branches added in 2.1128.0 fire on nothing this does not already.",
+    line: `{"eventSource":"lambda.amazonaws.com","eventName":"UpdateFunctionCode","requestParameters":{"functionName":"acme-api"},"userIdentity":{"userName":"svc-deploy"},"sourceIPAddress":"10.4.1.{i}"}` },
 ];

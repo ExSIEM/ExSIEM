@@ -1797,7 +1797,8 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects logins using credentials found in known public breach databases, indicating credential stuffing attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(credential.*stuffing.*breach.*match|HIBP.*match.*login|haveibeenpwned.*credential.*used|breached.*credential.*attempt|leaked.*password.*used)" },
+      // The one rule in the credential-stuffing cluster that is not password spraying by another name. Spray and stuffing look identical in an authentication log -- many usernames failing from one source -- and 'Password Spray - Failed Logins to Multiple Accounts' already counts that, PROVEN, with uniqueField user. What distinguishes STUFFING is that the password was already known to be breached, so this rule reads the systems that say so: Entra ID Protection's leakedCredentials risk event, Okta's Breached Credential Protection, Auth0's pwd_leak, an HIBP lookup.
+      { field: "message", operator: "regex", value: "(?i)(\\bleakedCredentials\\b|riskEventType[\"'\\s:=]{1,4}\"?leakedCredentials|(?:password|credential)[^\\n]{0,40}(?:found|detected|appears|identified)[^\\n]{0,40}(?:breach|leak|third[\\s_-]?party)|breached[\\s_-]?(?:password|credential)[^\\n]{0,40}(?:detected|blocked|rejected|used)|\\bpwd_leak\\b|haveibeenpwned|pwnedpasswords|password[^\\n]{0,30}(?:is |was )?compromis\\w{0,4}[^\\n]{0,40}(?:sign[\\s_-]?in|login|logon|block))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

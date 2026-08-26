@@ -1237,21 +1237,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Cloud-Native Advanced ─────────────────────────────────────────────────────
   {
-    name: "AWS Lambda Function Code Injection",
-    description: "Detects code injection into AWS Lambda functions to establish persistence or execute malicious code.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lambda.*function.*code.*inject|AWS.*lambda.*update.*code.*unauthori[sz]ed|lambda.*function.*malicious.*layer|lambda.*environment.*variable.*inject|AWS.*lambda.*unauthori[sz]ed.*update|lambda.*trigger.*unauthori[sz]ed.*add)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "AWS Lambda Function Code Injection",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1525"],
-  },
-  {
     name: "Azure Function App Compromise",
     description: "Detects unauthorized modifications to Azure Function Apps that could enable persistent code execution.",
     ruleType: "pattern_match",
@@ -1494,21 +1479,6 @@ export const RULES_PACK11: SeedRule[] = [
   },
 
   // ── Network Traffic Analysis Advanced ────────────────────────────────────────
-  {
-    name: "DNS-over-HTTPS (DoH) Abuse",
-    description: "Detects abuse of DNS-over-HTTPS to bypass DNS security controls and perform covert C2 or exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNS.*over.*HTTPS.*bypass|DoH.*DNS.*security.*bypass|1\\.1\\.1\\.1.*DoH.*C2|8\\.8\\.8\\.8.*DoH.*bypass.*filter|DNS.*over.*HTTPS.*anomaly|encrypted.*DNS.*bypass.*corporate)" },
-    ],
-    ruleLogic: { threshold: 10 },
-    timeWindowMinutes: 15,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "DNS-over-HTTPS Used to Bypass DNS Monitoring",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1071.004"],
-  },
   {
     name: "HTTP Proxy Chain Detected",
     description: "Detects multi-hop HTTP proxy chains used to obscure attacker origin or bypass network controls.",

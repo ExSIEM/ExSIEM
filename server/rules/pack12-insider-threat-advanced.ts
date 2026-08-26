@@ -401,21 +401,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Advanced Discovery Techniques ─────────────────────────────────────────────
   {
-    name: "Active Directory Trust Relationship Enumeration",
-    description: "Detects enumeration of AD trust relationships to plan cross-domain or cross-forest attacks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AD.*trust.*relationship.*enum|nltest.*domain.*trust|Get-ADTrust.*enum|netdom.*trust.*query|nltest.*\\/dclist.*trust|AD.*forest.*trust.*enum|domain.*trust.*enum.*lateral)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Discovery",
-    alertTitle: "Active Directory Trust Relationship Enumeration",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1482"],
-  },
-  {
     name: "Cloud Infrastructure Discovery via AWS/Azure/GCP APIs",
     description: "Detects bulk enumeration of cloud infrastructure resources via API calls.",
     ruleType: "threshold",
@@ -1236,21 +1221,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Specific Windows Registry Attacks ─────────────────────────────────────────
   {
-    name: "Registry Persistence via Run Key Modification",
-    description: "Detects new entries added to Windows Run/RunOnce registry keys for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Microsoft.*Windows.*CurrentVersion.*Run.*new|HKLM.*CurrentVersion.*Run.*new.*value|Run.*registry.*key.*new.*entry|RunOnce.*registry.*persist|registry.*run.*key.*malware.*add|Run.*key.*suspicious.*entry.*add)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Registry Run Key Persistence Entry Added",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
-  {
     name: "Registry Modification to Disable Windows Defender",
     // The Exclusions branch: adding a path/process/extension under
     // HKLM\...\Windows Defender\Exclusions\* is the quiet form of the same
@@ -1300,10 +1270,8 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects ARP spoofing attacks that can enable man-in-the-middle attacks on local networks.",
     ruleType: "pattern_match",
     conditions: [
-            // Survivor of a name-collision pair found by `npm run rules:names`. The
-      // union keeps every alternative both sides had; the twin is retired so one
-      // event raises one alert.
-      { field: "message", operator: "regex", value: "(?i)(ARP[^\\n]{0,20}spoof|ARP[^\\n]{0,20}cache[^\\n]{0,20}poison|ARP[^\\n]{0,20}poison[^\\n]{0,20}MitM|gratuitous[^\\n]{0,20}ARP[^\\n]{0,30}(suspicious|anomal|flood)|ARP[^\\n]{0,20}flood|duplicate[^\\n]{0,20}IP[^\\n]{0,40}(different[^\\n]{0,10}MAC|anomal|conflict)|ARP[^\\n]{0,20}MAC[^\\n]{0,20}(mismatch|conflict))" },
+      // Deliberately kept beside 'ARP Spoofing / ARP Poisoning Detected' rather than folded into it, and the split is the point. That rule counts GENERIC ARP anomalies -- an address that changed, a duplicate, a conflict -- at a threshold of ten, because one ARP change is Tuesday. This one reads a SENSOR'S VERDICT and fires on the first: a Cisco Dynamic ARP Inspection deny, arpwatch reporting a flip flop, an IDS naming the technique, or an attack tool by name. None of those match the counting rule -- INVALID_ARP and 'flip flop' are not in its vocabulary -- so this is added coverage, not a second opinion.
+      { field: "message", operator: "regex", value: "(?i)(%SW_DAI-\\d-(?:DHCP_SNOOPING_DENY|INVALID_ARP|ACL_DENY|SPECIAL_LOG_ENTRY)|arpwatch[^\\n]{0,70}(?:flip flop|changed ethernet address|bogon)|\\bflip flop\\b[^\\n]{0,40}(?:[0-9a-f]{2}:){2}|received packet[^\\n]{0,60}own address as source|\\b(?:arpspoof|ettercap|bettercap)\\b|ARP[^\\n]{0,30}(?:spoof|cache[\\s_-]?poison)[^\\n]{0,40}(?:detect|alert|attack|block|deny)|gratuitous ARP[^\\n]{0,40}(?:flood|storm|unsolicited))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1617,21 +1585,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "Cross-Cloud Lateral Movement Detected",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1550"],
-  },
-  {
-    name: "Cloud Workload Identity Token Theft",
-    description: "Detects theft of workload identity tokens (AWS instance profiles, Azure managed identities, GCP workload identity).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(workload.*identity.*token.*steal|instance.*profile.*credential.*theft|managed.*identity.*token.*steal|GCP.*workload.*identity.*abuse|Azure.*managed.*identity.*token.*exfil|AWS.*instance.*profile.*credential.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Cloud Workload Identity Token Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
   },
   {
     name: "Terraform/IaC Code Injection Attack",

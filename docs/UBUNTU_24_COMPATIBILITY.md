@@ -134,8 +134,12 @@ sudo apt remove docker docker-engine docker.io containerd runc
 ## Migration from Older Ubuntu Versions
 
 ### From Ubuntu 20.04/22.04
+
+Those releases are not supported and the installer rejects them, so this is a
+host upgrade rather than an in-place option:
+
 1. **Backup** your current installation
-2. **Upgrade** Ubuntu to 24.04.3 LTS
+2. **Upgrade** the host to Ubuntu 24.04 LTS — ExSIEM will not install until you have
 3. **Run** the update script: `sudo exsiem-update`
 4. **Verify** all services are running correctly
 
@@ -146,12 +150,19 @@ The PostgreSQL database is fully compatible across Ubuntu versions. No special m
 
 | Ubuntu Version | Support Level | Testing Status |
 |---------------|---------------|----------------|
-| 20.04 LTS     | Full Support  | Tested         |
-| 22.04 LTS     | Full Support  | Tested         |
+| 20.04 LTS     | **Rejected by the installer** | n/a |
+| 22.04 LTS     | **Rejected by the installer** | n/a |
 | 24.04 LTS     | Full Support  | **Fully Tested** |
 | 24.04.1       | Full Support  | Tested         |
 | 24.04.2       | Full Support  | Tested         |
 | 24.04.3 LTS   | **Optimized** | **Fully Tested** |
+
+`install.sh`'s `check_ubuntu` is the single source of truth and it accepts
+**24.04 LTS only**. This table said "Full Support / Tested" for 20.04 and 22.04
+while the installer exited on both — an operator reading it would have provisioned
+a host the install refuses. TimescaleDB, glibc and the Node 22 packages are the
+reason; `EXSIEM_ALLOW_UNSUPPORTED_OS=1` exists for CI images and is not a
+supported production path.
 
 ## Additional Resources
 

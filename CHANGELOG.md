@@ -3,6 +3,158 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1128.0] - 2026-08-26
+
+### Five credential-stuffing rules were password spraying under other names
+
+Spray and stuffing look identical in an authentication log. Both are many
+distinct usernames failing from one source, and **"Password Spray - Failed Logins
+to Multiple Accounts"** already counts precisely that — PROVEN, critical,
+threshold 10 grouped by source IP with `uniqueField: user`. Four rules were
+describing that same event and never reaching it:
+
+    credential.*stuff.*internal.*app        login.*fail.*many.*different.*user
+    streaming.*platform.*credential.*stuff  API.*auth.*failure.*mass
+
+"Streaming Platform Credential Stuffing" is also **sector-flavoured**, the class
+named in the 2.1118.0 entry: a log line does not say which industry it came from.
+"VPN Credential Stuffing Attack" went to `VPN Brute Force`, which is PROVEN and
+reads the same failures.
+
+What genuinely separates stuffing from spraying is that the password was
+**already known to be breached**, and that is a thing systems report explicitly.
+So `Credential Stuffing List Match` survives, rewritten on Entra ID Protection's
+`leakedCredentials` risk event, Okta's Breached Credential Protection, Auth0's
+`pwd_leak`, and an HIBP lookup. It is now the only rule in the cluster and it
+detects the only part of it that was ever distinguishable.
+
+### Ten more duplicates in the high tier
+
+The sweep's first full pass through `high`, where the density turned out worse
+than in `critical`:
+
+- **Registry Run keys, three rules.** The survivor is PROVEN, reads event 4657
+  and every spelling of a registry write next to `CurrentVersion\Run`, and
+  carries a `not_regex` so `reg query` does not read as persistence. The other
+  two described it in prose.
+- **GraphQL, two rules** whose names are *identical* once filler words are
+  dropped — 1.00, the highest-scoring pair in the library. The survivor reads
+  `__schema {`, `IntrospectionQuery` and `__type(name`.
+- **AD trust enumeration, two rules.** `nltest.*domain.*trust` matches the same
+  line as the survivor's `nltest.*/domain_trusts`, at a lower threshold.
+  Enumeration is repeated by nature, which is why the survivor counts three.
+- **Azure managed identity, four rules.** `Cloud Instance Metadata Service (IMDS)
+  Abuse` is PROVEN and owns `169.254.169.254` beside a fetch tool.
+  `Azure Managed Identity Token Theft` survives, scoped to what that rule does
+  **not** read: the `/metadata/identity/oauth2/token` path, and the App Service
+  and Functions environment pairs — `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`,
+  `MSI_ENDPOINT` with `MSI_SECRET`. That is how a compromised function app mints
+  a token without touching the link-local address at all, and the pair matters
+  because reading one variable is normal SDK behaviour while reading both is
+  assembling the request by hand.
+- **DoH, two rules.** The survivor reads resolver hostnames and `/dns-query` next
+  to a scripting user-agent.
+
+`AWS Lambda Function Code Injection` was **absorbed rather than dropped**. It was
+dead prose, but it named three things the survivor did not read: a malicious
+**layer** (a layer is code, and `PublishLayerVersion` plus a layer ARN from
+someone else's account is the supply-chain form of this), an injected
+**environment variable** (`AWS_LAMBDA_EXEC_WRAPPER` and `LD_PRELOAD` both run
+attacker code before the handler), and an unauthorised trigger. Those went into
+the survivor first — retiring a rule must never lose a token.
+
+### One withdrawal for a limit, not a duplicate
+
+`Azure Managed Identity Used from External Network` wanted something real and
+good: a managed-identity token used from an IP that is not Azure's. It cannot be
+written here. Deciding "not Azure's" needs an IP-range lookup against a published
+service-tag list, and a correlation condition is a regex over a message —
+`Managed.*Identity.*external.*IP` was never going to do it.
+
+Withdrawn and recorded as a gap for an enrichment that can hold a range list,
+rather than replaced by another rule that also cannot answer the question. A rule
+that cannot fire is worse than a missing one: the coverage is on the board and
+the detection is not.
+
+### A PROVEN rule was reporting the opposite of the truth
+
+Writing a scenario for the sudo **failure** rule made both sudo rules fire on one
+line, at high, saying contradictory things.
+
+**sudo logs the requested command whether it runs or not.** A denial reads:
+
+    sudo: jdoe : user NOT in sudoers ; TTY=pts/0 ; USER=root ; COMMAND=/bin/bash
+
+`USER=root ... COMMAND=/bin/bash` is there word for word, so `Sudo Escalation to
+Root Shell Detected` — PROVEN, and correct on successful escalations — was
+raising a root-shell alert on attempts sudo had refused. The outcome is only ever
+in the refusal wording, never in the command, so that wording is now a
+`not_regex`. A benign template holds a successful admin sudo open on the other
+side.
+
+The three privilege-escalation rules around it were rewritten on what each system
+actually writes, and they no longer overlap: sudo's own refusals
+(`user NOT in sudoers`, `N incorrect password attempts`, `no tty present`), su and
+polkit's (`FAILED su for`, `BAD SU`, `Error executing command as another user:
+Not authorized`), and the successful `session opened for user root`.
+
+### ARP: a split kept on purpose
+
+`ARP Spoofing / ARP Cache Poisoning` was **not** folded into
+`ARP Spoofing / ARP Poisoning Detected`, and the reason is worth stating because
+most pairs in this release went the other way. That rule counts *generic* ARP
+anomalies — an address that changed, a duplicate, a conflict — at a threshold of
+ten, because one ARP change is Tuesday. This one reads a **sensor's verdict** and
+fires on the first: a Cisco Dynamic ARP Inspection deny (`%SW_DAI-4-INVALID_ARP`),
+arpwatch reporting a `flip flop`, an IDS naming the technique, or an attack tool
+by name. None of those are in the counting rule's vocabulary, so this is added
+coverage rather than a second opinion on the same line.
+
+### The build was red on main before this started
+
+`test:gate` was failing on a docs invariant that had nothing to do with rules,
+and it is worth two paragraphs because the failure hid a worse defect.
+
+The assertion demanded `docs/UBUNTU_24_COMPATIBILITY.md` contain the phrase
+"Ubuntu 24.04 LTS or newer". `install.sh`'s `check_ubuntu` accepts **24.04 and
+nothing else** — TimescaleDB, glibc and the Node 22 packages are the reason — so
+"or newer" was never the policy. The doc had already been corrected to
+"24.04 LTS only"; the assertion had not, and went stale in the safe-sounding
+direction.
+
+Underneath it, the document's own support matrix still listed **20.04 and 22.04
+as "Full Support / Tested"** while the installer exits on both. An operator
+reading that table provisions a host the install refuses. The table now says what
+`check_ubuntu` does, the migration section says plainly that those releases are a
+host upgrade rather than an option, and a second assertion pins the matrix so it
+cannot drift back — shown to fail by restoring the old row.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| detection efficacy | 857/857 | **869/869** (floor 636) |
+| false positives, clean corpus | 0.00% | **0.00%** |
+| alert multiplicity (mean / worst / covered) | 1.47 / 4 / 807 | **1.47 / 4 / 818** |
+| rules PROVEN | 604 | **608** |
+| rules UNTESTED | 886 | **868** |
+| critical + UNTESTED | 119 | **115** |
+| high + UNTESTED | 571 | **561** |
+| prose-chain conditions (ratchet) | 863 | **846** |
+| shipped rules | 1,513 | **1,499** |
+
+Fifteen retirements against six rewrites is the widest ratio in this sequence,
+and the shipped count fell by fourteen. That is the honest direction: a rule that
+has never matched anything is not a detection, and five names for one technique
+is one detection with four extra rows on a queue.
+
+Every gate was run on a reseeded database — `test:gate` (3,117 invariants),
+efficacy, both benches, `rules:healthy`, `rules:reachable`, `rules:deadbranch`,
+`rules:collide`, `rules:verify`, `parsers:claims` and `repo-integrity` — all
+green. Nothing here was exercised against a live customer estate; the corpora are
+curated, and the false-positive rate is a lower bound on noise rather than a
+guarantee.
+
 ## [2.1127.0] - 2026-08-26
 
 ### Changed

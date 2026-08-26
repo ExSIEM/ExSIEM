@@ -197,21 +197,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
   },
-  {
-    name: "Streaming Platform Credential Stuffing",
-    description: "Detects credential stuffing against streaming platform accounts.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(streaming.*platform.*credential.*stuff|Netflix.*credential.*attack|streaming.*login.*fail.*mass|video.*platform.*account.*stuff|OTT.*platform.*credential.*attack)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "src_ip", uniqueField: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Credential Access",
-    alertTitle: "Streaming Platform Credential Stuffing Attack",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.004"],
-  },
 
   // ── Advanced Threat Detection - Kernel Telemetry ─────────────────────────
   {
