@@ -754,7 +754,20 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects use of cloud sync clients (Dropbox, Box, OneDrive personal, Google Backup) syncing from sensitive work directories.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Dropbox.*sync.*confidential|OneDrive.*personal.*sync.*sensitive|Box.*upload.*restricted|GoogleDriveFS.*sync.*internal|iCloud.*corporate.*data)" },
+      // Kept apart from 'Cloud Storage Exfiltration Tooling (rclone/Mega/S3)',
+      // which is PROVEN and reads command lines. This is the CASB and proxy
+      // view of the same goal reached a different way: the sanctioned sync
+      // client driving a PERSONAL account. Every branch needs that instance
+      // value, or a consumer endpoint with an eight-digit byte count -- never
+      // merely the app name beside an activity field. The first draft required
+      // a FIELD rather than a VALUE and fired on `app=OneDrive
+      // instance_type=corporate activity=Upload`, which is the product working.
+      // That is the identical mistake the proxy rule made one release earlier,
+      // caught the identical way, by a benign template written for it. A
+      // corporate-tenant upload that is merely LARGE is left to 'Large File
+      // Upload to External Storage', which already reads exactly that and is a
+      // DLP question rather than this one.
+      { field: "message", operator: "regex", value: "(?i)((?:app|cloud_?app)[\"\\'\\s:=]{1,4}\"?(?:Dropbox|OneDrive|Box|Google ?Drive|MEGA)\\b[^\\n]{0,160}(?:instance_?type|tenant|account_?type)[\"\\'\\s:=]{1,4}\"?(?:personal|unsanctioned|consumer|unmanaged)|(?:instance_?type|tenant|account_?type)[\"\\'\\s:=]{1,4}\"?(?:personal|unsanctioned|consumer|unmanaged)\\b[^\\n]{0,120}(?:Dropbox|OneDrive|Box|Google ?Drive|MEGA)|(?:dropbox|box\\.com|drive\\.google|onedrive\\.live|1drv\\.ms|mega\\.nz)[^\\n]{0,120}\\b(?:upload|POST|PUT)\\b[^\\n]{0,60}\\b\\d{8,}\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1424,21 +1437,6 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── Network Protocol Abuse ────────────────────────────────────────────────
   {
-    name: "IPv6 Router Advertisement Spoofing",
-    description: "Detects rogue IPv6 RA messages used for network traffic interception (MitM).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*IPv6.*RA.*detected|Router.*Advertisement.*spoof|IPv6.*RA.*unauthori[sz]ed.*source|fake.*RA.*flood.*IPv6|mitm.*ipv6.*ra.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "IPv6 Router Advertisement Spoofing Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557"],
-  },
-  {
     name: "SMB Relay Attack Detected",
     description: "Detects NTLM over SMB relay attacks where authentication is intercepted and relayed.",
     ruleType: "pattern_match",
@@ -1533,21 +1531,6 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     alertTitle: "SSH Tunneling/Pivoting Detected",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1572"],
-  },
-  {
-    name: "Remote Desktop Protocol Lateral Movement",
-    description: "Detects RDP connections from internal hosts to other internal hosts indicating lateral movement.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RDP.*internal.*to.*internal|mstsc.*lateral.*connect|Remote.*Desktop.*internal.*pivot|\\b4624\\b.*Type.*10.*RDP|RDP.*logon.*new.*workstation)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user", uniqueField: "dst_host" },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Lateral Movement",
-    alertTitle: "RDP Lateral Movement Pattern Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.001"],
   },
 
   // ── Cloud Storage Attacks ─────────────────────────────────────────────────

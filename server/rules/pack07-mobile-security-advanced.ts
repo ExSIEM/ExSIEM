@@ -583,21 +583,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1071"],
   },
   {
-    name: "TOR Exit Node Connection Detected",
-    description: "Detects connections to or from known TOR exit nodes from corporate networks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TOR.*exit.*node.*connection|onion.*router.*detect|Tor.*network.*traffic|TOR.*IP.*blocklist.*hit|dark.*web.*TOR.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "TOR Network Connection Detected from Corporate Network",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1090.003"],
-  },
-  {
     name: "Large ICMP Payload Covert Channel",
     description: "Detects large ICMP packets used as covert data exfiltration channels.",
     ruleType: "pattern_match",
@@ -773,21 +758,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "New Bluetooth Device Paired on Corporate Endpoint",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1011"],
-  },
-  {
-    name: "Screen Capture Tool Execution",
-    description: "Detects execution of screen capture or recording tools on corporate endpoints.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(screen.*capture.*tool.*exec|OBS.*recording.*corp.*device|screenshot.*bulk.*capture|screen.*record.*sensitive.*app|keylogger.*screen.*capture.*detect)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "Screen Capture Tool Executed on Corporate Device",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1113"],
   },
 
   // ── Threat Intelligence - APT Campaigns ──────────────────────────────────
@@ -1316,7 +1286,13 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects indicators of hardware keylogger devices attached to endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hardware.*keylogger.*detect|USB.*keylogger.*insert|PS2.*keylogger.*detect|HID.*device.*unusual.*keystroke|keyboard.*intercept.*hardware)" },
+      // Worth saying plainly what this can and cannot see. A passive inline
+      // PS/2 or USB keylogger emits NOTHING -- it is wire, and no log will ever
+      // name it. What this detects is the class that enumerates as a device: a
+      // commodity logger presenting a second HID keyboard, or a BadUSB payload
+      // doing the same. Windows' driver-install record is the evidence, and the
+      // vendor names are the ones sold openly for this.
+      { field: "message", operator: "regex", value: "(?i)(\\bBadUSB\\b|(?:Driver Management|DriverInstall|\\b20001\\b)[^\\n]{0,90}HID\\\\VID_[0-9A-F]{4}[^\\n]{0,50}(?:keyboard|\\bkbd\\b)|(?:new|second|additional|unexpected|rogue)[^\\n]{0,30}(?:HID |USB )?keyboard[^\\n]{0,40}(?:enumerat|attach|install|connect)|keyboard[^\\n]{0,30}(?:HID|device)[^\\n]{0,40}(?:unauthori[sz]ed|unapproved|blocked|unknown vendor)|\\b(?:KeyGrabber|AirDrive|KeyCarbon)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1454,21 +1430,6 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Data Exfiltration Techniques ──────────────────────────────────────────
   {
-    name: "Exfiltration via Slack Webhook",
-    description: "Detects data exfiltration using Slack incoming webhooks as outbound channel.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slack.*webhook.*data.*send|Slack.*incoming.*webhook.*exfil|hooks\\.slack\\.com.*data.*post|Slack.*webhook.*file.*upload.*suspicious|slack.*webhook.*C2.*use)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Data Exfiltration via Slack Webhook",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1567"],
-  },
-  {
     name: "Data Exfiltration via Paste Site",
     description: "Detects corporate data posted to public paste sites (Pastebin, GitHub Gists).",
     ruleType: "pattern_match",
@@ -1482,21 +1443,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "Corporate Data Posted to Public Paste Site",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567"],
-  },
-  {
-    name: "Exfiltration via FTP to External Server",
-    description: "Detects FTP uploads to external servers indicating data exfiltration.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FTP.*upload.*external|ftp.*PUT.*external.*server|FTP.*STOR.*large.*external|FTP.*data.*transfer.*exfil|ftp.*upload.*corp.*data)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "FTP Data Exfiltration to External Server",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048.003"],
   },
   {
     name: "Exfiltration via Email Attachment Chain",
@@ -1692,21 +1638,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "MFA Disabled for a User Account",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1556.006"],
-  },
-  {
-    name: "Connection to Bulletproof Hosting Provider",
-    description: "Detects connections to ASNs known for bulletproof hosting used by cybercriminals.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bulletproof.*hosting.*connect|AS.*bulletproof.*TI.*hit|cybercrime.*friendly.*hosting|AS.*known.*criminal.*hosting|bulletproof.*ASN.*connection)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Connection to Bulletproof Hosting Provider",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1583.003"],
   },
   {
     name: "Passive DNS Similarity to Known Bad Domain",

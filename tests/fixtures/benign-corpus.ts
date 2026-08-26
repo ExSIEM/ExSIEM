@@ -1454,4 +1454,27 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 26 09:1{i}:00 func-app appsvc: Azure.Identity DefaultAzureCredential acquired a token for https://storage.azure.com/ via ManagedIdentityCredential, cached {i}59s` },
   { id: "lambda-normal-deploy", bucket: "policy", why: "Every CI pipeline that ships a Lambda calls UpdateFunctionCode. This rule is a 'the function changed' rule by design and always was — the layer and runtime-hook branches added in 2.1128.0 fire on nothing this does not already.",
     line: `{"eventSource":"lambda.amazonaws.com","eventName":"UpdateFunctionCode","requestParameters":{"functionName":"acme-api"},"userIdentity":{"userName":"svc-deploy"},"sourceIPAddress":"10.4.1.{i}"}` },
+
+  // ── 2.1135.0 ──────────────────────────────────────────────────────────────
+  // Most of this release's rewrites detect a TOOL or a SETTING, and the routine
+  // half of each is what these hold open: the same sync client on the corporate
+  // tenant, the same screen recorder in a meeting, the same RDP session an admin
+  // opens every morning. Two of them are the specific line the rule was written
+  // NOT to fire on — a resolver answering normally, a NetworkPolicy being read.
+  { id: "casb-corporate-tenant-upload", bucket: "clean", why: "The sanctioned OneDrive tenant is where corporate files are supposed to go. The rule reads a personal or unsanctioned instance, or an eight-digit byte count on a consumer endpoint.",
+    line: `<134>Aug 26 11:0{i}:00 casb01 netskope: app=OneDrive instance_type=corporate user=jdoe{i}@acme.com activity=Upload object=Q3-plan.pptx bytes=41982 policy=allow` },
+  { id: "k8s-networkpolicy-read", bucket: "clean", why: "Every controller and dashboard lists NetworkPolicies constantly. The rule reads delete and patch, and a pod that sidesteps the CNI.",
+    line: `<134>Aug 26 11:0{i}:00 k8s-api audit: verb=list resource=networkpolicies namespace=payments user=system:serviceaccount:kube-system:controller` },
+  { id: "fw-normal-asn-enrichment", bucket: "clean", why: "Every allowed flow carries an as_owner once enrichment is on. The rule needs the label to say bulletproof, or an abuse score of ninety and above.",
+    line: `<134>Aug 26 11:1{i}:00 fw01 PaloAlto: TRAFFIC allow 10.4.1.{i} -> 151.101.1.{i}:443 as_owner=Fastly Inc threat_class=cdn abuse_score=0 app=ssl` },
+  { id: "teams-meeting-recording", bucket: "clean", why: "Meeting recorders capture the screen by design and every org runs one. The rule reads the tools an operator reaches for — psr.exe headless, gdigrab, CopyFromScreen — not the fact of a capture.",
+    line: `<13>Aug 26 11:1{i}:00 ws-447{i} Sysmon: Process Create: CommandLine: "C:\\Program Files\\Microsoft\\Teams\\current\\Teams.exe" --type=renderer --enable-features=ScreenCapture` },
+  { id: "dnsmasq-normal-answer", bucket: "clean", why: "A resolver answers millions of queries a day. The rule reads the protection FIRING — dnsmasq's own rebind message, or unbound refusing a private address from upstream.",
+    line: `<134>Aug 26 11:2{i}:00 gw01 dnsmasq[81{i}]: reply api.acme.com is 151.101.1.{i}` },
+  { id: "usb-storage-enumerated", bucket: "clean", why: "USB devices are installed all day and most are storage or a mouse. The keylogger rule needs a KEYBOARD to enumerate, or one of the vendor names sold for the purpose.",
+    line: `<13>Aug 26 11:2{i}:00 ws-447{i} Microsoft-Windows-UserPnp: 20001 Driver Management concluded the process to install driver for Device Instance ID USB\\VID_0781&PID_558{i} — mass storage device` },
+  { id: "rdp-console-logon", bucket: "clean", why: "Logon type 2 is someone at the keyboard and type 5 is a service. Only type 10 is RemoteInteractive, which is what the lateral-movement counter reads.",
+    line: `<13>Aug 26 11:3{i}:00 ws-447{i} Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Logon Type: 2 Account Name: jdoe{i} Source Network Address: -` },
+  { id: "sysinternals-psexec-help", bucket: "policy", why: "Admins run PsExec legitimately, and the tooling rule is a 'this tool ran' rule by design. Kept as POLICY rather than counted against the rate, because whether PsExec should alert is a judgement about someone else's estate.",
+    line: `<13>Aug 26 11:3{i}:00 srv-1{i} Sysmon: Process Create: CommandLine: psexec.exe \\\\srv-1{i} -s -accepteula cmd /c ipconfig /all` },
 ];

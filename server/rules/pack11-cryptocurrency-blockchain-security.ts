@@ -371,21 +371,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Threat Intelligence Integration Rules ─────────────────────────────────────
   {
-    name: "Bulletproof Hosting Provider Communication",
-    description: "Detects network connections to known bulletproof hosting providers commonly used for C2 and malware distribution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bulletproof.*hosting.*connect|BPH.*provider.*C2|bulletproof.*IP.*communication|known.*BPH.*ASN.*connect|rogue.*hosting.*provider.*traffic|bulletproof.*ISP.*malware)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Bulletproof Hosting Provider Connection Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1583.003"],
-  },
-  {
     name: "Threat Intel - IOC Hash Match",
     description: "Detects execution of files matching known malware hashes from threat intelligence feeds.",
     ruleType: "pattern_match",
@@ -1467,7 +1452,13 @@ export const RULES_PACK11: SeedRule[] = [
       // strings in the framework, and they show up in proxy and web logs. The
       // module invocations are the other half, since an operator running
       // Invoke-Mimikatz through Empire leaves the cmdlet name in script-block logs.
-      { field: "message", operator: "regex", value: "(?i)(\\bInvoke-Empire\\b|\\bEmpireProject\\b|BC[\\s_-]?Security[^\\n]{0,24}Empire|Empire[\\s_-]?(stager|launcher|listener|agent)\\b|\\/admin\\/get\\.php|\\/news\\.php[^\\n]{0,50}(session|SESSIONID)|\\/login\\/process\\.php|(DownloadString|DownloadData)[^\\n]{0,80}(\\/admin\\/get\\.php|\\/login\\/process\\.php|\\/news\\.php))" },
+      // 2.1135.0 absorbed "Empire/PowerSploit Post-Exploitation", a dead prose
+      // chain that nonetheless named a whole toolkit this rule did not read.
+      // Empire ships PowerSploit and the two are used together, so the cmdlet
+      // names belong beside the C2 URIs rather than in a second rule that
+      // would fire on the same intrusion. Invoke-Mimikatz, Get-GPPPassword and
+      // PowerView are exact function names, which is why they need no context.
+      { field: "message", operator: "regex", value: "(?i)(\\bInvoke-Empire\\b|\\bEmpireProject\\b|BC[\\s_-]?Security[^\\n]{0,24}Empire|Empire[\\s_-]?(stager|launcher|listener|agent)\\b|\\/admin\\/get\\.php|\\/news\\.php[^\\n]{0,50}(session|SESSIONID)|\\/login\\/process\\.php|(DownloadString|DownloadData)[^\\n]{0,80}(\\/admin\\/get\\.php|\\/login\\/process\\.php|\\/news\\.php)|\\bPowerSploit\\b|\\bInvoke-(?:Mimikatz|TokenManipulation|Shellcode|UserHunter|ReflectivePEInjection)\\b|\\bGet-GPPPassword\\b|\\bPowerView\\b|\\bPowerUp\\b[^\\n]{0,40}(?:escalat|privesc|Invoke-AllChecks))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

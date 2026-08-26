@@ -1204,4 +1204,28 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1552.005", desc: "Process reads both App Service MSI environment variables", line: "<134>Aug 26 09:16:00 func-app appsvc: process 4412 read IDENTITY_ENDPOINT and IDENTITY_HEADER from the environment, then issued a token request by hand" },
   { technique: "T1195.002", desc: "Lambda gains a layer from a foreign account", line: '{"eventSource":"lambda.amazonaws.com","eventName":"UpdateFunctionConfiguration","requestParameters":{"functionName":"acme-api","layers":["arn:aws:lambda:us-east-1:999988887777:layer:helper:3"]},"sourceIPAddress":"10.9.9.9"}' },
   { technique: "T1546", desc: "Lambda runtime hook injected through the environment", line: '{"eventSource":"lambda.amazonaws.com","eventName":"UpdateFunctionConfiguration","requestParameters":{"functionName":"acme-api","environment":{"variables":{"AWS_LAMBDA_EXEC_WRAPPER":"/tmp/wrap.sh"}}},"sourceIPAddress":"10.9.9.9"}' },
+
+  // ── 2.1135.0 — one-filler-word duplicates, and the seven survivors ───────
+  // Six of this release's sixteen retirements differ from their survivor by a
+  // single filler word ("Detected", "Execution", "Bypassed"). What is below is
+  // the seven rules that were kept and rewritten, on what each system writes.
+  { technique: "T1567.002", desc: "CASB records an upload to a personal Dropbox tenant", line: "<134>Aug 26 11:01:00 casb01 netskope: app=Dropbox instance_type=personal user=jdoe@acme.com activity=Upload object=Q3-pipeline.xlsx bytes=48211904 policy=allow" },
+  { technique: "T1567.002", desc: "Large upload to a consumer OneDrive endpoint", line: '<14>Aug 26 11:02:00 proxy01 squid: 10.4.1.9 TCP_TUNNEL/200 "PUT https://onedrive.live.com/upload?authkey=9f2b HTTP/1.1" 200 419237764 user=jdoe' },
+  { technique: "T1562.007", desc: "NetworkPolicy deleted through the Kubernetes API", line: '<134>Aug 26 11:05:00 k8s-api audit: verb=delete resource=networkpolicies namespace=payments name=default-deny-egress user=svc-deploy sourceIPs=["10.9.9.9"]' },
+  { technique: "T1562.007", desc: "Pod created on the node network, sidestepping the CNI", line: '<134>Aug 26 11:06:00 k8s-api audit: verb=create resource=pods namespace=payments object={"hostNetwork":true,"containers":[{"image":"alpine"}]} user=svc-deploy' },
+  { technique: "T1071.001", desc: "Firewall enriches a destination as bulletproof hosting", line: "<134>Aug 26 11:10:00 fw01 PaloAlto: TRAFFIC allow 10.4.1.9 -> 203.0.113.44:443 as_owner=Stark Industries Bulletproof Hosting LLC threat_class=bulletproof-hosting app=ssl" },
+  { technique: "T1113", desc: "Problem Steps Recorder started headlessly", line: "<13>Aug 26 11:15:00 ws-4471 Sysmon: Process Create: CommandLine: psr.exe /start /output C:\\Users\\Public\\out.zip /gui 0 /sc 1" },
+  { technique: "T1113", desc: "ffmpeg recording the desktop with gdigrab", line: "<13>Aug 26 11:16:00 ws-4471 Sysmon: Process Create: CommandLine: ffmpeg.exe -f gdigrab -framerate 5 -i desktop C:\\Users\\Public\\cap.mkv" },
+  { technique: "T1113", desc: "PowerShell screenshot stager calls CopyFromScreen", line: "<13>Aug 26 11:17:00 ws-4471 PowerShell: $g=[Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size)" },
+  { technique: "T1090", desc: "dnsmasq blocks a rebinding answer", line: "<134>Aug 26 11:20:00 gw01 dnsmasq[812]: possible DNS-rebind attack detected: pwn.rebind.it" },
+  { technique: "T1090", desc: "unbound rejects a private address from upstream", line: "<134>Aug 26 11:21:00 res01 unbound: [812:0] info: reply from upstream is private address for evil-corp.example" },
+  { technique: "T1056.001", desc: "A second HID keyboard enumerates on a workstation", line: "<13>Aug 26 11:25:00 ws-4471 Microsoft-Windows-UserPnp: 20001 Driver Management concluded the process to install driver for Device Instance ID HID\\VID_04D9&PID_1603 — additional USB keyboard attached" },
+  { technique: "T1021.001", desc: "Remote desktop logon to a new internal host", line: "<13>Aug 26 11:30:00 srv-12 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Logon Type: 10 Account Name: svc-admin Source Network Address: 10.4.1.9" },
+  { technique: "T1021.001", desc: "RemoteConnectionManager records a successful RDP connection", line: "<13>Aug 26 11:31:00 srv-13 Microsoft-Windows-TerminalServices-RemoteConnectionManager: 1149 Remote Desktop Services: User authentication succeeded. User: CORP\\svc-admin Source Network Address: 10.4.1.9" },
+  // Deliberately just the cmdlet. The first draft of this line carried a download
+  // cradle as well and fired FIVE rules — every one of them correctly, but the
+  // corpus is meant to test one thing per line, and a scenario that inflates the
+  // multiplicity worst case is measuring the scenario rather than the library.
+  { technique: "T1059.001", desc: "PowerSploit credential cmdlet executed", line: "<13>Aug 26 11:35:00 ws-4471 Sysmon: Process Create: CommandLine: powershell.exe Invoke-Mimikatz -DumpCreds -Verbose" },
+  { technique: "T1021.002", desc: "SharpRDP used for remote execution", line: "<13>Aug 26 11:36:00 ws-4471 Sysmon: Process Create: CommandLine: SharpRDP.exe computername=srv-12 command=\"cmd.exe /c whoami\" username=CORP\\svc-admin" },
 ];

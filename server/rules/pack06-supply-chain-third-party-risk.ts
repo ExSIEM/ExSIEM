@@ -1100,21 +1100,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── DNS Security Advanced ─────────────────────────────────────────────────
   {
-    name: "DNS Rebinding Attack Detected",
-    description: "Detects DNS rebinding attacks used to bypass same-origin policy restrictions.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNS.*rebinding.*attack|rebinding.*192\\.168\\.|DNS.*TTL.*0.*rebind|rebind\\.it.*attack|DNS.*rebind.*localhost.*192)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "DNS Rebinding Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1584.002"],
-  },
-  {
     name: "Malicious DNS CNAME Redirect Chain",
     description: "Detects DNS CNAME chains redirecting to malicious infrastructure for phishing.",
     ruleType: "pattern_match",
@@ -1498,21 +1483,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Multiple Containers Running as Root User",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1610"],
-  },
-  {
-    name: "Kubernetes Network Policy Bypassed",
-    description: "Detects pods communicating outside defined Kubernetes network policy rules.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NetworkPolicy.*bypass.*detected|k8s.*pod.*communication.*unallowed|kubernetes.*network.*policy.*violation|pod.*egress.*unauthori[sz]ed.*networkpolicy|calico.*policy.*violation)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "host" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Kubernetes Network Policy Bypass Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1599"],
   },
   {
     name: "Admission Webhook Modification",

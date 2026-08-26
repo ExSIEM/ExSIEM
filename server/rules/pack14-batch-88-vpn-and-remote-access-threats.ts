@@ -12,21 +12,6 @@ import type { SeedRule } from "./types";
 export const RULES_PACK14: SeedRule[] = [
   // ── Batch 88: VPN and Remote Access Threats ───────────────────────────────────
   {
-    name: "Unauthorized RDP Lateral Movement",
-    description: "Detects suspicious RDP lateral movement between internal hosts",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rdp.*lateral.*movement|4648.*rdp.*explicit.*cred|mstsc.*unusual.*internal|rdp.*new.*host.*chain|\\bSharpRDP|Invoke-RDP|rdp.*pass.*hash|rdp.*multiple.*hop|terminal.*service.*spray|4624.*logon.*type.*10.*new.*host)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Suspicious RDP Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.001"],
-  },
-  {
     name: "SSH Lateral Movement Chain",
     description: "Detects chained SSH connections indicative of lateral movement",
     ruleType: "pattern_match",
@@ -79,21 +64,6 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 90: Malware Families ─────────────────────────────────────────────────
-  {
-    name: "Empire/PowerSploit Post-Exploitation",
-    description: "Detects Empire or PowerSploit post-exploitation framework activity",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell.*empire|PowerSploit|Invoke-Empire|empire.*stager|Invoke-Mimikatz|Invoke-TokenManipulation|Get-GPPPassword|Invoke-Shellcode|\\bPowerView|Invoke-UserHunter|PowerUp.*escalation)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Empire/PowerSploit Post-Exploitation Activity",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.001"],
-  },
   {
     name: "Sliver C2 Framework Activity",
     description: "Detects Sliver open-source C2 framework signatures",
@@ -1878,21 +1848,6 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 126 – Network/Firewall & CEF LOLBins ───────────────────────────
-  {
-    name: "SMB Lateral Movement Detected",
-    description: "Detects SMB (port 445) traffic patterns indicating lateral movement via admin shares.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SMB.*lateral.*movement|DPT=445.*lateral|SMB.*admin.*share.*access|lateral.*movement.*445|smb.*lateral.*movement.*internal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "SMB Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.002"],
-  },
   {
     name: "BITSAdmin Used for Download",
     description: "Detects bitsadmin.exe used for LOLBin file download bypassing security controls.",

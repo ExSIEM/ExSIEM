@@ -1398,21 +1398,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTechniqueIds: ["T1567"],
   },
   {
-    name: "Exfiltration via Cloud Sync Clients",
-    description: "Detects large data uploads via cloud sync clients (Dropbox, OneDrive, Box, Google Drive) from sensitive systems.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dropbox.*upload.*large|onedrive.*sync.*sensitive.*data|google.*drive.*bulk.*upload|box.*sync.*anomaly.*volume|icloud.*drive.*upload.*sensitive|cloud.*sync.*client.*data.*exfil)" },
-    ],
-    ruleLogic: { threshold: 500, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Bulk Data Exfiltration via Cloud Sync Client",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1567.002"],
-  },
-  {
     name: "Exfiltration via Encrypted Messaging Apps",
     description: "Detects data sent through encrypted messaging applications (Signal, Telegram, WhatsApp) from corporate endpoints.",
     ruleType: "pattern_match",
@@ -1717,21 +1702,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "Thunderbolt/DMA Physical Attack Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1200"],
-  },
-  {
-    name: "Hardware Keylogger Detection",
-    description: "Detects indicators of hardware keyloggers installed between keyboard and system.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hardware.*keylogger.*detect|PS2.*USB.*keylogger.*device|keyboard.*intercept.*hardware|USB.*HID.*anomaly.*keyboard|keylogger.*device.*new.*USB.*input|BadUSB.*keylogger)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "Hardware Keylogger Device Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1056.004"],
   },
 
   // ── CI/CD Pipeline & DevOps Security ─────────────────────────────────────────

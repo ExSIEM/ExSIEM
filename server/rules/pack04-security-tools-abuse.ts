@@ -493,7 +493,14 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects execution of screen capture tools that may be used to collect sensitive information displayed on screen.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(screenshot.*tool.*exec|BitBlt.*screen.*capture|screen.*capture.*automated|GDI.*screenshot.*bulk|screencapture.*remote.*exec|keylogger.*screen)" },
+      // The tools, not the word 'screenshot'. psr.exe is Windows' own Problem
+      // Steps Recorder and a documented LOLBAS for exactly this; CopyFromScreen
+      // is the .NET call every PowerShell screenshot stager uses; ffmpeg with
+      // gdigrab or x11grab is a screen recorder no matter what the binary is
+      // called. The Linux and macOS binaries are listed by name because they
+      // take a filename argument, which is what separates a capture from a help
+      // message.
+      { field: "message", operator: "regex", value: "(?i)(\\bpsr\\.exe\\b[^\\n]{0,40}(?:/start|/output)|nircmd(?:\\.exe)?[^\\n]{0,30}savescreenshot|\\bscreencapture\\b[^\\n]{0,40}(?:-[a-z]{1,3}\\b|\\.png)|\\b(?:scrot|xwd|gnome-screenshot|spectacle|maim|flameshot)\\b[^\\n]{0,40}(?:-[a-z]\\b|\\.png)|ffmpeg[^\\n]{0,60}-f\\s{0,2}(?:gdigrab|x11grab|avfoundation)|CopyFromScreen|\\bBitBlt\\b[^\\n]{0,40}(?:screen|desktop|\\bDC\\b)|Get-Screen(?:shot|Capture)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1531,12 +1538,14 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects connections to IP ranges associated with bulletproof hosting providers commonly used to host malware and C2 infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
-      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
-      // matches phish1042. Found by embedding each rule's own shortest satisfying
-      // string mid-word in ordinary log lines — the alphanumeric counterpart to
-      // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(bulletproof[\\s_-]?host|\\bBPH\\b[^\\n]{0,30}(host|provider|\\bASN?\\b)|\\bAS\\d{3,6}\\b[^\\n]{0,40}bulletproof|hosting[^\\n]{0,20}provider[^\\n]{0,20}abuse[^\\n]{0,20}score|known[^\\n]{0,12}bad[^\\n]{0,12}hosting[^\\n]{0,20}connect)" },
+      // Survivor of THREE rules for one idea. Naming specific ASNs was
+      // considered and rejected: a bulletproof host's registration changes
+      // faster than a release cycle, so a hardcoded list is stale detection
+      // dressed as precision. What is stable is the ENRICHMENT -- an as_owner,
+      // threat class or reputation field that a feed has already labelled -- so
+      // this reads the label rather than trying to be the feed. The abuse-score
+      // branch is the one exception, and it needs the score to be 90 or above.
+      { field: "message", operator: "regex", value: "(?i)((?:asn?[\\s_-]?(?:org|owner|name|desc)|autonomous[\\s_-]?system)[\"'\\s:=]{1,4}\"?[^\\n]{0,60}bulletproof|bulletproof[\\s_-]?(?:host(?:ing|er)?|provider|isp)\\b|\\bBPH\\b[^\\n]{0,30}(?:host|provider|\\bASN?\\b|\\bC2\\b)|(?:category|threat_?class|reputation)[\"'\\s:=]{1,4}\"?[^\\n]{0,40}bulletproof|\\bAS[0-9]{3,6}\\b[^\\n]{0,50}(?:bulletproof|abuse[\\s_-]?score[\\s:=]{1,3}(?:9[0-9]|100)\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

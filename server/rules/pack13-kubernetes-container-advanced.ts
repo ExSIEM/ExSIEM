@@ -639,7 +639,14 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects attempts to bypass Kubernetes network policies for unauthori[sz]ed lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NetworkPolicy.*bypass.*k8s|pod.*direct.*ip.*access.*bypass.*policy|k8s.*network.*policy.*circumvent|cross.*namespace.*traffic.*detect|hostNetwork.*true.*suspicious|pod.*host.*port.*expose.*bypass)" },
+      // A DENIED flow means the policy worked, which is why neither of the two
+      // rules here read one. A bypass leaves two kinds of trace and both are
+      // audit events: the policy object removed or loosened, or a pod created
+      // that sidesteps the CNI entirely -- hostNetwork puts the container on
+      // the node's stack where no NetworkPolicy applies, and a hostPort punches
+      // through the same way. Calico and Cilium keep their own policy CRDs, so
+      // those names are here beside the built-in one.
+      { field: "message", operator: "regex", value: "(?i)(verb[\"'\\s:=]{1,4}\"?(?:delete|patch)[^\\n]{0,90}(?:network|globalnetwork|ciliumnetwork|ciliumclusterwidenetwork)policies|(?:network|ciliumnetwork)policies[^\\n]{0,70}(?:verb|operation)[\"'\\s:=]{1,4}\"?(?:delete|patch)|\"hostNetwork\"[\\s:=]{1,3}true|hostNetwork[\\s:=]{1,3}true[^\\n]{0,60}(?:\\bpod\\b|container|create)|\"hostPort\"[\\s:=]{1,3}[1-9][0-9]{0,4}[^\\n]{0,60}(?:create|\\bpod\\b)|(?:calico|cilium)[^\\n]{0,60}policy[^\\n]{0,40}(?:disabled|removed|bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1803,7 +1810,14 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects DNS rebinding attacks targeting internal resources",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns.*rebind|dns.*rebinding.*attack|singledns.*rebind|dns.*ttl.*change.*internal.*ip|external.*domain.*resolv.*internal.*rfc1918|dns.*rebind.*protect.*bypass|rebind.*attack.*detect)" },
+      // Resolvers announce this themselves. dnsmasq logs 'possible DNS-rebind
+      // attack detected' word for word, and unbound answers 'reply from
+      // upstream is private address' -- both are the protection firing, which
+      // is the event worth keeping. nip.io and sslip.io were considered as
+      // rebinding vectors and left OUT on purpose: developers use them daily
+      // for local TLS and ingress testing, and a rule that pages on those would
+      // be retired within a week.
+      { field: "message", operator: "regex", value: "(?i)(possible DNS-rebind attack detected|rebind(?:ing)?[\\s_-]?protection[^\\n]{0,40}(?:trigger|block|reject|hit)|reply from upstream is private address|\\b(?:rebind\\.it|1u\\.ms|whonow)\\b|DNS[^\\n]{0,30}rebind\\w{0,4}[^\\n]{0,40}(?:detect|block|attack)|\\bIN\\s{1,3}A\\s{1,3}(?:127\\.0\\.0\\.1|10\\.|192\\.168\\.|169\\.254\\.169\\.254)[^\\n]{0,60}TTL[\\s:=]{1,3}[0-5]\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

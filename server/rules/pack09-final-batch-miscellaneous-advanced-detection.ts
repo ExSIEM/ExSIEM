@@ -931,21 +931,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1027.004"],
   },
   {
-    name: "Masquerading as System Binary",
-    description: "Detects executables masquerading as legitimate Windows system binaries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(svchost.*masquerade.*wrong.*path|lsass.*fake.*binary|non-system.*dir.*system.*binary.*name|masquerade.*system32.*binary|fake.*svchost.*path.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Malicious Binary Masquerading as System Process",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1036.005"],
-  },
-  {
     name: "Rootkit - System Call Hooking",
     description: "Detects system call hooking by rootkits to hide processes or files.",
     ruleType: "pattern_match",

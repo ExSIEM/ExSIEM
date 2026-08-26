@@ -136,6 +136,64 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1135.0 ─────────────────────────────────────────────────────────────
+  // Sixteen retirements against seven rewrites, the widest ratio so far, and
+  // the high tier is still not clean. A pattern in the NAMES is now obvious
+  // enough to record: the library kept ending up with a rule for the thing and
+  // a rule for the thing plus "Detected", written by different hands and never
+  // reconciled. Six of the pairs below differ by exactly one filler word.
+  //
+  //     DNS Rebinding Attack            / DNS Rebinding Attack Detected
+  //     Hardware Keylogger Detected     / Hardware Keylogger Detection
+  //     Screen Capture Tool Executed    / Screen Capture Tool Execution
+  //     Kubernetes Network Policy Bypass/ ... Bypassed
+  //     Tor Exit Node Communication     / TOR Exit Node Connection Detected
+  //     SMB Lateral Movement with Admin Shares / SMB Lateral Movement Detected
+  //
+  // In every one the bounded rule survives and the prose one goes. Where the
+  // dead rule named something real the survivor lacked, that went in first.
+  //
+  // Empire: the retired rule was prose, but it named the whole PowerSploit
+  // toolkit — Invoke-Mimikatz, Get-GPPPassword, PowerView, Invoke-Shellcode —
+  // which the survivor did not read at all. Empire ships PowerSploit, so those
+  // belong beside the C2 URIs rather than in a second rule firing on the same
+  // intrusion.
+  "Empire/PowerSploit Post-Exploitation": "Empire PowerShell Post-Exploitation",
+  // Three RDP-lateral rules, two of them the same threshold detection with a
+  // different groupBy. The survivor counts source-to-destination pairs; the
+  // third was prose, and the two things in it worth keeping — SharpRDP and
+  // Invoke-RDP — are remote-execution TOOLS, so they went to the tooling rule
+  // where psexec and wmiexec already live. A tool name has nothing to count.
+  "Unauthorized RDP Lateral Movement": "RDP Lateral Movement - New Host",
+  "Remote Desktop Protocol Lateral Movement": "RDP Lateral Movement - New Host",
+  // Three bulletproof-hosting rules for one idea. The survivor reads the
+  // ENRICHMENT — an as_owner or threat-class field a feed already labelled —
+  // because a bulletproof host's ASN registration changes faster than a release
+  // cycle and a hardcoded list is stale detection dressed as precision.
+  "Connection to Bulletproof Hosting Provider": "Outbound Connection to Bulletproof Hosting",
+  "Bulletproof Hosting Provider Communication": "Outbound Connection to Bulletproof Hosting",
+  // The survivor is PROVEN and reads STOR/RETR next to a nine-digit byte count.
+  // This was `FTP.*upload.*external` at a threshold of five.
+  "Exfiltration via FTP to External Server": "FTP Exfiltration to Unknown Server",
+  // The survivor is PROVEN on RA-Guard violations, ICMPv6 type 134 and THC-IPv6.
+  "IPv6 Router Advertisement Spoofing": "IPv6 Rogue Router Advertisement",
+  // The survivor is PROVEN and reads the path a system binary is running FROM —
+  // svchost.exe out of AppData is the finding. This one described that.
+  "Masquerading as System Binary": "Process Masquerading as System Process",
+  // The survivor is PROVEN on hooks.slack.com and the Discord/Telegram/Teams
+  // webhook hosts next to a byte count or a scripting user-agent.
+  "Exfiltration via Slack Webhook": "Slack / Teams Data Exfiltration via Webhook",
+  // The survivor is PROVEN on ports 9001/9050/9150 and torproject.org.
+  "TOR Exit Node Connection Detected": "Tor Exit Node Communication",
+  // The survivor is PROVEN and lists the tools: psexec, smbexec, wmiexec,
+  // crackmapexec, atexec. This read `DPT=445.*lateral`.
+  "SMB Lateral Movement Detected": "SMB Lateral Movement with Admin Shares",
+  // One-filler-word pairs, survivor rewritten in each case.
+  "Exfiltration via Cloud Sync Clients": "Exfiltration via Cloud Sync Tool",
+  "Kubernetes Network Policy Bypassed": "Kubernetes Network Policy Bypass",
+  "Screen Capture Tool Execution": "Screen Capture Tool Executed",
+  "DNS Rebinding Attack Detected": "DNS Rebinding Attack",
+  "Hardware Keylogger Detection": "Hardware Keylogger Detected",
   // ── 2.1128.0 ─────────────────────────────────────────────────────────────
   // The sweep moved off the critical tier and into HIGH, where the duplicate
   // density turned out to be worse, and where a second class shows up that the

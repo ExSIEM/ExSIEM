@@ -1124,7 +1124,15 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects RDP connections from workstations to servers or other workstations, which is unusual in most environments and indicates lateral movement.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RDP.*logon|Remote.*Desktop.*connection|TermService.*logon.*type.*10|mstsc.*connect)" },
+      // Survivor of three RDP-lateral rules. This one counts, so its condition
+      // has to match ONE remote-desktop logon or the counter never sees an
+      // event -- three source-to-destination pairs from one host in the window
+      // is the finding, not any single connection. Logon type 10 and
+      // RemoteInteractive are the same fact written two ways depending on which
+      // collector normalised it; 1149 is the RemoteConnectionManager's own
+      // successful-connection record, which arrives even when Security-log
+      // forwarding does not.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4}|EventID=?\\s*)(?:4624|4778|4779)\\b[^\\n]{0,140}(?:Logon\\s?Type[\\s:=]{1,3}10\\b|RemoteInteractive)|Logon\\s?Type[\\s:=]{1,3}10\\b|\\bRemoteInteractive\\b|\\b1149\\b[^\\n]{0,80}(?:Remote Desktop|RemoteConnectionManager)|TerminalServices-(?:RemoteConnectionManager|LocalSessionManager)|mstsc(?:\\.exe)?[^\\n]{0,40}/v[\\s:=])" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip", uniqueField: "destination_ip" },
     timeWindowMinutes: 30,
@@ -1161,7 +1169,12 @@ export const RULES_PACK03: SeedRule[] = [
       // top of it is, and those tool names are unambiguous. The volume-and-spread
       // case belongs to "SMB Lateral Movement - Admin Share Access", the
       // threshold-3 sibling that already counts it.
-operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackmapexec|\\bwmiexec\\b|\\batexec\\b|\\bpaexec\\b|net\\s+use[^\\n]{0,40}\\\\\\\\[^\\n]{0,40}\\$[^\\n]{0,40}/user|sc\\s+\\\\\\\\[^\\n]{0,30}\\s+create)" },
+      // 2.1135.0: SharpRDP and Invoke-RDP arrived here from "Unauthorized RDP
+      // Lateral Movement", retired in the same release. They are remote-execution
+      // TOOLS like the rest of this list, not RDP sessions — the rule next door
+      // counts sessions and a tool name has nothing to count. SharpWMI and
+      // SharpNoPSExec are the same family and were missing outright.
+operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackmapexec|\\bwmiexec\\b|\\batexec\\b|\\bpaexec\\b|net\\s+use[^\\n]{0,40}\\\\\\\\[^\\n]{0,40}\\$[^\\n]{0,40}/user|sc\\s+\\\\\\\\[^\\n]{0,30}\\s+create|\\bSharpRDP\\b|\\bInvoke-RDP\\b|\\bSharpWMI\\b|\\bSharpNoPSExec\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

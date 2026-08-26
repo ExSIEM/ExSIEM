@@ -3,6 +3,142 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1135.0] - 2026-08-26
+
+### Six duplicate pairs differed by one filler word
+
+    DNS Rebinding Attack                    /  DNS Rebinding Attack Detected
+    Hardware Keylogger Detected             /  Hardware Keylogger Detection
+    Screen Capture Tool Executed            /  Screen Capture Tool Execution
+    Kubernetes Network Policy Bypass        /  Kubernetes Network Policy Bypassed
+    Tor Exit Node Communication             /  TOR Exit Node Connection Detected
+    SMB Lateral Movement with Admin Shares  /  SMB Lateral Movement Detected
+
+The pattern is worth naming because it keeps recurring: the library ends up with
+a rule for the thing and a rule for the thing plus "Detected", written by
+different hands, never reconciled. In every pair above the bounded rule survives
+and the prose one goes. Sixteen retired against seven rewritten — the widest
+ratio in this sequence — and the high tier is still not clean.
+
+Three of the clusters were larger than a pair. **Bulletproof hosting** had three
+rules. **RDP lateral movement** had three, two of them the same threshold
+detection with a different `groupBy`.
+
+### Two rules absorbed rather than dropped
+
+Retiring a rule must never lose a token, and twice this release the dead rule
+knew something the survivor did not.
+
+**`Empire/PowerSploit Post-Exploitation`** was a prose chain that could not fire,
+but it named an entire toolkit the survivor never read — `Invoke-Mimikatz`,
+`Get-GPPPassword`, `PowerView`, `Invoke-Shellcode`, `Invoke-TokenManipulation`,
+`Invoke-UserHunter`. Empire ships PowerSploit and operators use them together, so
+those cmdlet names now sit beside the Empire C2 URIs rather than in a second rule
+that would fire on the same intrusion. They are exact function names, which is
+why they need no surrounding context.
+
+**`SharpRDP`** and **`Invoke-RDP`**, the only real content in
+`Unauthorized RDP Lateral Movement`, went somewhere else entirely: the SMB
+tooling rule, where `psexec`, `smbexec`, `wmiexec`, `atexec` and `crackmapexec`
+already live. They are remote-execution *tools*, and the RDP rule next door
+*counts sessions* — a tool name has nothing to count. `SharpWMI` and
+`SharpNoPSExec` were missing from that list outright and went in with them.
+
+### The seven rewrites, on what each system writes
+
+- **DNS rebinding.** Resolvers announce this themselves. dnsmasq logs
+  `possible DNS-rebind attack detected` word for word; unbound answers
+  `reply from upstream is private address`. Both are the protection firing, which
+  is the event worth keeping. `nip.io` and `sslip.io` are classic rebinding
+  vectors and were left **out** on purpose — developers use them daily for local
+  TLS and ingress testing, and a rule that pages on those is retired within a
+  week.
+- **Screen capture.** `psr.exe` is Windows' own Problem Steps Recorder and a
+  documented LOLBAS for exactly this; `CopyFromScreen` is the .NET call every
+  PowerShell screenshot stager makes; `ffmpeg -f gdigrab` is a screen recorder
+  whatever the binary is named.
+- **Kubernetes network policy.** A *denied* flow means the policy worked, which
+  is why neither old rule read one. A bypass leaves two traces, both audit
+  events: the policy object deleted or patched, or a pod created that sidesteps
+  the CNI — `hostNetwork: true` puts the container on the node's stack where no
+  NetworkPolicy applies at all, and a `hostPort` punches through the same way.
+  Calico and Cilium keep their own policy CRDs, so those names are here beside
+  the built-in one.
+- **Bulletproof hosting.** Naming specific ASNs was considered and rejected: a
+  bulletproof host's registration changes faster than a release cycle, so a
+  hardcoded list is stale detection dressed as precision. What is stable is the
+  **enrichment** — an `as_owner`, threat class or reputation field a feed has
+  already labelled — so the rule reads the label instead of trying to be the
+  feed. One exception: an abuse score, and it has to be 90 or above.
+- **Hardware keylogger.** Worth saying plainly what this cannot see. A passive
+  inline PS/2 or USB logger emits **nothing** — it is wire, and no log will name
+  it. What is detectable is the class that enumerates as a device: a commodity
+  logger presenting a second HID keyboard, or a BadUSB payload doing the same.
+  Windows' driver-install record is the evidence.
+- **RDP lateral movement.** The survivor counts, so its condition has to match
+  **one** remote-desktop logon or the counter never sees an event. Logon type 10
+  and `RemoteInteractive` are the same fact written two ways depending on which
+  collector normalised it; event 1149 is RemoteConnectionManager's own record,
+  which arrives even where Security-log forwarding does not.
+- **Cloud sync.** Kept apart from `Cloud Storage Exfiltration Tooling
+  (rclone/Mega/S3)`, which is PROVEN and reads command lines. This is the CASB
+  and proxy view of the same goal reached a different way: the *sanctioned* sync
+  client driving a **personal** account.
+
+### The same mistake as last release, in a new rule
+
+The first draft of that cloud-sync rewrite required a *field* beside the app name
+rather than a *value* in it:
+
+    app["'\s:=]{1,4}"?(?:Dropbox|OneDrive|…)\b[^\n]{0,120}(?:activity|action)…Upload
+
+So `app=OneDrive instance_type=corporate activity=Upload` matched — which is the
+product working, on 100 of 100 samples, at high. That is exactly what
+`Proxy Blocked Malicious URL` did one release earlier with
+`action=Blocked … urlcategory=Streaming Media`, and it was caught the same way
+both times: by a benign template written for the rule being changed.
+
+Every branch now needs the instance value or a consumer endpoint with an
+eight-digit byte count. A corporate-tenant upload that is merely *large* is left
+to `Large File Upload to External Storage`, which already reads exactly that and
+is a DLP question rather than this one.
+
+One efficacy scenario was also **simplified** rather than kept: a PowerSploit
+line carrying a download cradle as well fired five rules, every one of them
+correctly. The corpus tests one thing per line, and a scenario that inflates the
+multiplicity worst case is measuring the scenario rather than the library.
+
+### Tooling
+
+`apply` scripts for this work now track string state while scanning. The previous
+one found the end of a `conditions:` array by counting brackets across raw
+source, *including* the ones inside the regex string literals it was replacing —
+a pattern containing `su\[[^\]]*\]` closed the array early, and the script wrote
+a valid new block followed by the tail of the old regex as bare source. `tsc`
+caught it in 2.1128.0. Nothing else would have: the rule would simply have
+vanished from its pack.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| detection efficacy | 869/869 | **884/884** (floor 636) |
+| false positives, clean corpus | 0.00% | **0.00%** |
+| alert multiplicity (mean / worst / covered) | 1.47 / 4 / 818 | **1.47 / 4 / 831** |
+| rules PROVEN | 608 | **615** |
+| rules UNTESTED | 868 | **843** |
+| critical + UNTESTED | 115 | **112** |
+| high + UNTESTED | 561 | **543** |
+| prose-chain conditions (ratchet) | 846 | **825** |
+| shipped rules | 1,499 | **1,483** |
+
+Every gate was run on a reseeded database — `test:gate` (3,117 invariants),
+efficacy, both benches, `rules:healthy`, `rules:reachable`, `rules:deadbranch`,
+`rules:collide`, `rules:verify`, `parsers:claims` and `repo-integrity` — all
+green. Nothing here was exercised against a live customer estate; the corpora are
+curated, and the false-positive rate is a lower bound on noise rather than a
+guarantee.
+
 ## [2.1134.0] - 2026-08-26
 
 ### Fixed
