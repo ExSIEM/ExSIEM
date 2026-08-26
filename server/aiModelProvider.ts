@@ -13,27 +13,21 @@ import { isAllowedFetchUrl } from './security';
 import { guardedFetch } from './lib/ssrfGuard';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
+import { AI_TASK_TYPES as SHARED_AI_TASK_TYPES } from '@shared/schema';
 import { tierIndex } from './aiHarnessProfiler';
 
 export type { AiTaskType as AITaskType };
 
-export const AI_TASK_TYPES: AiTaskType[] = [
-  'log_ingestion',
-  'log_search',
-  'threat_analysis_low',
-  'threat_analysis_medium',
-  'threat_analysis_high',
-  'threat_analysis_critical',
-  'correlation_rule_generation',
-  'rule_generation',
-  'ioc_extraction',
-  'anomaly_detection',
-  'compliance_checking',
-  'incident_response',
-  'vulnerability_assessment',
-  'forensic_analysis',
-  'parser_generation'
-];
+// ONE task registry, owned by shared/schema (V70-AI-002). This used to be a
+// hand-copied narrower list: the assignment schema accepted report_generation,
+// triage and misp_correlation (HTTP 201, persisted), while this registry —
+// which the assignment TEST route checks — rejected them as "Unknown task
+// type". Two visible configuration choices were dead settings an operator
+// could neither health-test nor distinguish from working ones. chat() is
+// generic over AiTaskType (assignment lookup by string, no per-type switch),
+// so re-exporting the shared list makes every persistable assignment routable
+// — and the two lists can never drift again, which the V70 gate pins.
+export const AI_TASK_TYPES: readonly AiTaskType[] = SHARED_AI_TASK_TYPES;
 
 // Discriminated union so callers never accidentally use the wrong SDK path
 type AIClient =

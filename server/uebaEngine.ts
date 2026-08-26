@@ -53,6 +53,7 @@ import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 import { isPrivateOrReservedIp } from "./ipScope";
 import { offenseCreationAllowed } from "./offenseStormBreaker";
+import { bladeOffenseGate, bladeWarmupDays, bladeOffenseMaxPerCycle } from "./lib/bladeNoise";
 
 const log = createChildLogger("blade");
 
@@ -66,6 +67,78 @@ const BLADE_TACTIC_TO_CATEGORY: Record<string, string> = {
   "Discovery": "reconnaissance",
   "Exfiltration": "data_exfil",
 };
+
+// ── BLADE offense noise control ──────────────────────────────────────────────
+// A fresh estate put 1,484 open BLADE offenses (and their auto-created cases)
+// into the queue in nine hours: on thin baselines EVERYTHING deviates, titles
+// carry the entity id so the exact-title stitch rightly can't collapse
+// distinct entities, and each high/critical offense drags a case with it. No
+// analyst triages behavioral anomalies at that rate — past a point they stop
+// being signal. Two valves, both leaving ALERTS untouched (every anomaly is
+// still recorded, visible, and stitchable — only offense/case minting is
+// shaped):
+//
+//   BLADE_BASELINE_WARMUP_DAYS  (default 7; 0 disables) — while the tenant's
+//     log estate is younger than this, only CRITICAL anomalies mint offenses;
+//     high-severity ones stay alerts. Baselines built on days of data flag
+//     everything; a week in, deviation starts meaning something.
+//   BLADE_OFFENSE_MAX_PER_CYCLE (default 10; 0 disables) — at most this many
+//     NEW BLADE offenses per tenant per 5-minute sweep, highest severities
+//     first by arrival. 10/cycle is still 120/hour — beyond any triage pace.
+//
+// Suppressions are counted (exsiem_blade_offenses_suppressed_total) and
+// logged once per tenant per cycle window, not per anomaly.
+
+// The pure decision half (env parsing + the gate itself) lives in
+// server/lib/bladeNoise.ts, dependency-free, so the gate is unit-testable
+// without a database. This module owns the counters, the estate-age probe,
+// and the wiring into createBladeOffense.
+
+// Estate age (earliest stored log), cached 10 min per tenant — one indexed
+// ORDER BY timestamp LIMIT 1 probe, not per-anomaly load.
+const _estateAgeCache = new Map<string, { days: number | null; at: number }>();
+async function estateAgeDaysFor(tenantId: string): Promise<number | null> {
+  const hit = _estateAgeCache.get(tenantId);
+  const now = Date.now();
+  if (hit && now - hit.at < 10 * 60 * 1000) return hit.days;
+  let days: number | null = null;
+  try {
+    const r: any = await db.execute(sql`
+      SELECT timestamp FROM security_logs WHERE tenant_id = ${tenantId}
+      ORDER BY timestamp ASC LIMIT 1`);
+    const first = (r.rows ?? [])[0]?.timestamp;
+    if (first) days = (now - new Date(first).getTime()) / 86_400_000;
+  } catch { /* unknown age never suppresses */ }
+  _estateAgeCache.set(tenantId, { days, at: now });
+  return days;
+}
+
+// Per-tenant created-this-cycle counters, windowed on the sweep interval.
+let _bladeWindowStart = 0;
+const _bladeCreated = new Map<string, number>();
+const _bladeSuppressedLogged = new Set<string>();
+let _bladeSuppressedTotal = 0;
+function bladeCycleWindow(nowMs: number): void {
+  if (nowMs - _bladeWindowStart >= 5 * 60 * 1000) {
+    _bladeWindowStart = nowMs;
+    _bladeCreated.clear();
+    _bladeSuppressedLogged.clear();
+  }
+}
+
+/** Metrics: BLADE offense creations suppressed by the noise valves. */
+export function getBladeOffensesSuppressed(): number {
+  return _bladeSuppressedTotal;
+}
+
+/** Test hook. */
+export function _resetBladeNoiseControl(): void {
+  _bladeWindowStart = 0;
+  _bladeCreated.clear();
+  _bladeSuppressedLogged.clear();
+  _bladeSuppressedTotal = 0;
+  _estateAgeCache.clear();
+}
 
 /**
  * Create an offense from a high/critical BLADE anomaly so the UEBA engine — like
@@ -144,6 +217,15 @@ export async function createBladeOffense(anomaly: any, triage: any | null, tenan
 
     const category = BLADE_TACTIC_TO_CATEGORY[anomaly.mitreTactic ?? ""] ?? "anomalous_behavior";
 
+    // Noise valves (computed OUTSIDE the tx — one cached probe): warm-up and
+    // per-cycle cap gate only the CREATE branch below; the cross-engine attach
+    // above and the same-title reuse inside the tx always stay open, so a
+    // recurring anomaly keeps enriching its existing offense either way.
+    const nowMs = Date.now();
+    bladeCycleWindow(nowMs);
+    const estateAge = await estateAgeDaysFor(tenantId);
+    const createdThisCycle = _bladeCreated.get(tenantId) ?? 0;
+
     const outcome = await db.transaction(async (tx: typeof db) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId + ":blade-offense:" + title}))`);
 
@@ -158,6 +240,24 @@ export async function createBladeOffense(anomaly: any, triage: any | null, tenan
         LIMIT 1`);
       if ((locked.rows ?? []).length > 0) {
         return { id: locked.rows[0].id as string, created: false };
+      }
+
+      // Noise valves: warm-up (thin baselines flag everything; only critical
+      // mints during the estate's first days) and the per-cycle cap. Only the
+      // INSERT is gated — the reuse branch above already returned for a
+      // recurring anomaly. The BLADE ALERT for this anomaly already persisted
+      // regardless; suppression here shapes offense/case volume, not evidence.
+      const gate = bladeOffenseGate(String(anomaly.severity), estateAge, createdThisCycle);
+      if (!gate.allowed) {
+        _bladeSuppressedTotal++;
+        const logKey = `${tenantId}:${gate.reason}`;
+        if (!_bladeSuppressedLogged.has(logKey)) {
+          _bladeSuppressedLogged.add(logKey);
+          log.warn(gate.reason === "warmup"
+            ? `BLADE warm-up: estate is ${estateAge?.toFixed(1)} days old (< BLADE_BASELINE_WARMUP_DAYS=${bladeWarmupDays()}) — non-critical anomalies raise alerts only, no offenses/cases, until baselines mature. Suppressed this process: ${_bladeSuppressedTotal}.`
+            : `BLADE per-cycle offense cap reached for tenant ${tenantId} (BLADE_OFFENSE_MAX_PER_CYCLE=${bladeOffenseMaxPerCycle()}) — further anomalies this sweep raise alerts only. Suppressed this process: ${_bladeSuppressedTotal}.`);
+        }
+        return null;
       }
 
       // Storm backstop: only the INSERT of a NEW offense is gated — the
@@ -187,6 +287,7 @@ export async function createBladeOffense(anomaly: any, triage: any | null, tenan
     });
 
     if (!outcome) return;
+    if (outcome.created) _bladeCreated.set(tenantId, (_bladeCreated.get(tenantId) ?? 0) + 1);
 
     // F-002: link the BLADE alert to whichever offense we settled on so the
     // stitching engine won't create a parallel one.

@@ -293,6 +293,8 @@ only genuinely new titles ask the breaker.
 | Variable | Default | Description |
 |---|---|---|
 | `OFFENSE_TITLE_STITCH_ENABLED` | `true` | The exact-title stitch. **On by default** so recurring issues do not flood the offense queue and case management with duplicates. Set to `false` (also accepts `0`/`off`) to disable — every automated occurrence then opens its own offense (and, when high/critical, its own case); the storm breaker still caps the rate. Only an explicit false value disables it: unset or unrecognized values keep it on. |
+| `BLADE_BASELINE_WARMUP_DAYS` | `7` | BLADE (UEBA) warm-up: while the tenant's log estate is younger than this many days, only **critical** behavioral anomalies mint offenses — high-severity ones stay alerts. Baselines built on days of data flag nearly everything (a fresh estate produced 1,484 open BLADE offenses in nine hours); a week in, deviation starts meaning something. `0` disables. Anomalies always persist as alerts regardless. |
+| `BLADE_OFFENSE_MAX_PER_CYCLE` | `10` | At most this many **new** BLADE offenses per tenant per 5-minute sweep (highest-arriving first); further anomalies that sweep raise alerts only. 10/cycle is still 120/hour — beyond any triage pace. `0` disables. Suppressions surface as `exsiem_blade_offenses_suppressed_total`. Absorbing a recurrence into an existing BLADE offense is never capped. |
 
 ---
 

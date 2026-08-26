@@ -1370,10 +1370,47 @@ async function runPlaybookSteps(
 ): Promise<any> {
   const playbookId = playbook.id;
   const executionLog: StepResult[] = [];
+  // V70-SOAR-001: hydrate triggerData from the trigger ENTITY, not just the
+  // caller's inputData. Playbooks — the AI generator's especially — template
+  // {{triggerData.title}} / {{triggerData.sourceIp}} / {{triggerData.severity}},
+  // but the ordinary offense /execute request carries only {triggerEntityId,
+  // triggerEntityType}: every template stayed unresolved, the first enrichment
+  // step failed with "No IOC specified", and a reviewed, approved automation
+  // died on launch. Normalized entity fields go in first; the caller's
+  // explicit inputData still wins per key.
+  const hydrated: Record<string, any> = {};
+  try {
+    if (triggerEntityId && triggerEntityType === "offense") {
+      const [off] = await db.select().from(offenses)
+        .where(and(eq(offenses.id, triggerEntityId), eq(offenses.tenantId, playbook.tenantId))).limit(1);
+      if (off) {
+        // Offense rows have no sourceIp column; every automated creator writes
+        // "Source IP: <addr>" into the description — recover it from there.
+        const ipMatch = /Source IP:\s*([0-9a-fA-F:.]+)/.exec(off.description ?? "");
+        Object.assign(hydrated, {
+          id: off.id, offenseId: off.id, title: off.title, description: off.description,
+          severity: off.severity, category: off.category, status: off.status,
+          riskScore: off.riskScore, source: off.source,
+          ...(ipMatch && ipMatch[1] !== "N/A" ? { sourceIp: ipMatch[1] } : {}),
+        });
+      }
+    } else if (triggerEntityId && triggerEntityType === "alert") {
+      const [al] = await db.select().from(alerts)
+        .where(and(eq(alerts.id, triggerEntityId), eq(alerts.tenantId, playbook.tenantId))).limit(1);
+      if (al) {
+        Object.assign(hydrated, {
+          id: al.id, alertId: al.id, title: al.title, description: al.description,
+          severity: al.severity, category: al.category,
+        });
+      }
+    }
+  } catch (hydrateErr: any) {
+    slog.warn(`triggerData hydration failed for ${triggerEntityType}/${triggerEntityId}: ${hydrateErr?.message ?? String(hydrateErr)}`);
+  }
   const context: Record<string, any> = {
     playbookName: playbook.name,
     tenantId: playbook.tenantId,
-    triggerData: inputData || {},
+    triggerData: { ...hydrated, ...(inputData || {}) },
     executionId: execution.id,
     // The entity this run was triggered on. Callers pass it SEPARATELY from
     // inputData (the manual /execute route reads {triggerEntityId, inputData}
