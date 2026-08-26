@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 254;    // may only grow
+  const FIXED_FLOOR = 258;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7644,6 +7644,89 @@ const covered = new Set<string>();
     `3cq: the machine it happened on (got ${df?.hostname})`);
   ok(df?.fields?.detectionId === "da-991" && df?.fields?.findingType === "CredentialAccess",
     `3cq: alert id and category are columns (got ${JSON.stringify(df?.fields)})`);
+}
+
+// ── 3cr. The command line, on the flagship EDR ─────────────────────────────
+// This repo already fixed exactly this defect for Microsoft Defender, and left
+// it in place on CrowdStrike: the command line — the single most valuable EDR
+// field, and the one nearly every process-execution rule matches on — sat in
+// `fields.commandLine` while detection rules resolve `message`. Measured
+// against the shipped library, three credential-dumping rules were DARK on
+// Falcon detections whose command line names the technique outright, among
+// them "LSASS Memory Dump via Comsvcs.dll", which exists for that and nothing
+// else. Found by sweeping every realistic corpus record for rules that match
+// the RAW line but not the PARSED message.
+{
+  const byName = new Map((OUT_OF_BOX_RULES as any[]).map((r: any) => [r?.name, r]));
+  const firesOn = (ruleName: string, message: string): boolean | string => {
+    const rule = byName.get(ruleName);
+    if (!rule) return `rule "${ruleName}" is not in the library`;
+    const conds = (rule.conditions ?? []).filter(
+      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
+    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+    for (const c of conds) {
+      const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
+      let re: RegExp;
+      try { re = new RegExp(body, c.value.startsWith("(?i)") ? "i" : ""); }
+      catch (e: any) { return `bad regex: ${e?.message}`; }
+      if (!re.test(message)) return false;
+    }
+    return true;
+  };
+
+  // Falcon Streaming DetectionSummaryEvent: rundll32 driving comsvcs.dll
+  // MiniDump against LSASS — the textbook living-off-the-land credential dump.
+  const falcon: any = parseLogLine(JSON.stringify({
+    metadata: { eventType: "DetectionSummaryEvent", eventCreationTime: 1787654400000 },
+    event: { DetectName: "Credential Theft via LSASS Access",
+      DetectDescription: "A process accessed LSASS memory",
+      ComputerName: "WKS-ENG-21", UserName: "corp\\mchen",
+      FileName: "rundll32.exe", ParentBaseFileName: "cmd.exe",
+      CommandLine: "rundll32.exe comsvcs.dll MiniDump 704 C:\\temp\\out.dmp full",
+      SeverityName: "High", Severity: 4, Tactic: "Credential Access",
+      Technique: "OS Credential Dumping" } }));
+  ok(/cmd="rundll32\.exe comsvcs\.dll MiniDump/.test(String(falcon?.message)),
+    `3cr: the command line is in the searchable text, not only a field (got ${falcon?.message})`);
+  ok(falcon?.fields?.commandLine === "rundll32.exe comsvcs.dll MiniDump 704 C:\\temp\\out.dmp full",
+    `3cr: and still a typed column (got ${falcon?.fields?.commandLine})`);
+  for (const rule of ["Credential Dumping Tool Detected", "LSASS Memory Dump via Comsvcs.dll",
+                      "LSASS Process Memory Accessed"]) {
+    ok(firesOn(rule, String(falcon?.message)) === true,
+      `3cr: "${rule}" fires on a Falcon detection that names the technique (msg=${falcon?.message})`);
+  }
+  // The flattened branch carried only the detection NAME; the tool name lived
+  // in the command line and never reached the text.
+  const flat: any = parseLogLine(JSON.stringify({
+    metadata: { eventType: "DetectionSummaryEvent", eventCreationTime: 1787654400000 },
+    DetectName: "Credential Access via OS Credential Dumping", SeverityName: "High",
+    Severity: 4, ComputerName: "WKS-14", UserName: "amcguire",
+    FileName: "procdump64.exe",
+    CommandLine: "procdump64.exe -ma lsass.exe out.dmp" }));
+  ok(/procdump64\.exe -ma lsass\.exe/.test(String(flat?.message)),
+    `3cr: the flattened branch carries the command line too (got ${flat?.message})`);
+  ok(firesOn("Credential Dumping Tool Detected", String(flat?.message)) === true,
+    `3cr: the tool the record names is the tool the rule matches (msg=${flat?.message})`);
+
+  // Empty assignments: an audit event has no file and no disposition, and said
+  // so with `file="" disposition=""` — blank rather than absent.
+  const audit: any = parseLogLine(JSON.stringify({
+    metadata: { eventType: "AuthActivityAuditEvent", eventCreationTime: 1787654400000 },
+    event: { OperationName: "twoFactorAuthenticate", ServiceName: "CrowdStrike Authentication",
+      Success: true, UserId: "amcguire@acme.example", Severity: 1 } }));
+  ok(!/=""/.test(String(audit?.message)) && !/\w+=(?:\s|$)/.test(String(audit?.message)),
+    `3cr: no empty assignments on a record that stated no file (got ${audit?.message})`);
+  ok(/user=amcguire@acme\.example/.test(String(audit?.message)),
+    `3cr: the principal the audit event names (got ${audit?.message})`);
+
+  // LogScale: a NetworkConnectIP4 record has no file, no parent and no user,
+  // and rendered three `?` fillers for them.
+  const ls: any = parseLogLine(JSON.stringify({ event_simpleName: "NetworkConnectIP4",
+    Timestamp: 1787654400000, ComputerName: "WEB-SRV-07", aid: "a1", aip: "10.4.1.7",
+    RemoteAddressIP4: "203.0.113.9", RemotePort: "443" }));
+  ok(!/=\?/.test(String(ls?.message)),
+    `3cr: absent fields are absent, not "?" (got ${ls?.message})`);
+  ok(/host=WEB-SRV-07/.test(String(ls?.message)),
+    `3cr: the host it did state survives (got ${ls?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -1782,7 +1782,37 @@ export function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     // none of which this message read, so a two-factor denial rendered as
     // 'type=AuthActivityAuditEvent host= user= file="" …' with every field
     // empty. Include them when present; detection fields are unaffected.
-    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType}${ev.DetectName ? ` detect="${String(ev.DetectName).substring(0, 120)}"` : ""}${ev.DetectDescription ? ` desc="${String(ev.DetectDescription).substring(0, 160)}"` : ""}${ev.OperationName ? ` op=${ev.OperationName}` : ""}${ev.ServiceName ? ` service="${ev.ServiceName}"` : ""}${ev.Success !== undefined ? ` success=${ev.Success}` : ""} host=${ev.ComputerName || ""} user=${ev.UserName || ev.UserId || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
+    // …and the COMMAND LINE was still missing. It sat in `fields.commandLine`
+    // while detection rules resolve `message`, so the one string that says
+    // what actually ran — `rundll32.exe comsvcs.dll MiniDump 704 …`,
+    // `procdump64.exe -ma lsass.exe` — was invisible to them. Measured against
+    // the shipped library: three credential-dumping rules were DARK on Falcon
+    // detections carrying exactly those command lines, among them "LSASS
+    // Memory Dump via Comsvcs.dll", which exists for that technique and
+    // nothing else. This repo already fixed the identical defect for Defender;
+    // the flagship EDR still had it.
+    //
+    // The trailing fields were also emitted unconditionally, so an audit event
+    // with no file and no disposition ended `file="" disposition=""` — empty
+    // assignments that read as "this field is blank" rather than "the record
+    // did not state it".
+    message: [`[CrowdStrike Falcon] type=${obj.metadata.eventType}`,
+              ev.DetectName ? `detect="${String(ev.DetectName).substring(0, 120)}"` : "",
+              ev.DetectDescription ? `desc="${String(ev.DetectDescription).substring(0, 160)}"` : "",
+              ev.OperationName ? `op=${ev.OperationName}` : "",
+              ev.ServiceName ? `service="${ev.ServiceName}"` : "",
+              ev.Success !== undefined ? `success=${ev.Success}` : "",
+              ev.ComputerName ? `host=${ev.ComputerName}` : "",
+              ev.UserName || ev.UserId ? `user=${ev.UserName || ev.UserId}` : "",
+              ev.FileName ? `file="${ev.FileName}"` : "",
+              ev.CommandLine ? `cmd="${String(ev.CommandLine).substring(0, 400)}"` : "",
+              ev.ParentBaseFileName ? `parent=${ev.ParentBaseFileName}` : "",
+              `severity=${ev.SeverityName || sev}`,
+              ev.PatternDispositionDescription
+                ? `disposition="${String(ev.PatternDispositionDescription).substring(0, 80)}"` : "",
+              ev.SHA256String ? `sha256=${ev.SHA256String}` : "",
+              ev.Tactic ? `tactic=${ev.Tactic}` : "",
+              ev.Technique ? `technique=${ev.Technique}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ev.LocalIP || ev.NetworkAccessIP || ev.UserIp),
     hostname: ev.ComputerName,
     user: safeUser(ev.UserName || ev.UserId),

@@ -1312,7 +1312,15 @@ export function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
       + (detectName ? ` detect="${detectName}"` : "")
       + (detectDesc ? ` desc="${detectDesc}"` : "")
       + (sevName ? ` severity=${obj?.SeverityName ?? obj?.severity_name}` : "")
-      + ` file=${fileName ?? "?"} parent=${parentFile ?? "?"} user=${user ?? "?"} host=${computer}`
+      // A NetworkConnectIP4 or DnsRequest record has no file, no parent and no
+      // user, and rendered `file=? parent=? user=?` — three fillers that read
+      // as stated unknowns rather than fields the record never carried, and
+      // that match as literals for anything scanning the text. Absent fields
+      // are simply absent.
+      + (fileName ? ` file=${fileName}` : "")
+      + (parentFile ? ` parent=${parentFile}` : "")
+      + (user ? ` user=${user}` : "")
+      + (computer ? ` host=${computer}` : "")
       + (obj?.FilePath ? ` path=${obj.FilePath}` : "")
       + (obj?.Tactic ? ` tactic=${obj.Tactic}` : "")
       + (obj?.Technique ? ` technique=${obj.Technique}` : "")

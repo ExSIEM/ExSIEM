@@ -4222,10 +4222,26 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
       source: "crowdstrike",
       level: evt.Severity >= 4 ? "error" : evt.Severity >= 2 ? "warn" : "info",
       category: "edr",
-      message: evt.DetectName || evt.DetectDescription || JSON.stringify(evt).substring(0, 300),
+      // The message was the detection NAME alone — "Credential Access via OS
+      // Credential Dumping" — while `CommandLine` carried what actually ran:
+      // `procdump64.exe -ma lsass.exe out.dmp`. Detection rules resolve
+      // `message`, so the tool name every credential-dumping rule matches on
+      // was invisible to them, and "Credential Dumping Tool Detected" was dark
+      // on a record whose command line names the tool outright.
+      message: [evt.DetectName || evt.DetectDescription || JSON.stringify(evt).substring(0, 300),
+                evt.CommandLine ? `cmd="${String(evt.CommandLine).substring(0, 400)}"` : "",
+                evt.FileName && !evt.CommandLine ? `file="${evt.FileName}"` : "",
+                evt.ParentBaseFileName ? `parent=${evt.ParentBaseFileName}` : "",
+               ].filter(Boolean).join(" "),
       sourceIp: safeIp(evt.LocalIP || evt.ExternalIP),
       user: safeUser(evt.UserName),
       hostname: evt.ComputerName || evt.MachineName,
+      fields: {
+        ...(evt.CommandLine ? { commandLine: String(evt.CommandLine).slice(0, 500) } : {}),
+        ...(evt.FileName ? { fileName: String(evt.FileName).slice(0, 300) } : {}),
+        ...(evt.SeverityName ? { vendorSeverity: String(evt.SeverityName).slice(0, 16) } : {}),
+        ...(evt.Tactic ? { mitreTactic: String(evt.Tactic).slice(0, 100) } : {}),
+      },
       iocs: csIocs.length > 0 ? csIocs : undefined,
       rawLine: JSON.stringify(obj),
       parserUsed: "crowdstrike",

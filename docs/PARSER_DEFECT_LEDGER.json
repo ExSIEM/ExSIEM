@@ -1666,6 +1666,30 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "crowdstrike-command-line-absent-from-message-three-credential-dumping-rules-dark",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "crowdstrike-flattened-branch-message-was-the-detect-name-alone",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "crowdstrike-falcon-message-emitted-empty-assignments-unconditionally",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "crowdstrike-logscale-printed-question-mark-fillers-for-absent-fields",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
