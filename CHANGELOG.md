@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1134.0] - 2026-08-26
+
+### Fixed
+- **Sophos Intercept X publishes its file hash.** Both the syslog and JSON parsers truncated the SHA-256 to 12 characters in the message, and since indicators are extracted from the rendered text, a ransomware detection published no file hash at all.
+- **Trellix ATD publishes its SHA-256.** A 16-character stub meant only the MD5 ever became an indicator.
+- **Cisco Secure Endpoint no longer truncates the SHA-256** to eight characters. (Same code shape as the above; its indicator impact was not exercised here.)
+- **Santa and Cisco Threat Grid put the digest in the message** — Santa never did, and Threat Grid printed a stub only when the record carried no filename.
+- **Office 365 audit records carry `Parameters[]`.** A `New-InboxRule` said a rule was created and nothing about what it does; the forwarding and delete-message parameters are the finding.
+- **Sophos Intercept X JSON stops emitting `device= action=`** for fields the record never stated.
+
 ## [2.1133.0] - 2026-08-26
 
 ### The V69 external validation, answered
