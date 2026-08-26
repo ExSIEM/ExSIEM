@@ -340,7 +340,7 @@ Contents:
 $(ls -la "$final_backup_dir")
 
 System Information:
-- OS: $(lsb_release -d 2>/dev/null | cut -f2 || echo "Unknown")
+- OS: $(grep -m1 "^PRETTY_NAME=" /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"' || echo "Unknown")
 - Hostname: $(hostname)
 - User: $(whoami)
 - Date: $(date)

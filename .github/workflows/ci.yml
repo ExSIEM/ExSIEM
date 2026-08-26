@@ -907,6 +907,13 @@ jobs:
         run: npx tsx tests/round49-regression.test.ts
       - name: Installer source-resolution (local-source-first, idempotent clone)
         run: bash tests/installer-source.test.sh
+      # V68-002: lsb_release is an OPTIONAL package absent from every minimal
+      # Ubuntu image, and it was the installer's only source of OS identity —
+      # so a genuine Ubuntu 24.04 host was refused with "Ubuntu 24.04 LTS or
+      # newer required". Pins /etc/os-release detection, and that dropping
+      # lsb_release did not start accepting Fedora (41 also parses to >= 24).
+      - name: Installer identifies a supported host without lsb_release (minimal Ubuntu images)
+        run: bash tests/installer-os-detection.test.sh
       - name: Uninstaller destructive-path safety guard
         run: bash tests/uninstaller-safety.test.sh
       - name: exsiem-update/rollback root-state safety (snapshot root is root-only, timestamp validated, restores never follow a destination symlink)

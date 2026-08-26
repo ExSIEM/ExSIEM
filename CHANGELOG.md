@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1126.0] - 2026-08-26
+
+### Fixed
+- **Installer refused a supported OS on minimal Ubuntu images (V68-002).** `install.sh` used `lsb_release` — an optional package omitted from cloud, container and debootstrap images — as its only source of OS identity, and exited with "Ubuntu 24.04 LTS or newer required" when it was absent. Host identity now comes from `/etc/os-release` (parsed, never sourced), with `lsb_release` as a fallback.
+- **TimescaleDB repository silently lost on the same hosts.** The apt line interpolated `$(lsb_release -c -s)`, which expands to the empty string when the command is missing, writing a malformed `deb` entry; `apt-get update` then failed and the repo was rolled back. The codename now resolves through the same detector, and the repo is skipped deliberately — with a warning — when nothing can name the release.
+- **Inaccurate installer error message.** A missing `lsb_release` was reported as an unsupported Ubuntu version. The message now distinguishes "could not identify this operating system" from "this Ubuntu is too old" and names the distro and version actually found.
+- **Uninstaller OS line** read `lsb_release -d`, printing blank on minimal images; it now reads `PRETTY_NAME` from `/etc/os-release`.
+
+### Added
+- `tests/installer-os-detection.test.sh` — 19 assertions over the host matrix (Ubuntu 24.04/25.10 accepted without `lsb_release`; 22.04, Debian 13 and Fedora 41 refused; unidentifiable host reported accurately; escape hatch intact; codename resolution; no bare `lsb_release` in an apt line; os-release never sourced). Wired into CI.
+
+### Changed
+- **Release identity (V68-001).** Two materially different source distributions were both shipping as `2.1125.0`, so a version report could not distinguish them. This release carries its own version.
+
 ## [2.1125.0] - 2026-08-25
 
 ### Five EDR rules waited for a sentence no product writes
