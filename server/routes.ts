@@ -123,7 +123,7 @@ import { keywordFromProse } from "./aiLogSearchFallback";
 import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
-import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
+import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels, extractAssistantText } from './aiService';
 import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens, getBudgetStatus as aiGetBudgetStatus } from './aiTokenBudget';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { getParserHealthStats } from './parserHealth';
@@ -625,7 +625,7 @@ async function testAiModel(model: any) {
           model: modelName,
           messages: [{ role: 'user', content: 'Reply with OK.' }],
           stream: false,
-          options: { num_predict: 10, temperature: 0.1 },
+          options: { num_predict: 64, temperature: 0.1 },
         };
         model = { ...model, endpoint: testEndpoint };
       } else if (isAnthropic) {
@@ -634,7 +634,7 @@ async function testAiModel(model: any) {
         headers["anthropic-version"] = "2023-06-01";
         requestBody = {
           model: modelName,
-          max_tokens: 10,
+          max_tokens: 64,
           messages: [
             { role: "user", content: "Say OK" }
           ]
@@ -662,7 +662,7 @@ async function testAiModel(model: any) {
             }
           ],
           generationConfig: {
-            maxOutputTokens: 10,
+            maxOutputTokens: 64,
             temperature: 0.1
           }
         };
@@ -694,7 +694,7 @@ async function testAiModel(model: any) {
           messages: [
             { role: "user", content: "Hello, this is a connectivity test. Please respond with 'OK'." }
           ],
-          max_tokens: 10,
+          max_tokens: 64,
           temperature: 0.1,
         };
         // Use testEndpoint for the actual request
@@ -707,7 +707,7 @@ async function testAiModel(model: any) {
           messages: [
             { role: "user", content: "Hello, this is a connectivity test. Please respond with 'OK'." }
           ],
-          max_tokens: 10,
+          max_tokens: 64,
           temperature: 0.1,
         };
         // Normalize endpoint: if the user supplied a base URL (no chat/completions path),
@@ -745,6 +745,24 @@ async function testAiModel(model: any) {
 
       if (response.ok) {
         const data = await response.json();
+        // V69-AI-002: transport success is not model health. The old check
+        // returned green on ANY HTTP-200 body — including an empty assistant
+        // completion (a reasoning model can burn a tiny token budget before
+        // emitting visible text) — so an administrator saw "responding
+        // correctly" while every real AI task got nothing. Require actual
+        // assistant text via the strict extractor (no stringify fallback),
+        // and report the empty case as a distinct degraded result.
+        const assistantText = extractAssistantText(data).trim();
+        if (assistantText.length === 0) {
+          return {
+            success: false,
+            degraded: true,
+            message: "Endpoint reachable, but the model returned an EMPTY completion — AI tasks under this configuration will receive no usable content. Check the model name, and for reasoning models ensure the deployment emits visible text.",
+            responseTime,
+            testedEndpoint: model.endpoint,
+            data: data,
+          };
+        }
         return {
           success: true,
           message: "Model endpoint is responding correctly",
@@ -13043,16 +13061,37 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           } else {
             // Only a real model call spends tokens — record usage on this path only.
             aiRecordUsage(tenantId, aiEstimateTokens(aiPrompt) + 256).catch(() => {});
-            const content = result.threats?.length > 0
-              ? result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n")
-              : "Analysis completed — no specific threats identified in this context.";
-
-            aiResponse = {
-              summary: content,
-              confidence: 0.9,
-              tokensUsed: content.length,
-              estimatedCost: 0.002,
-            };
+            // V69-AI-001: this prompt asks for markdown PROSE, but
+            // parseThreatsFromContent is a structured-threat extractor — an
+            // empty threats array here is a parsing gap, not an absence of
+            // threats. The old code turned that gap into a fixed benign
+            // reassurance sentence at confidence 0.9 — a live, materially
+            // misleading false negative on a confirmed high-severity
+            // brute-force offense (V69 validation). Prefer the
+            // parsed threats; otherwise return the model's own prose (that IS
+            // the requested analysis); and when the model returned nothing
+            // usable, fall back to the deterministic evidence-based template —
+            // never a reassurance the analysis cannot support.
+            const prose = (result.rawContent ?? "").trim();
+            if (result.threats?.length > 0) {
+              const content = result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n");
+              aiResponse = {
+                summary: content,
+                confidence: 0.9,
+                tokensUsed: content.length,
+                estimatedCost: 0.002,
+              };
+            } else if (prose.length > 0) {
+              aiResponse = {
+                summary: prose.slice(0, 12000),
+                confidence: 0.75,
+                tokensUsed: prose.length,
+                estimatedCost: 0.002,
+              };
+            } else {
+              // Model returned an empty completion — indeterminate, not benign.
+              aiResponse = generateOffenseTemplate(offense, summaryType);
+            }
           }
         } catch (aiErr) {
           // Fall through to template

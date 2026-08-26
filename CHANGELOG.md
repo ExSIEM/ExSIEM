@@ -3,6 +3,87 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1133.0] - 2026-08-26
+
+### The V69 external validation, answered
+
+An independent first-user validation ran the 2.1132.0 fresh-install build end
+to end — registration, onboarding, ten formal log sources, source-specific
+ingestion, a live SSH brute-force offense, case workflow, safe local SOAR, and
+every AI surface through a real model relay. The core SIEM passed. Three
+AI-layer defects were confirmed with reproducible evidence; all three were
+verified against this tree (each reproduced exactly as reported) and are fixed
+here.
+
+### Fixed
+
+- **V69-AI-001 (High) — the offense AI summary could fabricate a benign
+  verdict.** `POST /api/offenses/:id/ai-summary` answered a confirmed
+  high-severity brute-force offense with "no specific threats identified" at
+  confidence 0.9. The route prompts the model for markdown *prose*, but
+  `callAIForAnalysis` parsed the reply with the *structured-threat* extractor
+  and discarded the text; an empty parse — a parsing gap — was presented as an
+  absence of threats. `AIAnalysisResult` now carries the model's verbatim text
+  (`rawContent`) beside the parsed threats on every provider branch, and the
+  route prefers parsed threats → the model's own prose (confidence 0.75) → the
+  deterministic evidence-based template. The fixed reassurance sentence no
+  longer exists in the codebase, and the gate pins its absence.
+
+- **V69-SOAR-001 (High) — AI-generated `query_logs` queries were not
+  executable.** The generator (and any human copying the field/Boolean style
+  every other search surface uses) writes
+  `sourceIp: X AND (message: "Failed password" OR …)`; the engine handed that
+  whole string to the log store as ONE literal substring. In the validation, a
+  saved-and-enabled AI playbook computed `matchCount: 0` against six stored
+  SSH failures from the trigger IP, took the low-volume branch, and opened a
+  medium-priority ticket for a high-volume attack. `server/lib/soarLogQuery.ts`
+  is now the executable query contract shared by both sides: field terms
+  (`sourceIp`, `destinationIp`, `hostname`, `user`, `message`, `source`,
+  `category`, `severity`, `level`, `action`, `protocol`, snake_case accepted),
+  `AND`/`OR`, parentheses, quoted values. The engine evaluates structured
+  expressions in memory over candidates seeded per top-level OR branch (one
+  seed would under-fetch `a OR b` queries); a plain term keeps the original
+  store-side substring search byte-for-byte. Zero matches over a non-empty
+  candidate set now carries a loud warning in the step output — the expression
+  filtered everything, not the estate. The generator's action catalog
+  documents exactly this grammar, and generation-time validation compiles
+  every `query_logs` step with the same compiler the engine runs, surfacing
+  grammar problems as operator-visible warnings before enablement.
+
+- **V69-AI-002 (Medium) — the model health test lied green.** `testAiModel`
+  returned success on any HTTP-200 body, including an empty assistant
+  completion (its 10-token budget is consumable by a reasoning model before
+  any visible text). The test now normalizes the response through a STRICT
+  extractor (`extractAssistantText` — no `JSON.stringify` last resort, which
+  would make any 200 body look non-empty; understands Ollama's native
+  `/api/chat` shape), requires nonempty text before green, returns a distinct
+  `degraded: true` result for the empty case, and tests with a 64-token
+  budget across all provider branches.
+
+### Gate
+
+`tests/v69-ai-soar-fixes.test.ts` — 33 assertions, wired into CI, no DB
+needed. It includes the report's own regression floor: the exact evidence
+query must match all six synthetic SSH-failure records (and not the same-IP
+web-proxy line), OR must union with per-branch seeds, unknown fields and
+unbalanced parens must be reported, the strict extractor must return empty for
+the exact V69 evidence shape (HTTP-200, empty completion), and the health
+check's emptiness test must precede its green result. Each fix was shown red
+by reintroducing its defect — dropping a field alias (4 red), reintroducing
+the reassurance sentence (1 red), bypassing the strict extractor (2 red) —
+then restored.
+
+### Verified
+
+`tsc` clean. `v69-ai-soar-fixes` 33/33; against the sandbox PostgreSQL:
+`soar-ai-playbook-generation`, `ai-output-clamp`, `ai-provider-fixes`,
+`soar-tag-isolate-noop` 10/10, `soar-notify-blocked-url-silent-success`
+25/25, `offense-title-stitch` 38/38, `offense-storm-breaker` 42/42,
+`security-regression` all invariants. `readme-claims-match-source` and
+`first-run-docs-coverage` green on the cut. Not exercised here: a live model
+relay; the fixes were validated against the report's captured evidence shapes
+and the shared source, not a re-run of the external environment.
+
 ## [2.1132.0] - 2026-08-26
 
 ### Changed

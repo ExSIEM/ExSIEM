@@ -30,6 +30,7 @@
  */
 
 import { aiModelProvider } from "./aiModelProvider";
+import { compileSoarLogQuery } from "./lib/soarLogQuery";
 
 // ── Engine action catalog ────────────────────────────────────────────────────
 // Mirrors the executeStep switch in server/soarEngine.ts. `config` documents
@@ -62,8 +63,11 @@ export const SOAR_ACTION_CATALOG: Record<string, { summary: string; config: stri
     config: `{ "ioc": "{{triggerData.sourceIp}}" or "field": "destinationIp|hostname|user" }`,
   },
   query_logs: {
-    summary: "Search recent security logs for a term; results exposed to later steps as queryResults.",
-    config: `{ "query": "search term or {{triggerData.sourceIp}}", "limit": 50 }`,
+    summary: "Search recent security logs; results exposed to later steps as queryResults.",
+    // The grammar here is the EXECUTABLE contract (server/lib/soarLogQuery.ts)
+    // — V69-SOAR-001 was a generated query in a style this action could not
+    // evaluate, silently matching zero of six stored brute-force events.
+    config: `{ "query": "either one plain substring (e.g. "{{triggerData.sourceIp}}"), or a field/Boolean expression: sourceIp: {{triggerData.sourceIp}} AND (message: \\"Failed password\\" OR message: \\"authentication failure\\") — allowed fields: sourceIp, destinationIp, hostname, user, message, source, category, severity, level, action, protocol; operators AND, OR, parentheses; quote multi-word values", "limit": 50 }`,
   },
   condition: {
     summary: "Branch the playbook. Preferred shape: a string expression plus branch actions.",
@@ -399,6 +403,22 @@ export function validateDraft(raw: any, modelUsed?: string): GeneratedPlaybookDr
       } else if (typeof u === "string" && /example\.(com|org|net)|your[-_]?/i.test(u)) {
         actionConfig[urlKey] = "";
         warnings.push(`Cleared placeholder endpoint in "${s.name ?? actionType}".${urlKey} — fill in the real endpoint before enabling.`);
+      }
+    }
+    // V69-SOAR-001: a query_logs step whose query does not compile against the
+    // engine's grammar executes as "zero matches" and silently flips every
+    // downstream volume/priority branch the wrong way. Validate at GENERATION
+    // time with the same compiler the engine runs, and surface the errors as a
+    // warning the operator sees before enabling — the query text is kept (the
+    // operator may be about to fix it), but never silently trusted.
+    if (actionType === "query_logs" && typeof actionConfig.query === "string" && actionConfig.query.trim()) {
+      const compiled = compileSoarLogQuery(
+        // Templates resolve at run time; substitute a plausible literal so
+        // `{{triggerData.sourceIp}}` doesn't read as an unknown bare token.
+        actionConfig.query.replace(/\{\{[^}]+\}\}/g, "203.0.113.1"),
+      );
+      if (compiled.errors.length > 0) {
+        warnings.push(`Step "${s.name ?? actionType}": query_logs query has grammar problems (${compiled.errors.join("; ")}) — it may match zero logs at execution. Supported: plain substring, or field expressions (sourceIp:, message:, …) with AND/OR and parentheses.`);
       }
     }
     const onSuccess = ON_SUCCESS.has(String(s.onSuccess)) ? String(s.onSuccess) : "continue";

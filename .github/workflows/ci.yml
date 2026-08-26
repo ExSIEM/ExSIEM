@@ -713,6 +713,8 @@ jobs:
         run: npx tsx tests/active-response-breaker.test.ts
       - name: Offense storm breaker (per-tenant cluster-wide cap on automated offense creation; every automated creator gated before its NEW-offense insert; AI-batch find-or-reuse dedup)
         run: npx tsx tests/offense-storm-breaker.test.ts
+      - name: V69 AI/SOAR fixes (offense AI summary never fabricates a benign verdict from a parse gap; SOAR query_logs grammar executable by generator AND engine; model health test requires nonempty assistant content)
+        run: npx tsx tests/v69-ai-soar-fixes.test.ts
       - name: 'API-key strict write-floor (opt-in: unmapped writes require manage:*; default coarse floor preserved; mapped paths unchanged)'
         run: npx tsx tests/api-key-strict-write-floor.test.ts
       - name: 'Deception SPA reserved roots (fail-closed: honeypots can''t shadow any SPA client route; built-in decoy paths stay registerable)'

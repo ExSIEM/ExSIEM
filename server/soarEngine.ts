@@ -2,6 +2,7 @@ import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { createHash } from "crypto";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
+import { compileSoarLogQuery } from "./lib/soarLogQuery";
 const slog = createChildLogger("soar");
 
 // SSRF guard for SOAR api_call and send_notification webhook URLs — delegates
@@ -642,15 +643,55 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "query_logs": {
-        const searchTerm = config.query || context.triggerData?.sourceIp || "";
-        const logs = await storage.getSecurityLogsPaginated({
-          tenantId: context.tenantId,
-          search: searchTerm,
-          limit: Math.min(typeof config.limit === "number" ? config.limit : 50, 200),
-        });
-        output = { matchCount: logs.total, logs: logs.logs.slice(0, 10) };
-        // Pass results to next steps via context
-        context.queryResults = logs.logs;
+        const searchTerm = String(config.query || context.triggerData?.sourceIp || "");
+        const limit = Math.min(typeof config.limit === "number" ? config.limit : 50, 200);
+        // V69-SOAR-001: this action used to hand the WHOLE query string to the
+        // store as one substring. The AI generator (and anyone copying the
+        // field/Boolean style every other search surface uses) writes
+        // `sourceIp: X AND (message: "…" OR …)` — as a literal substring that
+        // matches nothing, so a saved AI playbook computed matchCount 0
+        // against six stored SSH failures and took the low-volume branch.
+        // compileSoarLogQuery is the shared query contract now: structured
+        // expressions are evaluated in memory over candidates seeded per
+        // top-level OR branch; a plain term keeps the original store-side
+        // substring search, byte-for-byte unchanged.
+        const compiled = compileSoarLogQuery(searchTerm);
+        if (!compiled.structured) {
+          const logs = await storage.getSecurityLogsPaginated({
+            tenantId: context.tenantId,
+            search: searchTerm,
+            limit,
+          });
+          output = { matchCount: logs.total, logs: logs.logs.slice(0, 10) };
+          context.queryResults = logs.logs;
+        } else {
+          const seen = new Map<string, any>();
+          let candidatesScanned = 0;
+          for (const seed of compiled.seedTerms) {
+            const page = await storage.getSecurityLogsPaginated({
+              tenantId: context.tenantId,
+              search: seed,
+              limit: 200,
+            });
+            candidatesScanned += page.logs.length;
+            for (const l of page.logs) if (!seen.has(l.id)) seen.set(l.id, l);
+          }
+          const matched = Array.from(seen.values()).filter((l) => compiled.matches(l));
+          output = {
+            matchCount: matched.length,
+            logs: matched.slice(0, 10),
+            candidatesScanned,
+            // Execution-time tripwire from the V69 report: zero matches while
+            // the seeds DID surface candidate evidence means the expression —
+            // not the estate — filtered everything out. Say so in the output
+            // the analyst and the run log will read.
+            ...(matched.length === 0 && candidatesScanned > 0
+              ? { warning: `structured query matched 0 of ${candidatesScanned} candidate logs — verify the query expression against the query_logs grammar` }
+              : {}),
+            ...(compiled.errors.length > 0 ? { queryErrors: compiled.errors } : {}),
+          };
+          context.queryResults = matched.slice(0, limit);
+        }
         break;
       }
 
