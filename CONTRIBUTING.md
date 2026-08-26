@@ -165,9 +165,10 @@ We welcome contributions in these areas:
 
 ### Testing the installer on non-Ubuntu-24 images (CI only)
 
-`install.sh` refuses to run unless the host is Ubuntu 24.04 LTS or newer
-(TimescaleDB / glibc / Node version mismatches made older releases fail in
-confusing ways). To exercise the rest of the installer in CI on a different
+`install.sh` refuses to run unless the host is Ubuntu 24.04 LTS — exactly that
+release, not "24.04 or newer" (TimescaleDB / glibc / Node version mismatches
+made older releases fail in confusing ways, and the interim releases are
+untested and short-lived). To exercise the rest of the installer in CI on a different
 base image, set `EXSIEM_ALLOW_UNSUPPORTED_OS=1` — it skips only the OS gate and
 prints a loud warning. **Never use this for a production install.**
 

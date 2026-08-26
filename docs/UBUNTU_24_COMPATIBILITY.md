@@ -8,11 +8,11 @@ ExSIEM has been thoroughly tested and optimized for Ubuntu 24.04.3 LTS deploymen
 
 ### System Requirements
 > These values mirror the canonical installer, [`install.sh`](../install.sh). Its `check_ubuntu()`
-> gate **requires Ubuntu 24.04 LTS or newer** (22.04 and earlier are rejected — TimescaleDB / glibc /
+> gate **requires Ubuntu 24.04 LTS, and only 24.04 LTS** (22.04 and earlier are rejected — TimescaleDB / glibc /
 > Node version mismatches), and its Node.js APT repo is pinned to **`node_22.x`**. If this table ever
 > disagrees with the installer, the installer wins.
 
-- **Supported Versions**: Ubuntu 24.04 LTS or newer (64-bit x86_64 or ARM64)
+- **Supported Versions**: Ubuntu 24.04 LTS only, any point release (64-bit x86_64 or ARM64)
 - **Fully Tested On**: Ubuntu 24.04.3 LTS
 - **Minimum Hardware**: 4GB RAM, 20GB storage
 - **Recommended Hardware**: 8GB RAM, 50GB+ storage

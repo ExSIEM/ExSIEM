@@ -1,6 +1,6 @@
 #!/bin/bash
 # ExSIEM Production Installer
-# Ubuntu 24.04 LTS or newer
+# Ubuntu 24.04 LTS (the only supported release)
 # Usage: sudo bash install.sh [--dir /custom/path] [--port 5000] [--mode standalone|manager|ingest|database]
 #   Or set env vars before running:
 #     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
@@ -375,22 +375,31 @@ check_ubuntu() {
     # when the real problem was that nothing could report a version at all.
     if [[ -z $ver ]]; then
         print_error "Could not identify this operating system: neither /etc/os-release nor lsb_release reported a version."
-        print_error "ExSIEM requires Ubuntu 24.04 LTS or newer.  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+        print_error "ExSIEM supports Ubuntu 24.04 LTS only.  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
         exit 1
     fi
 
-    # The version number alone is not enough: Fedora 41 and Ubuntu 24.04 both
-    # parse to a major >= 24, and only one of them is supported.
+    # ExSIEM supports exactly ONE host release: Ubuntu 24.04 LTS.
+    #
+    # This is deliberately narrower than a ">= 24.04" floor. A floor silently
+    # opts every future release into a support claim nobody has tested — the
+    # interim releases (24.10, 25.04, 25.10) ship newer glibc/Node/PostgreSQL
+    # combinations and are EOL nine months after release, and 26.04 LTS does
+    # not exist yet. 22.04 was dropped for exactly the mismatches an untested
+    # release brings. Widening this is a decision to test and support another
+    # release, so it is made here, on purpose, one release at a time.
+    #
+    # 24.04.1 … 24.04.4 are the SAME release: VERSION_ID is "24.04" on every
+    # point release, so they all match, which is what we want.
     if [[ -n $id && $id != "ubuntu" ]]; then
-        print_error "Ubuntu 24.04 LTS or newer required. This host reports: ${id} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+        print_error "Ubuntu 24.04 LTS required. This host reports: ${id} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
         exit 1
     fi
-
-    major=${ver%%.*}
-    [[ $major =~ ^[0-9]+$ ]] || { print_error "Ubuntu 24.04 LTS or newer required. Unrecognised version: $ver  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"; exit 1; }
-    # 22.04 dropped: TimescaleDB / glibc / Node version mismatches caused too many install failures.
-    [[ $major -ge 24 ]] || { print_error "Ubuntu 24.04 LTS or newer required. Current: $ver  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"; exit 1; }
-    print_success "Ubuntu $ver"
+    if [[ $ver != "24.04" ]]; then
+        print_error "Ubuntu 24.04 LTS required — it is the only release ExSIEM supports. This host reports: ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+        exit 1
+    fi
+    print_success "Ubuntu $ver LTS"
 }
 
 # ── Pre-flight checks ──────────────────────────────────────────────────────────
@@ -4097,7 +4106,7 @@ main() {
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
     echo "║     ExSIEM — Production Installer                 ║"
-    echo "║     Ubuntu 24.04 LTS or newer                     ║"
+    echo "║     Ubuntu 24.04 LTS (only supported release)     ║"
     echo "╚═══════════════════════════════════════════════════╝"
     echo -e "${NC}"
 
