@@ -39,6 +39,8 @@ import { parseLogLine } from "../server/logParsers";
 import { normalizeGroupByField } from "../server/realtimePipeline";
 import type { CompiledRule } from "../server/realtimePipeline";
 
+import { requireLiveDb } from "./_require-live-db";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let passed = 0, failed = 0;
@@ -173,10 +175,7 @@ const PROOFS = [
 ];
 
 async function runtimeProof() {
-  if (!process.env.DATABASE_URL) {
-    console.log("\n⚠️  DATABASE_URL not set — skipping Part 2 (live-Postgres end-to-end proof).");
-    return;
-  }
+  if (!requireLiveDb("the live purple-team evaluator proof (Part 2)")) return;
   console.log("\n── Part 2: new #171 rules fire on real telemetry via the live evaluator ──");
   const pg = (await import("pg")).default;
   const { randomUUID } = await import("crypto");

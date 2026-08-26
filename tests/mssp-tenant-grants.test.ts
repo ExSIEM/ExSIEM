@@ -27,6 +27,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { requireLiveDb } from "./_require-live-db";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -114,8 +115,8 @@ async function main() {
     "Log Search offers the sweep to granted analysts too — but the all-tenants aggregate stays superadmin-only");
 
   // ── Behavioral half: the middleware against a real database ────────────────
-  if (!process.env.DATABASE_URL) {
-    console.log("\n⚠️  DATABASE_URL not set — skipping the live middleware exercise (CI runs it).");
+  if (!requireLiveDb("the tenant-grant middleware exercise")) {
+    // partial run — requireLiveDb has already said so (and fails in CI)
   } else {
     console.log("\n=== live: the spine grants exactly what the table says ===");
     const { sql } = await import("drizzle-orm");

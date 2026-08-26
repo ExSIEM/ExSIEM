@@ -21,6 +21,8 @@ import { areRulesReady, ensureRulesLoaded } from "../server/realtimePipeline";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
@@ -28,7 +30,7 @@ function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails
 const T = "freshboot-tenant";
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  if (!requireLiveDb("the fresh-boot detection exercise")) return;
 
   // 1. At process start, before any rule load, the node must NOT report ready —
   //    this is what keeps a fresh install out of rotation during the blind window.

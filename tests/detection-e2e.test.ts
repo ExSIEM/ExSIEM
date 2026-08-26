@@ -27,6 +27,8 @@ import pg from "pg";
 import { randomUUID } from "crypto";
 import { fireIfThresholdMet, alertFingerprint, type CompiledRule } from "../server/realtimePipeline";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
@@ -48,10 +50,7 @@ function makeLog(over: Record<string, any>): any {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) {
-    console.log("⚠️  DATABASE_URL not set — skipping detection-e2e (needs a live schema'd DB).");
-    return;
-  }
+  if (!requireLiveDb("the detection end-to-end exercise")) return;
   const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
   await c.connect();
 

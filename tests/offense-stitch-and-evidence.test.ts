@@ -19,6 +19,8 @@ import { createOffenseFromAlert } from "../server/realtimePipeline";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
@@ -38,7 +40,7 @@ async function offenseCount(): Promise<number> {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  if (!requireLiveDb("the offense stitch-and-evidence exercise")) return;
   // F-004: seed the canonical "system" attribution user the same way startup does
   // (server/index.ts) so this test is isolated from application bootstrap — offenses
   // are created with createdBy:"system" (FK → users.id), which would FK-fail on a

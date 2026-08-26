@@ -27,6 +27,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { requireLiveDb } from "./_require-live-db";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -49,8 +50,8 @@ async function main() {
   ok(!/onDelete: "cascade" \}\)[\s\S]{0,40}offense/.test(caseRoutes),
     "the rule is SET NULL, never CASCADE — deleting an offense must not destroy the investigation record");
 
-  if (!process.env.DATABASE_URL) {
-    console.log("\n⚠️  DATABASE_URL not set — skipping the live exercise (CI runs it).");
+  if (!requireLiveDb("the offense-delete detach behaviour")) {
+    // partial run — requireLiveDb has already said so (and fails in CI)
   } else {
     console.log("\n=== live: an offense with a case deletes, and the case survives ===");
     const { sql } = await import("drizzle-orm");

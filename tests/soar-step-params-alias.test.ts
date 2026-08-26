@@ -25,6 +25,8 @@ import { storage } from "../server/storage";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const ok = (c: any, m: string) => { if (c) { passed++; console.log("  PASS " + m); } else { failed++; console.log("  FAIL " + m); } };
 
@@ -35,7 +37,7 @@ function coerceStep(step: any, i: number, playbookId: string) {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("DATABASE_URL not set — skipping."); return; }
+  if (!requireLiveDb("the SOAR step-params alias exercise")) return;
   const T = "soar-alias-tenant";
   await db.execute(sql`INSERT INTO tenants (id,name,contact_email) VALUES (${T},${T},'t@l') ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO users (id,email,first_name,last_name,is_active) VALUES ('system','system@exsiem.local','E','S',false) ON CONFLICT (id) DO NOTHING`);

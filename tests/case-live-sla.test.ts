@@ -26,6 +26,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { requireLiveDb } from "./_require-live-db";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -100,8 +101,8 @@ async function main() {
     "…opening a per-severity hours editor backed by /api/siem/sla-configs (PATCH existing, POST first policy)");
 
   // ── Live half: the latch is exactly-once against a real database ────────────
-  if (!process.env.DATABASE_URL) {
-    console.log("\n⚠️  DATABASE_URL not set — skipping the live sweep exercise (CI runs it).");
+  if (!requireLiveDb("the SLA sweeper live exercise")) {
+    // partial run — requireLiveDb has already said so (and fails in CI)
   } else {
     console.log("\n=== live: the sweep latches exactly once ===");
     const { sql } = await import("drizzle-orm");

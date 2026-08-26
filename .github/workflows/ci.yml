@@ -59,6 +59,12 @@ jobs:
       - run: npm ci
       - name: Repo integrity (version surfaces, changelog collisions, corpus labels)
         run: npx tsx tests/repo-integrity.test.ts
+      # V67: an external reviewer ran offense-delete-detaches-case with no
+      # DATABASE_URL, got exit 0, and correctly refused to read that green as
+      # end-to-end proof. Keeps every database-gated test in the DB-bearing
+      # jobs routed through requireLiveDb, and exercises the helper for real.
+      - name: DB-backed gates fail closed (no green stands in for an unrun live exercise)
+        run: npx tsx tests/db-gates-fail-closed.test.ts
       # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
       # fifty releases behind the running build, so the advertised contract
       # named a version nobody was running. Fails on any drift between VERSION,
@@ -1272,6 +1278,8 @@ jobs:
         run: npx tsx tests/mssp-tenant-grants.test.ts
       - name: "Offense delete detaches its case (ON DELETE SET NULL in all three places + boot repair of deployed DBs; never CASCADE)"
         run: npx tsx tests/offense-delete-detaches-case.test.ts
+      - name: "Tiering drain reaches every object under a fully tied sort key (id tie-breaker; offset pagination cannot skip)"
+        run: npx tsx tests/tiering-drain-tie-ordering.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump

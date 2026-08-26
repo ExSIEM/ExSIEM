@@ -22,6 +22,8 @@ import { executeExQL } from "../server/exqlEngine";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
+import { requireLiveDb } from "./_require-live-db";
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(c: any, m: string) { if (c) { passed++; console.log("  ✅ " + m); } else { failed++; fails.push(m); console.log("  ❌ " + m); } }
@@ -30,7 +32,7 @@ const A = "sweep-tenant-A";
 const B = "sweep-tenant-B";
 
 async function main() {
-  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  if (!requireLiveDb("the R246 sweep-fix exercise")) return;
   for (const t of [A, B]) await db.execute(sql`INSERT INTO tenants (id,name,contact_email) VALUES (${t},${t},${t+'@l'}) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO users (id,email,first_name,last_name,is_active) VALUES ('system','system@exsiem.local','E','S',false) ON CONFLICT (id) DO NOTHING`);
 

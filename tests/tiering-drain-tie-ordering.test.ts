@@ -26,6 +26,7 @@
  * Run:  DATABASE_URL=... npx tsx tests/tiering-drain-tie-ordering.test.ts
  */
 import { sql } from "drizzle-orm";
+import { requireLiveDb } from "./_require-live-db";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -38,10 +39,7 @@ const T = "tiering-tie-order-tenant";
 const DAY = 86_400_000;
 
 async function main() {
-  if (!process.env.DATABASE_URL) {
-    console.log("WARN  DATABASE_URL not set — skipping (needs a live schema'd DB).");
-    return;
-  }
+  if (!requireLiveDb("the tie-saturated drain exercise")) return;
   const { db } = await import("../server/db.ts");
   const { purgeObjectReferencesOlderThan } = await import("../server/storageTieringEngine.ts");
 
