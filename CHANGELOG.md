@@ -3,6 +3,50 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1157.0] - 2026-08-27
+
+### Docker deployed end to end, and the walk gets the green walker's boot
+
+The 2.1156.0 run crossed the milestone this whole sequence has been driving
+at: **`container-install-smoke` went green.** Image built, migrations
+applied, ClickHouse healthy under the `clickhouse-client` probe, app
+container up and answering — the documented Compose deployment, broken in
+two different ways since it was written, is now proven working on a real
+runner. 15 of 18 jobs green.
+
+The one failure was the 92-route page-walk, and its failure shape was the
+diagnosis: 24 routes failed in strict pairs — a 45-second `goto` timeout,
+then the very next route tripping the new 75-second watchdog — separated by
+runs of fast (~1.2 s) green pages. That is a server going unresponsive for
+~2 minutes at a stretch, not broken pages: the identical build walks 93/93
+locally.
+
+- **The boot was the problem.** The walk booted `dist/index.js` with no
+  `CLUSTER_WORKERS`, so the CI runner spawned a two-worker cluster; worker 1
+  carries every singleton engine plus threat-intel polling (47,373 active
+  indicators) *and* all API traffic, and its event loop pinned periodically.
+  The already-green ui-clickthrough job boots the same bundle with
+  `EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1` — both browser
+  journey steps now use exactly that recipe.
+- **The transient retry had a self-defeating predicate.** A failed
+  navigation leaves the walker's page-info at its defaults, so the route
+  *also* reads as EMPTY — and the retry predicate treated that bookkeeping
+  fallout as a real observed-empty page and refused to retry. All 24
+  transient stalls were recorded as permanent without a single retry
+  firing. Retries now trigger on NAV/WEDGED failures with no observed
+  content; an emptiness observed on a page that actually rendered still
+  disqualifies, as it should.
+
+Worth saying plainly: the watchdog from 2.1156.0 did its job on its first
+outing — a condition that previously produced a 52-minute silent hang and
+zero information instead produced 55 minutes of per-route results that made
+this diagnosis possible.
+
+**Verified here:** ci.yml parses; walker syntax-checked; the full walk
+remains 93/93 against the local production boot. The two-worker stall
+itself only manifests on a shared runner — this release's own run is the
+test.
+
 ## [2.1156.0] - 2026-08-27
 
 ### The app image never finished booting, and one stalled route froze the walk

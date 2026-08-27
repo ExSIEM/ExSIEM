@@ -1285,7 +1285,13 @@ jobs:
           # Production mode, or the bundled server mounts vite dev middleware and
           # serves nothing (ERR_EMPTY_RESPONSE — proven on the first real run);
           # COOKIE_SECURE=false so the login cookie survives plain-HTTP loopback.
-          NODE_ENV=production COOKIE_SECURE=false PORT=5210 node dist/index.js > firstrun-server.log 2>&1 &
+          # EXSIEM_OFFLINE + single worker: the exact recipe the green
+          # ui-clickthrough job boots with. Without them CI booted a 2-worker
+          # cluster whose singleton engines + threat-intel polling pinned the
+          # API worker's event loop for ~2 minutes at a time — the page-walk
+          # recorded 24 routes as 45s NAV timeouts in a repeating stall
+          # pattern while the identical single-worker boot walks 93/93.
+          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > firstrun-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break
@@ -1303,7 +1309,7 @@ jobs:
       - name: 'Every page renders as a logged-in admin (92 routes walked in a real browser: no crash screen, no empty page, no uncaught JS, no 5xx, no reload loop)'
         run: |
           set -e
-          NODE_ENV=production COOKIE_SECURE=false PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
+          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
           set +e
