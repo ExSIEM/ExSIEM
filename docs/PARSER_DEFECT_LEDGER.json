@@ -1888,6 +1888,54 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "aws-ssm-gate-claimed-a-centrify-privilege-elevation-on-an-s-prefix",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "centrify-never-read-system-name-as-the-elevated-host",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "defender-for-iot-dropped-both-ends-of-the-ot-flow",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "extrahop-device-participants-carried-no-address",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "splunk-es-never-read-the-cim-src-and-dest-fields",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "wallix-bastion-never-read-the-session-source-address",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-security-awareness-gate-claimed-real-tap-malware-blocks",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-tap-message-dropped-threattype-when-classification-present",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

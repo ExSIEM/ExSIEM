@@ -4032,14 +4032,26 @@ export function parseWALLIX(line: string): NormalizedLog | null {
   const target = line.match(/\btarget[=:\s]+([^\s,;]+)/i)?.[1];
   const protocol = line.match(/\bprotocol[=:\s]+(\w+)/i)?.[1];
   const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const sourceIp = line.match(/\bsource[=:\s]+([0-9a-fA-F.:]+)/i)?.[1]
+    ?? line.match(/\bsrc_ip[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
   const isSuspicious = /kill|block|terminate|unauthor/i.test(action || line);
   return {
     timestamp: new Date(),
     source: "wallix-bastion",
     level: isSuspicious ? "warn" : "info",
     category: "authentication",
-    message: `[WALLIX Bastion] user=${user || ""} target=${target || ""} proto=${protocol || ""} action=${action || ""}`,
+    // `source=` is the address the operator connected FROM — on a bastion, the
+    // one thing that says whether a privileged session came from the office or
+    // from the internet — and it was matched by nothing. The empty assignments
+    // went with it: a record stating no protocol printed `proto=` regardless.
+    message: [`[WALLIX Bastion]`,
+              user ? `user=${user}` : "",
+              target ? `target=${target}` : "",
+              protocol ? `proto=${protocol}` : "",
+              action ? `action=${action}` : "",
+              sourceIp ? `source=${sourceIp}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
+    sourceIp: safeIp(sourceIp),
     hostname: target,
     protocol: safeProto(protocol),
     action: isSuspicious ? "deny" : "allow",

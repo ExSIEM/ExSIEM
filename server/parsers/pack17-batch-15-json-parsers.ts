@@ -2195,8 +2195,16 @@ export function parseExtraHop(obj: any): NormalizedLog | null {
   // participant — and only the older webhook's `ip_addr` was read, so a
   // ransomware detection knew which host was the offender and which the victim
   // and could put neither address in a column. One character.
+  // …and `object_type` is not always `ipaddr`. ExtraHop also emits `device`
+  // participants whose `object_value` IS the address, so a detection naming
+  // both ends by device carried neither: an SMB brute force arrived with no
+  // offender and no victim. Accept the value whenever it parses as an
+  // address — safeIp is the arbiter, so a device named by hostname still
+  // yields nothing rather than a fabricated one.
+  const IPISH = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]{3,45})$/i;
   const partIp = (p: any) => p.ipaddr ?? p.ip_addr
-    ?? (p.object_type === "ipaddr" ? p.object_value : undefined);
+    ?? (typeof p.object_value === "string" && IPISH.test(p.object_value)
+          ? p.object_value : undefined);
   // `mitre_tactics` is an array of OBJECTS on the Detections API
   // (`{tactic_id, name, url}`), not of strings. Joining it stringified each
   // element as "[object Object]", so both the message and the `mitreTactic`

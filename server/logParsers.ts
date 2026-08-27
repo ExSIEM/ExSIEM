@@ -7726,7 +7726,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseKnowBe4SyslogB155(trimmed); if (parsed) return _memoHit(parseKnowBe4SyslogB155, parsed);
   }
   // 952. Proofpoint Security Awareness simulation/training event
-  if ((NG.has(7369327)) && /*lit:proofpoint*/ /proofpoint/i.test(trimmed) && /awareness|simulation|phish|training/i.test(trimmed)) {
+  // `phish` alone matched TAP's `phishScore=` field and filed real malware
+  // blocks as phishing-simulation training. Must stay in step with the parser.
+  if ((NG.has(7369327)) && /*lit:proofpoint*/ /proofpoint/i.test(trimmed)
+      && /awareness|simulation|training|phish(?:ing)?[_\s-]?(?:sim|test|campaign|template)/i.test(trimmed)
+      && !(/\b(?:threatType|threatStatus|malwareScore|quarantineFolder|classification)=/i.test(trimmed)
+           && /\b(?:sender|recipient)=/i.test(trimmed))) {
     const parsed = parseProofpointSaSyslog(trimmed); if (parsed) return _memoHit(parseProofpointSaSyslog, parsed);
   }
   // 953. Cofense phishing report/click event

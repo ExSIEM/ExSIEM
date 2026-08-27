@@ -1002,9 +1002,28 @@ export function parseSplunkESJson(obj: any): NormalizedLog | null {
     source: "splunk-es",
     level,
     category: "siem",
-    message: `Splunk ES: ${searchName}${riskScore ? ` risk=${riskScore}` : ""}${status ? ` status=${status}` : ""}${host ? ` host=${host}` : ""}${user ? ` user=${user}` : ""}`,
+    // `src` and `dest` are Splunk's Common Information Model field names — the
+    // two ends of whatever the notable is about — and neither was read. On a
+    // "Brute Force Access Behavior Detected" notable that is the attacking
+    // address and the host it reached, so the one notable whose entire purpose
+    // is naming a source arrived with no address at all.
+    message: [`Splunk ES: ${searchName}`,
+              riskScore ? `risk=${riskScore}` : "",
+              status ? `status=${status}` : "",
+              host ? `host=${host}` : "",
+              user ? `user=${user}` : "",
+              obj.src ? `src=${obj.src}` : "",
+              obj.dest ? `dest=${obj.dest}` : ""].filter(Boolean).join(" "),
     user: safeUser(String(user) || undefined),
     hostname: String(host) || undefined,
+    sourceIp: safeIp(obj.src ?? obj.src_ip ?? obj.source_ip),
+    destinationIp: safeIp(obj.dest ?? obj.dest_ip ?? obj.destination_ip),
+    fields: {
+      ...(obj.security_domain ? { findingType: String(obj.security_domain).slice(0, 64) } : {}),
+      ...(obj.urgency ? { vendorSeverity: String(obj.urgency).slice(0, 16) } : {}),
+      ...(notableId ? { detectionId: String(notableId).slice(0, 96) } : {}),
+      ...(obj.status_label ? { outcome: String(obj.status_label).slice(0, 32) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSplunkESJson",
   };

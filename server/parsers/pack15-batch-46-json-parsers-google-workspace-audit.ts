@@ -310,11 +310,24 @@ export function parseAWSSSMJson(obj: any): NormalizedLog | null {
   // a previous round) simply moved the problem: an Exabeam UEBA session then
   // arrived here as "AWS SSM: session target=? initiator=? status=?". Require
   // something AWS-shaped alongside it.
+  // …and the third tightening. `^s-[0-9a-f]` on a session id is not an AWS
+  // marker either: it matches any id beginning `s-` followed by a digit. A
+  // Centrify PrivilegeElevation carrying `session_id: "s-9001"` matched it and
+  // was filed as "AWS SSM: session target=? initiator=? status=?" — a
+  // privilege elevation for `mallory` on prod-app-01, with the user, the
+  // system and the source address all dropped, under a product the customer
+  // may not run. A Centrify JSON parser exists and matches this record
+  // exactly; it was simply losing the race.
+  //
+  // What remains is AWS-shaped and nothing else: an SSM event source, a
+  // document name, or an EC2/managed instance id as the target.
   const ssmAws = /ssm/i.test(String(obj?.eventSource ?? obj?.source ?? ""))
     || obj?.documentName || obj?.document_name
-    || /^(?:i-|mi-)[0-9a-f]/i.test(String(target ?? ""))
-    || /^s-[0-9a-f]/i.test(String(sessionId ?? ""));
+    || /^(?:i-|mi-)[0-9a-f]/i.test(String(target ?? ""));
   if (!ssmAws) return null;
+  // And decline outright when the record carries another product's own marker
+  // — a positive AWS signal should not be able to outvote a foreign one.
+  if (obj?.centrify_event || obj?.privilege_service || obj?.centrify) return null;
   if (!eventType && !initiator && !sessionId) return null;
   return {
     timestamp: obj?.startDate ?? obj?.timestamp ? new Date(obj?.startDate ?? obj?.timestamp) : new Date(),

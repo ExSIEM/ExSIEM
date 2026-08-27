@@ -2160,7 +2160,16 @@ export function parseKnowBe4SyslogB155(line: string): NormalizedLog | null {
 export function parseProofpointSaSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/proofpoint/i.test(line)) return null;
-  if (!/awareness|simulation|phish|training/i.test(line)) return null;
+  // `phish` matched `phishScore=` — a field on every Proofpoint TAP message
+  // record — so a real malware block, `classification=malware
+  // malwareScore=100 threatStatus=active`, was filed as a phishing-SIMULATION
+  // training event. Security Awareness runs fake phishing at your own staff;
+  // TAP blocks real mail. Reading one as the other inverts what the record
+  // means. Require the awareness vocabulary properly, and stand down when the
+  // line carries TAP's. Kept in step with the dispatch pre-filter.
+  if (!/awareness|simulation|training|phish(?:ing)?[_\s-]?(?:sim|test|campaign|template)/i.test(line)) return null;
+  if (/\b(?:threatType|threatStatus|malwareScore|quarantineFolder|classification)=/i.test(line)
+      && /\b(?:sender|recipient)=/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);

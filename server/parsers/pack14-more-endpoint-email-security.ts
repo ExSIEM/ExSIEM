@@ -1556,8 +1556,26 @@ export function parseMicrosoftDefenderIoTJson(obj: any): NormalizedLog | null {
     source: "defender-iot",
     level: sevMap[severity] ?? "warn",
     category: "iot_security",
-    message: `Defender for IoT: [${severity}] ${title} on ${deviceName || deviceId}${status ? ` [${status}]` : ""}${description ? ` — ${description.slice(0, 80)}` : ""}`,
+    message: [`Defender for IoT: [${severity}] ${title} on ${deviceName || deviceId}`,
+              status ? `[${status}]` : "",
+              alert.sourceDevice || alert.destDevice
+                ? `${alert.sourceDevice ?? "?"} → ${alert.destDevice ?? "?"}` : "",
+              alert.protocol ? `protocol=${alert.protocol}` : "",
+              description ? `— ${description.slice(0, 80)}` : ""].filter(Boolean).join(" "),
     hostname: deviceName || undefined,
+    // `sourceDevice` and `destDevice` are the two ends of the OT flow — which
+    // station programmed which controller — and neither was read, so an
+    // "Unauthorized PLC programming attempt" arrived with no address at all
+    // and could not be pivoted, correlated or scoped to a segment.
+    sourceIp: safeIp(alert.sourceDevice ?? alert.sourceDeviceAddress),
+    destinationIp: safeIp(alert.destDevice ?? alert.destinationDeviceAddress),
+    protocol: safeProto(typeof alert.protocol === "string" ? alert.protocol.toLowerCase() : undefined),
+    fields: {
+      ...(alert.alertType ? { findingType: String(alert.alertType).slice(0, 96) } : {}),
+      ...(alert.engine ? { detectionSource: String(alert.engine).slice(0, 64) } : {}),
+      ...(deviceId ? { targetObject: deviceId.slice(0, 128) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "defender-iot-json",
   };

@@ -248,7 +248,10 @@ export function parseCentrifyPrivilegeJson(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      // Centrify names the machine `system_name` — the host a privilege was
+      // elevated ON, which is the whole point of the record — and only the
+      // generic spellings were read, so the elevation had no host column.
+      hostname: obj.hostname || obj.host || obj.system_name,
       rawLine: line,
       parserUsed: "parseCentrifyPrivilegeJson",
     };

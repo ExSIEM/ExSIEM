@@ -2706,7 +2706,13 @@ export function parseProofpointTAPSyslog(line: string): NormalizedLog | null {
     level: score >= 70 || /malware|phish/i.test(classification ?? "") ? "error"
       : threatType || threatStatus ? "warn" : "info",
     category: "email_security",
+    // `classification` and `threatType` are DIFFERENT facts — malware vs
+    // phishing is what the message was, attachment vs url is how it arrived —
+    // and preferring one dropped the other. "Malicious Email Attachment
+    // Detected" needs to know it was an attachment, and stopped firing on a
+    // record that said so, because only the classification survived. Both.
     message: `Proofpoint TAP: ${disposition ?? threatStatus ?? "detected"} ${classification ?? threatType ?? "email"}`
+      + (classification && threatType && classification !== threatType ? ` threatType=${threatType}` : "")
       + ` from ${sender ?? "unknown"}${recipient ? ` to ${recipient}` : ""}`
       + `${subject ? ` — ${subject}` : ""}${score >= 0 ? ` score=${score}` : ""}`,
     // `senderIP` is the sending relay — the pivot for a phishing wave — and
