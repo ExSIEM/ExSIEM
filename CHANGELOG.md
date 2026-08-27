@@ -3,6 +3,63 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1150.0] - 2026-08-27
+
+### The live tail was frozen by its own service worker
+
+Two field reports from the owner, same page, same day.
+
+**"It doesn't always refresh the first time you go to the page without
+Ctrl+Shift+R."** The service worker's fetch handler answered every `/api/` GET
+through `respondWith(fetch(request))` — including `/api/logs/live` and the
+other SSE streams. That means the live tail's bytes were being relayed
+through the service worker process. Browsers terminate idle service workers
+whenever they like, and when that happens to a worker mid-relay, the stream
+dies *silently*: the page's `EventSource` fires no error event, never
+auto-reconnects, and the pane sits frozen under a green LIVE badge. The
+tell was the workaround itself — a hard refresh bypasses the service worker
+entirely, so the SSE connected directly and worked.
+
+The fetch handler now bails out — no `respondWith` — for any request carrying
+`Accept: text/event-stream`, which `EventSource` always sends, so every
+current and future SSE endpoint is covered; `/api/logs/live`, `/api/stream/*`
+and `/api/system/update/stream` are also named explicitly as
+belt-and-suspenders. Not calling `respondWith` hands the connection to the
+browser's network stack, which owns it for the tab's lifetime. This also
+covers the sidebar EPS widget and the update-center progress stream, which
+rode through the same interception. The fix takes effect once the browser
+installs the new service-worker version — one ordinary reload after
+upgrading.
+
+**"When I type in 8.8.8.8 and press enter it does nothing in live logs."**
+Search on that page was a *server-side* filter over **future** stream events
+only. The rows already sitting in the buffer were never re-filtered, Enter
+was wired to nothing, and even the stream-side filter waited out a 400 ms
+debounce. Now:
+
+- The displayed buffer is filtered client-side with the same predicate the
+  server applies — message, source, and source IP substring; severity chips
+  (with the server's all-chips-means-no-filter semantics, so unknown levels
+  still show); category; source type; threat-score floor. The view narrows
+  on the first keystroke.
+- Enter on Search or Exclude skips the debounce and reconnects the stream
+  with the typed filter immediately.
+- Zero matches over a non-empty buffer renders its own state — "None of the
+  N buffered events match the current filters" — instead of being
+  indistinguishable from a dead stream.
+- The stats card now says "X of N buffered shown" instead of implying the
+  whole buffer is on screen.
+
+Gate: `tests/live-stream-fixes.test.ts` — 16 assertions pinning the
+service-worker bail-out (present, before the `/api/` branch, no
+`respondWith`, all three stream paths named), the client-side `visibleLogs`
+derivation (raw filter values, all server fields, rendered rows actually
+using it), the Enter handler, and the explicit empty-match state. Three
+red-proofs (service worker intercepting SSE again; rows rendered from the
+raw buffer; Enter unwired) each shown to fail before restoration. Verified
+by typecheck, production client build, and the source-contract gate — not
+by a live browser session.
+
 ## [2.1149.0] - 2026-08-27
 
 ### Four rules for one lineage
