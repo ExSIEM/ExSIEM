@@ -84,8 +84,21 @@ ok(/<summary className="text-xs text-blue-600[^"]*">\s*\n?\s*view content/.test(
   "evidence content is finally readable — an expandable viewer instead of a write-only column");
 
 console.log("\n=== brief me (AI case summary) ===");
-ok(/"ai_summary"\]/.test(caseRoutes.slice(caseRoutes.indexOf("caseActivities = pgTable"), caseRoutes.indexOf("caseEvidence = pgTable"))),
-  "\"ai_summary\" is a declared activity type");
+// Pinned by MEMBERSHIP of the enum, not by position and not by mere presence in
+// the file. The original asserted `"ai_summary"]` — that it was the LAST member —
+// so appending any later activity type broke a check about something else. The
+// obvious loosening (search the whole table block for the string) is worse: the
+// comments directly above the enum discuss "ai_summary" by name, so it would
+// pass with the member deleted — a gate that cannot fail. Parse the array.
+{
+  const activitiesBlock = caseRoutes.slice(
+    caseRoutes.indexOf("caseActivities = pgTable"),
+    caseRoutes.indexOf("caseEvidence = pgTable"),
+  );
+  const enumArray = /enum:\s*\[([^\]]*)\]/.exec(activitiesBlock)?.[1] ?? "";
+  const members = enumArray.split(",").map((m) => m.trim().replace(/^"|"$/g, ""));
+  ok(members.includes("ai_summary"), "\"ai_summary\" is a declared activity type");
+}
 {
   const validSet = caseRoutes.match(/const VALID_ACTIVITY_TYPES = new Set\(\[[^\]]*\]\)/)?.[0] ?? "";
   ok(validSet.length > 0 && !/ai_summary/.test(validSet),

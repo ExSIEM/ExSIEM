@@ -628,6 +628,8 @@ jobs:
         run: npx tsx tests/soar-wait.test.ts
       - name: SOAR condition DSL handles interpolated literal LHS + real falsy values (no dead trueAction branch)
         run: npx tsx tests/soar-condition-expr.test.ts
+      - name: 'Case triage contract — the case page still asks for the evidence (it fetched only 4 endpoints and never the offense artifacts), containment is offered only where an effector exists and a failure reports as one, a question outside the SOC never looks sent when nothing carried it, and the info-requests hook stays above the early returns (below it React threw and the whole case body vanished)'
+        run: npx tsx tests/case-triage-workflow.test.ts
       - name: 'SOAR console list contract — dense rows survive (the old card spent ~220px per playbook), the success rate is coloured by its value (22% wore a green check), no row action was lost to consolidation, and relativeTime is right at its boundaries'
         run: npx tsx tests/soar-console-ui.test.ts
       - name: 'SOAR authored-vocabulary contract — every config key the shipped playbook library writes is read, aliased, or declared unenforceable (584 of 1,256 were read by nothing: all 49 api_call endpoints, every query_logs timeRange)'

@@ -3,6 +3,79 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1167.0] - 2026-08-27
+
+### The case page now answers the question it exists to answer
+
+Walked in a real browser against a seeded impossible-travel case, the case page
+asked the server for exactly **four** things: the case, dashboard stats, the
+playbook list, and assignable users. It never fetched the offense's artifacts,
+any enrichment, or any context — although the server already serves every one of
+them (`/api/offense-artifacts?offenseId=`, `/api/ioc/enrich/:indicator`,
+`/api/soar/execute`). The data was there; the page did not ask. So triage meant
+leaving the case, re-finding the evidence by hand, and carrying it in your head.
+
+Measured clicks from an open case, before: add a note 2, AI briefing 1, escalate
+1, resolve 1, run a playbook 1 — those were already cheap. **Enrichment, context,
+per-artifact containment, and asking anyone outside the SOC did not exist at
+all.**
+
+- **Artifacts & Enrichment on the case.** Every artifact the offense touched —
+  IPs, accounts, domains, hashes — with one-click threat-intel enrichment and
+  one-click containment, without leaving. Containment is offered **only for the
+  artifact types an effector can actually act on** (IP → block/isolate, account →
+  disable); a Block button beside a file hash would be a control that cannot
+  work, and this product's containment path already refuses to report an action
+  it did not take. A non-success comes back as a destructive toast carrying the
+  server's own message, never a green tick.
+- **Ask outside the SOC.** The fact a disposition turns on is often one telemetry
+  cannot supply: *this account signed in from Japan — is that expected?* Only the
+  user's manager, HR or the user knows, and there was nowhere in the product to
+  ask. Four templates (unusual location, unexpected access, unrecognised device,
+  employment status) fill the question and name the subject, leaving one field:
+  **3 clicks and one typed field** to ask, one more to record the reply. The
+  answer lands on the case and on its timeline, so the case no longer closes with
+  its reasoning in someone's inbox. Delivery is **reported, never assumed** —
+  with no notification integration configured the request still lands and says
+  plainly that nothing carried it, the same contract the SOAR notification
+  executor holds.
+- **How the case is being handled.** Open-for, time-to-first-action,
+  time-to-containment, open questions. "First action" counts a **human** acting —
+  the case's own birth record and engine-written rows are excluded, because
+  counting them flatters the number — and an absent measurement states the
+  absence ("not acted on yet") rather than showing a zero.
+
+**A correction to an earlier measurement in this session.** I reported that the
+linked offense was plain text with no link anywhere. That was wrong: a working
+"Linked Offense" card already existed, and `/offenses/:id` is a real route. It
+was invisible in the walk only because the synthetic fixture case had a NULL
+`offense_id` — the production auto-open path sets it correctly. The panel added
+here therefore does **not** restate the offense; the sidebar card owns it, and
+adds magnitude, event count and the AI narrative besides.
+
+**Verified here:** the whole workflow in a real browser in **both themes** —
+4 artifacts rendered, enrichment returning its honest "lookup queued" on a cold
+cache, 5 containment buttons offered and none beside the domain, the Japan
+question asked from a template and answered, the answer on the case and on the
+timeline, zero JS exceptions. `tests/case-triage-workflow.test.ts` adds **47**
+assertions, shown red six ways: offering containment for a file hash, reporting
+every containment as success, assuming delivery, letting an answered request be
+answered twice, counting the case's birth record as an analyst acting, and moving
+the info-requests hook below the page's early returns.
+
+That last one is a bug this release made and caught: placed below
+`if (isLoading) return`, the query became a **conditional hook**, React threw, and
+the entire case body stopped rendering — artifacts, panels and all — with `tsc`
+perfectly happy. A neighbouring gate also had to be repaired rather than worked
+around: it pinned `"ai_summary"` by ARRAY POSITION, so adding an activity type
+broke a check about something else. Loosening it to a substring search would have
+made it unfailable — the comments above the enum name `ai_summary` five times —
+so it parses the enum array now, and was re-proven red with the member deleted.
+
+**Not exercised here:** delivery through a real notification integration (none is
+configured in this environment — which is precisely the path that reports "not
+delivered"), and containment against real agents or EDR connectors.
+
 ## [2.1166.0] - 2026-08-27
 
 ### The SOAR console, rebuilt as something you can read

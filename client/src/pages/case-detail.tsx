@@ -46,6 +46,9 @@ import {
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
+import { CaseInvestigationPanel } from "@/components/CaseInvestigationPanel";
+import { CaseInfoRequestPanel } from "@/components/CaseInfoRequestPanel";
+import { CaseMetricsStrip } from "@/components/CaseMetricsStrip";
 import { useWebSocket } from "@/hooks/use-websocket";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1008,6 +1011,16 @@ export default function CaseDetailPage() {
   // What SOAR did to this case: every playbook run carrying this case's id or
   // triggered by the case / its linked offense. Refreshes faster than the case
   // itself so a running containment playbook reads live.
+  // Outstanding questions asked outside the SOC, for the metrics strip. MUST sit
+  // with the other hooks, above the isLoading/not-found early returns — placing
+  // it beside `activities` further down made it a CONDITIONAL hook, which React
+  // rejects, and the whole case body stopped rendering (artifacts included).
+  const { data: infoRequests = [] } = useQuery<Array<{ status: string }>>({
+    queryKey: [`/api/cases/${caseId}/info-requests`],
+    enabled: !!caseId,
+  });
+  const openQuestionCount = infoRequests.filter((r) => r.status === "pending").length;
+
   const { data: soarRuns = [], isLoading: soarLoading } = useQuery<SoarRun[]>({
     queryKey: [`/api/cases/${caseId}/soar`],
     queryFn: () => apiJson<SoarRun[]>(`/api/cases/${caseId}/soar`),
@@ -1096,6 +1109,7 @@ export default function CaseDetailPage() {
   }
 
   const activities = caseData.activities ?? [];
+
   const evidence = caseData.evidence ?? [];
 
   return (
@@ -1124,11 +1138,32 @@ export default function CaseDetailPage() {
             </div>
           </div>
 
+          {/* How this case is being handled, before what it contains. */}
+          <CaseMetricsStrip
+            createdAt={caseData.createdAt}
+            activities={activities}
+            playbookRuns={soarRuns.length}
+            openQuestions={openQuestionCount}
+          />
+
           {/* Two-column layout */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
 
-            {/* Left column: Automation + Timeline + Comment box (2/3) */}
+            {/* Left column: Investigation + Automation + Timeline + Comment (2/3) */}
             <div className="lg:col-span-2 space-y-4">
+              {/* What fired, what it touched, and what to do about it — first,
+                  because it is what an analyst needs before anything else. The
+                  linked offense used to be plain text in the timeline below. */}
+              <CaseInvestigationPanel
+                caseId={caseData.id}
+                offenseId={(caseData as any).offenseId}
+              />
+
+              {/* The question a disposition turns on is often one only someone
+                  outside the SOC can answer. Asking it here keeps the answer on
+                  the case instead of in an inbox. */}
+              <CaseInfoRequestPanel caseId={caseData.id} />
+
               {/* What SOAR did to this case — the automation record, front and center */}
               <AutomationPanel
                 caseData={caseData}
