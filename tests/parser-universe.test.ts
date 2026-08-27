@@ -2920,7 +2920,7 @@ const covered = new Set<string>();
   // 2026-08-10: -2, the Wazuh parsers that had realistic fixtures (see FLOOR above).
   // 2026-08-10, second pass: -1, the one OSSEC parser of the remaining three that
   // had a realistic fixture. 1250 → 1249 is that deletion and nothing else.
-  const REAL_FLOOR = 1301;
+  const REAL_FLOOR = 1312;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 299;    // may only grow
+  const FIXED_FLOOR = 302;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -8430,6 +8430,78 @@ const covered = new Set<string>();
         tags: { severity: "medium" }, results: [{ status: "passed", code_desc: "not loaded" }] }] }] }));
   ok(!cis?.sourceIp && !cis?.destinationIp,
     `3cy: a CIS control number is not an address (got ${cis?.sourceIp})`);
+}
+
+// ── 3cz. Parsers that claimed a record and extracted nothing from it ───────
+// Found by sweeping every realistic corpus record for one where the parser
+// claimed it, echoed the input as the message, and populated NO typed column
+// at all. Most hits were legitimate — an application log line genuinely has no
+// user or address to extract — but three carried their whole meaning in text
+// that reached no column.
+{
+  // An auditd PATH record's `name=` is the FILE the audit rule fired on, and
+  // it was read by nothing: `type=PATH … name="/etc/shadow"` reached storage
+  // as `info` with no target. The file is the entire content of a PATH record
+  // — an audit rule exists to say which path was touched, and the shadow file
+  // is why the rule is there.
+  const shadow: any = parseLogLine(
+    'type=PATH msg=audit(1687908000.222:901): item=0 name="/etc/shadow" inode=131074 '
+    + "dev=fc:01 mode=0100640 ouid=0 ogid=42 nametype=NORMAL");
+  ok(shadow?.parserUsed === "auditd",
+    `3cz: the PATH record still routes to auditd (got ${shadow?.parserUsed})`);
+  ok(shadow?.fields?.targetObject === "/etc/shadow" && shadow?.fields?.filePath === "/etc/shadow",
+    `3cz: which file the rule fired on (got ${JSON.stringify(shadow?.fields)})`);
+  ok(shadow?.level === "warn",
+    `3cz: a rule watching the shadow file did not fire for information (got ${shadow?.level})`);
+  // An ordinary path is not a credential store and must stay quiet — the list
+  // is explicit, not a guess from free text.
+  const ordinary: any = parseLogLine(
+    'type=PATH msg=audit(1687908000.222:902): item=0 name="/var/log/app.log" inode=1 '
+    + "dev=fc:01 mode=0100644 ouid=0 ogid=0 nametype=NORMAL");
+  ok(ordinary?.level === "info" && ordinary?.fields?.targetObject === "/var/log/app.log",
+    `3cz: an ordinary path is recorded but not elevated (got ${ordinary?.level})`);
+  for (const p of ["/etc/sudoers", "/root/.ssh/authorized_keys", "/etc/ssh/ssh_host_rsa_key"]) {
+    const r: any = parseLogLine(
+      `type=PATH msg=audit(1687908000.222:903): item=0 name="${p}" inode=1 dev=fc:01 nametype=NORMAL`);
+    ok(r?.level === "warn", `3cz: ${p} is a credential or trust store (got ${r?.level})`);
+  }
+
+  // klog carries Kubernetes RBAC denials, and they name their principal in the
+  // text. Nothing read it, so a service account refused access to SECRETS had
+  // no user, no verdict and no target — the three things that make it an
+  // access-control event rather than a log line.
+  const rbac: any = parseLogLine(
+    "E0808 14:22:31.337261    1847 reflector.go:147] k8s.io/client-go/informers/factory.go:150: "
+    + 'Failed to watch *v1.Secret: secrets is forbidden: User "system:serviceaccount:payments:default" '
+    + 'cannot watch resource "secrets" in API group "" at the cluster scope');
+  ok(rbac?.user === "system:serviceaccount:payments:default",
+    `3cz: which principal was refused (got ${rbac?.user})`);
+  ok(rbac?.action === "block" || rbac?.action === "deny",
+    `3cz: "forbidden" is the API server's own decision (got ${rbac?.action})`);
+  ok(rbac?.fields?.targetObject === "secrets" && rbac?.fields?.operation === "watch",
+    `3cz: what it tried to do, and to what (got ${JSON.stringify(rbac?.fields)})`);
+  // An ordinary klog line is not an access-control event and gets no verdict.
+  const klogPlain: any = parseLogLine(
+    "I0808 14:22:31.337261    1847 shared_informer.go:270] caches populated");
+  ok(!klogPlain?.action && !klogPlain?.user,
+    `3cz: a routine klog line invents no principal or verdict (got ${klogPlain?.action}/${klogPlain?.user})`);
+
+  // Aqua: the message was the description alone, so a vulnerability finding
+  // never named the CVE, the image or the package.
+  const aqua: any = parseLogLine(JSON.stringify({ name: "CVE-2024-3094",
+    description: "Malicious code was discovered in the upstream tarballs of xz, starting with version 5.6.0.",
+    registry: "Docker Hub", image_repository_name: "library/nginx",
+    image_name: "docker.io/library/nginx:1.25",
+    resource: { type: "package", format: "deb", name: "liblzma5", version: "5.6.0-0.2" },
+    os: "debian", aqua_severity: "critical", aqua_score: 10 }));
+  ok(/CVE-2024-3094/.test(String(aqua?.message)),
+    `3cz: the finding names its CVE (got ${aqua?.message})`);
+  ok(aqua?.fields?.findingType === "CVE-2024-3094"
+     && aqua?.fields?.packageName === "liblzma5@5.6.0-0.2"
+     && aqua?.fields?.targetObject === "docker.io/library/nginx:1.25",
+    `3cz: CVE, package and image are columns (got ${JSON.stringify(aqua?.fields)})`);
+  ok(aqua?.level === "error",
+    `3cz: a critical vulnerability is not informational (got ${aqua?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

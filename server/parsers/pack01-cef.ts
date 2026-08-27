@@ -717,6 +717,19 @@ export function parseAuditd(line: string): NormalizedLog | null {
   // and a bare numeric uid is not an identity either. Prefer the account name;
   // fall back to a numeric uid only in the uid=NNN form so it is never mistaken
   // for a username, and never emit the sentinel.
+  // A PATH record names the file the audit rule fired on — and that name was
+  // reaching no column at all. `type=PATH … name="/etc/shadow"` came out as a
+  // level=info line with an empty `fields`, so the record whose entire purpose
+  // is "someone touched the password database" was indistinguishable from any
+  // other audit chatter, and no rule or search could reach the path.
+  const auditPath = /\btype=PATH\b/.test(line)
+    ? line.match(/\bname="([^"]{1,400})"/)?.[1] ?? line.match(/\bname=([^\s"]{1,400})/)?.[1]
+    : undefined;
+  // The paths whose reading IS the finding. Deliberately a short, explicit list
+  // of credential and trust stores — not an inference from free text.
+  const SENSITIVE_PATH =
+    /^\/etc\/(?:shadow|gshadow|sudoers(?:\.d\/|$)|ssh\/ssh_host_\w+_key|krb5\.keytab|pam\.d\/)|^\/root\/\.ssh\/|\/\.aws\/credentials$|\/\.ssh\/id_(?:rsa|ecdsa|ed25519)$/;
+  const sensitivePath = auditPath !== undefined && SENSITIVE_PATH.test(auditPath);
   const UNSET = "4294967295";
   const auditUser = fields.acct && fields.acct !== "?" ? fields.acct
     : [fields.auid, fields.uid].find((v) => v && v !== UNSET && v !== "?")
@@ -726,7 +739,8 @@ export function parseAuditd(line: string): NormalizedLog | null {
     timestamp: auditMatch ? new Date(parseFloat(auditMatch[1]) * 1000) : new Date(),
     source: "auditd",
     level: /USER_ERR|ANOM|AVC|SELINUX_ERR/.test(auditType) ? "warn"
-      : auditFailed ? "warn" : "info",
+      : auditFailed ? "warn"
+      : sensitivePath ? "warn" : "info",
     category: isAuth ? "authentication" : isExec ? "process" : "audit",
     message: [line,
               auditFailed ? "[DENIED]" : "",
@@ -737,10 +751,12 @@ export function parseAuditd(line: string): NormalizedLog | null {
     action,
     // Populating `fields` here also stops the post-parse extractor from running
     // on this line at all, which is what filed the command line as a user agent.
-    fields: (commandLine || processName || auditKey) ? {
+    fields: (commandLine || processName || auditKey || auditPath) ? {
       ...(commandLine ? { commandLine: commandLine.slice(0, 500) } : {}),
       ...(processName ? { processName: processName.slice(0, 300) } : {}),
       ...(auditKey ? { auditRuleKey: auditKey } : {}),
+      ...(auditPath ? { targetObject: auditPath.slice(0, 400) } : {}),
+      ...(auditPath ? { filePath: auditPath.slice(0, 400) } : {}),
       ...(auditSuccess ? { outcome: auditFailed ? "failure" : "success" } : {}),
     } : undefined,
     rawLine: line,

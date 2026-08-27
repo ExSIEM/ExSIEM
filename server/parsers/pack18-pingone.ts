@@ -3677,12 +3677,34 @@ export function parseAquaRuntimeJson(line: string): NormalizedLog | null {
       level: mapSeverity(obj.severity || obj.vendor_severity || obj.aqua_severity
         || obj.threat_level || "info"),
       category: "security",
-      message: obj.category || obj.type || obj.description || "",
+      // The message was the description alone, so a vulnerability finding read
+      // "Malicious code was discovered in the upstream tarballs of xz…" and
+      // never named the CVE, the image or the package — the three things a
+      // finding has to carry to be triaged, deduplicated against the next scan
+      // or matched by a rule keyed on an identifier. That record is
+      // CVE-2024-3094, the XZ backdoor, in liblzma5 on docker.io/library/nginx.
+      message: [obj.name && /^CVE-/i.test(String(obj.name)) ? String(obj.name) : "",
+                obj.category || obj.type || obj.description || "",
+                obj.resource?.name
+                  ? `package=${obj.resource.name}${obj.resource.version ? `@${obj.resource.version}` : ""}` : "",
+                obj.image_name ? `image=${obj.image_name}` : "",
+                obj.vendor_severity || obj.aqua_severity
+                  ? `severity=${obj.vendor_severity ?? obj.aqua_severity}` : ""].filter(Boolean).join(" "),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.node_name,
       application: typeof obj.image_name === "string" ? obj.image_name : undefined,
+      fields: {
+        ...(obj.name ? { findingType: String(obj.name).slice(0, 96) } : {}),
+        ...(obj.image_name ? { targetObject: String(obj.image_name).slice(0, 256) } : {}),
+        ...(obj.resource?.name
+          ? { packageName: `${obj.resource.name}${obj.resource.version ? `@${obj.resource.version}` : ""}`.slice(0, 128) } : {}),
+        ...(obj.vendor_severity || obj.aqua_severity
+          ? { vendorSeverity: String(obj.vendor_severity ?? obj.aqua_severity).slice(0, 16) } : {}),
+        ...(obj.aqua_score !== undefined ? { riskScore: Number(obj.aqua_score) } : {}),
+        ...(obj.registry ? { registry: String(obj.registry).slice(0, 96) } : {}),
+      },
       rawLine: line,
       parserUsed: "parseAquaRuntimeJson",
     };
