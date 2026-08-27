@@ -81,7 +81,7 @@ export async function findOrCreateOffenseByTitle(
   tenantId: string,
   title: string,
   row: Record<string, unknown>,
-  opts?: { windowHours?: number; breakerSource?: string },
+  opts?: { windowHours?: number; breakerSource?: string; diagnostics?: { error?: string } },
 ): Promise<TitleStitchOutcome | null> {
   const windowHours = opts?.windowHours ?? TITLE_STITCH_WINDOW_HOURS;
   const severity = String((row as any).severity ?? "medium");
@@ -127,6 +127,13 @@ export async function findOrCreateOffenseByTitle(
     });
   } catch (e: any) {
     slog.warn(`findOrCreateOffenseByTitle failed for "${title}": ${e?.message ?? String(e)}`);
+    // A null return means "no offense" for two very different reasons — the storm
+    // breaker declined, or the write genuinely failed — and callers were left to
+    // guess. SOAR's create_ticket guessed "breaker" for both, so a constraint
+    // violation was reported to the analyst as a rate cap they could not find any
+    // evidence of. Hand the real reason back to callers that ask for it, without
+    // changing the null contract every other caller depends on.
+    if (opts?.diagnostics) opts.diagnostics.error = e?.message ?? String(e);
     return null;
   }
 }
