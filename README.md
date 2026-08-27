@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1168.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1169.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -143,7 +143,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1168.0):** the page-walk's retry was a coin flip. On a GitHub runner the stalls arrive as **~2-minute windows separated by a few seconds of health**, so re-queuing a stalled route to the end of the walk landed the retry inside the *next* stall about as often as not — six routes failed twice and were reported "persisted across retry" while the identical walk passes **93/94 locally with zero blocking events over 2s**. A retry now waits for `/api/health` to answer promptly before it is spent. Proven by freezing the server in bursts mid-walk: **every** NAV/WEDGED failure recovered, where all six persisted on CI before.
+> **Latest (2.1169.0):** the retry waiter narrowed the page-walk from **6 broken to 1** — and the one that remained proved it was not a page defect. `/sso-config` retried at 21:52:45, immediately after five other retries had each loaded in **1.2s** and after `/api/health` answered inside 2s, then timed out at 45s; the same page loads in **39–45ms locally with zero page errors**. A stall opened underneath the retry *after* the health check passed — a race a pre-flight check cannot close, only outlast. A retry now gets **120s** to navigate (150s watchdog) against the first attempt's 45s/75s. Proven by freezing the server for 70s bursts mid-walk: every navigation stall recovered.
+
+> **2.1168.0**: the page-walk's retry was a coin flip. On a GitHub runner the stalls arrive as **~2-minute windows separated by a few seconds of health**, so re-queuing a stalled route to the end of the walk landed the retry inside the *next* stall about as often as not — six routes failed twice and were reported "persisted across retry" while the identical walk passes **93/94 locally with zero blocking events over 2s**. A retry now waits for `/api/health` to answer promptly before it is spent. Proven by freezing the server in bursts mid-walk: **every** NAV/WEDGED failure recovered, where all six persisted on CI before.
 
 > **2.1167.0**: the case page now answers the question it exists to answer. Measured in a real browser: it fetched **four** endpoints — the case, dashboard stats, the playbook list, assignable users — and never the offense's artifacts, any enrichment or any context, though the server already served all of them. Triage meant leaving the case and re-finding the evidence by hand. Artifacts now sit on the case with **one-click enrichment and containment** (offered only where an effector actually exists), a new **Ask outside the SOC** panel puts the question a disposition usually turns on — *"is this user meant to be in Japan?"* — and its answer **on the case instead of in an inbox**, and a metrics strip states time-to-first-action and time-to-containment, counting only a human acting. 47 assertions, red-proven six ways.
 

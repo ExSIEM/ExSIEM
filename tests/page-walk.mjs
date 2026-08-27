@@ -124,7 +124,17 @@ while (queue.length) {
   // job timeout killed it. The watchdog fails the ROUTE and the walk recreates
   // the page so one bad route can never take the other ninety down with it.
   let wedged = false;
-  const watchdog = new Promise((resolve) => setTimeout(() => { wedged = true; resolve('WEDGED'); }, 75000));
+  // A retry gets a materially longer budget than the first attempt. Measured on
+  // a GitHub runner: /sso-config's retry ran at 21:52:45 immediately after five
+  // other retries had each loaded in 1.2s and after /api/health answered inside
+  // 2s — then it timed out at 45s. The stalls in that run arrived every ~60-75s,
+  // so a window opened underneath the retry AFTER the health check passed: a race
+  // the waiter cannot close, only outlast. The same page loads in 39-45ms
+  // locally with zero page errors. A genuinely broken page still fails both
+  // attempts — this only stops a two-minute CPU stall from being reported as one.
+  const navBudget = attempt > 1 ? 120000 : 45000;
+  const wedgeBudget = attempt > 1 ? 150000 : 75000;
+  const watchdog = new Promise((resolve) => setTimeout(() => { wedged = true; resolve('WEDGED'); }, wedgeBudget));
   const visit = (async () => {
   try {
     // Reset the per-route load counter BEFORE navigating. The script that
@@ -132,7 +142,7 @@ while (queue.length) {
     // iteration stacks another copy each time, so every load counts N and the
     // walker reports a reload loop that is purely its own bookkeeping.
     await p.evaluate(() => { try { sessionStorage.setItem('__pl', '0'); } catch (e) { } }).catch(() => { });
-    await p.goto(BASE + route, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await p.goto(BASE + route, { waitUntil: 'domcontentloaded', timeout: navBudget });
     // Wait for the page to actually render, rather than sleeping a fixed amount.
     // A flat 2.6s reported /ueba as EMPTY purely because that page hydrates more
     // slowly than the others — a harness artefact indistinguishable, in the
