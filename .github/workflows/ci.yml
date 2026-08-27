@@ -1006,8 +1006,13 @@ jobs:
       # (EACCES). Job-level, not per-step: EVERY test here that runs a tiering
       # cycle needs writable roots, and the second first-execution round proved
       # a step-scoped fix just moves the failure to the next tiering test.
-      COLD_STORAGE_PATH: ${{ runner.temp }}/exsiem-cold
-      FROZEN_STORAGE_PATH: ${{ runner.temp }}/exsiem-frozen
+      # Literal /tmp paths, NOT ${{ runner.temp }}: the runner context is
+      # steps-only — referencing it in job-level env is a workflow PARSE error
+      # that fails the whole run in zero seconds with no runner assigned
+      # (proven on the 2.1154.0 merge run, whose "name" was the workflow file
+      # path — GitHub's tell for an unparseable workflow).
+      COLD_STORAGE_PATH: /tmp/exsiem-ci-cold
+      FROZEN_STORAGE_PATH: /tmp/exsiem-ci-frozen
       DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_ci
     steps:
       - uses: actions/checkout@v4

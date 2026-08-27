@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1155.0] - 2026-08-27
+
+### Hotfix: round four's workflow never parsed
+
+The 2.1154.0 merge run failed in zero seconds with no runner assigned and
+its display name set to the workflow file's path — GitHub's tell for a
+workflow that failed to *parse*. Round four hoisted the tiering storage
+paths to job-level `env` as `${{ runner.temp }}/…`, and the `runner`
+context is steps-only: referencing it at job level is illegal, the whole
+file is rejected, and every job dies unstarted. A YAML validator cannot
+catch it — the file is valid YAML; the context reference is what GitHub
+refuses.
+
+The paths are now the literal `/tmp/exsiem-ci-cold` and
+`/tmp/exsiem-ci-frozen`, writable by any runner user, with a comment
+pinning why the literal form is required. Nothing else changes — this
+release exists so round four's fixes (realistic job budgets, job-level
+tiering paths, the `clickhouse-client` healthcheck) get the execution the
+parse error denied them.
+
 ## [2.1154.0] - 2026-08-27
 
 ### CI round four: the browser journey went green, and the last three blockers get their fix
