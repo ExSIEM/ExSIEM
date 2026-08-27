@@ -3,6 +3,96 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1163.0] - 2026-08-27
+
+### One control, three dialects
+
+A service control policy in AWS, a deny assignment in Azure and an organization
+policy constraint in GCP are the same idea: the one control an account
+administrator cannot argue with. Removing it is the move that makes every later
+step legal, which is why it is worth a critical alert in all three clouds.
+
+All three rules for it were `.*` chains asking a log line to announce *"SCP
+bypass"*. CloudTrail, the Azure Activity Log and GCP Cloud Audit Logs write an
+API method name instead — so the method names are the rules now.
+
+- **AWS** — `DetachPolicy`, `DeletePolicy`, `DisablePolicyType`,
+  `LeaveOrganization`. Leaving *is* the bypass: an account outside the
+  organization has no SCP above it at all.
+- **Azure** — `Microsoft.Authorization/denyAssignments/delete` and
+  `policyExemptions/write`. An exemption is the quiet version: the policy stays,
+  the resource stops being subject to it, and the dashboard goes green.
+- **GCP** — `SetOrgPolicy` and `ClearOrgPolicy`, plus the constraint identifiers
+  whose removal actually opens a door.
+
+`iam:PassRole`, the commonest privilege-escalation path in AWS, was rewritten the
+same way: it never appears as the words "PassRole escalation", so the rule reads
+the pairing CloudTrail records — a role handed to a compute or job service that
+will then execute code as that role.
+
+**Six retired, nine rewritten, one given an exclusion it always needed.**
+
+### Four defects found by running drafts, not reading them
+
+Third batch running where this check found something the name-collision audit
+structurally cannot: it compares names, and none of these pairs share a word.
+
+- The tamper rewrite was a **fourth** critical echo of three PROVEN rules —
+  Windows Defender Real-Time Protection Disabled already held every registry
+  value it named, Windows Defender Exclusion Added held the `-Exclusion`
+  cmdlets, Security Tool Disabled held the service stops. All four fired on one
+  line. Its one genuinely uncovered branch — an event-log channel switched
+  **off** rather than cleared — went to `ETW (Event Tracing for Windows)
+  Tampering`, which was written for it and had never matched it. Clearing a log
+  leaves a 1102 behind; disabling one leaves nothing at all.
+- The dark-web retirement **pointed at the wrong survivor**. `Darkweb Mention of
+  Company Assets` is critical, PROVEN, and built for company data offered for
+  sale.
+- Checking *that* with a benign line exposed something older: the credentials
+  rule matched a SpyCloud **weekly digest** reading *"no new breach records
+  matched acme.com"*. A report saying nothing was found contains every word a
+  report saying something was found contains. It has a `not_regex` now.
+- One fold was **abandoned rather than shipped**. `Carbon Black/CrowdStrike
+  Sensor Disabled` reads the sensor and the verb in either order where `EDR Agent
+  Tampered or Uninstalled` requires the command first, and an EDR console writes
+  it the other way round. Folding that in pushed the survivor to 555 characters
+  against a 500-character shape gate — which drops the condition *silently* at
+  runtime. Two rules that co-fire beat one rule that cannot fire.
+
+### Two of my own mistakes, both caught by gates
+
+- The new negative condition's zero-count branch was written `\b0`. In the
+  timestamp `11:36:00` there is a word boundary before the second zero, and
+  fourteen characters later comes `recordedfuture` — so a real combo-list
+  finding was excluded **by its own clock**. The efficacy gate failed it
+  immediately.
+- Two benign decoys interpolated a counter into an AWS account id, producing
+  **thirteen** digits beginning with 4 — a valid Visa PAN shape — and the
+  cardholder-data rule fired 90 times in 100. That was bad test data, not a bad
+  rule: a real AWS account id is exactly twelve digits and cannot match. Recorded
+  here rather than "fixed", because the rule was right.
+
+### Also
+
+Invariant 191 was pinned to `const url = config.url || config.target;` and went
+red on a rename, with the behaviour intact. It now matches the fallback wherever
+it lands — and was shown to still fail when the fallback itself is removed.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| Detection efficacy | 1001 scenarios | **1023 / 1023 detected** (floor 636) |
+| False-positive rate | 0.00% | **0.00%** — reached 0.29% on the bad decoys |
+| Alert multiplicity | 1.48 mean / 775 covered | **1.47 mean / 943 covered** |
+| Rules PROVEN | 652 | **658** |
+| Rules UNTESTED | 745 | **733** (critical 92 → 81) |
+| Prose-chain conditions | 731 | **718** |
+| Shipped rules | 1,420 | **1,414** |
+
+The prose-chain ratchet was lowered to 718 and shown to fail at 717 before being
+restored, so it is still a gate rather than decoration.
+
 ## [2.1162.0] - 2026-08-27
 
 ### Half the shipped SOAR library's configuration was read by nothing
