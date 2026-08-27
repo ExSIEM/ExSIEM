@@ -360,7 +360,7 @@ export default function LiveLogs() {
           !l.source?.toLowerCase().includes(q) &&
           !l.sourceIp?.toLowerCase().includes(q)) return false;
       if (excludeTerms.length) {
-        const hay = `${l.message ?? ""} ${l.source ?? ""} ${l.sourceIp ?? ""}`.toLowerCase();
+        const hay = `${l.message ?? ""}\u0000${l.source ?? ""}\u0000${l.sourceIp ?? ""}`.toLowerCase();
         for (const t of excludeTerms) if (hay.includes(t)) return false;
       }
       return true;

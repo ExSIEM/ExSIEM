@@ -203,6 +203,21 @@ function main(): void {
     ok(/VERSION/.test(health), "control: health really does read VERSION from disk");
   }
 
+  console.log("\n=== a COPY --from=builder names only paths the build produces ===");
+  {
+    // The first time deploy/Dockerfile was ever built in CI it failed on
+    // `COPY --from=builder /app/client/dist` — a directory no build step
+    // creates: vite's outDir is dist/public (see vite.config.ts), which the
+    // /app/dist copy already ships and the production server serves. Pin the
+    // client bundle's real location so the phantom path cannot return.
+    const df = read("deploy/Dockerfile");
+    ok(!/^\s*COPY[^\n]*client\/dist/m.test(df),
+      "no COPY in deploy/Dockerfile references client/dist — the client bundle lives inside dist/public");
+    const vite = read("vite.config.ts");
+    ok(/outDir:.*dist\/public/.test(vite),
+      "control: vite really does emit the client into dist/public");
+  }
+
   console.log(`\n${failed === 0 ? "✅" : "❌"} container-artifact-completeness: ${passed} passed, ${failed} failed`);
   if (failed) {
     console.log("FAILURES:\n - " + fails.join("\n - "));
