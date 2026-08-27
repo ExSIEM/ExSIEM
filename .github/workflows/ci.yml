@@ -1093,6 +1093,12 @@ jobs:
       # did: raw_payload survival is checked by writing a row and tiering it,
       # and the sweep-coverage gate counts what a capped sweep actually saw.
       - name: Raw log retention and search routing (raw payload survives warm->cold; field queries are not sent to the NL translator)
+        # The engine's default cold/frozen roots are /var/lib/exsiem/*, which
+        # install.sh creates for the service user — the runner user cannot
+        # (EACCES on the first real execution). Point both at the workspace.
+        env:
+          COLD_STORAGE_PATH: ${{ runner.temp }}/exsiem-cold
+          FROZEN_STORAGE_PATH: ${{ runner.temp }}/exsiem-frozen
         run: npx tsx tests/raw-log-retention-and-search-routing.test.ts
       - name: Orphan logs and tiering sweep coverage (a capped sweep reports truncation; orphans are never adopted into an arbitrary tenant)
         run: npx tsx tests/orphan-logs-and-tiering-sweep-coverage.test.ts
@@ -1264,7 +1270,10 @@ jobs:
         run: |
           set -e
           npx playwright install --with-deps chromium >/dev/null 2>&1 || true
-          PORT=5210 node dist/index.js > firstrun-server.log 2>&1 &
+          # Production mode, or the bundled server mounts vite dev middleware and
+          # serves nothing (ERR_EMPTY_RESPONSE — proven on the first real run);
+          # COOKIE_SECURE=false so the login cookie survives plain-HTTP loopback.
+          NODE_ENV=production COOKIE_SECURE=false PORT=5210 node dist/index.js > firstrun-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break
@@ -1282,7 +1291,7 @@ jobs:
       - name: 'Every page renders as a logged-in admin (92 routes walked in a real browser: no crash screen, no empty page, no uncaught JS, no 5xx, no reload loop)'
         run: |
           set -e
-          PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
+          NODE_ENV=production COOKIE_SECURE=false PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
           set +e
