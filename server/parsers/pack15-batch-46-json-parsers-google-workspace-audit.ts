@@ -892,7 +892,14 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
     // downloads, the lot. The sibling 4688 parser had already been given this
     // and this one had not. Bounded and cut on a safe boundary for the same
     // reason as every other attacker-authored value in this file.
-    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}${
+    //
+    // `Hashes` was cut at 32 characters with an ellipsis, which lands in the
+    // MIDDLE of the SHA-256: `SHA256=7F83B1657FF1FC53B92DC1814...`. A partial
+    // digest matches no IOC list and no rule, and indicators are extracted
+    // from the rendered text, so the hash of the process that ran never became
+    // one. Sysmon's Hashes is a short, fixed-shape list
+    // (MD5=…,SHA256=…,IMPHASH=…) — it is bounded, but not mid-digest.
+    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + String(hashes).slice(0, 220) : ""}${
       cmdLine ? " cmd=" + String(cmdLine).slice(0, 300) + (String(cmdLine).length > 300 ? "…" : "") : ""}`,
     user: safeUser(user),
     hostname: computer,
@@ -990,6 +997,29 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     "2": "interactive", "3": "network", "4": "batch", "5": "service",
     "7": "unlock", "8": "networkCleartext", "9": "newCredentials", "10": "remoteInteractive(RDP)", "11": "cachedInteractive",
   };
+  // `FailureReason` on a 4625 is a SUBSTITUTION CODE, not text: Windows ships
+  // `%%2313` and the Event Viewer resolves it against the provider's message
+  // table at display time. A forwarder sends the raw code, so the record read
+  // `reason=%%2313` — an opaque number where the answer should be. %%2313 is
+  // "unknown user name or bad password", which is the single most common
+  // brute-force indicator there is, and neither an analyst nor a rule keyed on
+  // the reason could see it. The codes are a fixed, documented set.
+  const WIN_FAILURE_REASON: Record<string, string> = {
+    "%%2304": "an error occurred during logon",
+    "%%2305": "the specified user account has expired",
+    "%%2306": "the specified network account restriction prevents logon",
+    "%%2307": "account currently locked out",
+    "%%2308": "logon failure",
+    "%%2309": "the specified account's password has expired",
+    "%%2310": "account currently disabled",
+    "%%2311": "account logon time restriction violation",
+    "%%2312": "user not allowed to logon at this computer",
+    "%%2313": "unknown user name or bad password",
+  };
+  const reasonRaw = failureReason === undefined || failureReason === null ? undefined : String(failureReason);
+  const reasonText = reasonRaw
+    ? (WIN_FAILURE_REASON[reasonRaw] ?? (/^%%\d+$/.test(reasonRaw) ? undefined : reasonRaw))
+    : undefined;
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: `Windows logon event ${eidStr}` };
   const ltStr = logonType ? (logonTypeMap[String(logonType)] ?? String(logonType)) : "?";
   return {
@@ -1004,9 +1034,22 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     // the human string and falls back to SubStatus, so on a record carrying both
     // the codes never appeared anywhere — and a rule keyed on the sub-status,
     // which is how password-spray detection is normally written, could not fire.
-    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${
-      keyLen !== undefined ? " keyLength=" + keyLen : ""}${
-      workstation && workstation !== "-" ? " workstation=" + String(workstation).slice(0, 64) : ""}${failureReason ? " reason=" + failureReason : ""}${_winStatus(ed, obj) ?? ""}`,
+    // …and `from=?` / `auth=?` were printed for fields the record simply does
+    // not carry, which reads as a stated unknown rather than an omission and
+    // matches as a literal for anything scanning the text.
+    message: [`[EID ${eidStr}] ${evt.desc}: user=${fullUser}`,
+              `logonType=${ltStr}`,
+              srcIp ? `from=${srcIp}` : "",
+              authPkg ? `auth=${authPkg}` : "",
+              keyLen !== undefined ? `keyLength=${keyLen}` : "",
+              workstation && workstation !== "-" ? `workstation=${String(workstation).slice(0, 64)}` : "",
+              reasonText ? `reason="${reasonText}"` : "",
+              // The raw code is kept alongside the text when it resolved, and
+              // on its own when it did not, so a rule already keyed on the
+              // code keeps matching and an unrecognised one is still visible.
+              reasonRaw && /^%%\d+$/.test(reasonRaw) ? `reasonCode=${reasonRaw}` : "",
+              reasonRaw && !/^%%\d+$/.test(reasonRaw) && !reasonText ? `reason=${reasonRaw}` : "",
+             ].filter(Boolean).join(" ") + (_winStatus(ed, obj) ?? ""),
     user: safeUser(fullUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
@@ -1548,7 +1591,14 @@ export function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
     source: "sentinelone-deep-visibility",
     level: isSuspicious ? "warn" : "info",
     category: "endpoint",
-    message: `S1 Deep Visibility: ${evtType} process=${processName} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
+    // Same truncation as the syslog sibling: 16 characters and an ellipsis is
+    // not a digest. Indicators are extracted from the rendered text, so the
+    // hash of the file involved never became one. The `?` fillers go with it.
+    message: [`S1 Deep Visibility: ${evtType}`,
+              processName ? `process=${processName}` : "",
+              srcIp ? `src=${srcIp}` : "",
+              dstIp ? `dst=${dstIp}` : "",
+              sha256 ? `sha256=${sha256}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     // An "IP Connect" deep-visibility event is a NETWORK event; dstPort was
@@ -1821,7 +1871,15 @@ export function parseAnchoreJson(obj: any): NormalizedLog | null {
     source: "anchore",
     level: sevMap[severity ?? "Medium"] ?? "warn",
     category: "vulnerability",
-    message: `Anchore: ${cve ?? "finding"} in ${pkg ?? "?"} severity=${severity ?? "?"} fix=${fix ?? "none"} — image=${typeof imageDigest === "string" ? imageDigest.slice(0, 20) : "?"}... (${vulns.length} total)`,
+    // An image digest cut at 20 characters (`sha256:9c3e0b1a2d4f6...`) names no
+    // image: it cannot be matched against a registry, a build record or an
+    // admission decision. The digest is short and fixed-length; print it.
+    message: [`Anchore: ${cve ?? "finding"}`,
+              pkg ? `in ${pkg}` : "",
+              severity ? `severity=${severity}` : "",
+              `fix=${fix ?? "none"}`,
+              typeof imageDigest === "string" && imageDigest ? `— image=${imageDigest}` : "",
+              `(${vulns.length} total)`].filter(Boolean).join(" "),
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAnchoreJson",

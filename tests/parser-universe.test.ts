@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 283;    // may only grow
+  const FIXED_FLOOR = 291;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -8235,6 +8235,97 @@ const covered = new Set<string>();
   ok(parseLogLine(JSON.stringify({ ClientId: "not-a-velociraptor-id",
     Flow: { artifact: "X" } }))?.parserUsed !== "velociraptor-flow-json",
     `3cw: the C.<hex> client id is required`);
+}
+
+// ── 3cx. %%2313 is not a reason ────────────────────────────────────────────
+{
+  // `FailureReason` on a 4625 is a SUBSTITUTION CODE, not text: Windows ships
+  // `%%2313` and the Event Viewer resolves it against the provider's message
+  // table at display time. A forwarder sends the raw code, so the record read
+  // `reason=%%2313` — an opaque number where the answer should be. %%2313 is
+  // "unknown user name or bad password", the single most common brute-force
+  // indicator there is.
+  const bad: any = parseLogLine(JSON.stringify({ "@timestamp": "2026-08-08T14:22:31.847Z",
+    event: { code: "4625", action: "logon-failed" },
+    winlog: { channel: "Security", computer_name: "fin-dc-01.corp.example",
+      event_data: { TargetUserName: "amcguire", TargetDomainName: "CORP",
+        IpAddress: "10.44.2.117", LogonType: "3", Status: "0xc000006d",
+        FailureReason: "%%2313" } },
+    host: { name: "fin-dc-01.corp.example" } }));
+  ok(/unknown user name or bad password/i.test(String(bad?.message)),
+    `3cx: the reason is the reason, not a substitution code (got ${bad?.message})`);
+  // The raw code stays alongside it, so a rule already keyed on `%%2313` keeps
+  // matching — this added an answer, it did not replace an identifier.
+  ok(/%%2313/.test(String(bad?.message)),
+    `3cx: the code survives for anything already keyed on it (got ${bad?.message})`);
+  ok(bad?.user === "CORP\\amcguire" && bad?.sourceIp === "10.44.2.117",
+    `3cx: the sprayed account and its source (got ${bad?.user}/${bad?.sourceIp})`);
+  const locked: any = parseLogLine(JSON.stringify({ EventID: 4625, Computer: "dc-01",
+    TargetUserName: "svc", TargetDomainName: "CORP", LogonType: "3",
+    FailureReason: "%%2307", Status: "0xc0000234", IpAddress: "10.4.4.4" }));
+  ok(/account currently locked out/i.test(String(locked?.message)),
+    `3cx: a lockout reads as a lockout (got ${locked?.message})`);
+  // An UNRECOGNISED code must stay visible rather than vanish.
+  const unknown: any = parseLogLine(JSON.stringify({ EventID: 4625, Computer: "dc-01",
+    TargetUserName: "svc", LogonType: "3", FailureReason: "%%9999" }));
+  ok(/%%9999/.test(String(unknown?.message)),
+    `3cx: an unmapped code is still shown (got ${unknown?.message})`);
+  // A reason that is ALREADY text passes through untouched.
+  const text: any = parseLogLine(JSON.stringify({ EventID: 4625, Computer: "dc-01",
+    TargetUserName: "svc", LogonType: "3", FailureReason: "Account currently disabled" }));
+  ok(/Account currently disabled/.test(String(text?.message)),
+    `3cx: an already-resolved reason is not discarded (got ${text?.message})`);
+  // …and the `?` fillers are gone: a sparse success carries no `from=?`/`auth=?`.
+  const okLogon: any = parseLogLine(JSON.stringify({ EventID: 4624, Computer: "dc-01",
+    TargetUserName: "jdoe", TargetDomainName: "CORP", LogonType: "3" }));
+  ok(!/=\?/.test(String(okLogon?.message)),
+    `3cx: no "?" fillers for fields the record does not carry (got ${okLogon?.message})`);
+
+  // ── Two more truncated digests, and the last of them ────────────────────
+  const H = "908b64b1971a979cf1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8";
+  const s1: any = parseLogLine(JSON.stringify({ eventType: "IP Connect",
+    agentId: "1885234567890123456", srcIp: "10.22.8.41", dstIp: "203.0.113.90",
+    srcPort: 51234, dstPort: 443, processName: "powershell.exe",
+    trueUser: "CORP\\jrivera", endpointName: "FIN-WS-014", fileSha256: H,
+    timestamp: "2026-05-02T14:22:11.000Z" }));
+  ok(String(s1?.message).includes(H) && !/\.\.\./.test(String(s1?.message)),
+    `3cx: SentinelOne publishes the whole digest (got ${s1?.message})`);
+  const sysmon: any = parseLogLine(JSON.stringify({ EventTime: "2026-08-09 14:22:31",
+    Hostname: "FIN-WS-2214", Channel: "Microsoft-Windows-Sysmon/Operational", EventID: 1,
+    Image: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    CommandLine: "powershell.exe -nop -w hidden -enc SQBFAFgA", User: "CORP\\amcguire",
+    ParentImage: "C:\\Windows\\System32\\cmd.exe",
+    Hashes: "SHA256=7F83B1657FF1FC53B92DC18148A1D65DFC2D4B1FA3D677284ADDD200126D9069" }));
+  ok(/7F83B1657FF1FC53B92DC18148A1D65DFC2D4B1FA3D677284ADDD200126D9069/i.test(String(sysmon?.message)),
+    `3cx: Sysmon's Hashes is not cut mid-digest (got ${sysmon?.message})`);
+
+  // ── Empty assignments on records that simply do not carry the field ─────
+  // slapd writes the bind DN and client address on the BIND line and the code
+  // on the RESULT line, so a RESULT record rendered `dn= ip=`.
+  const ldap: any = parseLogLine(
+    "Aug  8 14:22:31 ldap-01 slapd[901]: conn=48213 op=1 RESULT tag=97 err=49 qtime=0.000012 etime=0.001204 text=");
+  ok(!/\bdn=(?:\s|$)/.test(String(ldap?.message)) && !/\bip=(?:\s|$)/.test(String(ldap?.message)),
+    `3cx: a RESULT line does not claim an empty DN (got ${ldap?.message})`);
+  ok(/err=49/.test(String(ldap?.message)),
+    `3cx: the code it DOES carry survives (got ${ldap?.message})`);
+  // An osquery pack row carries only the columns its query selected.
+  const osq: any = parseLogLine(JSON.stringify({ name: "pack_incident-response_launchd",
+    hostIdentifier: "FIN-MBP-0412", calendarTime: "Sun Aug  9 14:22:31 2026 UTC",
+    columns: { path: "/Library/LaunchDaemons/com.update.helper.plist",
+      program_arguments: "/Users/Shared/.update_helper -silent", run_at_load: "1" },
+    action: "added" }));
+  ok(!/\buser=(?:\s|$)/.test(String(osq?.message)) && !/\bpid=(?:\s|$)/.test(String(osq?.message)),
+    `3cx: a launchd row has no user or pid to report (got ${osq?.message})`);
+  ok(/com\.update\.helper\.plist/.test(String(osq?.message)),
+    `3cx: the persistence path it does carry (got ${osq?.message})`);
+  // An Azure Front Door WAF block with no request URI.
+  const afd: any = parseLogLine(JSON.stringify({ time: "2026-07-20T13:00:00.000Z",
+    properties: { clientIp: "185.220.101.44", action: "Block", ruleName: "SQLI-942100",
+      ruleGroup: "SQLI" } }));
+  ok(!/uri=""/.test(String(afd?.message)),
+    `3cx: no empty quoted URI (got ${afd?.message})`);
+  ok(/rule=SQLI-942100/.test(String(afd?.message)) && afd?.action === "block",
+    `3cx: the rule and the verdict survive (got ${afd?.message}/${afd?.action})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

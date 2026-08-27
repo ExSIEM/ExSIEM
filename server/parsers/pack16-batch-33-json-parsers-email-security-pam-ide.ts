@@ -2516,7 +2516,13 @@ export function parseAzureFrontDoorJson(obj: any): NormalizedLog | null {
     source: "azure-front-door",
     level: isBlocked ? "warn" : "info",
     category: "firewall",
-    message: `[Azure Front Door WAF] action=${p.action} src=${p.clientIp} rule=${p.ruleName || ""} uri="${p.requestUri || ""}"`,
+    // `rule=` and `uri=""` were emitted whether or not the record carried
+    // them, so a WAF block with no request URI ended `uri=""` — blank rather
+    // than absent, and a literal for anything scanning the text.
+    message: [`[Azure Front Door WAF] action=${p.action}`,
+              p.clientIp ? `src=${p.clientIp}` : "",
+              p.ruleName ? `rule=${p.ruleName}` : "",
+              p.requestUri ? `uri="${p.requestUri}"` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(p.clientIp),
     action: isBlocked ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),

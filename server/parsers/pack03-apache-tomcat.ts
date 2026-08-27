@@ -2102,7 +2102,14 @@ export function parseOpenLDAP(line: string): NormalizedLog | null {
     source: "openldap",
     level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: `LDAP ${isFailure ? "bind_failure" : "bind"} dn=${dn || ""} ip=${ip || ""} err=${result || "0"}`,
+    // slapd writes the bind DN and the client address on the BIND line and
+    // the code on the RESULT line — so on a RESULT record these were empty and
+    // rendered `dn= ip=`, which reads as "this bind had no DN" rather than
+    // "this line does not carry one".
+    message: [`LDAP ${isFailure ? "bind_failure" : "bind"}`,
+              dn ? `dn=${dn}` : "",
+              ip ? `ip=${ip}` : "",
+              `err=${result || "0"}`].filter(Boolean).join(" "),
     sourceIp: safeIp(ip),
     user: safeUser(dn),
     action: isFailure ? "deny" : "allow",

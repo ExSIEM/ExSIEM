@@ -3876,7 +3876,13 @@ export function parseOsqueryJson(obj: any): NormalizedLog | null {
     source: "osquery",
     level: obj.action === "removed" ? "info" : "warn",
     category: "endpoint",
-    message: `[${obj.name}] ${obj.action} on ${obj.hostIdentifier} user=${user || ""} pid=${pid || ""} ${path ? `path=${path}` : ""}${cmd}`,
+    // A pack row carries only the columns its query selected: a launchd
+    // persistence result has a path and program arguments and no user or pid
+    // at all, and printed `user= pid=` for both.
+    message: [`[${obj.name}] ${obj.action} on ${obj.hostIdentifier}`,
+              user ? `user=${user}` : "",
+              pid ? `pid=${pid}` : "",
+              path ? `path=${path}` : ""].filter(Boolean).join(" ") + cmd,
     user: safeUser(user),
     hostname: obj.hostIdentifier,
     // socket_events rows carry a more specific verb (connect/bind) in

@@ -1840,6 +1840,54 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "windows-4625-failurereason-left-as-a-raw-substitution-code",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "windows-logon-message-printed-from-and-auth-question-mark-fillers",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-hashes-cut-mid-digest-at-32-characters",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sentinelone-deep-visibility-truncated-the-sha256-both-shapes",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "anchore-image-digest-cut-at-twenty-characters",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "openldap-result-line-claimed-an-empty-dn-and-ip",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "osquery-pack-row-claimed-an-empty-user-and-pid",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "azure-front-door-waf-emitted-an-empty-quoted-uri",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
