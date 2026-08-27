@@ -3,6 +3,73 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1166.0] - 2026-08-27
+
+### The SOAR console, rebuilt as something you can read
+
+The page listed 52 playbooks as stacked cards costing roughly **220px of height
+each** — a ~12,000px scroll that showed **two and a half playbooks on a 1600×1000
+screen**. Every card carried eight competing controls: a switch, three labelled
+buttons and four unlabelled icons, with a destructive **delete** sitting
+unlabelled next to edit. Measured in a real browser before and after, on the real
+seeded library:
+
+|  | before | after |
+|---|---|---|
+| row height | ~220px | **67px** comfortable · **53px** compact |
+| playbooks on screen | 2.5 | **7** comfortable · **10** compact |
+| always-visible controls per row | 8 | 3 (switch · Run · menu) + 3 low-emphasis |
+
+- **Rows, not cards.** A status rail on the left carries what a switch cannot:
+  disabled, never run, and mostly-failing are three different states and used to
+  look identical. Run health is a proportional bar — `4 runs · 0%` in red beats
+  three separate counts a reader has to divide in their head — and the last-run
+  column answers the question actually being asked ("1h ago") with the exact
+  timestamp on hover.
+- **One primary action.** Primary emphasis repeated 52 times is not emphasis, so
+  Run is an outline button with primary ink and the rest of the row is quiet.
+  Dry-run, edit and delete moved into a single menu, with delete marked
+  destructive and still confirming. Nothing was dropped on the way — the gate
+  checks every one of the seven original actions is still reachable.
+- **A density control**, persisted per browser (both the read and the write
+  tolerate storage throwing). Compact drops the description and pins rows to a
+  constant height: the first attempt let an approval chip wrap to a second line,
+  which reintroduced variable row heights exactly where density was the point.
+- **The health strip stopped flattering itself.** Four hollow cards stated bare
+  numbers, and a **22% success rate carried a green check** — reading as healthy
+  while being the worst number on the page. Icon and colour are now derived from
+  the value, and each figure carries the one line that makes it actionable:
+  "19 playbooks never run", "108 runs failed or errored".
+- **Execution history is a timeline.** Each run sits on a rail with a step-progress
+  bar tinted by its outcome, relative start time and duration, instead of the bare
+  text "6/7 steps".
+- **Light mode is not an afterthought.** The old row hardcoded
+  `border-blue-700 text-blue-400` and the builder panel `bg-gray-900` — dark-theme
+  literals that survive a dark screenshot and fail a light one. The rows use theme
+  tokens throughout, and the gate scopes a check to the row block so those literals
+  cannot come back.
+
+`relativeTime` moved into `client/src/lib/relativeTime.ts` so its boundaries are
+testable rather than eyeballed: a helper that renders "1h ago" for something 90
+minutes old (`Math.round`) looks perfectly plausible in a screenshot and is wrong
+on every row.
+
+**Verified here:** the running app in a real Chromium, logged in against the
+seeded 52-playbook library, in **both themes** — row heights measured from the
+DOM (52 rows, all 52–53px in compact), density persistence confirmed across a
+reload, all three tabs and both density modes exercised with **zero JS exceptions
+and zero 5xx**. `tests/soar-console-ui.test.ts` adds 43 assertions, shown red five
+separate ways: restoring the old card padding, putting the constant green check
+back on the success rate, dropping delete from the row, reintroducing the
+dark-only blue, and breaking `relativeTime`'s hour rounding. The neighbouring
+`soar-playbooks-page-lists-executable-playbooks` gate caught this work adding an
+unused `idx` parameter to the map it pins; the parameter was removed rather than
+the gate loosened.
+
+**Not exercised here:** the visual builder canvas itself (unchanged by this
+release) and touch/mobile viewports — the measurements above are desktop at
+1600×1000.
+
 ## [2.1165.0] - 2026-08-27
 
 ### The new SOAR gate could not run without a database
