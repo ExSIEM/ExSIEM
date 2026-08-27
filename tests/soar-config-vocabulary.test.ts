@@ -29,16 +29,20 @@
  *
  * Anything else is a key the author wrote and the product silently ignored.
  */
-process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@localhost:5432/exsiem";
-process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-secret-at-least-16-chars";
-
 import { readFileSync } from "fs";
+import { randomBytes } from "crypto";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import {
-  CONFIG_KEY_ALIASES, ADVISORY_CONFIG_KEYS,
-  normalizeActionConfig, parseAuthoredDuration, windowStart,
-} from "../server/soarEngine";
+
+// server/soarEngine reaches server/db, which THROWS on an unset DATABASE_URL at
+// import time — and a static `import` is hoisted above every statement in this
+// file, so assigning the env var up here cannot help a static import. The engine
+// is therefore pulled in with a dynamic import inside main(), after these run.
+// Nothing below queries anything; no connection is opened.
+process.env.DATABASE_URL ||= "postgresql://unused:unused@127.0.0.1:1/unused";
+process.env.SESSION_SECRET ||= randomBytes(48).toString("hex");
+process.env.FIELD_ENCRYPTION_KEY ||= randomBytes(32).toString("hex");
+process.env.EXSIEM_OFFLINE ||= "true";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
@@ -118,93 +122,103 @@ function engineReads(src: string): { perAction: Map<string, Set<string>>; global
   return { perAction, global };
 }
 
-const lib = libraryKeys(librarySrc);
-const { perAction, global } = engineReads(engineSrc);
+async function main(): Promise<void> {
+  const {
+    CONFIG_KEY_ALIASES, ADVISORY_CONFIG_KEYS,
+    normalizeActionConfig, parseAuthoredDuration, windowStart,
+  } = await import("../server/soarEngine");
 
-console.log("\n=== the extraction is reading real data, not an empty set ===");
-ok(lib.size >= 12, `library parsed: ${lib.size} action types authored`);
-const totalAuthored = [...lib.values()].reduce((n, m) => n + [...m.values()].reduce((a, b) => a + b, 0), 0);
-ok(totalAuthored >= 900, `library parsed: ${totalAuthored} authored config keys`);
-ok(perAction.size >= 12, `engine parsed: ${perAction.size} action executors`);
-ok(global.has("storeAs"), "engine's cross-action reads include storeAs (honored in the step loop, not a case)");
-ok((perAction.get("api_call") ?? new Set()).has("url"), "engine's api_call executor reads config.url");
+  const lib = libraryKeys(librarySrc);
+  const { perAction, global } = engineReads(engineSrc);
 
-console.log("\n=== every key the shipped library authors is read, aliased, or declared advisory ===");
-const orphans: string[] = [];
-for (const [action, keys] of lib) {
-  const reads = perAction.get(action);
-  if (!reads) { orphans.push(`${action}: NO EXECUTOR`); continue; }
-  const aliases = CONFIG_KEY_ALIASES[action] ?? {};
-  const advisory = new Set(ADVISORY_CONFIG_KEYS[action] ?? []);
-  for (const [key, n] of keys) {
-    if (reads.has(key) || global.has(key) || key in aliases || advisory.has(key)) continue;
-    orphans.push(`${action}.${key} (${n} step${n === 1 ? "" : "s"})`);
+  console.log("\n=== the extraction is reading real data, not an empty set ===");
+  ok(lib.size >= 12, `library parsed: ${lib.size} action types authored`);
+  const totalAuthored = [...lib.values()].reduce((n, m) => n + [...m.values()].reduce((a, b) => a + b, 0), 0);
+  ok(totalAuthored >= 900, `library parsed: ${totalAuthored} authored config keys`);
+  ok(perAction.size >= 12, `engine parsed: ${perAction.size} action executors`);
+  ok(global.has("storeAs"), "engine's cross-action reads include storeAs (honored in the step loop, not a case)");
+  ok((perAction.get("api_call") ?? new Set()).has("url"), "engine's api_call executor reads config.url");
+
+  console.log("\n=== every key the shipped library authors is read, aliased, or declared advisory ===");
+  const orphans: string[] = [];
+  for (const [action, keys] of lib) {
+    const reads = perAction.get(action);
+    if (!reads) { orphans.push(`${action}: NO EXECUTOR`); continue; }
+    const aliases = CONFIG_KEY_ALIASES[action] ?? {};
+    const advisory = new Set(ADVISORY_CONFIG_KEYS[action] ?? []);
+    for (const [key, n] of keys) {
+      if (reads.has(key) || global.has(key) || key in aliases || advisory.has(key)) continue;
+      orphans.push(`${action}.${key} (${n} step${n === 1 ? "" : "s"})`);
+    }
   }
-}
-ok(orphans.length === 0,
-  orphans.length === 0
-    ? "no orphaned config keys in the shipped playbook library"
-    : `${orphans.length} orphaned key(s) — authored by the library, read by nothing:\n      ${orphans.join("\n      ")}`);
+  ok(orphans.length === 0,
+    orphans.length === 0
+      ? "no orphaned config keys in the shipped playbook library"
+      : `${orphans.length} orphaned key(s) — authored by the library, read by nothing:\n      ${orphans.join("\n      ")}`);
 
-console.log("\n=== the alias and advisory maps are themselves honest ===");
-for (const [action, aliases] of Object.entries(CONFIG_KEY_ALIASES)) {
-  const reads = perAction.get(action) ?? new Set<string>();
-  for (const [authored, canonical] of Object.entries(aliases)) {
-    ok(reads.has(canonical) || global.has(canonical),
-      `alias ${action}.${authored} → ${canonical}: the executor really reads ${canonical}`);
+  console.log("\n=== the alias and advisory maps are themselves honest ===");
+  for (const [action, aliases] of Object.entries(CONFIG_KEY_ALIASES)) {
+    const reads = perAction.get(action) ?? new Set<string>();
+    for (const [authored, canonical] of Object.entries(aliases)) {
+      ok(reads.has(canonical) || global.has(canonical),
+        `alias ${action}.${authored} → ${canonical}: the executor really reads ${canonical}`);
+    }
   }
+  const bothWays: string[] = [];
+  for (const [action, keys] of Object.entries(ADVISORY_CONFIG_KEYS)) {
+    const reads = perAction.get(action) ?? new Set<string>();
+    for (const k of keys) if (reads.has(k)) bothWays.push(`${action}.${k}`);
+  }
+  ok(bothWays.length === 0,
+    bothWays.length === 0
+      ? "no key is declared advisory while the executor actually reads it"
+      : `declared advisory but read: ${bothWays.join(", ")}`);
+
+  console.log("\n=== advisory intent is REPORTED, never silently dropped ===");
+  ok(/declaredNotEnforced/.test(engineSrc), "the engine has a declaredNotEnforced channel");
+  ok(/status: "success",[\s\S]{0,600}?declaredNotEnforced/.test(engineSrc),
+    "…and a successful step result carries it");
+  {
+    const { config, declaredNotEnforced } = normalizeActionConfig("block_ip", { ip: "1.2.3.4", duration: "24h" });
+    ok(declaredNotEnforced.includes("duration"), "block_ip duration is collected as unenforced (no effector takes a lease)");
+    ok(config.ip === "1.2.3.4", "…and the config still carries the operational keys");
+  }
+
+  console.log("\n=== aliases fill an absent canonical key and never override an explicit one ===");
+  {
+    const a = normalizeActionConfig("api_call", { endpoint: "/api/waf/geo-block", method: "POST" });
+    ok(a.config.url === "/api/waf/geo-block", "api_call endpoint fills url when url is absent");
+    const b = normalizeActionConfig("api_call", { endpoint: "/authored", url: "https://explicit.example" });
+    ok(b.config.url === "https://explicit.example", "an explicitly authored url wins over the endpoint alias");
+    const c = normalizeActionConfig("api_call", { endpoint: "", url: "" });
+    ok(c.config.url === "", "an empty endpoint does not manufacture a url");
+    const d = normalizeActionConfig("run_script", { script: "kill-process", targetHost: "web01" });
+    ok(d.config.scriptName === "kill-process" && d.config.target === "web01", "run_script script/targetHost alias onto scriptName/target");
+  }
+
+  console.log("\n=== authored durations parse the way the library writes them ===");
+  ok(parseAuthoredDuration("2h") === 7_200_000, '"2h" → 2 hours');
+  ok(parseAuthoredDuration("30d") === 2_592_000_000, '"30d" → 30 days');
+  ok(parseAuthoredDuration("15m") === 900_000, '"15m" → 15 minutes');
+  ok(parseAuthoredDuration(3600) === 3_600_000, "a bare number is seconds");
+  ok(parseAuthoredDuration("permanent") === null, '"permanent" is open-ended, not a window');
+  ok(parseAuthoredDuration("banana") === null, "an unparseable value is not silently treated as zero");
+  ok(windowStart(null) === null, "no duration → no window");
+  ok(Math.abs(Date.now() - 7_200_000 - windowStart(7_200_000)!.getTime()) < 5_000, "windowStart is `now` minus the duration");
+
+  console.log("\n=== the executors that must apply a window really do ===");
+  ok(/getSecurityLogsPaginated\(\{[\s\S]{0,320}?startDate: since/.test(engineSrc),
+    "query_logs passes its resolved window to the store as startDate");
+  ok(/evidenceSince \? \{ startDate: evidenceSince \}/.test(engineSrc),
+    "collect_evidence filters on the window it reports");
+  ok(/SOAR_INTEGRATION_BASE_URL/.test(engineSrc),
+    "api_call resolves a relative endpoint against a configured integration base");
+  ok(/relative path naming an integration this install has not been pointed at/.test(engineSrc),
+    "…and an unconfigured base fails with what to set, not 'private/loopback addresses blocked'");
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+    process.exit(failed === 0 ? 0 : 1);
+
 }
-const bothWays: string[] = [];
-for (const [action, keys] of Object.entries(ADVISORY_CONFIG_KEYS)) {
-  const reads = perAction.get(action) ?? new Set<string>();
-  for (const k of keys) if (reads.has(k)) bothWays.push(`${action}.${k}`);
-}
-ok(bothWays.length === 0,
-  bothWays.length === 0
-    ? "no key is declared advisory while the executor actually reads it"
-    : `declared advisory but read: ${bothWays.join(", ")}`);
 
-console.log("\n=== advisory intent is REPORTED, never silently dropped ===");
-ok(/declaredNotEnforced/.test(engineSrc), "the engine has a declaredNotEnforced channel");
-ok(/status: "success",[\s\S]{0,600}?declaredNotEnforced/.test(engineSrc),
-  "…and a successful step result carries it");
-{
-  const { config, declaredNotEnforced } = normalizeActionConfig("block_ip", { ip: "1.2.3.4", duration: "24h" });
-  ok(declaredNotEnforced.includes("duration"), "block_ip duration is collected as unenforced (no effector takes a lease)");
-  ok(config.ip === "1.2.3.4", "…and the config still carries the operational keys");
-}
-
-console.log("\n=== aliases fill an absent canonical key and never override an explicit one ===");
-{
-  const a = normalizeActionConfig("api_call", { endpoint: "/api/waf/geo-block", method: "POST" });
-  ok(a.config.url === "/api/waf/geo-block", "api_call endpoint fills url when url is absent");
-  const b = normalizeActionConfig("api_call", { endpoint: "/authored", url: "https://explicit.example" });
-  ok(b.config.url === "https://explicit.example", "an explicitly authored url wins over the endpoint alias");
-  const c = normalizeActionConfig("api_call", { endpoint: "", url: "" });
-  ok(c.config.url === "", "an empty endpoint does not manufacture a url");
-  const d = normalizeActionConfig("run_script", { script: "kill-process", targetHost: "web01" });
-  ok(d.config.scriptName === "kill-process" && d.config.target === "web01", "run_script script/targetHost alias onto scriptName/target");
-}
-
-console.log("\n=== authored durations parse the way the library writes them ===");
-ok(parseAuthoredDuration("2h") === 7_200_000, '"2h" → 2 hours');
-ok(parseAuthoredDuration("30d") === 2_592_000_000, '"30d" → 30 days');
-ok(parseAuthoredDuration("15m") === 900_000, '"15m" → 15 minutes');
-ok(parseAuthoredDuration(3600) === 3_600_000, "a bare number is seconds");
-ok(parseAuthoredDuration("permanent") === null, '"permanent" is open-ended, not a window');
-ok(parseAuthoredDuration("banana") === null, "an unparseable value is not silently treated as zero");
-ok(windowStart(null) === null, "no duration → no window");
-ok(Math.abs(Date.now() - 7_200_000 - windowStart(7_200_000)!.getTime()) < 5_000, "windowStart is `now` minus the duration");
-
-console.log("\n=== the executors that must apply a window really do ===");
-ok(/getSecurityLogsPaginated\(\{[\s\S]{0,320}?startDate: since/.test(engineSrc),
-  "query_logs passes its resolved window to the store as startDate");
-ok(/evidenceSince \? \{ startDate: evidenceSince \}/.test(engineSrc),
-  "collect_evidence filters on the window it reports");
-ok(/SOAR_INTEGRATION_BASE_URL/.test(engineSrc),
-  "api_call resolves a relative endpoint against a configured integration base");
-ok(/relative path naming an integration this install has not been pointed at/.test(engineSrc),
-  "…and an unconfigured base fails with what to set, not 'private/loopback addresses blocked'");
-
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+main();
