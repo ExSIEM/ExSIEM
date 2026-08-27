@@ -79,9 +79,38 @@ const broken = [];
 // exactly that on /artifacts while the identical production boot walks 93/93
 // locally. A crash screen, JS error, 5xx, empty render or reload loop is
 // never retried, and a second transient failure is recorded as real.
+// A retry is only meaningful if the server is ACTUALLY responsive when it runs.
+// Measured on a GitHub runner: the stalls arrive as ~2-minute windows separated
+// by a few seconds of health, so re-queuing to the end of the walk lands the
+// retry inside the next stall about as often as not — six routes failed twice
+// and were reported "persisted across retry" while the same walk passes 93/94
+// locally with zero blocking events over 2s. Wait for /api/health to answer
+// promptly before spending the retry. Capped, and the cap is reported: if the
+// server never becomes responsive, that IS the finding and the retry proceeds
+// anyway so the walk still fails honestly rather than hanging.
+async function waitForResponsive(maxWaitMs = 180000) {
+  const started = Date.now();
+  while (Date.now() - started < maxWaitMs) {
+    const t0 = Date.now();
+    try {
+      const r = await p.request.get(BASE + '/api/health', { timeout: 5000 });
+      if (r.ok() && Date.now() - t0 < 2000) return { waitedMs: Date.now() - started, responsive: true };
+    } catch { /* still stalled */ }
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  return { waitedMs: Date.now() - started, responsive: false };
+}
+
 const queue = ROUTES.map((r) => ({ route: r, attempt: 1 }));
 while (queue.length) {
   const { route, attempt } = queue.shift();
+  if (attempt > 1) {
+    const { waitedMs, responsive } = await waitForResponsive();
+    if (waitedMs > 2000) {
+      console.log(`    ⏸ waited ${Math.round(waitedMs / 1000)}s for the server to answer /api/health before retrying ${route}` +
+        (responsive ? '' : ' — it never did; retrying anyway so the failure is recorded honestly'));
+    }
+  }
   if (SKIP[route]) { console.log(`  ⊘ ${route.padEnd(26)} skipped — ${SKIP[route]}`); continue; }
   const errs = [], server5xx = [];
   const onErr = e => errs.push(String(e).split('\n')[0].slice(0, 120));
@@ -155,6 +184,7 @@ while (queue.length) {
     queue.push({ route, attempt: 2 });
     continue;
   }
+  // (retries wait for a responsive server first — see waitForResponsive above)
   ok(!bad, `${route} — ${why}`);
   if (bad) { broken.push({ route, why: why + (attempt > 1 ? ' (persisted across retry)' : '') }); console.log(`  ✗ ${route.padEnd(26)} ${why}`); }
   else console.log(`  ✓ ${route.padEnd(26)} ${info.text.slice(0, 52).replace(/\n/g, ' ')}`);
