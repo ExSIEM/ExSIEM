@@ -136,6 +136,40 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1148.0 ─────────────────────────────────────────────────────────────
+  // The Windows attack chain, where the duplicates cluster hardest, because
+  // every pack was written by somebody who knew this ground and each of them
+  // covered it again.
+  //
+  // Four rules for ONE lineage: a document application spawning a shell. Three
+  // were `.*` chains, all four were UNTESTED, and the technique they describe is
+  // the single most reliable sign that a macro or an exploited reader just ran
+  // attacker code. The survivor is the critical one and it now owns the lineage
+  // outright.
+  "EDR Suspicious Parent-Child Process Relationship": "Suspicious Child Process of Document Application",
+  "Parent-Child Process Anomaly Hunt": "Suspicious Child Process of Document Application",
+  // Browser-spawned shells were the one branch of the EDR rule with nowhere
+  // obvious to go. They already have a home in Browser Zero-Day Exploitation
+  // Attempt, which is PROVEN and requires an explicit parent marker rather than
+  // the retired rule's `chrome .* cmd.exe` -- the stricter form is the better
+  // one, so nothing was folded forward.
+  //
+  // The rest are pairs where one name was UNTESTED prose and the other was
+  // already proven on the real artifact -- a GUID, a tool name, an event ID.
+  "Pass-the-Ticket / Overpass-the-Hash": "Pass-the-Ticket / Kerberos Ticket Anomaly",
+  "SMB Relay Attack Detected": "NTLM Relay Attack Detected",
+  "Domain Controller Replication Anomaly": "Active Directory Replication to Non-DC",
+  "Sensitive File Access by Terminated Employee Account": "Terminated Employee Account Activity",
+  "Logon Scripts via Group Policy": "Persistence via Netlogon Script",
+  // A rename rather than a retirement, but the mapping is needed either way so
+  // a seeded row follows the name. "Child Process Spawned from Unusual Parent"
+  // described a SHAPE, and a rule named for a shape is one nobody can triage --
+  // unusual to whom, compared with what. Its document half moved to the rule
+  // above; what remains is a web or application server spawning a command
+  // interpreter, which is web-shell EXECUTION. The library had five rules for a
+  // web shell reaching disk and none for one running.
+  "Child Process Spawned from Unusual Parent": "Web or Application Server Spawned a Shell",
+
   // ── 2.1144.0 ─────────────────────────────────────────────────────────────
   // The AI cluster, which had quietly grown two generations of itself.
   //

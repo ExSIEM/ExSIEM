@@ -783,12 +783,16 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Kerberos ticket reuse or anomalous TGT/TGS activity suggesting lateral movement",
     ruleType: "pattern_match",
     conditions: [
-      // Stopped claiming golden tickets, silver tickets and kerberoasting as its
-      // own — it listed all three, so it fired a fourth CRITICAL on every one of
-      // them. Pass-the-ticket is a ticket MOVED between hosts, and the evidence
-      // for that is a ticket artefact on disk (.kirbi, .ccache), a klist export,
-      // or Rubeus being handed a ticket to inject.
-      { field: "message", operator: "regex", value: "(?i)(pass.the.ticket|\\bPtT\\b|kerberos[^\\n]{0,24}ticket[^\\n]{0,24}(\\bstolen|\\breused|\\breplay|\\bimported|\\binjected)|klist[^\\n]{0,20}(\\bpurge|\\bexport)|\\.kirbi\\b|\\.ccache\\b|ticket[^\\n]{0,10}(\\bdump|\\bexport)[^\\n]{0,20}(\\bbase64|\\bkirbi)|Rubeus[^\\n]{0,20}(\\bptt|/ticket:))" },
+      // Absorbs "Pass-the-Ticket / Overpass-the-Hash", a prose chain for the
+      // same technique. Five of its six branches were already here. The two
+      // that were not are the ones its name promised and nothing in the library
+      // actually held: overpass-the-hash spelled out, and `Rubeus asktgt`,
+      // which is how it is done -- ask the KDC for a real TGT using a stolen
+      // NTLM or AES key, so what comes back is a legitimate ticket rather than
+      // a forged one. That is what makes it worth a rule of its own signal:
+      // golden and silver ticket detection looks for forgery, and there is none
+      // here.
+      { field: "message", operator: "regex", value: "(?i)(pass.the.ticket|\\bPtT\\b|overpass[\\s_.-]?the[\\s_.-]?hash|\\bOPtH\\b|kerberos[^\\n]{0,24}ticket[^\\n]{0,24}(\\bstolen|\\breused|\\breplay|\\bimported|\\binjected)|klist[^\\n]{0,20}(\\bpurge|\\bexport)|\\.kirbi\\b|\\.ccache\\b|ticket[^\\n]{0,10}(\\bdump|\\bexport)[^\\n]{0,20}(\\bbase64|\\bkirbi)|Rubeus[^\\n]{0,24}(\\bptt|/ticket:|asktgt|/rc4:|/aes256:))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1593,23 +1597,17 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Replication request from non-DC host detected, indicating potential DCSync credential theft",
     ruleType: "pattern_match",
     conditions: [
-      // Survivor of FOUR DCSync rules (this, a "Domain Replication Request"
-      // twin, and "DCSync Attack Detected" which shipped twice) — one technique,
-      // four criticals on one 4662. The union keeps every real observable: the
-      // extended-right GUIDs 1131f6aa/1131f6ad, the DRSUAPI call, and the tool
-      // names. `dcsync` is word-bounded so it cannot match inside another token.
-      //
-      // The first version of this union shipped DOUBLE-ESCAPED — `\\b4662\\b` in
-      // the source, which the engine reads as a literal backslash. It compiled,
-      // passed the ReDoS shape gate, and matched nothing at all. Two efficacy
-      // scenarios failed on the next run, which is the entire reason they exist:
-      // a pattern that compiles is not a pattern that works.
-      //
-      // A second gap the same run exposed: Windows renders the extended right in
-      // two forms. The GUID-bearing 4662 is one; a collector that resolves the
-      // GUID writes "Properties: Replicating Directory Changes All" and no GUID
-      // at all. Only the twin being folded away had covered that spelling.
-      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes(-All)?|Replicating Directory Changes|GetNCChanges|replicateSingleObject|\\bdrsuapi|\\b4662\\b[^\\n]{0,400}1131f6a[ad]|1131f6a[ad][^\\n]{0,200}(\\breplicat|4662)|(\\bmimikatz|\\blsadump)[^\\n]{0,20}::?dcsync|\\bdcsync\\b|impacket[^\\n]{0,20}secretsdump)" },
+      // One branch tightened after a benign decoy caught it. `\bdrsuapi`
+      // matched on sight, and DRSUAPI is simply the RPC interface domain
+      // controllers replicate over -- a network sensor or ETW trace that
+      // decodes it names it on every routine sync between two DCs, which on a
+      // healthy domain is constant. The interface name now has to arrive with
+      // the operation that makes it an attack, or with the word that says the
+      // peer had no business asking. Everything that made this rule PROVEN is
+      // untouched: the control-access-right GUID
+      // 1131f6aa-9c07-11d1-f79f-00c04fc2dcd2 is the fact of the matter and
+      // still matches bare.
+      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes(-All)?|Replicating Directory Changes|GetNCChanges|replicateSingleObject|drsuapi[^\\n]{0,40}(GetNCChanges|CrackNames|unexpected|unauthori[sz]|rogue|non-?DC)|\\b4662\\b[^\\n]{0,400}1131f6a[ad]|1131f6a[ad][^\\n]{0,200}(\\breplicat|4662)|(\\bmimikatz|\\blsadump)[^\\n]{0,20}::?dcsync|\\bdcsync\\b|impacket[^\\n]{0,20}secretsdump)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

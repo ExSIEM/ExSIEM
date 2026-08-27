@@ -1171,21 +1171,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Active Directory Domain Dominance ──────────────────────────────────────
   {
-    name: "Domain Controller Replication Anomaly",
-    description: "Detects anomalous replication activity between domain controllers that does not follow expected AD replication topology.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(replication.*unexpected.*partner|IDL_DRSGetNCChanges.*unauthori[sz]ed|AD.*replication.*anomaly|domain.*controller.*replicate.*unknown|DRSUAPI.*unexpected)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Domain Controller Replication Anomaly",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1003.006"],
-  },
-  {
     name: "Skeleton Key Attack on Domain Controller",
     description: "Detects the Skeleton Key attack that patches LSASS on a domain controller to allow any user to authenticate with a single master password.",
     ruleType: "pattern_match",
@@ -1406,16 +1391,31 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Endpoint Behavioral Anomalies ──────────────────────────────────────────
   {
-    name: "Child Process Spawned from Unusual Parent",
+    name: "Web or Application Server Spawned a Shell",
     description: "Detects suspicious parent-child process relationships like browsers spawning PowerShell or Adobe Reader spawning cmd.exe.",
     ruleType: "pattern_match",
     conditions: [
-      // Survivor of a pair with "Process Spawned from Unusual Parent", whose every
-      // branch needed the log to say "unusual" or "suspicious". Unusual is a
-      // property of the PAIR, so the rule names the pairs: an Office or PDF
-      // reader, or a web-server worker, launching an interpreter. WINWORD being
-      // started by explorer.exe is how Word normally starts.
-      { field: "message", operator: "regex", value: "(?i)((AcroRd32|FoxitReader|SumatraPDF|libreoffice|soffice|WINWORD|EXCEL|POWERPNT|OUTLOOK|msaccess)[^\\n]{0,60}(cmd\\.exe|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin)|(w3wp|httpd|nginx|tomcat|java)[^\\n]{0,40}(spawn|child)[^\\n]{0,30}(cmd\\.exe|powershell|\\/bin\\/(bash|sh))|ParentImage[^\\n]{0,60}(WINWORD|EXCEL|AcroRd32|OUTLOOK)[^\\n]{0,120}(cmd\\.exe|powershell|wscript))" },
+      // Renamed from "Child Process Spawned from Unusual Parent" and narrowed
+      // to the half of its old pattern that nothing else covers. The document
+      // half moved to Suspicious Child Process of Document Application, which
+      // is critical and now owns that lineage; what is left is a web or
+      // application server spawning a command interpreter, which is web-shell
+      // EXECUTION rather than upload -- the library has five rules for a web
+      // shell reaching disk and none for one running. The old name described a
+      // shape, and a rule named for a shape is one nobody can triage: unusual
+      // to whom, compared with what. Three things the drafts got wrong, each
+      // caught by running them rather than reading them. The Unix shell paths
+      // sit OUTSIDE the leading word boundary, because \b between a space and a
+      // slash is not a boundary at all and the first draft could never have
+      // matched /bin/sh. java and node appear only in the branch requiring an
+      // explicit ParentImage marker: a build log names them beside shell
+      // commands all day, while an EDR naming one as the PARENT of a shell is
+      // Log4Shell-shaped. And curl and wget are gone from the child list
+      // entirely -- curl is a User-Agent string on a large share of the web
+      // requests nginx logs, so `nginx ... curl` matched an ordinary upload. A
+      // downloader under a web server was never the signal here; an interpreter
+      // is.
+      { field: "message", operator: "regex", value: "(?i)((w3wp|httpd|apache2|nginx|tomcat|catalina|php-fpm|gunicorn|uwsgi|weblogic|jboss|websphere|coldfusion)(\\.exe)?[^\\n]{0,70}(\\b(cmd\\.exe|powershell(\\.exe)?|pwsh|whoami|net1?\\.exe)\\b|/bin/(ba|z|k|da)?sh\\b|/bin/busybox)|(\\b(cmd\\.exe|powershell|pwsh|whoami)\\b|/bin/(ba)?sh\\b)[^\\n]{0,200}(Parent\\w{0,14}|ppid_name)[^\\n]{0,80}(w3wp|httpd|nginx|tomcat|php-fpm|java|node))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

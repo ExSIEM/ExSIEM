@@ -138,7 +138,25 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects rootkits or security bypass tools manipulating Windows kernel callbacks (PsSetCreateProcessNotifyRoutine) to evade security software.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kernel.*callback.*remove|PsSetCreateProcessNotifyRoutine.*tamper|NotifyRoutine.*removed|kernel.*hook.*bypass|EDR.*kernel.*callback.*removed)" },
+      // Rewritten. Not a duplicate of Windows Kernel Exploit Attempt, which
+      // reads named CVEs -- this is EDR blinding, and the two go together in
+      // that order. The old chain wanted "kernel .* callback .* remove" on one
+      // line. What actually happens is a signed but vulnerable driver being
+      // loaded so its arbitrary kernel write can strip the notification
+      // callbacks an EDR registered. The first draft matched those API names on
+      // sight, and a benign decoy caught it immediately: a healthy sensor logs
+      // PsSetCreateProcessNotifyRoutine when it REGISTERS its callback at boot,
+      // which is the opposite event. The API name now has to arrive with a
+      // removal verb on one side or the other. PsRemoveLoadImageNotifyRoutine
+      // stays bare because removal is the whole of its name. The driver list is
+      // the bring-your-own-vulnerable-driver set actually used for this --
+      // RTCore64 from MSI Afterburner, DBUtil_2_3 from a Dell update utility,
+      // gdrv from Gigabyte, mhyprot2 from an anti-cheat -- each legitimately
+      // signed, which is the point of choosing them. The phrase "blinded EDR"
+      // and one driver name, viragt64, were dropped to fit the shape gate's
+      // 500-character cap; the kernel-callback-removed branch below already
+      // reads that event in the words a sensor uses for it.
+      { field: "message", operator: "regex", value: "(?i)((Ps(Set(Create(Process|Thread)|LoadImage))NotifyRoutine|ObRegisterCallbacks|CmRegisterCallback)[^\\n]{0,40}(remov|unregist|strip|patch|zero|tamper|disabl)|(remov|unregist|strip|patch|disabl)\\w{0,3}[^\\n]{0,40}(Ps(Set|Remove)\\w{0,26}NotifyRoutine|ObRegisterCallbacks|CmRegisterCallback)|PsRemoveLoadImageNotifyRoutine|\\b(RTCore64|DBUtil_2_3|gdrv|mhyprot2|iqvw64e|WinRing0x64|truesight|aswArPot)\\.sys\\b|(kernel|EDR|driver)[^\\n]{0,30}callback[^\\n]{0,30}(remov|unregist|strip|patch|zero)|\\bBYOVD\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -564,7 +582,19 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects NTLM relay attacks using tools like Responder and ntlmrelayx that capture and relay NTLM authentication to other services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bntlmrelayx|NTLM.*relay.*detected|Responder.*captured.*hash|\\bsmbrelayx|\\bMultiRelay|NTLM.*relay.*LDAP|NTLM.*relay.*SMB)" },
+      // Rewritten, and absorbs "SMB Relay Attack Detected" -- two critical
+      // rules for one technique, and SMB is simply the protocol the relay most
+      // often lands on. This rule was already PROVEN, but four of its seven
+      // branches were `.*` chains (NTLM .* relay .* LDAP, NTLM .* relay .* SMB)
+      // that demanded those words in that order on one line, which only the
+      // tool names were carrying. The tool names now do the work explicitly:
+      // ntlmrelayx, smbrelayx, MultiRelay and Impacket's SMBRelayServer are
+      // what appears in the attacker's own output, and the relay targets are
+      // matched with a bounded gap instead of an unbounded one. The
+      // signed/unsigned branch is the defender's side of the same event -- a
+      // relay only succeeds where SMB signing is off, and that is what the
+      // server logs.
+      { field: "message", operator: "regex", value: "(?i)(\\bntlmrelayx|\\bsmbrelayx|\\bMultiRelay|SMBRelayServer|\\bRelayServer\\b|NTLM[\\s_-]?relay|relay[^\\n]{0,20}(NTLM|NetNTLMv[12])|Responder[^\\n]{0,30}(captur|\\bhash|poison)|relay(ed|ing)?[^\\n]{0,30}(to|against)[^\\n]{0,20}(LDAPS?\\b|SMB\\b|ADCS|HTTP)|SMB[\\s_-]?signing[^\\n]{0,30}(disabl|not[\\s_-]?required|\\boff\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1253,7 +1283,18 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects process recursively accessing files across directories at high rate, typical of ransomware.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file.*open.*write.*high.*rate|recursive.*file.*write.*encrypt|process.*accessed.*files.*rapid.*rate|file.*encryption.*loop.*detected)" },
+      // Rewritten to match a single file event, which is the only shape that
+      // works here. This rule counts 200 DISTINCT file paths from one process,
+      // so its condition has to be true of ONE ordinary file write or the
+      // counter never advances past zero -- and the old chain, "file .* open .*
+      // write .* high .* rate", described the conclusion the counter is
+      // supposed to reach. It is deliberately generic because that is the
+      // point: the two ransomware extension rules catch a family whose
+      // extension is known, and this one catches a family whose extension is
+      // not, purely on the shape of one process opening two hundred files it
+      // has never touched. Sysmon event 11 and the EDR file-write verbs are
+      // what carry it.
+      { field: "message", operator: "regex", value: "(?i)((Event[\\s_]?ID|EventCode)[\\s:=]{1,3}11\\b|\\bFileCreate\\b|file[\\s_-]?(creat|written|writ|renam|modif|overwrit|delet)\\w{0,4}\\b|\\bIRP_MJ_(WRITE|SET_INFORMATION)\\b|CreateFile[^\\n]{0,40}(GENERIC_WRITE|FILE_WRITE_DATA)|\\b(NtWriteFile|ZwWriteFile|MoveFileEx|SetRenameInformationFile)\\b)" },
     ],
     ruleLogic: { threshold: 200, groupBy: "process_name", uniqueField: "file_path" },
     timeWindowMinutes: 5,
@@ -1407,21 +1448,6 @@ export const RULES_PACK05: SeedRule[] = [
   },
 
   // ── Network Protocol Abuse ────────────────────────────────────────────────
-  {
-    name: "SMB Relay Attack Detected",
-    description: "Detects NTLM over SMB relay attacks where authentication is intercepted and relayed.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SMB.*relay.*attack|responder.*SMB.*capture|ntlmrelayx.*success|SMB.*auth.*relay.*detected|Impacket.*SMBRelayServer)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "SMB NTLM Relay Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557.001"],
-  },
   {
     name: "LLMNR/NBT-NS Poisoning Attack",
     description: "Detects LLMNR and NetBIOS name service poisoning used to steal NTLM credentials.",

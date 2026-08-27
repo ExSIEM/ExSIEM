@@ -739,21 +739,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
   },
-  {
-    name: "Sensitive File Access by Terminated Employee Account",
-    description: "Detects access to sensitive files by accounts belonging to terminated employees.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(terminated.*employee.*access|offboarded.*user.*login|deprovisioned.*account.*file.*access|former.*employee.*account.*active|terminated.*user.*still.*active)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Terminated Employee Account Active Access Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── Threat Actor Technique Clustering ────────────────────────────────────
 

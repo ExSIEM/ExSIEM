@@ -248,12 +248,19 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects domain replication being initiated from non-domain-controller hosts.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `DRS.*GetChanges.*non-controller` — prose no DC logs. DCSync is
-      // visible as 4662 on the DS-Replication-Get-Changes control-access GUIDs,
-      // which is what this now reads, alongside the tools (dcsync, secretsdump,
-      // Get-ADReplAccount) and a DRSGetNCChanges call. Healthy DC-to-DC
-      // replication does not carry those GUIDs.
-      { field: "message", operator: "regex", value: "(?i)(1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c|lsadump::dcsync|\\bdcsync\\b|\\bsecretsdump|DRSGetNCChanges|Get-ADReplAccount|DRSUAPI[^\\n]{0,40}(replica|GetNCChanges)|replicat\\w{0,6}[^\\n]{0,50}(non-?DC\\b|workstation|member[\\s_-]?server|non[\\s_-]?domain[\\s_-]?controller))" },
+      // Absorbs "Domain Controller Replication Anomaly", a prose chain over
+      // ground this rule and DCSync Attack already hold between them -- both
+      // carry the control-access-right GUID
+      // 1131f6aa-9c07-11d1-f79f-00c04fc2dcd2, which is the fact of the matter
+      // and not a description of it. One branch of the retired rule had no
+      // home: a replication request from an unexpected or unknown partner,
+      // which is the same event seen from the directory's side rather than the
+      // attacker's. Folding it in exposed the opposite problem in the branch
+      // beside it -- `DRSUAPI .* replica` fired on two domain controllers
+      // replicating normally, which is what domain controllers do all day.
+      // DRSUAPI now has to arrive with GetNCChanges or with the word that says
+      // the peer was not a DC.
+      { field: "message", operator: "regex", value: "(?i)(1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c|lsadump::dcsync|\\bdcsync\\b|\\bsecretsdump|DRSGetNCChanges|Get-ADReplAccount|DRSUAPI[^\\n]{0,40}(GetNCChanges|unexpected|unauthori[sz]|rogue|non-?DC)|replicat\\w{0,6}[^\\n]{0,50}(non-?DC\\b|workstation|member[\\s_-]?server|non[\\s_-]?domain[\\s_-]?controller)|replicat\\w{0,6}[^\\n]{0,40}(unexpected|unknown|unauthori[sz]ed|rogue)[^\\n]{0,20}(partner|source|peer|host))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -308,7 +315,18 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects modification of Netlogon scripts for domain-wide persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NETLOGON.*script.*modified|SYSVOL.*netlogon.*malicious.*script|netlogon.*logon.*script.*new|domain.*logon.*script.*persist|NETLOGON.*share.*script.*change)" },
+      // Rewritten, and absorbs "Logon Scripts via Group Policy" -- two rules
+      // for one mechanism, because a Group Policy logon script IS a file in
+      // SYSVOL and there is no second place it lives. Both were `.*` chains.
+      // What a file-audit or EDR record actually carries is the path, so the
+      // path is the rule: anything written under the domain's SYSVOL or
+      // NETLOGON share with a script extension, plus the GPO machinery around
+      // it -- scripts.ini and psscripts.ini are the files Group Policy writes
+      // to point at the script, and a change to one of those is the persistence
+      // being installed even when the script itself was staged earlier. A logon
+      // script runs on every workstation in scope, with the user's rights, at
+      // every logon.
+      { field: "message", operator: "regex", value: "(?i)((sysvol|netlogon)[^\\n]{0,90}\\.(bat|cmd|vbs|js|ps1|wsf|hta|exe|dll|lnk)\\b|\\\\(scripts|psscripts)\\.ini\\b|(scripts|psscripts)\\.ini[^\\n]{0,40}(modif|writ|creat|chang)|(logon|logoff|startup|shutdown)[\\s_-]?script[^\\n]{0,44}(added|creat|modif|replac|new entry|persist|malicious|unauthori[sz]ed)|(GPO|group[\\s_-]?policy)[^\\n]{0,40}script[^\\n]{0,40}(add|modif|chang|creat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1430,21 +1448,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Kernel Module Autoload Persistence via /etc/modules",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1547.006"],
-  },
-  {
-    name: "Logon Scripts via Group Policy",
-    description: "Detects addition of malicious logon scripts via Group Policy for domain-wide persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GPO.*logon.*script.*malicious|Group.*Policy.*logon.*script.*add|domain.*logon.*script.*new.*entry|GPO.*script.*policy.*suspicious|logon.*script.*GPO.*persist)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Malicious Logon Script Added via Group Policy",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1037.001"],
   },
   {
     name: "Active Setup Registry Persistence",

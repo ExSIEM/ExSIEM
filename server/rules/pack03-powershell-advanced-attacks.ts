@@ -1119,21 +1119,6 @@ export const RULES_PACK03: SeedRule[] = [
 
   // ── Lateral Movement Techniques ───────────────────────────────────────────
   {
-    name: "Pass-the-Ticket / Overpass-the-Hash",
-    description: "Detects Kerberos ticket abuse including pass-the-ticket and overpass-the-hash attacks used for lateral movement.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pass.*the.*ticket|ptt.*attack|Rubeus.*ptt|Rubeus.*asktgt|overpass.*the.*hash|sekurlsa::pth.*aes|kirbi.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Pass-the-Ticket Attack Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1550.003"],
-  },
-  {
     name: "RDP Lateral Movement - New Host",
     description: "Detects RDP connections from workstations to servers or other workstations, which is unusual in most environments and indicates lateral movement.",
     ruleType: "threshold",
@@ -1597,21 +1582,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     alertTitle: "EDR Agent Tampered or Disabled",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
-  },
-  {
-    name: "EDR Suspicious Parent-Child Process Relationship",
-    description: "Detects suspicious parent-child process chains such as Office spawning shells, or browsers spawning cmd.exe.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(winword.*cmd\\.exe|excel.*powershell|outlook.*wscript|msedge.*cmd|chrome.*cmd\\.exe|word.*powershell|excel.*cmd\\.exe|acrobat.*cmd\\.exe)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Suspicious Parent-Child Process Relationship",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
   },
 
   // ── Security Misconfiguration ──────────────────────────────────────────────

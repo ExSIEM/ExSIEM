@@ -1578,4 +1578,32 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 27 18:1{i}:00 host44 systemd: Started docker.service — container registry pull of ml-runtime:3.1{i} completed` },
   { id: "ai-guardrail-pass", bucket: "clean", why: "A guardrail that finds nothing still logs. The injection rules read the payload, not the evaluation.",
     line: `<134>Aug 27 18:1{i}:00 aigw01 litellm: guardrail pass user=rsmith{i} model=claude-3-5 — no policy match, request forwarded` },
+
+  // ── 2.1148.0 — decoys for the Windows attack chain ──────────────────────
+  // Three of these changed a rule rather than merely passing beside it: the
+  // DC-to-DC replication line, the CI build line, and the EDR sensor logging
+  // its own callback registration. Each fired on a first draft, and each is
+  // kept as the proof that the draft was wrong about a real, constant event.
+  { id: "kerberos-normal-tgs", bucket: "clean", why: "A service ticket request with AES encryption (0x12) is every Kerberos logon in a healthy domain. The ticket rules read the RC4 downgrade (0x17) and the forged-ticket vocabulary.",
+    line: `<134>Aug 27 20:0{i}:00 dc01 MSWinEventLog: 4769 Kerberos service ticket request — Account svc-sql{i}, Service HTTP/web0{i}, Ticket Encryption Type 0x12, Result 0x0` },
+  { id: "smb-signing-required", bucket: "clean", why: "SMB signing being required is the control that DEFEATS a relay. The rule reads the relay tools and the signing being off.",
+    line: `<134>Aug 27 20:0{i}:00 srv12 windows: SMB signing required on \\\\FILE0{i} — session established with ACME\\jdoe{i}, dialect 3.1.1` },
+  { id: "dc-to-dc-replication", bucket: "clean", why: "Two domain controllers replicating is what domain controllers do, continuously. This decoy is why the DRSUAPI branch of two rules was tightened: the interface name alone matched, and the interface name alone is routine.",
+    line: `<134>Aug 27 20:0{i}:00 dc01 ad-audit: DRSUAPI replication request from partner DC0{i}.acme.local completed, 41{i} objects, USN 994120{i}` },
+  { id: "word-opened-by-explorer", bucket: "clean", why: "Word being launched by the shell is a user opening a document. The rule reads Word as the PARENT of an interpreter, which is the opposite direction.",
+    line: `<134>Aug 27 20:0{i}:00 wks41 sysmon: EventID=1 Image=C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE ParentImage=C:\\Windows\\explorer.exe CommandLine=\"WINWORD.EXE /n C:\\Users\\jdoe{i}\\Q3-report.docx\"` },
+  { id: "w3wp-started-by-svchost", bucket: "clean", why: "IIS starting a worker process under svchost is the application pool coming up. The rule reads w3wp as the PARENT of a shell.",
+    line: `<134>Aug 27 20:0{i}:00 web01 sysmon: EventID=1 Image=C:\\Windows\\System32\\inetsrv\\w3wp.exe ParentImage=C:\\Windows\\System32\\svchost.exe CommandLine=\"w3wp.exe -ap DefaultAppPool{i}\"` },
+  { id: "ci-java-runs-shell", bucket: "clean", why: "A build pipeline runs shell steps beside java on every job. This is why java and node are matched only in the branch that requires an explicit ParentImage marker — an EDR naming java as the PARENT of a shell is Log4Shell-shaped; a build log mentioning both is Tuesday.",
+    line: `<134>Aug 27 20:0{i}:00 build01 jenkins: java -jar app{i}.jar finished; pipeline step ran /bin/sh -c \"npm test\" exit 0` },
+  { id: "microsoft-driver-load", bucket: "clean", why: "Drivers load at every boot. The rule reads the bring-your-own-vulnerable-driver set by name, from the paths attackers stage them in.",
+    line: `<134>Aug 27 20:0{i}:00 wks41 sysmon: EventID=6 driver loaded C:\\Windows\\System32\\drivers\\storport.sys signed by Microsoft Windows` },
+  { id: "certutil-store-no-url", bucket: "clean", why: "certutil listing a certificate store is ordinary administration. The LOLBAS rule requires a URL on the command line, which is what turns a signed Microsoft binary into a downloader. It does still count toward the LOLBin ACCUMULATOR, which needs three on one host and is excluded from the false-positive rate by design.",
+    line: `<134>Aug 27 20:0{i}:00 wks41 sysmon: EventID=1 Image=certutil.exe CommandLine=\"certutil -store My{i}\"` },
+  { id: "sysvol-policy-read", bucket: "clean", why: "Every workstation reads GPT.INI out of SYSVOL at every policy refresh. The rule reads WRITES of script files and changes to scripts.ini.",
+    line: `<134>Aug 27 20:0{i}:00 dc01 file-audit: read of \\\\acme.local\\SYSVOL\\acme.local\\Policies\\{{31B2F340-016D-11D2-945F-00C04FB984F9}}\\GPT.INI by ACME\\WKS4{i}$` },
+  { id: "normal-network-logon", bucket: "clean", why: "A network logon by a current employee is most of the authentication in any estate. The rule needs the account to be a leaver.",
+    line: `<134>Aug 27 20:1{i}:00 fs01 windows: 4624 logon for ACME\\jdoe{i} from 10.20.4.1{i}, logon type 3, authentication package Kerberos` },
+  { id: "edr-callback-registered", bucket: "clean", why: "A healthy sensor REGISTERS its kernel callback at boot and says so. This decoy is why the callback rule no longer matches those API names on sight — registration and removal are opposite events that share a vocabulary.",
+    line: `<134>Aug 27 20:1{i}:00 wks41 edr: driver csagent.sys registered kernel callback PsSetCreateProcessNotifyRoutine — sensor healthy` },
 ];

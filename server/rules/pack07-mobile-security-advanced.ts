@@ -1160,7 +1160,20 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects suspicious child processes spawned from Office applications (macro execution).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(winword.*child.*cmd|excel.*spawn.*powershell|office.*macro.*wscript|msword.*child.*process.*suspicious|excel.*spawn.*cmd\\.exe)" },
+      // Rewritten, and absorbs "EDR Suspicious Parent-Child Process
+      // Relationship", "Parent-Child Process Anomaly Hunt" and the document
+      // half of "Child Process Spawned from Unusual Parent" -- four rules for
+      // one lineage, three of them `.*` chains, all four UNTESTED. A document
+      // application spawning a shell is the single most reliable signal that a
+      // macro or an exploited reader just ran attacker code, and it deserves
+      // one critical alert rather than four rules arguing about it. The parent
+      // list is process names because that is what Sysmon event 1 and every EDR
+      // write down. BOTH directions are matched, and that is not decoration:
+      // Sysmon renders Image before ParentImage, so a rule that only reads
+      // parent-then-child misses the native format of the log it was written
+      // for. The first draft did exactly that and this one was caught by
+      // running it.
+      { field: "message", operator: "regex", value: "(?i)((WINWORD|EXCEL|POWERPNT|OUTLOOK|MSACCESS|MSPUB|VISIO|ONENOTE|AcroRd32|Acrobat|FoxitReader|SumatraPDF|soffice|wordpad)(\\.exe)?[^\\n]{0,80}\\b(cmd\\.exe|powershell(\\.exe)?|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|msbuild)\\b|\\b(cmd\\.exe|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil)\\b[^\\n]{0,200}(Parent\\w{0,14}|ppid_name)[^\\n]{0,80}(WINWORD|EXCEL|POWERPNT|OUTLOOK|AcroRd32|Acrobat|soffice))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

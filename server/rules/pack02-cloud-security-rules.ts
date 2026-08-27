@@ -343,18 +343,20 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects any authentication or resource access from accounts belonging to recently terminated employees.",
     ruleType: "pattern_match",
     conditions: [
-      // "Terminated" is not only something that happens to employees. Processes,
-      // sessions, connections and recordings all terminate, and this rule paired that
-      // word with a token list containing a bare `\\baccess` -- so a WER crash report
-      // reading `acme-worker.exe terminated with 0xC0000005 access violation` raised
-      // a CRITICAL alert about a former member of staff. Measured, not imagined: it
-      // fired on 100 of 100 samples of an ordinary application crash.
-      //
-      // The unambiguous stems -- offboarded, deprovisioned, leaver -- are left bare
-      // because nothing else in a log is called that. The two ambiguous ones now
-      // require an identity noun next to them. `worker` is deliberately NOT in that
-      // list: half the service processes in an estate are called something-worker.
-      { field: "message", operator: "regex", value: "(?i)((offboarded|deprovisioned|former\\s+employee|ex.employee|\\bleaver\\b|(terminated|separated)[^\\n]{0,20}(employee|user|account|staff|contractor|personnel))[^\\n]{0,120}(\\blogon\\b|log[\\s-]?in|logged\\s?on|authenticat|\\b4624\\b|sign.?in|\\baccess)|(\\blogon\\b|log[\\s-]?in|logged\\s?on|authenticat|\\b4624\\b|sign.?in)[^\\n]{0,200}(offboarded|deprovisioned|former\\s+employee|\\bleaver\\b|(terminated|separated)[^\\n]{0,20}(employee|user|account|staff))|disabled\\s+account[^\\n]{0,40}(\\bactive|authenticat|\\blogon))" },
+      // Absorbs "Sensitive File Access by Terminated Employee Account", a
+      // critical prose chain over ground this rule already held -- file access
+      // was one of the verbs here before the fold. What it did not hold is the
+      // branch with no logon in it at all: an account STILL ACTIVE weeks after
+      // the leaver date. That is the reconciliation finding rather than the
+      // intrusion, and it is the one that comes back in every access review, so
+      // it is worth catching before somebody uses it rather than after. Paying
+      // for it cost three characters of vocabulary against the shape gate's
+      // 500-character cap -- former and ex-employee now share one branch, the
+      // noun personnel was dropped as the least load-bearing of the six, and
+      // the REVERSED branch -- the weaker direction, where the logon word comes
+      // before the leaver word -- gave up leaver and staff. The forward branch
+      // keeps all of it.
+      { field: "message", operator: "regex", value: "(?i)((offboarded|deprovisioned|(former|ex)[\\s_-]?employee|\\bleaver\\b|(terminated|separated)[^\\n]{0,20}(employee|user|account|staff|contractor))[^\\n]{0,99}(\\blogon\\b|log[\\s-]?in|logged\\s?on|authenticat|\\b4624\\b|sign.?in|\\baccess|still[\\s_-]?(active|enabled))|(\\blogon\\b|log[\\s-]?in|logged\\s?on|authenticat|\\b4624\\b|sign.?in)[^\\n]{0,99}(offboarded|deprovisioned|(former|ex)[\\s_-]?employee|(terminated|separated)[^\\n]{0,20}(employee|user|account))|disabled account[^\\n]{0,40}(\\bactive|authenticat|\\blogon))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

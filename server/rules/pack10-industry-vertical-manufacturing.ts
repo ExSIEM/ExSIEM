@@ -1410,21 +1410,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Threat Hunting Rules ──────────────────────────────────────────────────────
   {
-    name: "Parent-Child Process Anomaly Hunt",
-    description: "Detects anomalous parent-child process relationships that indicate process hollowing, injection, or unusual spawning.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unusual.*parent.*child.*process|winword.*spawned.*cmd|excel.*parent.*powershell|outlook.*spawned.*wscript|word.*spawned.*mshta|acrobat.*spawned.*cmd.*shell|office.*parent.*unusual.*child)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Anomalous Parent-Child Process Relationship",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1204.002"],
-  },
-  {
     name: "Registry Key Hiding via Null Byte",
     description: "Detects malware hiding registry keys using null bytes or other tricks to evade registry security tools.",
     ruleType: "pattern_match",
