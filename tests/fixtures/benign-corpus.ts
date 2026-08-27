@@ -1630,4 +1630,34 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 27 22:0{i}:00 ot-asset01 nozomi: asset inventory refresh — 41{i} devices, 3{i} firmware revisions catalogued, no changes` },
   { id: "water-scada-routine-command", bucket: "clean", why: "A SCADA system issues pump commands all day; that is the plant running. The water branch reads the command that was unauthorised, tampered with, anomalous, or arrived over a remote-access session.",
     line: `<134>Aug 27 22:1{i}:00 scada01 wincc: water treatment SCADA command issued by HMI-0{i} — pump P-0{i} start, operator OP03, routine` },
+
+  // ── 2.1161.0 — decoys for the cloud guardrails ──────────────────────────
+  // Most of these are the READ half of an operation whose WRITE half is the
+  // alert: AttachPolicy against DetachPolicy, GetEffectivePolicy against
+  // SetOrgPolicy, Get-MpPreference against Set-MpPreference. The last one is
+  // different and cost two drafts — see its note.
+  { id: "aws-scp-attached", bucket: "clean", why: "Attaching a service control policy is the control being APPLIED. The rule reads Detach, Delete, DisablePolicyType and LeaveOrganization — the four ways it comes off. The account id is fixed at twelve digits on purpose: an earlier draft interpolated the counter into it, which produced THIRTEEN digits beginning with a 4 — a valid Visa PAN shape — and the cardholder-data rule fired on it 90 times out of 100. That was bad test data, not a bad rule: a real AWS account id is exactly twelve digits and cannot match.",
+    line: `<134>Aug 28 11:0{i}:00 cloudtrail aws: eventName=AttachPolicy eventSource=organizations.amazonaws.com policyId=p-9f2b4a1{i} targetId=411204991234 userIdentity=arn:aws:iam::411204:role/PlatformAdmin` },
+  { id: "aws-org-read-only", bucket: "clean", why: "Auditors describe the organization constantly. Read calls change nothing.",
+    line: `<134>Aug 28 11:0{i}:00 cloudtrail aws: eventName=DescribeOrganization eventSource=organizations.amazonaws.com readOnly=true userIdentity=arn:aws:iam::411204:role/Auditor{i}` },
+  { id: "azure-policy-read", bucket: "clean", why: "Reading a policy assignment is what a compliance dashboard does on every refresh. The rule reads the delete and write operations.",
+    line: `<134>Aug 28 11:0{i}:00 azure-activity azure: operationName=Microsoft.Authorization/policyAssignments/read scope=/providers/Microsoft.Management/managementGroups/acme-root caller=auditor{i}@acme.com` },
+  { id: "gcp-orgpolicy-read", bucket: "clean", why: "GetEffectivePolicy is how a tool checks what constraints apply. SetOrgPolicy and DeletePolicy are how they stop applying.",
+    line: `<134>Aug 28 11:0{i}:00 gcp-audit google: methodName=google.cloud.orgpolicy.v2.OrgPolicy.GetEffectivePolicy resource=organizations/41120{i} principal=auditor{i}@acme.com` },
+  { id: "aws-describe-instances", bucket: "clean", why: "Monitoring describes instances on a loop. The PassRole rule needs a role actually being handed to a compute service.",
+    line: `<134>Aug 28 11:0{i}:00 cloudtrail aws: eventName=DescribeInstances requestParameters={{"instancesSet":{{"items":[{{"instanceId":"i-441{i}"}}]}}}} userIdentity=arn:aws:iam::411204:role/Monitoring` },
+  { id: "azure-site-read", bucket: "clean", why: "Reading a Function App's properties is monitoring. The rule reads publishing credentials being listed and code being written through Kudu.",
+    line: `<134>Aug 28 11:0{i}:00 azure-activity azure: operationName=Microsoft.Web/sites/read resource=/subscriptions/9f2b/sites/fn-payment{i} caller=monitoring@acme.com result=Succeeded` },
+  { id: "guardduty-no-findings", bucket: "clean", why: "A detector reporting nothing still logs. The rule reads named findings.",
+    line: `<134>Aug 28 11:0{i}:00 guardduty aws: no findings in the last 24 hours for detector d-441{i} — account 411204991234` },
+  { id: "defender-preference-read", bucket: "clean", why: "Get-MpPreference reads the configuration; Set-MpPreference changes it. Helpdesk runs the first one to confirm a machine is healthy.",
+    line: `<134>Aug 28 11:0{i}:00 wks4{i} powershell: Get-MpPreference executed by helpdesk — real-time monitoring enabled, tamper protection on` },
+  { id: "defender-signature-update", bucket: "clean", why: "MpCmdRun updates signatures every few hours. The rule reads -RemoveDefinitions, which is the same binary doing the opposite.",
+    line: `<134>Aug 28 11:0{i}:00 wks4{i} cmd: MpCmdRun.exe -SignatureUpdate completed, definitions 1.421.120{i}.0` },
+  { id: "wevtutil-resize-log", bucket: "clean", why: "Raising a log's maximum size is an administrator making room for MORE events. The rule reads /e:false, which switches the channel off.",
+    line: `<134>Aug 28 11:1{i}:00 wks4{i} cmd: wevtutil sl Microsoft-Windows-Sysmon/Operational /ms:10485760{i} by admin — max size raised` },
+  { id: "ci-secrets-masked", bucket: "clean", why: "A pipeline that masked its secrets correctly still writes a log line. The rule reads the variable with a value beside it, or the runner reporting that masking failed.",
+    line: `<134>Aug 28 11:1{i}:00 ci01 github: Actions job build-441{i} completed in 21{i}s — secrets masked, 0 warnings` },
+  { id: "darkweb-empty-digest", bucket: "clean", why: "A weekly digest saying nothing was found contains every word one saying something was found contains. This decoy is why the rule gained a second, negative condition — and why its first draft was wrong twice over: it excluded a real combo-list finding because the timestamp 11:36:00 put a zero fourteen characters from the word 'recordedfuture'.",
+    line: `<134>Aug 28 11:1{i}:00 ti01 spycloud: weekly digest — no new breach records matched acme.com in the last {i} days` },
 ];

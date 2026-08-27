@@ -335,8 +335,18 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects removal of Service Control Policies (SCPs) from AWS Organizations which removes guardrails across all accounts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(DetachPolicy.*SCP|DeletePolicy.*organizations|organizations.*policy.*detach|SCP.*removed.*account)" },
+      // Rewritten, and absorbs "AWS Organizations Service Control Policy
+      // Bypass" -- two critical rules for one event, one of them pure prose and
+      // this one already half-right. A service control policy is the only thing
+      // in AWS an account administrator cannot override; detaching one is how a
+      // compromised member account gets permission to do what the organisation
+      // forbade. CloudTrail names the call, so the call is the rule:
+      // DetachPolicy, DeletePolicy and UpdatePolicy against
+      // organizations.amazonaws.com, plus DisablePolicyType, which turns SCP
+      // enforcement off for the whole root at once and is the loudest of the
+      // four. LeaveOrganization is here because leaving IS the bypass -- an
+      // account outside the organisation has no SCP above it at all.
+      { field: "message", operator: "regex", value: "(?i)((DetachPolicy|DeletePolicy|UpdatePolicy|DisablePolicyType|LeaveOrganization|RemoveAccountFromOrganization)[^\\n]{0,120}organizations\\.amazonaws|organizations\\.amazonaws[^\\n]{0,120}(DetachPolicy|DeletePolicy|UpdatePolicy|DisablePolicyType|LeaveOrganization)|SERVICE_CONTROL_POLICY[^\\n]{0,60}(detach|delete|disabl|remov)|(service[\\s_-]?control[\\s_-]?polic|\\bSCP\\b)[^\\n]{0,50}(detach|delet|remov|disabl|bypass|no longer)|guardrail[^\\n]{0,30}(remov|disabl|bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

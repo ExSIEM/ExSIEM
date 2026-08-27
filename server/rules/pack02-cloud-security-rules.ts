@@ -772,20 +772,17 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects secrets, API keys, or credentials being logged or echoed in CI/CD pipeline output.",
     ruleType: "pattern_match",
     conditions: [
-      // The `source` condition is gone. It required the SIEM's parsed `source`
-      // field to spell out the CI product — but for a syslog line from a runner
-      // that field carries the HOST, not "GitHub Actions", so the rule could
-      // only ever fire on sources that happen to self-identify. A real runner
-      // reporting `secret not masked` was invisible. The message condition below
-      // is specific enough to stand alone.
-      // The message condition used to be `password=`, `token=`, `secret=` and
-      // `api_key` — substrings that appear in the ordinary output of almost any
-      // build. Now it needs a secret that is actually EXPOSED: a known
-      // credential variable assigned a value that is not masked, or the runner
-      // reporting that masking failed. `AWS_SECRET_ACCESS_KEY=****` is the
-      // masked case and stays quiet. The PEM private-key header moved out to
-      // "Secret Committed to a Source Repository", which owns raw key shapes.
-      { field: "message", operator: "regex", value: "(?i)((AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GITHUB_TOKEN|NPM_TOKEN|DOCKER_PASSWORD|VAULT_TOKEN|SSH_PRIVATE_KEY)\\s{0,2}=\\s{0,2}[^\\s*]{8,}|secret[^\\n]{0,30}(not[\\s_-]?masked|unmasked|exposed[\\s_-]?in[\\s_-]?log)|mask\\w{0,3}[\\s_-]{0,3}fail\\w{0,3}[^\\n]{0,20}secret|(job|build|pipeline|runner)[^\\n]{0,40}log[^\\n]{0,40}(contained|leaked|exposed)[^\\n]{0,20}(secret|credential|token))" },
+      // Absorbs "Secrets Exposed in CI/CD Pipeline", a critical prose chain
+      // over ground this rule already held on the real artifact -- the
+      // environment variable names themselves, and the runner reporting that
+      // masking failed. Two things came across. GitHub Actions and its runner
+      // join the job/build/pipeline group by name, because that is what the
+      // retired rule looked for and it is the platform most of these logs come
+      // from. And GOOGLE_APPLICATION_CREDENTIALS and AZURE_CLIENT_SECRET join
+      // the variable list: the original held the AWS and GitHub names but not
+      // the other two clouds, which is a gap that has nothing to do with the
+      // retirement and was found while checking for one.
+      { field: "message", operator: "regex", value: "(?i)((AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GITHUB_TOKEN|NPM_TOKEN|DOCKER_PASSWORD|VAULT_TOKEN|SSH_PRIVATE_KEY|AZURE_CLIENT_SECRET|GOOGLE_APPLICATION_CREDENTIALS)\\s{0,2}=\\s{0,2}[^\\s*]{8,}|secret[^\\n]{0,30}(not[\\s_-]?masked|unmasked|exposed[\\s_-]?in[\\s_-]?log)|mask\\w{0,3}[\\s_-]{0,3}fail\\w{0,3}[^\\n]{0,20}secret|(job|build|pipeline|runner|actions?)[^\\n]{0,40}log[^\\n]{0,40}(contained|leaked|exposed)[^\\n]{0,20}(secret|credential|token))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -860,26 +860,19 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Specific Cloud Service Attacks ────────────────────────────────────────────
   {
-    name: "AWS Organizations Service Control Policy Bypass",
-    description: "Detects attempts to bypass or modify AWS Organizations Service Control Policies (SCPs).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SCP.*bypass.*AWS.*organization|service.*control.*policy.*delete|AWS.*Organizations.*SCP.*modify|SCP.*detach.*account|AWS.*organizations.*policy.*remove|SCP.*guardrail.*bypass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AWS Organizations SCP Bypass Attempt",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562"],
-  },
-  {
     name: "Azure Management Group Policy Modification",
     description: "Detects unauthorized modification of Azure Management Group policies used as guardrails.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(azure.*management.*group.*policy.*modify|azure.*policy.*initiative.*delete|management.*group.*deny.*assignment.*remove|azure.*policy.*compliance.*bypass|azure.*management.*group.*exclude.*resource)" },
+      // Rewritten. Azure's equivalent of a service control policy is a policy
+      // assignment or a deny assignment at the management-group scope, and the
+      // Activity Log writes the ARM operation name rather than a sentence about
+      // it. So the operation names are the rule. A deny assignment is the
+      // strongest control Azure has -- it overrides an Owner role -- and its
+      // removal is the one to read first. Exemptions are the quieter version of
+      // the same move: the policy stays, the resource stops being subject to
+      // it, and the compliance dashboard goes green.
+      { field: "message", operator: "regex", value: "(?i)(Microsoft\\.Authorization/(policyAssignments|policyDefinitions|policySetDefinitions|denyAssignments|policyExemptions)/(delete|write)|Microsoft\\.Management/managementGroups/(delete|write|subscriptions/delete)|(deny[\\s_-]?assignment|policy[\\s_-]?(assignment|initiative|exemption))[^\\n]{0,50}(remov|delet|disabl|excluded)|management[\\s_-]?group[^\\n]{0,50}(polic|assignment)[^\\n]{0,40}(remov|delet|modif|bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -894,7 +887,16 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects disabling of GCP Organization Policy constraints that enforce security guardrails.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GCP.*org.*policy.*constraint.*bypass|GCP.*organization.*policy.*delete|org.*constraint.*disable.*GCP|GCP.*policy.*constraint.*allow.*all|google.*cloud.*org.*policy.*remove)" },
+      // Rewritten. GCP's organization policy service is where the constraints
+      // live that a project owner cannot talk their way past -- no external IP,
+      // no service-account key creation, domain-restricted sharing. Cloud Audit
+      // Logs write the method name, so the method name is the rule. The
+      // constraint identifiers are matched by name too, because those three are
+      // the ones whose removal actually opens a door: disableSerialPortAccess
+      // off is a console into every VM, allowedIngressSettings widened puts a
+      // private function on the internet, and a policy set to allow-all is the
+      // constraint being kept for appearances.
+      { field: "message", operator: "regex", value: "(?i)((SetOrgPolicy|ClearOrgPolicy|DeletePolicy|orgpolicy\\.googleapis)[^\\n]{0,80}(constraint|organization|delete|clear)|constraints/(compute\\.(vmExternalIpAccess|disableSerialPortAccess|requireShieldedVm)|iam\\.(disableServiceAccountKeyCreation|allowedPolicyMemberDomains)|storage\\.(uniformBucketLevelAccess|publicAccessPrevention))|(org(anization)?[\\s_-]?polic|constraint)[^\\n]{0,50}(delet|remov|disabl|bypass|allow[\\s_-]?all|set[\\s_-]?to[\\s_-]?allow))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -909,7 +911,18 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects cloud account access using credentials found in public repositories or data breaches.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*account.*hijack.*exposed.*cred|AWS.*login.*leaked.*key|azure.*login.*breach.*credential|GCP.*hijack.*exposed.*service.*account|cloud.*auth.*anomaly.*exposed.*cred|cloud.*account.*takeover.*credential)" },
+      // Rewritten, and absorbs "Cloud Account Credential Compromise via
+      // Phishing" -- two critical prose rules for the same outcome, differing
+      // only in how the attacker got the credential, which the log that reports
+      // the compromise does not know. What the log does carry is the provider
+      // raising its own hand. AWS opens a support case titled
+      // AWS_RISK_CREDENTIALS_EXPOSED when it finds a key of yours on GitHub,
+      // and GuardDuty names the exfiltration and the anomalous-use findings
+      // directly. Those are verdicts, and verdicts are usually a poor thing to
+      // build a rule on -- here they are the exception, because no customer
+      // telemetry can see a key posted to a public repository, only the
+      // provider can.
+      { field: "message", operator: "regex", value: "(?i)(AWS_RISK_CREDENTIALS_EXPOSED|ExposedCredentials|UnauthorizedAccess:IAMUser/(InstanceCredentialExfiltration|MaliciousIPCaller|ConsoleLoginSuccess)|CredentialAccess:IAMUser|Impact:IAMUser|(access[\\s_-]?key|service[\\s_-]?account[\\s_-]?key|credential)[^\\n]{0,50}(found|exposed|leaked|posted|committed)[^\\n]{0,40}(github|gitlab|public|paste|repo)|(compromis|hijack|takeover)\\w{0,4}[^\\n]{0,40}(cloud|AWS|Azure|GCP)[^\\n]{0,30}account)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -251,12 +251,32 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects alert from dark web monitoring service finding corporate credentials for sale.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `dark.*web.*credential.*corp.*found`. Now reads the services that
-      // report this — SpyCloud, Recorded Future, Flashpoint, Constella, HIBP —
-      // the vocabulary of the finding itself (combo list, stealer log,
-      // breach_name, plaintext password recovered), and a credential described as
-      // exposed or for sale. A feed update is not a finding.
+      // Restored to credentials only, and given the exclusion it always needed.
+      // A draft folded "company data for sale" and brand mentions in while
+      // retiring a prose rule; running it showed "Darkweb Mention of Company
+      // Assets" -- critical, PROVEN, built for source code, database dumps and
+      // access-broker listings -- firing on the same forum post, so the
+      // retirement was repointed there and the fold reverted. Checking that
+      // with a benign line then exposed something older: the vendor branch
+      // matched a SpyCloud WEEKLY DIGEST reading "no new breach records matched
+      // acme.com". A report saying nothing was found contains every word a
+      // report saying something was found contains, and this rule had no way to
+      // tell them apart. The second condition is that way. It is a separate
+      // not_regex rather than a lookahead because a negative lookahead placed
+      // after an unbounded gap excludes nothing, which is a defect this library
+      // has shipped before. Its first draft was refused by isSafeRegexShape for
+      // a nested quantifier -- an optional group wrapping a `+` -- which is the
+      // gate doing exactly its job: that shape is where catastrophic
+      // backtracking comes from, and a rejected condition is dropped SILENTLY
+      // at runtime, leaving a rule enabled and matching nothing. It is flat
+      // now. And its zero-count branch was written as \\b0, which the efficacy
+      // gate immediately failed: in the timestamp 11:36:00 there is a word
+      // boundary before the second zero, and fourteen characters later comes
+      // "recordedfuture" -- so "0 ... record" matched, and a real combo-list
+      // finding was excluded by its own clock. The zero now has to be a
+      // standalone count, not a digit inside a time.
       { field: "message", operator: "regex", value: "(?i)((SpyCloud|Recorded[\\s_-]?Future|Flashpoint|Intel471|Constella|DeHashed|\\bHIBP\\b)[^\\n]{0,80}(breach|credential|exposure|password)|(dark[\\s_-]?web|underground|combo[\\s_-]?list|stealer[\\s_-]?log)[^\\n]{0,60}(credential|password|corporate|employee|account)|(credential|password)[^\\n]{0,40}(exposed|leaked|for sale)[^\\n]{0,40}(dark[\\s_-]?web|breach|paste)|breach_name|plaintext password recovered)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bno\\b[^\\n]{0,14}(breach|credential|exposure|match|record|result|hit)|(?<![:\\d])0\\s[^\\n]{0,8}(breach|credential|match|record|result)|none[^\\n]{0,10}(found|matched|detected)|nothing[^\\n]{0,8}(new|found)|clean[^\\n]{0,4}(digest|report))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

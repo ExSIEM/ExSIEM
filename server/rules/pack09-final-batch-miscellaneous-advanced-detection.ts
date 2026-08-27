@@ -1590,21 +1590,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Sub-technique Deep Dive - T1078 Valid Accounts ────────────────────────
   {
-    name: "Cloud Account Credential Compromise via Phishing",
-    description: "Detects cloud account compromise through phishing-obtained credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*account.*phish.*compromise|SaaS.*account.*phish.*login|cloud.*credential.*phish.*use|phished.*cloud.*account.*access|cloud.*account.*phish.*initial.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Cloud Account Compromised via Phishing",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
-  {
     name: "Local Account Used for Remote Lateral Movement",
     description: "Detects use of local administrator accounts across multiple hosts for lateral movement.",
     ruleType: "threshold",

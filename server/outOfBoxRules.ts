@@ -136,6 +136,55 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1161.0 ─────────────────────────────────────────────────────────────
+  // The cloud guardrails, which is where a small business is most exposed and
+  // where the library was reading the least.
+  //
+  // A service control policy, an Azure deny assignment and a GCP organization
+  // constraint are the same idea in three dialects: the one control an account
+  // administrator cannot argue with. Removing it is the move that makes every
+  // later step legal. All three rules for it were `.*` chains asking a log line
+  // to say "SCP bypass" — and CloudTrail, the Activity Log and Cloud Audit Logs
+  // all write an API method name instead. The method names are the rules now.
+  "AWS Organizations Service Control Policy Bypass": "AWS Organizations SCP Removed",
+  "Azure Function App Code Injection": "Azure Function App Compromise",
+  //
+  // Two rules for one outcome, differing only in how the attacker got the
+  // credential — which the log reporting the compromise does not know.
+  "Cloud Account Credential Compromise via Phishing": "Cloud Account Hijacking via Exposed Credentials",
+  //
+  // And two where a prose rule sat on top of one already proven on the artifact.
+  "Secrets Exposed in CI/CD Pipeline": "CI/CD Pipeline Secret Exposure",
+  "Dark Web Mention of Organization": "Darkweb Mention of Company Assets",
+  // That mapping was wrong in the first draft, which sent it to Corporate
+  // Credentials Found on Dark Web because the credential half fitted there.
+  // Running the rewrite showed "Darkweb Mention of Company Assets" firing on the
+  // same forum post — critical, PROVEN, and built for exactly this: source code,
+  // database dumps, customer lists, access-broker listings. Its leak-site branch
+  // went nowhere on purpose: Corporate Data Posted on Ransomware Leak Site owns
+  // that ground and is PROVEN too.
+  //
+  // A fourth critical echo of three PROVEN rules. Windows Defender Real-Time
+  // Protection Disabled already held every Defender registry value it named,
+  // including TamperProtection and MpCmdRun -RemoveDefinitions; Windows Defender
+  // Exclusion Added held the -Exclusion cmdlets; Security Tool Disabled held the
+  // service stops across every vendor. Running it put all four on one line. Its
+  // one genuinely uncovered branch — an event-log channel switched OFF rather
+  // than cleared — went to ETW (Event Tracing for Windows) Tampering, which was
+  // written for it and had never matched it.
+  "Security Tool Tampering Detected": "Security Tool Disabled",
+  //
+  // NOT retired, and the reason is worth keeping. "Carbon Black/CrowdStrike
+  // Sensor Disabled" looks like a strict subset of "EDR Agent Tampered or
+  // Uninstalled" — same vendors, same verbs — and the plan was to fold it in.
+  // It reads the sensor name and the verb in EITHER order where the other rule
+  // requires the command first, and an EDR console writes it the other way
+  // round, with the sensor as the subject of its own log line. Folding that
+  // direction in pushed the survivor to 555 characters against a 500-character
+  // shape gate, which would have dropped the condition at runtime and left a
+  // rule that shipped enabled and matched nothing. Two rules that co-fire are a
+  // smaller problem than one rule that cannot fire, so both stay.
+
   // ── 2.1159.0 ─────────────────────────────────────────────────────────────
   // The ICS packs, which turned out to have two layers stacked on each other.
   //

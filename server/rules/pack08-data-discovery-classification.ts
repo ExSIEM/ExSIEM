@@ -628,21 +628,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1530"],
   },
-  {
-    name: "Azure Function App Code Injection",
-    description: "Detects code injection or deployment to Azure Function Apps by unauthorized users.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Azure.*Function.*App.*code.*inject|Azure.*Functions.*deploy.*unauth|Microsoft\\.Web.*functionApp.*update.*unauth|Azure.*function.*app.*code.*change|Function.*App.*deployment.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Azure Function App Unauthorized Code Deployment",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1525"],
-  },
 
   // ── Telemetry & Monitoring Bypass ─────────────────────────────────────────
   {

@@ -218,21 +218,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1600"],
   },
   {
-    name: "Dark Web Mention of Organization",
-    description: "Detects mentions of the organization on dark web forums or marketplaces indicating potential breach or upcoming attack.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dark.*web.*organization.*mention|dark.*web.*company.*data.*sale|organization.*data.*dark.*web.*forum|corporate.*credential.*dark.*web|dark.*web.*breach.*organization.*mention|ransomware.*leak.*site.*company)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "critical",
-    outputCategory: "Threat Intelligence",
-    alertTitle: "Organization Mentioned on Dark Web",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1597"],
-  },
-  {
     name: "Geofence Violation - Access from Prohibited Country",
     description: "Detects access from countries that are geofence-blocked due to regulatory or risk requirements.",
     ruleType: "pattern_match",
@@ -666,7 +651,18 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects iam:PassRole being used to escalate privileges by assigning roles to services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(iam.*PassRole.*escalat|iam.*pass.*role.*lambda.*escalat|PassRole.*ec2.*privilege|iam.*pass.*role.*glue.*escalat|PassRole.*sagemaker.*privilege|PassRole.*admin.*policy)" },
+      // Rewritten. iam:PassRole is the single most common privilege-escalation
+      // path in AWS and it never appears as the words "PassRole escalation" --
+      // CloudTrail records the service call that carried it, with the role ARN
+      // in the request parameters. So the rule reads the pairing: a role being
+      // handed to a compute or job service that will then execute code as that
+      // role. RunInstances with an instance profile, CreateFunction with a
+      // Lambda execution role, RegisterTaskDefinition, CreateCluster on Glue or
+      // SageMaker, PassRole to a CloudFormation service role. Each is
+      // legitimate a hundred times a day, which is why the denied and
+      // unauthorized forms are matched separately: an AccessDenied on PassRole
+      // is somebody finding out which roles they can borrow.
+      { field: "message", operator: "regex", value: "(?i)(iam:PassRole|\\bPassRole\\b[^\\n]{0,80}(arn:aws:iam|role[\\s_-]?arn|denied|unauthori[sz])|(RunInstances|CreateFunction20|UpdateFunctionConfiguration|RegisterTaskDefinition|CreateTrainingJob|CreateNotebookInstance|CreateDevEndpoint|CreateStack|CreateDataBrewJob)[^\\n]{0,90}(iamInstanceProfile|roleArn|role_arn|ExecutionRoleArn|ServiceRole)|(AccessDenied|UnauthorizedOperation)[^\\n]{0,60}PassRole)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1553,7 +1549,21 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects tampering with ETW to blind security monitoring tools.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ETW.*tamper|event.*tracing.*patch.*detect|ETW.*provider.*disable|NtTraceEvent.*patch|EtwEventWrite.*hook|ETW.*bypass.*detect|etw.*logging.*disable.*reflect|event.*trace.*provider.*block)" },
+      // Rewritten, and given the one branch that survived the retirement of
+      // "Security Tool Tampering Detected". That rule was a fourth critical
+      // echo of three PROVEN ones -- Windows Defender Real-Time Protection
+      // Disabled, Windows Defender Exclusion Added and Security Tool Disabled
+      // already held every Defender registry value, every -Exclusion cmdlet and
+      // every service stop it named. Running it showed all four firing on one
+      // line. What none of them held, and what this rule was written for but
+      // never matched, is the log channel being switched OFF rather than
+      // cleared: wevtutil sl with /e:false, logman stopping an ETW session, the
+      // Threat-Intelligence provider unregistered. Clearing a log leaves 1102
+      // behind and the library has three rules for it; disabling one leaves
+      // nothing at all, which is why an attacker prefers it. EtwEventWrite and
+      // NtTraceEvent are the in-process version -- patch those two and the
+      // agent keeps running while writing nothing.
+      { field: "message", operator: "regex", value: "(?i)(wevtutil[^\\n]{0,60}(sl|set-log)[^\\n]{0,60}/e:\\s?false|logman[^\\n]{0,40}(stop|delete|update)[^\\n]{0,40}-ets\\b|(Set|Remove|Disable)-EtwTraceProvider|(EtwEventWrite|NtTraceEvent|EtwNotificationRegister)[^\\n]{0,30}(patch|hook|bypass|nop|stub)|Microsoft-Windows-Threat-Intelligence[^\\n]{0,30}(disabl|remov|unregist)|(ETW|event[\\s_-]?tracing)[^\\n]{0,40}(tamper|disabl|bypass|patch|unhook)|(net|sc)[^\\n]{0,8}stop[^\\n]{0,20}\\bEventLog\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1565,21 +1575,6 @@ export const RULES_PACK13: SeedRule[] = [
   },
 
   // ── Batch 80: Detection Engineering Quality ───────────────────────────────
-  {
-    name: "Security Tool Tampering Detected",
-    description: "Detects attempts to modify, disable, or uninstall endpoint security tools.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(security.*tool.*tamper|AV.*binary.*replace|EDR.*process.*kill.*detect|security.*service.*stop.*unauth|antivirus.*disable.*registry|EDR.*driver.*unload.*detect|SIEM.*agent.*stop.*detect|security.*software.*uninstall.*unauth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Security Tool Tampering Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
-  },
 
   // ── Batch 81: Active Directory Advanced Attacks ──────────────────────────────
   {

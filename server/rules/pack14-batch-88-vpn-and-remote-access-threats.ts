@@ -903,21 +903,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 110 – CI/CD & DevOps Security ──────────────────────────────────
   {
-    name: "Secrets Exposed in CI/CD Pipeline",
-    description: "Detects exposure of secrets (API keys, passwords) in CI/CD build logs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AWS_SECRET_ACCESS_KEY.*exposed|export.*AWS_SECRET_ACCESS_KEY|secrets.*exposed.*build.*log|CI.*CD.*secret.*print|pipeline.*secret.*access.*key|build.*log.*secret.*access|github.*actions.*secret.*expose)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Secrets Exposed in CI/CD Build Log",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.001"],
-  },
-  {
     name: "Git Repository Admin Access",
     description: "Detects administrative operations on git repositories from unusual IPs.",
     ruleType: "pattern_match",

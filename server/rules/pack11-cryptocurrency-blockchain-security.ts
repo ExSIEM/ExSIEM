@@ -1172,7 +1172,18 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects unauthorized modifications to Azure Function Apps that could enable persistent code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(azure.*function.*app.*unauthori[sz]ed.*deploy|azure.*function.*code.*modify.*anomaly|function.*app.*malicious.*extension|azure.*function.*RBAC.*escalate|function.*app.*trigger.*unauthori[sz]ed)" },
+      // Rewritten, and absorbs "Azure Function App Code Injection" -- two rules
+      // for one event, both prose, one critical and one high. A Function App is
+      // a place to run code with a managed identity attached, which makes
+      // overwriting its code a privilege-escalation primitive rather than a
+      // deployment. The ARM operations are what the Activity Log carries. Two
+      // of them are the interesting ones and neither reads as an attack:
+      // listing publishing credentials hands over the deployment password, and
+      // enabling SCM basic-auth publishing re-opens the FTP and Kudu path that
+      // Microsoft now disables by default. Kudu itself -- the /api/vfs and
+      // /api/zipdeploy endpoints on the scm hostname -- is how code is written
+      // to one of these without a pipeline anywhere in the picture.
+      { field: "message", operator: "regex", value: "(?i)(Microsoft\\.Web/sites/(config/list|publishxml|extensions|functions)[^\\n]{0,20}(action|write|delete)|listPublishingCredentials|publishingCredentialsPolicies[^\\n]{0,30}(write|scm|ftp)|\\.scm\\.azurewebsites\\.net[^\\n]{0,60}(api/(vfs|zipdeploy|command)|DebugConsole)|(function[\\s_-]?app|azure[\\s_-]?function)[^\\n]{0,50}(code|deploy|extension)[^\\n]{0,40}(unauthori[sz]|unexpected|inject|overwrit|tamper))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
