@@ -3998,3 +3998,96 @@ export function parseWindowsSecurityAuditJson(obj: any): NormalizedLog | null {
     parserUsed: "windows-security-audit-json",
   };
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto WildFire verdict JSON
+//   { type: "wildfire", verdict, sha256, filename, malware_family, src_ip, ... }
+//
+// A sandbox verdict of `malware` with a full SHA-256 and a named family
+// reached the generic handler at `warn` with no verdict column and no
+// indicator — the record that says a file was detonated and found malicious.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseWildFireJson(obj: any): NormalizedLog | null {
+  const verdict = obj?.verdict ?? obj?.wildfire_verdict;
+  if (typeof verdict !== "string" || !verdict) return null;
+  const sha = obj?.sha256 ?? obj?.filedigest;
+  const isWf = String(obj?.type ?? obj?.subtype ?? "").toLowerCase() === "wildfire"
+    || typeof obj?.wildfire_verdict === "string" || typeof obj?.malware_family === "string";
+  // Verdict alone is far too generic; pair it with WildFire's own shape and a
+  // digest, which every WildFire report carries.
+  if (!isWf || typeof sha !== "string" || !/^[a-f0-9]{64}$/i.test(sha)) return null;
+  const malicious = /malware|malicious|phishing/i.test(verdict);
+  const grey = /grayware|greyware|suspicious/i.test(verdict);
+  return {
+    timestamp: obj?.submit_time ?? obj?.receive_time
+      ? new Date(obj.submit_time ?? obj.receive_time) : new Date(),
+    source: "wildfire",
+    level: malicious ? "error" : grey ? "warn" : "info",
+    category: "malware",
+    message: [`WildFire: verdict=${verdict}`,
+              obj?.malware_family ? `family=${obj.malware_family}` : "",
+              obj?.filename ? `file="${obj.filename}"` : "",
+              obj?.file_type ? `type=${obj.file_type}` : "",
+              obj?.app ? `app=${obj.app}` : "",
+              `sha256=${sha}`].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj?.src_ip ?? obj?.source_ip),
+    destinationIp: safeIp(obj?.dst_ip ?? obj?.dest_ip),
+    user: safeUser(obj?.user ?? obj?.srcuser),
+    // WildFire is a SANDBOX. It detonates a sample and returns a verdict; the
+    // firewall decides what to do about it, and that is a different record.
+    fields: {
+      threatName: String(obj?.malware_family ?? verdict).slice(0, 128),
+      vendorSeverity: String(obj?.severity ?? verdict).slice(0, 32),
+      ...(obj?.filename ? { fileName: String(obj.filename).slice(0, 200) } : {}),
+      ...(obj?.file_type ? { fileType: String(obj.file_type).slice(0, 32) } : {}),
+    },
+    iocs: [`sha256:${sha.toLowerCase()}`],
+    rawLine: JSON.stringify(obj).substring(0, 600),
+    parserUsed: "wildfire-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Velociraptor DFIR flow/artifact result JSON
+//   { ClientId: "C.xxxx", Flow: { artifact, state }, Fqdn, OSPath, ... }
+//
+// `ClientId` in Velociraptor's `C.<hex>` form plus a Flow is its own shape.
+// An LSASS-dump collection artifact reached the generic handler at `info`.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseVelociraptorFlowJson(obj: any): NormalizedLog | null {
+  const client = obj?.ClientId ?? obj?.client_id;
+  if (typeof client !== "string" || !/^C\.[0-9a-f]+$/i.test(client)) return null;
+  const artifact = obj?.Flow?.artifact ?? obj?.artifact ?? obj?.Artifact;
+  if (typeof artifact !== "string" || !artifact) return null;
+  const host = obj?.Fqdn ?? obj?.Hostname ?? obj?.host;
+  // The artifact NAME is what was hunted for. Velociraptor's detection
+  // artifacts say so in their own namespace — Windows.Detection.*,
+  // Generic.Detection.* — and a collection that fired one is not routine.
+  const isDetection = /\.Detection\.|Malware|Lsass|Persistence|Suspicious/i.test(artifact);
+  return {
+    timestamp: obj?.Timestamp ?? obj?.timestamp ? new Date(obj.Timestamp ?? obj.timestamp) : new Date(),
+    source: "velociraptor",
+    level: isDetection ? "error" : "info",
+    category: "endpoint",
+    message: [`Velociraptor: artifact=${artifact}`,
+              obj?.Flow?.state ? `state=${obj.Flow.state}` : "",
+              host ? `host=${host}` : "",
+              obj?.ProcessName ? `process=${obj.ProcessName}` : "",
+              obj?.OSPath ? `path=${obj.OSPath}` : "",
+              obj?.EventMessage ? `— ${String(obj.EventMessage).slice(0, 200)}` : ""]
+             .filter(Boolean).join(" "),
+    hostname: typeof host === "string" ? host : undefined,
+    user: safeUser(obj?.User ?? obj?.user),
+    // A DFIR collector RETRIEVES evidence. It contains nothing, so it renders
+    // no verdict.
+    fields: {
+      findingType: artifact.slice(0, 128),
+      ...(obj?.ClientId ? { detectionId: String(obj.ClientId).slice(0, 64) } : {}),
+      ...(obj?.ProcessName ? { processName: String(obj.ProcessName).slice(0, 200) } : {}),
+      ...(obj?.OSPath ? { filePath: String(obj.OSPath).slice(0, 300) } : {}),
+      ...(obj?.Flow?.state ? { outcome: String(obj.Flow.state).slice(0, 32) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 600),
+    parserUsed: "velociraptor-flow-json",
+  };
+}

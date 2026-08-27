@@ -325,6 +325,7 @@ import {
   parseProxmoxJson, parsePulsedive, parseQualysJson, parseRecordedFuture, parseRunZeroJson, parseSafeBreachJson, parseSaviyntJson, parseSekoiaIOJson,
   parseSemgrep, parseSharePointAudit, parseShodanHost, parseSiemplifyJson, parseSilverfortJson, parseSophosInterceptX, parseStamusNetworks, parseSublimeSecurityJson,
   parseSumoInfra, parseTencentCloudJson, parseThreatQJson, parseTorqJson, parseTrellixEDR, parseTrellixHelixJson, parseTrellixNXJson, parseVMwarevCenter,
+  parseWildFireJson, parseVelociraptorFlowJson,
   parseVaronisJson, parseVelociraptorJson, parseVirusTotal, parseWindowsDefenderJson, parseWindowsGPOEvent, parseWindowsRDPEvent, parseWindowsScheduledTaskEvent, parseWindowsServiceEvent, parseWindowsSecurityAuditJson,
   parseWinlogbeat, parseZabbixJson, parseZeroFoxJson, parseZscalerZIA,
 } from "./parsers/pack16-batch-33-json-parsers-email-security-pam-ide";
@@ -3248,6 +3249,14 @@ function parseJSON(line: string): NormalizedLog | null {
     // 4768/4769/4103/4104, and its id set excludes theirs.
     const winAuditJson = parseWindowsSecurityAuditJson(obj);
     if (winAuditJson) return winAuditJson;
+
+    // Palo Alto WildFire verdict — needs a WildFire shape AND a full SHA-256
+    const wildfire = parseWildFireJson(obj);
+    if (wildfire) return wildfire;
+
+    // Velociraptor flow result — needs a C.<hex> ClientId AND an artifact name
+    const velo = parseVelociraptorFlowJson(obj);
+    if (velo) return velo;
 
     // ── Batch 42 JSON parsers — Deep Endpoint: CrowdStrike, Palo XDR, Trellix, Defender ──────
 

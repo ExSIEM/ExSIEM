@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 278;    // may only grow
+  const FIXED_FLOOR = 283;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5807,7 +5807,7 @@ const covered = new Set<string>();
   // May only grow. Every realistic record added to the corpus raises it, and
   // this is the only coverage number that means a parser has been proven
   // against something a product actually sends.
-  const REALISTIC_FLOOR = 774;
+  const REALISTIC_FLOOR = 777;
   ok(realistic.size >= REALISTIC_FLOOR,
     `3bv: identities proven against a REALISTIC record ${realistic.size} >= floor ${REALISTIC_FLOOR}`);
   // The vacuity guard: if the synthetic classifier ever matches everything, the
@@ -8140,6 +8140,101 @@ const covered = new Set<string>();
   // rendering the literal `user=?` beside a record that names the account.
   ok(ps?.user === "CORP\\jdoe" && !/user=\?/.test(String(ps?.message)),
     `3cv: the PowerShell record names who ran it (got ${ps?.user}/${ps?.message})`);
+}
+
+// ── 3cw. An Orca finding wearing Claroty's name ────────────────────────────
+{
+  const orca = { asset_name: "prod-db-01", asset_type: "vm", alert_id: "orca-991",
+    type_string: "Publicly accessible database", risk_level: "critical",
+    state: { status: "open", created_at: "2026-08-27T10:03:00Z" },
+    cloud_provider: "aws", cloud_account_id: "123456789012",
+    asset_unique_id: "arn:aws:rds:us-east-1:123456789012:db:prod-db-01",
+    description: "RDS instance is reachable from 0.0.0.0/0" };
+  const o: any = parseLogLine(JSON.stringify(orca));
+  // `alert_id` + `asset_type` is not a Claroty record — it is two of the most
+  // generic keys in security tooling. Accepting them claimed this cloud
+  // finding outright and rendered `Claroty: alert=orca-991 asset_type=vm` at
+  // `info` under `ot-security`: a critical cloud exposure filed as a
+  // plant-floor event, on the wrong product, below every threshold.
+  ok(o?.parserUsed === "parseOrcaCNAPPJson",
+    `3cw: an Orca finding is not a Claroty record (got ${o?.parserUsed})`);
+  ok(o?.category === "cloud-security",
+    `3cw: nor an OT one (got ${o?.category})`);
+  // `risk_level` is Orca's OWN severity field and was in no chain, so every
+  // Orca finding fell to the "info" default.
+  ok(o?.level === "error",
+    `3cw: a critical cloud exposure is not informational (got ${o?.level})`);
+  ok(/Publicly accessible database/.test(String(o?.message)),
+    `3cw: the finding class is in the text (got ${o?.message})`);
+  ok(o?.hostname === "prod-db-01",
+    `3cw: the resource the finding is about (got ${o?.hostname})`);
+  ok(o?.fields?.vendorSeverity === "critical" && o?.fields?.findingType === "Publicly accessible database"
+     && o?.fields?.accountId === "123456789012",
+    `3cw: severity, class and account are columns (got ${JSON.stringify(o?.fields)})`);
+  // A LOW Orca finding must still read low — the level now tracks risk_level
+  // in both directions rather than being pinned to a default.
+  const oLow: any = parseLogLine(JSON.stringify({ ...orca, risk_level: "informational",
+    alert_id: "orca-992", type_string: "Unused security group" }));
+  ok(oLow?.level === "info",
+    `3cw: an informational finding stays info (got ${oLow?.level})`);
+  // And a genuine Claroty record must still reach its own parser.
+  const clar: any = parseLogLine(JSON.stringify({ claroty_version: "3.2.1", asset_type: "PLC" }));
+  ok(clar?.parserUsed === "parseClarotyPlatformJson",
+    `3cw: Claroty's own marker still routes to Claroty (got ${clar?.parserUsed})`);
+
+  // ── WildFire: a sandbox verdict with a digest ───────────────────────────
+  const wf: any = parseLogLine(JSON.stringify({ type: "wildfire", verdict: "malware",
+    sha256: "9f2c4a1b8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170605f4e3",
+    filename: "invoice_08272026.exe", file_type: "PE", submit_time: "2026-08-27T10:01:00Z",
+    src_ip: "10.4.9.7", dst_ip: "203.0.113.9", user: "corp\\jdoe", app: "web-browsing",
+    severity: "high", malware_family: "Emotet" }));
+  ok(wf?.parserUsed === "wildfire-json",
+    `3cw: the WildFire verdict has a parser (got ${wf?.parserUsed})`);
+  ok(wf?.level === "error" && wf?.fields?.threatName === "Emotet",
+    `3cw: a malware verdict names the family and is not info (got ${wf?.level}/${wf?.fields?.threatName})`);
+  ok(Array.isArray(wf?.iocs) && wf.iocs[0].startsWith("sha256:")
+     && wf.iocs[0].length === 71,
+    `3cw: the whole digest becomes an indicator (got ${JSON.stringify(wf?.iocs)})`);
+  ok(wf?.user === "corp\\jdoe" && wf?.sourceIp === "10.4.9.7",
+    `3cw: who downloaded it and from which host (got ${wf?.user}/${wf?.sourceIp})`);
+  // WildFire is a SANDBOX — it returns a verdict; the firewall acts, and that
+  // is a different record.
+  ok(!wf?.action,
+    `3cw: a sandbox renders no enforcement verdict (got ${wf?.action})`);
+  // A benign verdict is the overwhelming majority of this stream.
+  const wfOk: any = parseLogLine(JSON.stringify({ type: "wildfire", verdict: "benign",
+    sha256: "1111111111111111111111111111111111111111111111111111111111111111",
+    filename: "report.pdf", file_type: "PDF", src_ip: "10.4.9.8" }));
+  ok(wfOk?.level === "info",
+    `3cw: a benign verdict stays quiet (got ${wfOk?.level})`);
+  // The gate needs a real digest, not any JSON with a `verdict`.
+  ok(parseLogLine(JSON.stringify({ verdict: "clean", note: "unrelated" }))?.parserUsed
+       !== "wildfire-json",
+    `3cw: a bare "verdict" is not a WildFire report`);
+
+  // ── Velociraptor: a DFIR collection ─────────────────────────────────────
+  const v: any = parseLogLine(JSON.stringify({ Timestamp: "2026-08-27T10:00:00Z",
+    ClientId: "C.1234abcd5678ef90", Flow: { artifact: "Windows.Detection.Lsass", state: "FINISHED" },
+    Fqdn: "FIN-WS-07.corp.local", OSPath: "C:\\Users\\Public\\dump.dmp",
+    ProcessName: "rundll32.exe", User: "CORP\\jdoe",
+    EventMessage: "LSASS memory dump artifact collected" }));
+  ok(v?.parserUsed === "velociraptor-flow-json",
+    `3cw: the flow result has a parser (got ${v?.parserUsed})`);
+  ok(v?.level === "error" && v?.hostname === "FIN-WS-07.corp.local",
+    `3cw: an LSASS detection artifact is not routine (got ${v?.level}/${v?.hostname})`);
+  ok(v?.fields?.findingType === "Windows.Detection.Lsass" && v?.fields?.filePath === "C:\\Users\\Public\\dump.dmp",
+    `3cw: what was hunted for and what it found (got ${JSON.stringify(v?.fields)})`);
+  // A DFIR collector RETRIEVES evidence; it contains nothing.
+  ok(!v?.action,
+    `3cw: a collector renders no verdict (got ${v?.action})`);
+  // A routine inventory collection is not a detection.
+  const vInv: any = parseLogLine(JSON.stringify({ ClientId: "C.abcdef0123456789",
+    Flow: { artifact: "Generic.Client.Info", state: "FINISHED" }, Fqdn: "WKS-02" }));
+  ok(vInv?.level === "info",
+    `3cw: an inventory artifact stays info (got ${vInv?.level})`);
+  ok(parseLogLine(JSON.stringify({ ClientId: "not-a-velociraptor-id",
+    Flow: { artifact: "X" } }))?.parserUsed !== "velociraptor-flow-json",
+    `3cw: the C.<hex> client id is required`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
