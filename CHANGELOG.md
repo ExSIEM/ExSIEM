@@ -3,6 +3,49 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1158.0] - 2026-08-27
+
+### CI round eight: the journey learns the page-walk's lesson about shared runners
+
+2.1157.0's run left exactly one job red — and it was a new failure, not a
+regression of any prior fix. The first-run journey, which had passed three
+consecutive runs, timed out on its **post-registration** navigation: the
+first admin registered (HTTP 200), then `page.goto('/')` hung for its full
+60 seconds while the server sat silent.
+
+The diagnosis matters more than the fix. The server's event loop was
+**demonstrably responsive** at the moment the step killed it — the SIGTERM
+log line printed within ~20 ms of the kill — so this was not the engine
+event-loop pinning that round seven's single-worker boot eliminated. And the
+failure **did not reproduce in eight local runs**: virgin database, a
+database mirroring CI's (pre-seeded rules, no admin), and even with the
+server pinned to a single CPU core, the journey passed 11/11 every time,
+completing in under 22 seconds. Two structural suspects were ruled out
+directly: pool starvation errors at 5 s (it cannot produce a silent 60 s
+hang), and an SO_REUSEPORT zombie listener from an earlier step (every
+earlier boot in the job uses different ports and process-group SIGKILL).
+
+What remains is the same signature the 92-route page-walk exhibited on these
+runners — an isolated navigation that stalls once and never again — and the
+page-walk already answers it with a single, loudly-logged retry under a
+strict transient predicate. The journey now does the same, symmetrically:
+
+- A **pure navigation timeout** (and nothing else) is retried exactly once,
+  on a freshly created page, with a 90 s second window. The fresh page means
+  a fresh tab and fresh `sessionStorage`, so the "exactly ONE document load"
+  counter stays honest.
+- Any other failure — a page error, a 5xx, a licence wall, a reload loop —
+  is not retried and fails exactly as before.
+- A **real** navigation hang fails the retry too and stays red.
+
+**Verified here:** the hardened journey passes 11/11 with the retry never
+engaging; with the first attempt's timeout forced to 5 ms the retry engages
+on both navigations and the run recovers to 11/11; with both attempts forced
+the run exits 1 — the gate still fails on a persistent hang. **Not
+exercisable here:** the CI-side stall itself, which did not reproduce
+locally in eight attempts; this release's own run is the test. Trajectory:
+8 red → 4 → 3 → 2 → 2 → 1 → 1 → this.
+
 ## [2.1157.0] - 2026-08-27
 
 ### Docker deployed end to end, and the walk gets the green walker's boot
