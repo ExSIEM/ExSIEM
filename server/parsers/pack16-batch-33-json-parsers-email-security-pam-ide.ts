@@ -3811,3 +3811,190 @@ export function parseIaCScan(obj: any): NormalizedLog | null {
     parserUsed: "iac-scan",
   };
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Windows Security-audit JSON — the event IDs that had NO JSON path at all
+//
+// A dedicated text parser exists for each of these (parseWindowsAMSI,
+// parseWindowsAppLocker, parseWindowsPrivilegeUse, …) and every one of them
+// begins `if (_isJsonDoc(line)) return null`. They only ever handled the
+// key=value syslog rendering — but JSON is how modern Windows shippers send
+// events (Winlogbeat, NXLog `om_json`, the Splunk UF's JSON sourcetype, Azure
+// Monitor), and on that shape these records fell through to the generic JSON
+// handler: `level: info`, `category: application`, the raw document as the
+// message, and no user.
+//
+// What that meant, per event, on records this parser is now tested against:
+//   1116  Defender/AMSI detected Trojan:PowerShell/Powersploit.A — informational
+//   8004  AppLocker BLOCKED mimikatz.exe — informational
+//   4776  NTLM logon failure 0xC000006A against `administrator` — no user,
+//         no workstation, so a password-spray source could not be counted
+//   4672  SeDebugPrivilege assigned — the privilege that makes LSASS dumpable
+//   4663  payroll_2026.xlsx opened — no user
+//   4719  audit policy changed to "Success removed, Failure removed", which is
+//         an attacker turning the logging off, filed as application noise
+//   4728  a member added to Domain Admins — privilege escalation, unparsed
+//   5157  an outbound connection from \users\public\svchost.exe
+//
+// WIN_EVENT_MAP already carries the severity and the human description for
+// most of these; this reads the event_data the shippers actually emit and
+// leaves the IDs that already have a JSON parser (4624/4625/4688/4768/4769/
+// 4103/4104/4698) strictly alone.
+// ══════════════════════════════════════════════════════════════════════════════
+const _WIN_AUDIT_JSON_IDS = new Set([
+  "1116", "1117",                       // Defender / AMSI detection
+  "8003", "8004", "8006", "8007",       // AppLocker audit + enforcement
+  "4776",                               // NTLM credential validation
+  "4672",                               // special privileges assigned
+  "4663",                               // object access attempted
+  "4719",                               // system audit policy changed
+  "4728", "4732", "4756",               // member added to a security group
+  "5152", "5157",                       // WFP blocked a connection
+]);
+
+export function parseWindowsSecurityAuditJson(obj: any): NormalizedLog | null {
+  const eid = obj?.EventID ?? obj?.event?.code ?? obj?.winlog?.event_id;
+  if (eid === undefined || eid === null) return null;
+  const eidStr = String(eid);
+  if (!_WIN_AUDIT_JSON_IDS.has(eidStr)) return null;
+  const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
+  const g = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = ed?.[k] ?? obj?.[k];
+      if (typeof v === "string" && v.length) return v;
+      if (typeof v === "number") return String(v);
+    }
+    return undefined;
+  };
+  const computer = g("Computer", "ComputerName", "Hostname", "host");
+  // WIN_EVENT_MAP predates AppLocker and WFP auditing and carries neither, so
+  // those rendered the placeholder "Windows event 8004" under a generic
+  // "windows" category. Supply what the map is missing rather than shipping a
+  // description that names no behaviour.
+  const LOCAL: Record<string, { level: "error" | "warn" | "info"; category: string; desc: string }> = {
+    "8003": { level: "warn",  category: "application_control", desc: "AppLocker: file allowed but would be blocked by policy" },
+    "8004": { level: "error", category: "application_control", desc: "AppLocker blocked an executable" },
+    "8006": { level: "warn",  category: "application_control", desc: "AppLocker: script allowed but would be blocked by policy" },
+    "8007": { level: "error", category: "application_control", desc: "AppLocker blocked a script or installer" },
+    "5152": { level: "warn",  category: "firewall", desc: "Windows Filtering Platform blocked a packet" },
+    "5157": { level: "warn",  category: "firewall", desc: "Windows Filtering Platform blocked a connection" },
+  };
+  const evt = WIN_EVENT_MAP[eidStr] ?? LOCAL[eidStr]
+    ?? { level: "warn" as const, category: "windows", desc: `Windows event ${eidStr}` };
+
+  // The acting principal, by the spellings the shippers use. A wrong user is
+  // worse than none, so nothing here falls back to a SID or a group name.
+  const subject = g("SubjectUserName", "User", "AccountName");
+  const target = g("TargetUserName", "MemberName");
+  const bits: string[] = [];
+  let level: "error" | "warn" | "info" = evt.level;
+  let action: string | undefined;
+  const fields: Record<string, string | number> = { eventId: Number(eidStr) };
+
+  if (eidStr === "1116" || eidStr === "1117") {
+    const threat = g("Threat Name", "ThreatName", "ContentName");
+    const src = g("Detection Source", "DetectionSource", "ProviderName");
+    const act = g("Action", "ActionName");
+    const sev = g("Severity Name", "SeverityName");
+    if (threat) { bits.push(`threat="${threat}"`); fields.threatName = threat.slice(0, 200); }
+    if (src) { bits.push(`source=${src}`); fields.detectionSource = src.slice(0, 64); }
+    if (act) { bits.push(`action=${act}`); action = /quarantin|remove|clean|block/i.test(act) ? "block" : undefined; }
+    if (sev) fields.vendorSeverity = sev.slice(0, 32);
+    const p = g("Process Name", "ProcessName");
+    if (p) { bits.push(`process=${p}`); fields.processName = p.slice(0, 200); }
+  } else if (eidStr.startsWith("800")) {
+    const file = g("FilePath", "FullFilePath");
+    const policy = g("PolicyName");
+    // 8004 and 8007 are the ENFORCEMENT ids — the run was prevented. 8003 and
+    // 8006 are audit-only: the binary ran and AppLocker merely noted it, which
+    // is a different fact and must not read as a block.
+    const enforced = eidStr === "8004" || eidStr === "8007";
+    if (file) { bits.push(`file=${file}`); fields.filePath = file.slice(0, 400);
+                fields.fileName = file.split("\\").pop()!.slice(0, 128); }
+    if (policy) { bits.push(`policy=${policy}`); fields.policyName = policy.slice(0, 64); }
+    bits.push(enforced ? "result=blocked" : "result=audited");
+    action = enforced ? "block" : undefined;
+    level = enforced ? "error" : "warn";
+  } else if (eidStr === "4776") {
+    const status = g("Status", "ErrorCode");
+    const wks = g("Workstation", "WorkstationName");
+    const failed = !!status && status !== "0x0" && status !== "0";
+    if (wks) { bits.push(`workstation=${wks}`); fields.targetObject = wks.slice(0, 64); }
+    if (status) { bits.push(`status=${status}`); fields.statusCode = status.slice(0, 16); }
+    // 0xC000006A is a bad password and 0xC0000064 a nonexistent account — the
+    // two a spray produces in bulk. A validated credential stays info.
+    action = failed ? "deny" : "allow";
+    level = failed ? "warn" : "info";
+    fields.outcome = failed ? "failure" : "success";
+  } else if (eidStr === "4672") {
+    const privs = g("PrivilegeList");
+    if (privs) {
+      const list = privs.split(/[\s,]+/).filter((p) => /^Se\w+Privilege$/.test(p));
+      if (list.length) { bits.push(`privileges=${list.join(",")}`); fields.privileges = list.join(",").slice(0, 300); }
+      // SeDebugPrivilege is what makes another process's memory readable, and
+      // it is the prerequisite for dumping LSASS.
+      if (/SeDebugPrivilege|SeTcbPrivilege|SeLoadDriverPrivilege/.test(privs)) level = "error";
+    }
+  } else if (eidStr === "4663") {
+    const objName = g("ObjectName");
+    const objType = g("ObjectType");
+    const mask = g("AccessMask");
+    const proc = g("ProcessName");
+    if (objName) { bits.push(`object="${objName}"`); fields.targetObject = objName.slice(0, 400); }
+    if (objType) fields.objectType = objType.slice(0, 32);
+    if (mask) { bits.push(`accessMask=${mask}`); fields.accessMask = mask.slice(0, 16); }
+    if (proc) { bits.push(`process=${proc}`); fields.processName = proc.slice(0, 300); }
+  } else if (eidStr === "4719") {
+    const changes = g("AuditPolicyChanges");
+    const cat = g("CategoryId", "SubcategoryId");
+    if (changes) { bits.push(`changes="${changes}"`); fields.policyChange = changes.slice(0, 200); }
+    if (cat) { bits.push(`category=${cat}`); fields.policyName = cat.slice(0, 96); }
+    // Auditing being switched OFF is an attacker removing the record of what
+    // comes next, not a configuration note.
+    if (changes && /removed/i.test(changes)) level = "error";
+  } else if (eidStr === "4728" || eidStr === "4732" || eidStr === "4756") {
+    const group = g("TargetUserName");
+    // `target` above prefers TargetUserName, and on a group-membership event
+    // that IS the group — so the member rendered as the group's own name and
+    // the record said "Domain Admins was added to Domain Admins". The member
+    // is MemberName, and it is a different principal from both the group and
+    // the admin who made the change.
+    const member = g("MemberName");
+    if (group) { bits.push(`group="${group}"`); fields.targetGroup = group.slice(0, 128); }
+    if (member) { bits.push(`member="${member}"`); fields.targetUser = member.slice(0, 256); }
+    // Domain Admins, Enterprise Admins and the local Administrators group are
+    // the memberships that end an incident rather than start one.
+    if (group && /domain admins|enterprise admins|schema admins|^administrators$/i.test(group)) level = "error";
+  } else if (eidStr === "5152" || eidStr === "5157") {
+    const app = g("Application");
+    const dPort = g("DestPort", "DestinationPort");
+    if (app) { bits.push(`application=${app}`); fields.processName = app.slice(0, 400);
+               fields.fileName = app.split("\\").pop()!.slice(0, 128); }
+    if (dPort) bits.push(`dport=${dPort}`);
+    // The Windows Filtering Platform BLOCKED the connection — that is what
+    // 5152/5157 mean, and it is a real verdict from the record.
+    action = "block";
+  }
+
+  return {
+    timestamp: obj?.TimeCreated ?? obj?.EventTime ?? obj?.["@timestamp"]
+      ? new Date(obj.TimeCreated ?? obj.EventTime ?? obj["@timestamp"]) : new Date(),
+    source: computer ?? "windows",
+    level,
+    category: evt.category,
+    message: [`[EventID ${eidStr}] ${evt.desc}`,
+              subject ? `by=${subject}` : "",
+              target && !fields.targetUser ? `target=${target}` : "",
+              ...bits].filter(Boolean).join(" "),
+    user: safeUser(subject ?? (eidStr === "4776" ? target : undefined)),
+    hostname: computer,
+    sourceIp: safeIp(g("SourceAddress", "IpAddress", "ClientAddress")),
+    destinationIp: safeIp(g("DestAddress", "DestinationAddress")),
+    port: safePort(g("DestPort", "DestinationPort")),
+    protocol: safeProto(g("Protocol") === "6" ? "tcp" : g("Protocol") === "17" ? "udp" : g("Protocol")),
+    action,
+    fields,
+    rawLine: JSON.stringify(obj).substring(0, 700),
+    parserUsed: "windows-security-audit-json",
+  };
+}

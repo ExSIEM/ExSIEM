@@ -1780,6 +1780,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "eight-windows-security-event-ids-had-no-json-path-at-all",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "windows-4728-member-rendered-as-the-groups-own-name",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "applocker-and-wfp-events-had-no-description-or-category",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "powershell-4104-never-read-the-channels-own-userid-casing",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "powershell-4104-printed-user-question-mark-filler",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

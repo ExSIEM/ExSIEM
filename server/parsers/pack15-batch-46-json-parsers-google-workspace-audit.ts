@@ -924,9 +924,16 @@ export function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
   // host in the estate. `source: computer` is what the UI groups by, so an
   // entire fleet of 4104s collapsed into one indistinguishable bucket.
   // Stump Industries, LLC
+  // `UserId` is the spelling the PowerShell/Operational channel itself uses —
+  // and only the `UserID` capitalisation was matched, so a 4104 shipped by a
+  // forwarder that preserves the channel's own casing rendered `user=?` with
+  // an empty user column. On a script-block record that is the difference
+  // between "someone ran Invoke-Expression against a remote URL" and knowing
+  // who.
   const user = ed?.UserName ?? obj?.UserName ?? obj?.user?.name
     ?? (ed?.AccountName ?? obj?.AccountName)
-    ?? (ed?.UserID ?? obj?.UserID);
+    ?? (ed?.UserID ?? obj?.UserID)
+    ?? (ed?.UserId ?? obj?.UserId);
   const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   if (!scriptText && !path) return null;
   const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|system\.net\.webclient|frombase64|encodedcommand|-bypass|-noprofile|-hidden|amsiutils|mimikatz|invoke-mimikatz|invoke-bloodhound|sharphound|cobalt|rubeus/i.test(scriptText ?? path ?? "");
@@ -936,7 +943,7 @@ export function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
     source: computer ?? "powershell",
     level: isSuspicious ? "error" : eidStr === "4104" ? "warn" : "info",
     category: "endpoint",
-    message: `PowerShell [EID ${eidStr}]${isSuspicious ? " [SUSPICIOUS]" : ""}${isEncoded ? " [ENCODED]" : ""}: ${path ?? "script block"} user=${user ?? "?"}${scriptText ? " script=" + scriptText.slice(0, 100) + "..." : ""}`,
+    message: `PowerShell [EID ${eidStr}]${isSuspicious ? " [SUSPICIOUS]" : ""}${isEncoded ? " [ENCODED]" : ""}: ${path ?? "script block"}${user ? ` user=${user}` : ""}${scriptText ? " script=" + scriptText.slice(0, 100) + "..." : ""}`,
     user: safeUser(user),
     hostname: computer,
     // A downloader's stage-2 host is the whole point of catching a 4104. When

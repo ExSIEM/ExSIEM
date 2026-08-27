@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 273;    // may only grow
+  const FIXED_FLOOR = 278;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5807,7 +5807,7 @@ const covered = new Set<string>();
   // May only grow. Every realistic record added to the corpus raises it, and
   // this is the only coverage number that means a parser has been proven
   // against something a product actually sends.
-  const REALISTIC_FLOOR = 773;
+  const REALISTIC_FLOOR = 774;
   ok(realistic.size >= REALISTIC_FLOOR,
     `3bv: identities proven against a REALISTIC record ${realistic.size} >= floor ${REALISTIC_FLOOR}`);
   // The vacuity guard: if the synthetic classifier ever matches everything, the
@@ -8007,6 +8007,139 @@ const covered = new Set<string>();
         results: [{ status: "passed", code_desc: "not loaded" }] }] }] }));
   ok(clean?.level === "info" && !/\[.*\] cis-/.test(String(clean?.message)),
     `3cu: a passing run lists no failures (got ${clean?.level}/${clean?.message})`);
+}
+
+// ── 3cv. The Windows security events that had no JSON path at all ──────────
+// A dedicated TEXT parser exists for each of these — parseWindowsAMSI,
+// parseWindowsAppLocker, parseWindowsPrivilegeUse and the rest — and every one
+// begins `if (_isJsonDoc(line)) return null`. They only ever handled the
+// key=value syslog rendering. JSON is how modern Windows shippers send events
+// (Winlogbeat, NXLog om_json, the Splunk UF's JSON sourcetype, Azure Monitor),
+// and on that shape these records fell to the generic JSON handler: `info`,
+// category `application`, the raw document as the message, and no user.
+{
+  const W = (o: any): any => parseLogLine(JSON.stringify(o));
+
+  // AMSI caught PowerSploit in memory and Defender quarantined it.
+  const amsi = W({ EventID: 1116, Channel: "Microsoft-Windows-Windows Defender/Operational",
+    Computer: "FIN-WS-07.corp.local", TimeCreated: "2026-08-27T09:01:00.000Z",
+    "Threat Name": "Trojan:PowerShell/Powersploit.A", "Detection Source": "AMSI",
+    "Process Name": "powershell.exe", User: "CORP\\jdoe", "Severity Name": "Severe",
+    Action: "Quarantine" });
+  ok(amsi?.parserUsed === "windows-security-audit-json",
+    `3cv: the AMSI detection has a JSON path (got ${amsi?.parserUsed})`);
+  ok(amsi?.level === "error" && amsi?.action === "block",
+    `3cv: malware quarantined is not informational (got ${amsi?.level}/${amsi?.action})`);
+  ok(amsi?.fields?.threatName === "Trojan:PowerShell/Powersploit.A"
+     && amsi?.fields?.detectionSource === "AMSI",
+    `3cv: what was found and what found it (got ${JSON.stringify(amsi?.fields)})`);
+  ok(amsi?.hostname === "FIN-WS-07.corp.local" && amsi?.user === "CORP\\jdoe",
+    `3cv: which machine and whose session (got ${amsi?.hostname}/${amsi?.user})`);
+
+  // AppLocker BLOCKED mimikatz. 8004 is an enforcement id; 8003 is audit-only
+  // and must not read as a block, because there the binary ran.
+  const al = W({ EventID: 8004, Channel: "Microsoft-Windows-AppLocker/EXE and DLL",
+    Computer: "FIN-WS-07.corp.local", TimeCreated: "2026-08-27T09:02:00.000Z",
+    PolicyName: "EXE", FilePath: "%OSDRIVE%\\USERS\\JDOE\\DOWNLOADS\\MIMIKATZ.EXE" });
+  ok(al?.level === "error" && al?.action === "block" && al?.category === "application_control",
+    `3cv: a blocked executable is an enforcement event (got ${al?.level}/${al?.action}/${al?.category})`);
+  ok(al?.fields?.fileName === "MIMIKATZ.EXE",
+    `3cv: what AppLocker stopped (got ${al?.fields?.fileName})`);
+  ok(/AppLocker blocked an executable/.test(String(al?.message)),
+    `3cv: the event names the behaviour, not "Windows event 8004" (got ${al?.message})`);
+  const alAudit = W({ EventID: 8003, Channel: "Microsoft-Windows-AppLocker/EXE and DLL",
+    Computer: "FIN-WS-07.corp.local", PolicyName: "EXE",
+    FilePath: "%OSDRIVE%\\USERS\\JDOE\\TOOL.EXE" });
+  ok(!alAudit?.action,
+    `3cv: an audit-only AppLocker record did NOT block anything (got ${alAudit?.action})`);
+
+  // NTLM: 0xC000006A is a bad password — what a spray produces in bulk.
+  const ntlm = W({ EventID: 4776, Channel: "Security", Computer: "DC-01.corp.local",
+    TimeCreated: "2026-08-27T09:04:00.000Z", TargetUserName: "administrator",
+    Workstation: "WKS-99", Status: "0xC000006A" });
+  ok(ntlm?.user === "administrator" && ntlm?.fields?.targetObject === "WKS-99",
+    `3cv: which account, sprayed from which workstation (got ${ntlm?.user}/${ntlm?.fields?.targetObject})`);
+  ok(ntlm?.fields?.outcome === "failure" && ntlm?.level === "warn",
+    `3cv: a rejected credential is not info (got ${ntlm?.fields?.outcome}/${ntlm?.level})`);
+  // A VALIDATED credential is the overwhelming majority of this stream.
+  const ntlmOk = W({ EventID: 4776, Channel: "Security", Computer: "DC-01.corp.local",
+    TargetUserName: "jdoe", Workstation: "WKS-02", Status: "0x0" });
+  ok(ntlmOk?.level === "info" && ntlmOk?.fields?.outcome === "success",
+    `3cv: a successful validation stays quiet (got ${ntlmOk?.level}/${ntlmOk?.fields?.outcome})`);
+
+  // SeDebugPrivilege is the prerequisite for reading another process's memory.
+  const priv = W({ EventID: 4672, Channel: "Security", Computer: "DC-01.corp.local",
+    SubjectUserName: "svc_backup", SubjectDomainName: "CORP",
+    PrivilegeList: "SeDebugPrivilege SeTcbPrivilege SeBackupPrivilege" });
+  ok(priv?.level === "error" && priv?.user === "svc_backup",
+    `3cv: SeDebugPrivilege is not a routine assignment (got ${priv?.level}/${priv?.user})`);
+  ok(/SeDebugPrivilege/.test(String(priv?.fields?.privileges)),
+    `3cv: which privileges (got ${priv?.fields?.privileges})`);
+
+  // Auditing switched OFF is an attacker removing the record of what follows.
+  const pol = W({ EventID: 4719, Channel: "Security", Computer: "DC-01.corp.local",
+    SubjectUserName: "admin", CategoryId: "System",
+    AuditPolicyChanges: "Success removed, Failure removed" });
+  ok(pol?.level === "error" && pol?.category === "defense_evasion",
+    `3cv: audit policy being removed is defense evasion (got ${pol?.level}/${pol?.category})`);
+  ok(/Success removed, Failure removed/.test(String(pol?.message)) && pol?.user === "admin",
+    `3cv: what changed and who changed it (got ${pol?.message})`);
+
+  // Domain Admins: the group whose membership ends an incident.
+  const grp = W({ EventID: 4728, Channel: "Security", Computer: "DC-01.corp.local",
+    SubjectUserName: "admin", MemberName: "CN=jdoe,OU=Users,DC=corp,DC=local",
+    TargetUserName: "Domain Admins" });
+  ok(grp?.level === "error",
+    `3cv: an addition to Domain Admins is not a warning (got ${grp?.level})`);
+  // The group, the member and the admin who did it are THREE principals.
+  ok(grp?.fields?.targetGroup === "Domain Admins"
+     && grp?.fields?.targetUser === "CN=jdoe,OU=Users,DC=corp,DC=local"
+     && grp?.user === "admin",
+    `3cv: group, member and actor are distinct (got ${JSON.stringify(grp?.fields)}/${grp?.user})`);
+  ok(!/member="Domain Admins"/.test(String(grp?.message)),
+    `3cv: the member is not the group's own name (got ${grp?.message})`);
+  // An ordinary group is not Domain Admins.
+  const grpOk = W({ EventID: 4728, Channel: "Security", Computer: "DC-01.corp.local",
+    SubjectUserName: "admin", MemberName: "CN=temp,OU=Users,DC=corp,DC=local",
+    TargetUserName: "Print Operators Readers" });
+  ok(grpOk?.level === "warn",
+    `3cv: adding to an ordinary group stays at warn (got ${grpOk?.level})`);
+
+  // WFP blocked an outbound connection from a fake svchost under \users\public.
+  const wfp = W({ EventID: 5157, Channel: "Security", Computer: "FIN-WS-07.corp.local",
+    Application: "\\device\\harddiskvolume2\\users\\public\\svchost.exe",
+    SourceAddress: "10.4.9.7", SourcePort: "51999", DestAddress: "203.0.113.9",
+    DestPort: "443", Protocol: "6" });
+  ok(wfp?.action === "block" && wfp?.category === "firewall",
+    `3cv: WFP 5157 means the connection was blocked (got ${wfp?.action}/${wfp?.category})`);
+  ok(wfp?.sourceIp === "10.4.9.7" && wfp?.destinationIp === "203.0.113.9" && wfp?.port === 443,
+    `3cv: both ends and the service port (got ${wfp?.sourceIp} → ${wfp?.destinationIp}:${wfp?.port})`);
+  ok(wfp?.protocol === "tcp",
+    `3cv: protocol 6 is TCP, not the digit (got ${wfp?.protocol})`);
+  ok(wfp?.fields?.fileName === "svchost.exe",
+    `3cv: the binary that tried to call out (got ${wfp?.fields?.fileName})`);
+
+  // A file access still names the file and the person.
+  const obja = W({ EventID: 4663, Channel: "Security", Computer: "FS-01.corp.local",
+    SubjectUserName: "jdoe", ObjectType: "File",
+    ObjectName: "C:\\Finance\\payroll_2026.xlsx", AccessMask: "0x2",
+    ProcessName: "C:\\Windows\\explorer.exe" });
+  ok(obja?.user === "jdoe" && obja?.fields?.targetObject === "C:\\Finance\\payroll_2026.xlsx",
+    `3cv: who touched which file (got ${obja?.user}/${obja?.fields?.targetObject})`);
+
+  // The parsers that already owned their event IDs must keep them.
+  const logon = W({ EventID: 4625, Channel: "Security", Computer: "DC-01",
+    TargetUserName: "jdoe", LogonType: 3, IpAddress: "10.0.0.9", Status: "0xC000006D" });
+  ok(logon?.parserUsed !== "windows-security-audit-json",
+    `3cv: 4625 still belongs to the logon parser (got ${logon?.parserUsed})`);
+  const ps = W({ EventID: 4104, Channel: "Microsoft-Windows-PowerShell/Operational",
+    Computer: "W1", ScriptBlockText: "Get-Date", UserId: "CORP\\jdoe" });
+  ok(ps?.parserUsed === "parseWindowsPowerShellJson",
+    `3cv: 4104 still belongs to the PowerShell parser (got ${ps?.parserUsed})`);
+  // …and that parser now reads the channel's own `UserId` casing, instead of
+  // rendering the literal `user=?` beside a record that names the account.
+  ok(ps?.user === "CORP\\jdoe" && !/user=\?/.test(String(ps?.message)),
+    `3cv: the PowerShell record names who ran it (got ${ps?.user}/${ps?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

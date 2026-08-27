@@ -325,7 +325,7 @@ import {
   parseProxmoxJson, parsePulsedive, parseQualysJson, parseRecordedFuture, parseRunZeroJson, parseSafeBreachJson, parseSaviyntJson, parseSekoiaIOJson,
   parseSemgrep, parseSharePointAudit, parseShodanHost, parseSiemplifyJson, parseSilverfortJson, parseSophosInterceptX, parseStamusNetworks, parseSublimeSecurityJson,
   parseSumoInfra, parseTencentCloudJson, parseThreatQJson, parseTorqJson, parseTrellixEDR, parseTrellixHelixJson, parseTrellixNXJson, parseVMwarevCenter,
-  parseVaronisJson, parseVelociraptorJson, parseVirusTotal, parseWindowsDefenderJson, parseWindowsGPOEvent, parseWindowsRDPEvent, parseWindowsScheduledTaskEvent, parseWindowsServiceEvent,
+  parseVaronisJson, parseVelociraptorJson, parseVirusTotal, parseWindowsDefenderJson, parseWindowsGPOEvent, parseWindowsRDPEvent, parseWindowsScheduledTaskEvent, parseWindowsServiceEvent, parseWindowsSecurityAuditJson,
   parseWinlogbeat, parseZabbixJson, parseZeroFoxJson, parseZscalerZIA,
 } from "./parsers/pack16-batch-33-json-parsers-email-security-pam-ide";
 import {
@@ -3240,6 +3240,14 @@ function parseJSON(line: string): NormalizedLog | null {
     // Windows WMI Persistence JSON — needs EventID 19/20/21 + EventNamespace/Name
     const winWMIB43 = parseWindowsWMIPersistenceJson(obj);
     if (winWMIB43) return winWMIB43;
+
+    // Windows security-audit JSON — the event IDs that had no JSON path at
+    // all: AMSI/Defender detection, AppLocker, NTLM validation, special
+    // privileges, object access, audit-policy change, group membership, WFP
+    // blocks. Deliberately AFTER the parsers above, which own 4624/4625/4688/
+    // 4768/4769/4103/4104, and its id set excludes theirs.
+    const winAuditJson = parseWindowsSecurityAuditJson(obj);
+    if (winAuditJson) return winAuditJson;
 
     // ── Batch 42 JSON parsers — Deep Endpoint: CrowdStrike, Palo XDR, Trellix, Defender ──────
 
