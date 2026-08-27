@@ -44,10 +44,35 @@ if (existsSync(SANDBOX_CHROMIUM)) launchOpts.executablePath = SANDBOX_CHROMIUM;
 const b = await chromium.launch(launchOpts);
 const ctx = await b.newContext();
 await ctx.addInitScript(()=>{ try{const n=(parseInt(sessionStorage.getItem('__l')||'0',10)||0)+1;sessionStorage.setItem('__l',String(n));}catch(e){} });
-const p = await ctx.newPage();
 const errs=[], bad=[];
-p.on('pageerror', e=>errs.push(String(e).slice(0,160)));
-p.on('response', r=>{ if(r.status()>=500) bad.push(r.status()+' '+r.url()); });
+async function newPage() {
+  const pg = await ctx.newPage();
+  pg.on('pageerror', e=>errs.push(String(e).slice(0,160)));
+  pg.on('response', r=>{ if(r.status()>=500) bad.push(r.status()+' '+r.url()); });
+  return pg;
+}
+let p = await newPage();
+
+// One retry for a PURE navigation timeout, and nothing else. The 2.1157.0 run
+// hung on the post-registration goto for its full 60s while the server's event
+// loop stayed demonstrably responsive (it logged SIGTERM the instant the step
+// killed it) and the failure did not reproduce in eight local runs — virgin and
+// pre-seeded databases, even with the server pinned to a single CPU core. That
+// is the same shared-runner stall signature the page-walk already retries once
+// (see its transient predicate). A fresh page (new tab = fresh sessionStorage,
+// so the load counter stays honest) and a longer second window ride out a
+// runner stall; a REAL navigation hang fails the retry too and stays red.
+async function navigate(label) {
+  try {
+    await p.goto(BASE, {waitUntil:'domcontentloaded', timeout:60000});
+  } catch (e) {
+    if (e?.name !== 'TimeoutError') throw e;
+    console.log(`  ! ${label}: navigation timed out at 60s — recreating the page and retrying ONCE (shared-runner stall; a second timeout fails for real)`);
+    try { await p.close(); } catch { /* already gone */ }
+    p = await newPage();
+    await p.goto(BASE, {waitUntil:'domcontentloaded', timeout:90000});
+  }
+}
 
 // This test is only meaningful on a VIRGIN install. If an admin already exists,
 // say so and fail — never report a pass we did not actually earn.
@@ -64,7 +89,7 @@ p.on('response', r=>{ if(r.status()>=500) bad.push(r.status()+' '+r.url()); });
 }
 
 console.log('\n=== 1. first visit: the app loads and stays loaded ===');
-await p.goto(BASE, {waitUntil:'domcontentloaded', timeout:60000});
+await navigate('first visit');
 await p.waitForTimeout(8000);
 let s = await p.evaluate(()=>({l:sessionStorage.getItem('__l'), kids:document.getElementById('root')?.childElementCount, t:(document.body.innerText||'').replace(/\s+/g,' ').trim()}));
 ok(Number(s.l)===1, `exactly ONE document load, no reload loop (got ${s.l})`);
@@ -87,7 +112,7 @@ const reg = await p.evaluate(async ([e,pw])=>{
 ok(reg.status>=200 && reg.status<300, `first admin registers (HTTP ${reg.status}) ${reg.status>=400?reg.body:''}`);
 
 console.log('\n=== 4. …and reach the app ===');
-await p.goto(BASE, {waitUntil:'domcontentloaded', timeout:60000});
+await navigate('post-registration visit');
 await p.waitForTimeout(9000);
 s = await p.evaluate(()=>({l:sessionStorage.getItem('__l'), kids:document.getElementById('root')?.childElementCount, t:(document.body.innerText||'').replace(/\s+/g,' ').trim()}));
 ok(s.kids>0, 'the authenticated app renders');
