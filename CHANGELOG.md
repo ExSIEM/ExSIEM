@@ -3,6 +3,37 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1165.0] - 2026-08-27
+
+### The new SOAR gate could not run without a database
+
+2.1162.0's `tests/soar-config-vocabulary.test.ts` was the only red job in the
+next CI run, and the cause was in the gate, not in what it guards.
+
+The test imported `server/soarEngine` **statically**. That import reaches
+`server/db`, which throws on an unset `DATABASE_URL` at module-evaluation time —
+and in ESM every `import` is hoisted above the file's statements, so the
+`process.env.DATABASE_URL ||= …` default written at the top of the test ran
+*after* the throw it was meant to prevent. It passed on every machine that
+happened to have a database in the environment, including the one it was written
+on, and failed on the runner, which is the only environment whose opinion counts.
+
+The engine is now loaded with a dynamic `import()` inside `main()`, after the env
+defaults execute — the same shape `tests/readme-claims-match-source.test.ts`
+already uses for the rule and playbook libraries, and for the same reason.
+
+**Verified here:** green with `DATABASE_URL`, `SESSION_SECRET` and
+`FIELD_ENCRYPTION_KEY` all explicitly *unset* (`env -u`), which is exactly how the
+runner invoked it; still green with a database configured; and the red-proof
+re-run after the restructure — removing the `endpoint → url` alias turns it red
+on both the orphaned-key sweep and the behavioural check, then green when
+restored. `tsc` clean.
+
+Worth stating plainly: 2.1162.0's own merge run never completed. Two releases
+landed within four minutes of it and concurrency cancelled it, so the gate's
+first real execution came a run later. The fix here is to the gate; nothing about
+the SOAR reconciliation it guards changed.
+
 ## [2.1164.0] - 2026-08-27
 
 ### Fixed
