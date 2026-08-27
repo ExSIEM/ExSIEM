@@ -136,6 +136,63 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1142.0 ─────────────────────────────────────────────────────────────
+  // Eighteen retirements, the largest single sweep in this sequence, and every
+  // one of them a rule the library already had under another name. Four
+  // survivors were given what their duplicates knew first.
+  //
+  // Slowloris, THREE rules. Rogue access points, THREE. IDOR, THREE — because
+  // OWASP renamed the technique BOLA for the API Top 10 and the library grew a
+  // rule for each name plus one more. Kubernetes anonymous access, THREE.
+  "Slowloris/Slow HTTP Attack": "Slowloris / Slow HTTP DoS Attack",
+  "Application Layer Denial of Service - Slowloris": "Slowloris / Slow HTTP DoS Attack",
+  "Evil Twin WiFi Access Point Detected": "Rogue Wireless Access Point Detected",
+  "Rogue Access Point - Evil Twin Attack": "Rogue Wireless Access Point Detected",
+  "Insecure Direct Object Reference Exploitation": "Insecure Direct Object Reference (IDOR) Attack",
+  "Broken Object Level Authorization (BOLA) Attack": "Insecure Direct Object Reference (IDOR) Attack",
+  "Kubernetes API Server Anonymous Authentication": "Kubernetes API Server Anonymous Access",
+  //
+  // Pairs where one side was PROVEN and bounded and the other described it.
+  "OSPF Route Injection Attack": "OSPF/EIGRP Route Injection",
+  "Cloud Security Group Allows All Traffic": "Security Group Rule Allows All Traffic",
+  "GCP Service Account Key Exported": "GCP Service Account Key Exfiltration",
+  "SIM Swapping Attack": "SIM Swapping Attack Indicator",
+  "VoIP Toll Fraud Detected": "VoIP PBX Toll Fraud Detected",
+  // NOT retired, and worth the space. "Azure Suspicious OAuth Application
+  // Consent" was in this list for about an hour, judged a strict subset of
+  // "Azure AD OAuth Application Consent Granted" on its message regex. Its
+  // FIRST condition is a field gate on category "AuditLogs" — the outcome of a
+  // real fix about which Azure field actually carries AAD audit events — and
+  // invariant 579 pins that by name. It went red, and the retirement was
+  // reversed. Comparing message regexes is not comparing rules when one of them
+  // gates on a field.
+  // Marked POLICY — it fired on routine administration, because `psexec.*remote
+  // .*exec` is what a legitimate PsExec run looks like too. The survivor is
+  // PROVEN and reads the tool names.
+  "PsExec Remote Execution Detected": "PsExec / Remote Execution Tool",
+  // Also POLICY, and now a third copy: `sudo|su|pkexec|doas` next to a failure
+  // is what the two rules rewritten in 2.1141.0 read, more precisely. Its one
+  // unique token, doas, went into the survivor first.
+  "Privilege Escalation - sudo/su Abuse": "Sudo Privilege Escalation Attempt",
+  //
+  // Three absorbed rather than merely dropped, because each knew something.
+  //
+  // Medical devices: the survivor reads protocols — DICOM, HL7, MLLP, the ports.
+  // This one named DEVICE CLASSES, and an infusion pump that speaks neither
+  // protocol was invisible to the survivor until those went in.
+  "Medical Device Network Attack": "Medical Device Network Communication Anomaly",
+  // SS7: both were PROVEN and read the same MAP operations. Three things were
+  // only on the retired side — SRI-SM (the SMS-routing query an interception
+  // starts with), SendIdentification, RestoreData — plus Diameter, the protocol
+  // that replaces SS7 on 4G and carries the same attacks.
+  "SS7 Protocol Attack Indicators": "SS7 Protocol Attack Detected",
+  // Kubernetes pod security: PSP was REMOVED in 1.25 and replaced by Pod
+  // Security Admission, so an estate has one mechanism or the other and a rule
+  // for each guarantees one of them is always dead. The survivor now reads both
+  // — the policy object deleted or the plugin disabled, and the PSA namespace
+  // label set back to `privileged`, which turns enforcement off without
+  // deleting anything.
+  "Kubernetes Pod Security Admission Controller Bypass": "Pod Security Policy Disabled in Kubernetes",
   // ── 2.1141.0 ─────────────────────────────────────────────────────────────
   // Five retirements, eight rewrites, and the pre-flight run for EVERY survivor
   // before a pattern was written — which is the whole change from last release,

@@ -88,21 +88,6 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1498"],
   },
-  {
-    name: "Insecure Direct Object Reference Exploitation",
-    description: "Detects IDOR attacks where users access resources belonging to other users.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IDOR.*access.*other.*user|object.*reference.*unauthori[sz]ed.*access|resource.*ID.*sequential.*probe|BOLA.*broken.*object.*level|unauthori[sz]ed.*object.*access.*IDOR)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "IDOR Attack Pattern Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
 
   // ── Cryptographic Attacks ─────────────────────────────────────────────────
   {
@@ -1052,21 +1037,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
   },
 
   // ── Wireless Security ─────────────────────────────────────────────────────
-  {
-    name: "Evil Twin WiFi Access Point Detected",
-    description: "Detects rogue WiFi access points mimicking corporate SSIDs for credential capture.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(evil.*twin.*AP.*detect|rogue.*SSID.*corporate.*match|deauth.*attack.*WiFi|karma.*attack.*wireless|hostapd-wpe.*credential.*capture)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Evil Twin Rogue WiFi Access Point Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557"],
-  },
   {
     name: "WiFi Deauthentication Flood Attack",
     description: "Detects 802.11 deauthentication frame flooding used for DoS or to force clients to evil twin APs.",

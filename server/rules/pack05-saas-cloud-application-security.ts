@@ -1135,7 +1135,14 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects disabling of Pod Security Policies or Admission Controllers weakening cluster security.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PodSecurityPolicy.*deleted|admission.*controller.*disabled|--disable-admission-plugins.*PodSecurity|podsecuritypolicy.*removed)" },
+      // Absorbed 'Kubernetes Pod Security Admission Controller Bypass', and the
+      // merge is the point: PSP was removed in Kubernetes 1.25 and replaced by
+      // Pod Security Admission, so an estate has one or the other and a rule
+      // for each means one of them is always dead. Both mechanisms are here now
+      // -- the policy object deleted or the plugin disabled on the API server,
+      // and the PSA namespace label set back to `privileged`, which is the
+      // 1.25-and-later way to turn enforcement off without deleting anything.
+      { field: "message", operator: "regex", value: "(?i)(PodSecurityPolic\\w{0,3}[^\\n]{0,60}(?:delet|remov|disabl)|--disable-admission-plugins[^\\n]{0,60}PodSecurity|pod-security\\.kubernetes\\.io/(?:enforce|audit|warn)[\\s:=\"']{1,4}privileged|(?:verb|operation)[\\s:=\"']{1,4}(?:delete|patch)[^\\n]{0,80}podsecuritypolic|namespace[^\\n]{0,70}pod-security[^\\n]{0,40}privileged)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

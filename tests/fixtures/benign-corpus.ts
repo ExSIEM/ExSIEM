@@ -1521,4 +1521,29 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 27 09:3{i}:00 lis01 sunquest: Sunquest Laboratory — result released for accession 26082{i}, panel CBC, verified by tech rtech0{i}` },
   { id: "sis-normal-enrolment", bucket: "clean", why: "Registration systems write student records constantly. The FERPA rule needs an unauthorized, bulk or without-consent verdict beside the product.",
     line: `<134>Aug 27 09:3{i}:00 sis01 ellucian: Ellucian Banner — enrolment updated for student 90210{i}, term 202609, by advisor advisor0{i}` },
+
+  // ── 2.1142.0 ──────────────────────────────────────────────────────────────
+  // Five of this release's survivors COUNT rather than judge — slowloris, toll
+  // fraud, IDOR — and a threshold rule is excluded from the false-positive rate
+  // by design. These are here to keep the CONDITION honest anyway: the counter
+  // is only ever as good as what feeds it, and a condition that matches every
+  // 403 in the estate makes a threshold of ten meaningless rather than safe.
+  { id: "nginx-normal-keepalive-close", bucket: "clean", why: "Connections close all day and nginx logs it. The rule reads the header-read timeout specifically — the client that opened a request and never finished sending it.",
+    line: `<14>Aug 27 15:0{i}:00 web01 nginx: 2026/08/27 15:01:00 [info] 812#812: *4120{i} client 10.4.1.{i} closed keepalive connection` },
+  { id: "sip-successful-register", bucket: "clean", why: "Every desk phone re-registers on a timer. The rule reads Asterisk's SecurityEvent records and a 401 or 403 on the REGISTER.",
+    line: `<134>Aug 27 15:0{i}:00 pbx01 asterisk: Registration from "441{i}" <sip:441{i}@10.4.1.5> succeeded, expires 120s` },
+  { id: "sip-domestic-call", bucket: "clean", why: "A PBX dials ordinary numbers constantly. The premium branch is bounded to satellite and the West African ranges, which is where toll fraud actually goes.",
+    line: `<134>Aug 27 15:0{i}:00 pbx01 asterisk: CDR dialed destination 020746{i}0123 from extension 441{i}, duration 21{i}s, disposition ANSWERED` },
+  { id: "graphql-normal-query", bucket: "clean", why: "A GraphQL API answers thousands of ordinary queries. The DoS rule reads the server REFUSING one for depth, complexity or batch size.",
+    line: `<14>Aug 27 15:1{i}:00 api01 apollo: operation getInvoice completed in 1{i}ms, depth 4, complexity 12, 200 OK` },
+  { id: "api-404-not-403", bucket: "clean", why: "A missing record is a 404 and happens on every stale bookmark. The IDOR rule reads 401 and 403 — refused, not absent — because that is what probing someone else's id returns.",
+    line: `<14>Aug 27 15:1{i}:00 api01 nginx: 10.4.1.{i} - jdoe{i} [27/Aug/2026:15:15:00 +0000] "GET /api/invoices/9920{i} HTTP/1.1" 404 41` },
+  { id: "slack-normal-post", bucket: "clean", why: "chat.postMessage is how every bot in the workspace works. The rule reads the READ methods — conversations.history, search.messages — and the export events.",
+    line: `<134>Aug 27 15:2{i}:00 slack-audit slack: api_call method=chat.postMessage channel=C4120{i}ACME user=U9F2B app=deploy-bot` },
+  { id: "k8s-namespace-baseline-label", bucket: "clean", why: "Namespaces get pod-security labels on creation and baseline or restricted is the point of them. The rule reads the value `privileged`, which is enforcement switched off.",
+    line: `<134>Aug 27 15:2{i}:00 k8s-api audit: verb=create resource=namespaces name=team-{i} object={"metadata":{"labels":{"pod-security.kubernetes.io/enforce":"restricted"}}} user=svc-platform` },
+  { id: "dicom-normal-cstore", bucket: "clean", why: "A radiology department moves studies between known AE titles all day. The rule needs an anomaly, a rejection or an unknown peer.",
+    line: `<134>Aug 27 15:3{i}:00 pacs01 dcm4che: C-STORE-RQ accepted from AE title CT_SCANNER_0{i} to PACS_MAIN, study 1.2.840.10008.41{i}, 214 objects` },
+  { id: "doas-successful", bucket: "policy", why: "doas succeeding is an admin doing their job, exactly like sudo succeeding. The rule reads the refusal.",
+    line: `<85>Aug 27 15:4{i}:00 bsd01 doas: jdoe{i} ran command /usr/sbin/pkg_add as root from /home/jdoe{i}` },
 ];

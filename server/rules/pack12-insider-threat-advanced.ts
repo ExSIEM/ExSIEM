@@ -614,7 +614,12 @@ export const RULES_PACK12: SeedRule[] = [
       // fire on a real estate however the attack went. The verdict branches stay
       // — a product that genuinely says this is real evidence — and what the
       // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)(\\bDICOM\\b|\\bC-?STORE\\b|\\bC-?FIND\\b|AE[\\s_-]?title|\\bHL7\\b|\\bMLLP\\b|\\bADT\\^A\\d\\d)[^\\n]{0,60}(anomal|unauthori[sz]|unexpected|reject|unknown[\\s_-]?(peer|AE)|denied)|\\b(104|11112|2575)\\b[^\\n]{0,40}(dicom|hl7|mllp)[^\\n]{0,30}(unknown|unexpected|reject)|medical[\\s_-]?device[^\\n]{0,30}(network|comm)[^\\n]{0,20}(anomal|unexpected)" },
+      // 2.1142.0: the device CLASSES arrived from "Medical Device Network
+      // Attack", retired in the same release. That rule was prose, but naming an
+      // infusion pump or a pacemaker is not prose -- those are what a biomedical
+      // inventory calls the device, and the protocol branches above cannot see
+      // a device that speaks something other than DICOM or HL7.
+      { field: "message", operator: "regex", value: "(?i)(\\bDICOM\\b|\\bC-?STORE\\b|\\bC-?FIND\\b|AE[\\s_-]?title|\\bHL7\\b|\\bMLLP\\b|\\bADT\\^A\\d\\d)[^\\n]{0,60}(anomal|unauthori[sz]|unexpected|reject|unknown[\\s_-]?(peer|AE)|denied)|\\b(104|11112|2575)\\b[^\\n]{0,40}(dicom|hl7|mllp)[^\\n]{0,30}(unknown|unexpected|reject)|medical[\\s_-]?device[^\\n]{0,30}(network|comm)[^\\n]{0,20}(anomal|unexpected)|(infusion[\\s_-]?pump|pacemaker|ventilator|insulin[\\s_-]?pump|patient[\\s_-]?monitor)[^\\n]{0,50}(unauthori[sz]|tamper|compromis|hijack)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1265,21 +1270,6 @@ export const RULES_PACK12: SeedRule[] = [
   // distinct-MAC counter and the pool-exhausted rule in the network section
   // above, so it is removed rather than left as a dead duplicate for the name
   // resolver to rename and ship.
-  {
-    name: "OSPF Route Injection Attack",
-    description: "Detects unauthorized OSPF route injections that could redirect enterprise traffic.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OSPF.*route.*inject|OSPF.*unauthori[sz]ed.*LSA|OSPF.*neighbor.*spoof|OSPF.*route.*manipulate.*attack|OSPF.*poisoning.*detect|rogue.*OSPF.*router)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Network Attack",
-    alertTitle: "OSPF Route Injection Attack Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
   {
     name: "NetBIOS/LLMNR Poisoning Attack",
     description: "Detects NetBIOS and LLMNR poisoning attacks used to capture credentials via Responder tool.",

@@ -411,21 +411,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Container Orchestration Advanced ─────────────────────────────────────────
   {
-    name: "Kubernetes API Server Anonymous Authentication",
-    description: "Detects unauthenticated requests to the Kubernetes API server indicating anonymous authentication may be enabled.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(k8s.*API.*anonymous.*auth|kubernetes.*anonymous.*request|k8s.*anonymous.*user.*API.*call|system:anonymous.*API.*server|kubectl.*anonymous.*allowed|kubernetes.*API.*no.*auth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Misconfiguration",
-    alertTitle: "Kubernetes API Server Anonymous Authentication",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Helm Chart Deploy from Untrusted Registry",
     description: "Detects Helm chart deployments from untrusted or external container registries indicating supply chain risk.",
     ruleType: "pattern_match",
@@ -1015,21 +1000,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Wireless Security Advanced ────────────────────────────────────────────────
   {
-    name: "Rogue Access Point - Evil Twin Attack",
-    description: "Detects evil twin rogue access points broadcasting the same SSID as legitimate corporate APs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(evil.*twin.*AP.*detect|rogue.*AP.*same.*SSID|duplicate.*SSID.*different.*BSSID|evil.*twin.*attack.*wireless|WLAN.*SSID.*clone.*detect|rogue.*access.*point.*SSID.*match)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Evil Twin Rogue Access Point Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1557.003"],
-  },
-  {
     name: "Wi-Fi Deauthentication Attack",
     description: "Detects Wi-Fi deauthentication floods used to force clients to reconnect, enabling credential capture.",
     ruleType: "threshold",
@@ -1171,7 +1141,13 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects IDOR attacks where users attempt to access other users' resources by manipulating object IDs.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IDOR.*attack|insecure.*direct.*object.*reference|unauthori[sz]ed.*object.*ID.*access|user.*ID.*tamper.*access|object.*reference.*bypass.*authori[sz]ation|BOLA.*broken.*object.*level.*auth)" },
+      // Survivor of THREE rules for one technique -- IDOR is what OWASP called
+      // it before the API Top 10 renamed it BOLA, and the library had a rule
+      // for each name plus one more. It counts, so it matches ONE refused
+      // object access: a request to a resource path ending in an id, answered
+      // 401 or 403. That shape is what probing sequential ids looks like from
+      // an access log, and ten of them from one source is the finding.
+      { field: "message", operator: "regex", value: "(?i)((?:GET|PUT|PATCH|DELETE)[^\\n]{0,80}/(?:api/)?[a-z_-]{2,24}/(?:[0-9]{1,12}|[0-9a-f]{8}-[0-9a-f]{4})[^\\n]{0,60}\"?\\s{1,2}(?:401|403)\\b|(?:object|resource|record)[\\s_-]?(?:level[\\s_-]?)?authori[sz]ation[^\\n]{0,30}(?:fail|denied|error)|\\bBOLA\\b|\\bIDOR\\b|forbidden[^\\n]{0,40}(?:not the owner|does not (?:own|belong))|(?:user|account|tenant)[\\s_-]?mismatch[^\\n]{0,40}(?:resource|object|record))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "src_ip" },
     timeWindowMinutes: 5,

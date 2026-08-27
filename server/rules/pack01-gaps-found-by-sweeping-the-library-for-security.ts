@@ -323,21 +323,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
 
   // ── Privilege Escalation ───────────────────────────────────────────────
   {
-    name: "Privilege Escalation - sudo/su Abuse",
-    description: "Multiple failed sudo/su attempts or suspicious privilege elevation",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bsudo|su\\s|\\bpkexec|\\bdoas).{0,50}(\\bfail|\\bdenied|\\bincorrect|not\\s+allowed)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "source" },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Privilege Escalation Attempt",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1548.001"],
-  },
-  {
     name: "User Added to Admin Group",
     description: "A user was added to an administrative group (admin, sudo, wheel, root, Domain Admins)",
     ruleType: "pattern_match",

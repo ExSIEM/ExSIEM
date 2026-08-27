@@ -3,6 +3,137 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1142.0] - 2026-08-27
+
+### Correction: last release named the wrong mechanism
+
+2.1141.0's notes said the silently-dead HTTP-Parameter-Pollution rule had lost
+its condition from the seeded database. **That was wrong**, and the correct
+account matters because it changes where anyone looks next time.
+
+`resolveRuleLibrary` takes `isSafeRegexShape` as an injected predicate and uses
+it for exactly one thing: deciding whether a group of same-named rules may be
+merged into a single unioned regex. It never removes a condition, and the
+database row is written intact — a direct query confirms the condition is there.
+
+The rejection happens at **runtime compile**. `realtimePipeline.safeRegex()`
+strips the inline flag, runs the shape gate on every correlation regex at match
+time, logs `Correlation rule regex rejected (potential ReDoS)` and returns
+`undefined`. The condition then evaluates to nothing, forever.
+
+Same outcome — the rule ships enabled and dead — but a completely different place
+to look, and the stored rule looks perfect while it happens.
+
+Invariant **855** now checks every shipped regex condition against the same gate.
+Its first draft was itself wrong in a small way worth recording: it checked the
+raw value including `(?i)`, and since the gate has a 500-character limit those
+four characters failed eight healthy rules sitting between 497 and 500. It now
+strips the flag exactly as `safeRegex` does. Injecting a nested quantifier into
+any shipped pattern turns it red.
+
+### Seventeen retirements, and the shape of what is left
+
+The largest sweep in this sequence, and every one a rule the library already had
+under another name.
+
+- **Slowloris, three rules.** The survivor counts, so it reads one held-open
+  connection: nginx's `client timed out while reading client request headers`,
+  Apache's `AH01382`, HAProxy's `cR` termination state, a 408 on a request that
+  never finished. Any single one is unremarkable; a hundred from one source is
+  the attack.
+- **Rogue access points, three.** Two evil-twin rules that were near copies of
+  each other and subsets of a PROVEN third. What they added went in: the toolkits
+  that build one — `hostapd-wpe`, `wifiphisher`, `mdk4` — and the observation that
+  names the attack, a duplicated SSID appearing on a new BSSID.
+- **IDOR, three**, because OWASP renamed the technique **BOLA** for the API Top
+  10 and the library grew a rule under each name plus one more. The survivor
+  matches one refused object access — a resource path ending in an id, answered
+  401 or 403 — which is what probing sequential ids looks like from an access log.
+- **Kubernetes anonymous access, three.**
+
+Four survivors were **absorbed into** rather than merely replacing:
+
+- **Medical devices.** The survivor reads protocols: DICOM, HL7, MLLP, the ports.
+  The retired rule named device *classes*, and an infusion pump that speaks
+  neither protocol was invisible until `infusion pump`, `pacemaker`, `ventilator`
+  and `patient monitor` went in.
+- **SS7.** Both sides were PROVEN and read the same MAP operations. Only the
+  retired one had `SRI-SM` — the SMS-routing query an interception starts with —
+  plus `SendIdentification`, `RestoreData`, and **Diameter**, the protocol that
+  replaces SS7 on 4G and carries the same attacks.
+- **Pod Security.** PSP was *removed* in Kubernetes 1.25 and replaced by Pod
+  Security Admission, so an estate runs one mechanism or the other and a rule for
+  each guarantees one of them is always dead. The survivor now reads both: the
+  policy object deleted or the plugin disabled on the API server, and the PSA
+  namespace label set back to `privileged`, which turns enforcement off without
+  deleting anything.
+- **sudo.** `doas` is OpenBSD's sudo, packaged everywhere now, and was the one
+  token the retired POLICY rule held that nothing else read.
+
+Two of the retired rules were marked **POLICY** — they fired on routine
+administration. `psexec.*remote.*exec` is what a legitimate PsExec run looks
+like, and `sudo|su|pkexec|doas` next to a failure is every mistyped password in
+the estate.
+
+### A retirement reversed by a gate, an hour after it was made
+
+`Azure Suspicious OAuth Application Consent` was judged a strict subset of
+`Azure AD OAuth Application Consent Granted`: its scope list is contained in the
+survivor's, and it additionally required the literal string `AuditLogs`, so it
+could only fire on lines the survivor also matched.
+
+That reasoning looked only at the message regex. The rule's **first condition is
+a field gate** — `category contains "AuditLogs"` — and that gate is the outcome
+of a real fix worth preserving: `parseAzureLog` sets `source` to
+`obj.resourceId`, so AAD audit logs exported through Azure Monitor carry a
+resourceId containing no "azure" at all, and an earlier source-gated version of
+these rules fired only on the rarer resourceId-less shape. Invariant **579** pins
+that lesson by name, went red, and the retirement was reversed.
+
+Comparing message regexes is not comparing rules when one of them gates on a
+field. The name and evidence audits both read conditions as text and neither
+would have said so.
+
+### The rewrites
+
+- **VoIP toll fraud** reads both ends of the attack: Asterisk's structured
+  `SecurityEvent` records (`InvalidAccountID`, `ChallengeResponseFailed`) at the
+  registration end, and a call to a premium range at the billing end. That prefix
+  branch is deliberately narrow — satellite `88x` and the West African ranges,
+  where the money actually goes — because a longer list is a tariff table rather
+  than a detection. It was also rewritten once for the shape gate: `\+?00?` beside
+  a digit class is two optional overlapping quantifiers, and the apply tooling
+  refused it at write time rather than letting it die at runtime.
+- **GraphQL DoS** closes a gap recorded two releases ago when an earlier GraphQL
+  duplicate was retired with the note that its depth-limit and batching ideas
+  were prose-only. Apollo and graphql-js both name it in the error: query depth
+  exceeded, maximum complexity exceeded, too many operations in a batch.
+- **Slack/Teams message exfiltration** was kept apart from the PROVEN webhook
+  rule, which reads data leaving *through* a webhook. This is the other
+  direction: `conversations.history`, `search.messages`, and the Enterprise Grid
+  export events.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| detection efficacy | 913/913 | **929/929** (floor 636) |
+| false positives, clean corpus | 0.00% | **0.00%** |
+| alert multiplicity (mean / worst / covered) | 1.45 / 4 / 852 | **1.44 / 4 / 861** |
+| rules PROVEN | 629 | **632** |
+| rules UNTESTED | 810 | **792** |
+| critical + UNTESTED | 111 | **110** |
+| high + UNTESTED | 515 | **499** |
+| prose-chain conditions (ratchet) | 796 | **775** |
+| shipped rules | 1,464 | **1,447** |
+
+Every gate was run on a reseeded database — `test:gate` (3,118 invariants),
+efficacy, both benches, `rules:healthy`, `rules:reachable`, `rules:deadbranch`,
+`rules:collide`, `rules:verify`, `parsers:claims` and `repo-integrity` — all
+green. Nothing here was exercised against a live customer estate; the corpora are
+curated, and the false-positive rate is a lower bound on noise rather than a
+guarantee.
+
 ## [2.1141.0] - 2026-08-27
 
 ### A rule shipped enabled with no condition, and only a scenario found it

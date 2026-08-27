@@ -247,27 +247,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTechniqueIds: ["T1053.002"],
   },
   {
-    name: "PsExec Remote Execution Detected",
-    description: "Detects use of PsExec for remote command execution on network hosts.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(psexec.*remote.*exec|PsExec.*service.*install|PSEXESVC.*service.*create|PsExec.*lateral.*move|psexec\\.exe.*\\\\\\\\.*remote))|(?:(psexec.*remote.*exec|PSEXESVC.*service.*install|psexec.*\\\\\\\\.*cmd|PsExec.*lateral.*move|psexec.*service.*create.*remote|psexecsvc.*network.*exec|PsExec.*named.*pipe))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "PsExec Remote Execution Tool Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1569.002","T1021.002"],
-  },
-  {
     name: "PowerShell Remoting Used for Lateral Movement",
     description: "Detects PowerShell Remoting (WinRM) connections used for lateral movement.",
     ruleType: "threshold",
@@ -379,26 +358,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Telecom & SS7 Attacks ──────────────────────────────────────────────────
-  {
-    name: "SS7 Protocol Attack Indicators",
-    description: "Detects SS7 signaling protocol abuse for SMS interception or location tracking.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Rewritten on real evidence. The SS7/MAP operations an attacker abuses have
-      // names, and a signalling firewall logs them: SendRoutingInfoForSM to locate a
-      // subscriber, AnyTimeInterrogation for their position, UpdateLocation to
-      // redirect their SMS to an attacker-controlled node. Each is qualified,
-      // because all of them are also how the network legitimately works.
-      { field: "message", operator: "regex", value: "(?i)((SendRoutingInfo(ForSM)?|SRI[-_]?SM|AnyTimeInterrogation|ProvideSubscriberInfo|UpdateLocation|InsertSubscriberData|SendIdentification|RestoreData)[^\\n]{0,70}(unauthori[sz]ed|foreign|unexpected|anomal|reject|block|spoof|external[\\s_-]?GT)|(SS7|Diameter|SIGTRAN)[^\\n]{0,50}(firewall|filter)[^\\n]{0,40}(block|reject|drop)|global[\\s_-]?title[^\\n]{0,40}(spoof|unexpected|not[\\s_-]?in)|(SS7|Diameter)[^\\n]{0,40}(location[\\s_-]?track|SMS[\\s_-]?intercept|subscriber[\\s_-]?enumerat))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "SS7 Protocol Attack - Telecom Signaling Abuse",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1557"],
-  },
 
   // ── Advanced Supply Chain ──────────────────────────────────────────────────
   {
@@ -1062,7 +1021,19 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects toll fraud attacks on VoIP PBX systems generating fraudulent call charges.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VoIP.*toll.*fraud|PBX.*unauthori[sz]ed.*international.*call|SIP.*brute.*force.*extension|VoIP.*call.*spike.*international|PBX.*fraud.*expensive.*destination)" },
+      // Toll fraud starts as a registration attack and ends as a call bill, so
+      // the rule reads both ends. Asterisk emits structured SecurityEvent
+      // records -- InvalidAccountID, ChallengeResponseFailed -- and a 401 or
+      // 403 on a REGISTER is the same event from the SIP trace. The
+      // premium-prefix branch is deliberately narrow: satellite (88x) and the
+      // West African ranges are where the money goes, and a longer list would
+      // be a tariff table rather than a detection. The prefix branch was
+      // rewritten once already: `\+?00?` beside a digit class is two optional
+      // overlapping quantifiers, which isSafeRegexShape rejects as a ReDoS
+      // shape -- and a rejected condition is dropped silently. The apply
+      // tooling now asks the real predicate, so this was refused at write time
+      // rather than discovered in a database three steps later.
+      { field: "message", operator: "regex", value: "(?i)(SecurityEvent[\\s:=\"']{1,4}(?:InvalidAccountID|ChallengeResponseFailed|InvalidPassword|FailedACL|UnexpectedAddress)|(?:asterisk|freeswitch|freepbx|kamailio|opensips)[^\\n]{0,70}(?:failed to authenticate|no matching peer|wrong password|registration[^\\n]{0,30}fail)|SIP/2\\.0 (?:401|403|407)[^\\n]{0,60}REGISTER|\\bREGISTER\\b[^\\n]{0,60}SIP/2\\.0 (?:401|403)|(?:dialed|destination|dst)[^\\n]{0,30}(?:\\+|00)(?:88|2[1345])[0-9]{7,12}\\b)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 60,
@@ -1626,21 +1597,6 @@ export const RULES_PACK08: SeedRule[] = [
     alertTitle: "Service Crash Loop Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1499.004"],
-  },
-  {
-    name: "Slowloris/Slow HTTP Attack",
-    description: "Detects slow HTTP denial-of-service attacks keeping connections open with partial requests.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slowloris.*attack.*detect|slow.*HTTP.*DDoS|partial.*request.*hold.*connection|slow.*POST.*flood|HTTP.*connection.*exhaust.*slow)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Impact",
-    alertTitle: "Slowloris/Slow HTTP Connection Exhaustion Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
   },
   {
     name: "NTP Amplification DDoS Attack",

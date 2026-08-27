@@ -69,32 +69,6 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTechniqueIds: ["T1098.003"],
   },
   {
-    name: "Azure Suspicious OAuth Application Consent",
-    description: "Detects when users consent to OAuth applications requesting high-risk permissions such as Mail.Read, Files.ReadWrite, or full_access.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Gate on `category contains "AuditLogs"`, NOT `source`. parseAzureLog sets
-      // source = `obj.resourceId || "azure"`, and AAD audit logs routed through Azure
-      // Monitor diagnostic settings ALWAYS carry a resourceId (e.g.
-      // `/tenants/.../providers/Microsoft.aadiam`), so source is the resourceId — which
-      // contains no "azure" substring. The prior `source contains "azure"` therefore
-      // fired only for the (rarer) resourceId-less export shape and silently missed the
-      // canonical Monitor-diagnostic AAD audit stream. The parser sets category from
-      // obj.category, which is "AuditLogs" for both consent and conditional-access
-      // events across both export shapes (verified), so this gate is reliable and still
-      // Azure-audit-scoped; the specific message regex is the real discriminator.
-      { field: "category", operator: "contains", value: "AuditLogs" },
-      { field: "message", operator: "regex", value: "(?i)(Consent to application|Add OAuth2PermissionGrant).*(Mail\\.Read|Files\\.ReadWrite\\.All|full_access_as_user|Directory\\.ReadWrite\\.All)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Suspicious OAuth App Consent Granted",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1528"],
-  },
-  {
     name: "Azure AD Conditional Access Policy Disabled",
     description: "Detects modification or disabling of Azure AD Conditional Access policies, which could weaken MFA and access controls.",
     ruleType: "pattern_match",
@@ -1285,6 +1259,42 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   },
 
   // ── Wireless Security ─────────────────────────────────────────────────────
+  // RESTORED in 2.1142.0. This was retired earlier in the same batch as a
+  // strict subset of "Azure AD OAuth Application Consent Granted" — judged on
+  // the message regex alone, which was the mistake. Its FIRST condition is a
+  // field gate on category "AuditLogs", and that gate is the outcome of a real
+  // fix (Rounds 341→356): parseAzureLog sets source to obj.resourceId, so AAD
+  // audit logs exported through Azure Monitor carry a resourceId containing no
+  // "azure" at all and a source-gated rule fired only on the rarer shape.
+  // Invariant 579 pins that lesson by name and caught the retirement.
+
+  {
+    name: "Azure Suspicious OAuth Application Consent",
+    description: "Detects when users consent to OAuth applications requesting high-risk permissions such as Mail.Read, Files.ReadWrite, or full_access.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Gate on `category contains "AuditLogs"`, NOT `source`. parseAzureLog sets
+      // source = `obj.resourceId || "azure"`, and AAD audit logs routed through Azure
+      // Monitor diagnostic settings ALWAYS carry a resourceId (e.g.
+      // `/tenants/.../providers/Microsoft.aadiam`), so source is the resourceId — which
+      // contains no "azure" substring. The prior `source contains "azure"` therefore
+      // fired only for the (rarer) resourceId-less export shape and silently missed the
+      // canonical Monitor-diagnostic AAD audit stream. The parser sets category from
+      // obj.category, which is "AuditLogs" for both consent and conditional-access
+      // events across both export shapes (verified), so this gate is reliable and still
+      // Azure-audit-scoped; the specific message regex is the real discriminator.
+      { field: "category", operator: "contains", value: "AuditLogs" },
+      { field: "message", operator: "regex", value: "(?i)(Consent to application|Add OAuth2PermissionGrant).*(Mail\\.Read|Files\\.ReadWrite\\.All|full_access_as_user|Directory\\.ReadWrite\\.All)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Suspicious OAuth App Consent Granted",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1528"],
+  },
+
   {
     name: "Rogue Wireless Access Point Detected",
     description: "Detects unauthori[sz]ed wireless access points connected to the wired network, which could be used for network intrusion.",
@@ -1295,7 +1305,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // analyst's verdict, so it could never fire -- is what made the duplication
       // visible. A dead rule cannot co-fire, which is the quiet way a library
       // accumulates three rules for one signal without any bench noticing.
-      { field: "message", operator: "regex", value: "(?i)((\\brogue|unauthori[sz]ed|\\bunknown|\\bfake|\\bhoneypot)[\\s_-]{0,3}(ap\\b|bssid|access[\\s_-]?point|ssid|wireless[\\s_-]?(ap|device))|(ap\\b|access[\\s_-]?point|\\bssid|\\bbssid)[^\\n]{0,30}(\\bclassified|\\bmarked|\\bflagged|\\bdetected)[^\\n]{0,20}(\\brogue|unauthori[sz]ed)|evil[\\s_-]?twin|karma[\\s_-]?attack|airbase-ng|(\\bwips|\\bwids|air(marshal|magnet|defense))[^\\n]{0,40}(\\brogue|containment|\\bcontained)|wireless[\\s_-]?(impersonation|ids[^\\n]{0,10}rogue)|wifi[^\\n]{0,10}deauth[^\\n]{0,10}(\\battack|\\bflood))" },
+      // 2.1142.0 absorbed BOTH evil-twin rules -- "Evil Twin WiFi Access Point
+      // Detected" and "Rogue Access Point - Evil Twin Attack" -- which were near
+      // copies of each other and subsets of this. What they added is here: the
+      // three toolkits that build one (hostapd-wpe, wifiphisher, mdk4) and the
+      // observation that names the attack, a duplicated SSID on a new BSSID.
+      { field: "message", operator: "regex", value: "(?i)((\\brogue|unauthori[sz]ed|\\bunknown|\\bfake|\\bhoneypot)[\\s_-]{0,3}(ap\\b|bssid|access[\\s_-]?point|ssid|wireless[\\s_-]?(ap|device))|(ap\\b|\\bssid|\\bbssid)[^\\n]{0,40}(flag|mark|classif)\\w{0,4}[^\\n]{0,20}rogue|evil[\\s_-]?twin|karma[\\s_-]?attack|airbase-ng|hostapd-wpe|wifiphisher|\\bmdk[34]\\b|(duplicate|cloned?)[\\s_-]?ssid[^\\n]{0,40}(different|new|unknown)[\\s_-]?bssid|(\\bwips|\\bwids|air(marshal|magnet|defense))[^\\n]{0,40}(\\brogue|contain)|wifi[^\\n]{0,10}deauth[^\\n]{0,10}(attack|flood))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1270,4 +1270,26 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1530", desc: "HL7 result feed pulled to an external host", line: "<134>Aug 27 09:31:00 intf01 mirth: HL7 ORU^R01 batch of 8,412 messages routed to external endpoint 10.9.9.9:2575 — unauthorized destination" },
   { technique: "T1530", desc: "Student records bulk-exported from Ellucian Banner (FERPA)", line: "<134>Aug 27 09:35:00 sis01 ellucian: Ellucian Banner — bulk export of 12,904 student records by account regsvc, unauthorized report job SZRSTUD" },
   { technique: "T1530", desc: "FERPA violation reported on a transcript disclosure", line: "<134>Aug 27 09:36:00 sis01 audit: FERPA violation — transcript disclosure to third party without consent, 214 students affected, by account regsvc" },
+
+  // ── 2.1142.0 — seventeen retirements, the largest sweep yet ─────────────
+  // Slowloris had three rules, rogue access points three, IDOR three (OWASP
+  // renamed it BOLA for the API Top 10 and the library grew a rule for each
+  // name), Kubernetes anonymous access three. What is below is the six
+  // survivors that were rewritten, plus the four that absorbed a token.
+  { technique: "T1499.002", desc: "nginx times out reading request headers", line: "<14>Aug 27 15:01:00 web01 nginx: 2026/08/27 15:01:00 [info] 812#812: *41209 client timed out (110: Connection timed out) while reading client request headers, client: 10.9.9.9, server: acme.com" },
+  { technique: "T1499.002", desc: "Apache mod_reqtimeout drops a stalled request", line: "<14>Aug 27 15:02:00 web01 httpd: [reqtimeout:info] [pid 812] [client 10.9.9.9:44312] AH01382: Request header read timeout" },
+  { technique: "T1110.001", desc: "Asterisk rejects a SIP registration with no such account", line: "<134>Aug 27 15:05:00 pbx01 asterisk: SecurityEvent=\"InvalidAccountID\" EventTV=\"1756306500\" Service=\"SIP\" RemoteAddress=\"IPV4/UDP/10.9.9.9/5060\" AccountID=\"4412\"" },
+  { technique: "T1657", desc: "PBX places a call to a satellite premium range", line: "<134>Aug 27 15:06:00 pbx01 asterisk: CDR dialed destination 008812345678 from extension 4412, duration 1841s, disposition ANSWERED" },
+  { technique: "T1499.004", desc: "GraphQL rejects a query past the depth limit", line: "<14>Aug 27 15:10:00 api01 apollo: GraphQLError: query depth limit of 10 exceeded — operation getUser exceeded maximum complexity 1000, request rejected" },
+  { technique: "T1499.004", desc: "Batched GraphQL operations over the limit", line: "<14>Aug 27 15:11:00 api01 apollo: too many operations in batch request (412 > 10) from 10.9.9.9 — GRAPHQL_VALIDATION_FAILED" },
+  { technique: "T1190", desc: "Sequential object id refused by the API", line: '<14>Aug 27 15:15:00 api01 nginx: 10.9.9.9 - jdoe [27/Aug/2026:15:15:00 +0000] "GET /api/invoices/41207 HTTP/1.1" 403 62' },
+  { technique: "T1190", desc: "Object-level authorization failure named in the log", line: "<134>Aug 27 15:16:00 api01 app: object level authorization failed — user jdoe requested invoice 41208 owned by tenant 9f2b, BOLA" },
+  { technique: "T1213.005", desc: "Slack conversation history pulled by API", line: "<134>Aug 27 15:20:00 slack-audit slack: api_call method=conversations.history channel=C41207ACME user=U9F2B token_type=user count=1000, 41 pages" },
+  { technique: "T1213.005", desc: "Workspace export completed", line: "<134>Aug 27 15:21:00 slack-audit slack: action=export_completed actor=jdoe@acme.com entity=workspace acme date_range=all — 214 channels included" },
+  { technique: "T1562.001", desc: "Pod Security Admission label set back to privileged", line: '<134>Aug 27 15:25:00 k8s-api audit: verb=patch resource=namespaces name=payments object={"metadata":{"labels":{"pod-security.kubernetes.io/enforce":"privileged"}}} user=svc-deploy' },
+  { technique: "T1562.001", desc: "PodSecurity admission plugin disabled on the API server", line: "<134>Aug 27 15:26:00 k8s-master kube-apiserver: starting with --disable-admission-plugins=PodSecurity,NodeRestriction — enforcement off" },
+  { technique: "T1200", desc: "Infusion pump reached by an unauthorized host", line: "<134>Aug 27 15:30:00 biomed-ids claroty: infusion pump BD-Alaris-4412 on 10.20.44.12 contacted by unauthorized host 10.9.9.9, configuration write attempted" },
+  { technique: "T1557", desc: "SS7 firewall rejects a foreign SRI-SM", line: "<134>Aug 27 15:35:00 ss7-fw cellusys: SRI-SM for MSISDN 447700900123 from foreign GT 8821234567 rejected — external GT not in roaming agreement" },
+  { technique: "T1557.004", desc: "WIPS reports a cloned SSID on a new BSSID", line: "<134>Aug 27 15:40:00 wlc01 cisco: duplicate SSID ACME-CORP seen on different BSSID 00:11:22:33:44:55 — not a managed AP, containment started" },
+  { technique: "T1548.003", desc: "doas refuses a command", line: "<85>Aug 27 15:45:00 bsd01 doas: failed command for jdoe: not permitted to run /usr/sbin/pkg_add as root" },
 ];

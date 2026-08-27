@@ -17484,7 +17484,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 796;
+  const CEILING = 775;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -17525,6 +17525,45 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // otherwise unrelated, and counting it would pair them.
   ok(/not_regex[^\n]{0,80}(exclusions are not evidence|continue)/.test(tool),
     "853: …and ignores not_regex conditions, because an exclusion is not evidence of what a rule detects");
+}
+
+// ── 855. EVERY shipped condition survives the seeder's own shape gate ───────
+{
+  // 2.1141.0 shipped a rule that could not match anything. An HTTP Parameter
+  // Pollution pattern used `(?:[^&\\s"]{0,50}&){0,4}` to bridge two occurrences of
+  // a backreference; that is a nested quantifier, and realtimePipeline's
+  // safeRegex() runs isSafeRegexShape on every correlation regex AT MATCH TIME,
+  // logs "regex rejected (potential ReDoS)" and returns undefined. The condition
+  // then evaluates to nothing, forever, and the rule ships enabled and dead.
+  //
+  // CORRECTING that release's own notes: the condition is NOT removed from the
+  // database. resolveRuleLibrary uses this predicate only to decide whether two
+  // same-named rules may MERGE — it never drops a condition, and the row is
+  // written intact. That is what makes this so hard to see by inspection: the
+  // stored rule looks perfect. Two scenarios written for it both missed, which is
+  // the only reason anyone found out.
+  //
+  // The apply tooling now asks the real predicate before writing — but tooling
+  // only guards the patterns that go through it, and a hand-edit does not. This
+  // invariant guards the LIBRARY: every regex condition on every shipped rule,
+  // checked with the same function the seeder uses, so the silent drop cannot
+  // happen again by any route. It caught two more the day it was written, both
+  // hand-edited folds that had crossed the 500-character cap.
+  const { isSafeRegexShape: shapeGate } = await import("../server/customParserEngine");
+  const shipped = resolveRuleLibrary(OUT_OF_BOX_RULES as any, shapeGate) as any[];
+  const dropped: string[] = [];
+  for (const r of shipped) {
+    for (const c of (r.conditions ?? [])) {
+      if (!/regex/i.test(String(c.operator))) continue;
+      // Strip the inline flag EXACTLY as realtimePipeline.safeRegex does before
+      // calling the gate. Checking the raw value instead adds four characters and
+      // fails every pattern between 497 and 500 that the runtime accepts.
+      const body = String(c.value ?? "").replace(/^\(\?[imsx]+\)/i, "");
+      if (!shapeGate(body)) dropped.push(`${r.name} [${body.length} chars]`);
+    }
+  }
+  ok(dropped.length === 0,
+    `855: every shipped regex condition passes isSafeRegexShape — a rejected one is dropped SILENTLY and the rule ships enabled and dead  [${dropped.slice(0, 5).join("; ")}${dropped.length > 5 ? ` … and ${dropped.length - 5} more` : ""}]`);
 }
 
 // ── 854. The name audit answers the PRE-FLIGHT question without a floor ─────

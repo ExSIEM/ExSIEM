@@ -1071,21 +1071,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTechniqueIds: ["T1098.001"],
   },
   {
-    name: "Cloud Security Group Allows All Traffic",
-    description: "Detects creation or modification of cloud security groups/NSGs to allow all inbound traffic (0.0.0.0/0).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(security.*group.*0\\.0\\.0\\.0/0.*allow.*all|NSG.*rule.*any.*any.*allow|firewall.*rule.*0\\.0\\.0\\.0.*any.*permit|security.*group.*all.*traffic.*inbound|cloud.*firewall.*wildcard.*source.*0\\.0\\.0\\.0)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Misconfiguration",
-    alertTitle: "Cloud Security Group Allows All Inbound Traffic",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Kubernetes Privileged Container Running in Production",
     description: "Detects privileged containers running in production Kubernetes namespaces, violating CIS Kubernetes Benchmark 5.2.1.",
     ruleType: "pattern_match",
@@ -1312,21 +1297,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "Package Signature Verification Failed",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1195.002"],
-  },
-  {
-    name: "Application Layer Denial of Service - Slowloris",
-    description: "Detects Slowloris-style HTTP DoS attacks that hold connections open with partial requests to exhaust web server threads.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slowloris.*attack|partial.*HTTP.*header.*connection.*hold|connection.*timeout.*partial.*request.*flood|HTTP.*keep-alive.*exhaustion|web.*server.*connection.*exhaustion.*partial)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Slowloris HTTP DoS Attack Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499.002"],
   },
 
   // ── MITRE T1496 Resource Hijacking Sub-Techniques ────────────────────────────

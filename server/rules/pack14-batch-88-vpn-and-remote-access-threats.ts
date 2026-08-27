@@ -33,7 +33,14 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects GraphQL introspection queries and DoS attempts",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(graphql.*introspection|__schema.*query|graphql.*dos|graphql.*deep.*query|graphql.*batch.*attack|graphql.*circular.*query|graphql.*nested.*query.*deep|graphql.*resource.*exhaustion|graphql.*info.*leak)" },
+      // Rescoped to DoS only, which closes a gap this library has carried since
+      // 2.1140.0 retired an earlier GraphQL duplicate and recorded that its
+      // depth-limit and batching ideas were prose-only. 'GraphQL Introspection
+      // Abuse' next door is PROVEN and owns __schema and IntrospectionQuery.
+      // What no rule read was the OTHER way to hurt a GraphQL server: a query
+      // too deep or too complex to answer, or a thousand operations posted as
+      // one batch. Apollo and graphql-js both name that in the error.
+      { field: "message", operator: "regex", value: "(?i)(query[\\s_-]?depth[^\\n]{0,30}(?:limit|exceed|too deep)|maximum[^\\n]{0,25}(?:complexity|depth)[^\\n]{0,30}exceed|QueryComplexityError|GRAPHQL_(?:VALIDATION_FAILED|MAX_COMPLEXITY)|graphql[^\\n]{0,60}(?:complexity|depth)[^\\n]{0,30}(?:exceed|reject|limit)|(?:too many|batched?)[^\\n]{0,30}operations[^\\n]{0,30}(?:batch|request|limit)|aliases[^\\n]{0,30}(?:limit|exceed)[^\\n]{0,25}graphql)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -300,21 +307,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 97: Healthcare/Medical Device Security ───────────────────────────────
   {
-    name: "Medical Device Network Attack",
-    description: "Detects attacks targeting networked medical devices",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(medical.*device.*attack|infusion.*pump.*hack|pacemaker.*cyber|medical.*iot.*compromise|dicom.*unauthori[sz]ed.*access|hl7.*message.*tamper|FDA.*medical.*device.*vuln|biomedical.*device.*breach|hospital.*device.*intrusion)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Medical Device Network Attack Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1495"],
-  },
-  {
     name: "Healthcare PHI Data Exfiltration",
     description: "Detects a bulk export of Protected Health Information in a single operation - a FHIR $export job, or an Epic Clarity/Caboodle extract reporting thousands of records. Scoped deliberately away from the per-user access-volume rules, which count many small reads and cannot see one large one.",
     ruleType: "pattern_match",
@@ -347,36 +339,6 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 98: Telecommunications Threats ──────────────────────────────────────
-  {
-    name: "SIM Swapping Attack",
-    description: "Detects SIM swap fraud enabling account takeover",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sim.*swap.*attack|sim.*hijack|\\bsimjacking|number.*port.*fraud|SIM.*transfer.*unauthori[sz]ed|mobile.*number.*port.*suspicious|carrier.*fraud.*sim|sim.*change.*unusual|subscriber.*identity.*swap)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "SIM Swap Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "VoIP Toll Fraud Detected",
-    description: "Detects VoIP toll fraud and unauthorized call routing",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(voip.*toll.*fraud|pbx.*hack|sip.*brute.*force|voip.*unauthori[sz]ed.*call|international.*call.*anomaly|sip.*trunk.*abuse|asterisk.*hack.*detect|pbx.*toll.*bypass|sip.*registration.*flood|voip.*credential.*theft)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "VoIP/PBX Toll Fraud Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
-  },
 
   // ── Batch 99: Geopolitical/Nation-State Patterns ──────────────────────────────
   {
@@ -1688,7 +1650,11 @@ export const RULES_PACK14: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       // A FAILED sudo, which is a different finding from 'Sudo Rights Abuse for Privilege Escalation' next door -- that one reads GTFOBins and NOPASSWD:ALL, the successful shape. Every branch here is sudo's own wording, and the old pattern's five prose alternatives were all subsets of the first one.
-      { field: "message", operator: "regex", value: "(?i)(\\buser NOT in sudoers\\b|\\bis not allowed to execute\\b|\\bcommand not allowed\\b|\\b[0-9]{1,2} incorrect password attempts?\\b|pam_unix\\(sudo(?:-i)?:auth\\)[^\\n]{0,70}authentication failure|sudo[^\\n]{0,40}\\bNOT in sudoers\\b|a password is required[^\\n]{0,30}sudo|sudo[^\\n]{0,50}\\bno tty present\\b)" },
+      // 2.1142.0: doas arrived from "Privilege Escalation - sudo/su Abuse",
+      // retired in the same release as a POLICY rule that fired on routine admin.
+      // doas is OpenBSD's sudo and is packaged everywhere now; it was the one
+      // token that rule held which nothing else read.
+      { field: "message", operator: "regex", value: "(?i)(\\buser NOT in sudoers\\b|\\bis not allowed to execute\\b|\\bcommand not allowed\\b|\\b[0-9]{1,2} incorrect password attempts?\\b|pam_unix\\(sudo(?:-i)?:auth\\)[^\\n]{0,70}authentication failure|sudo[^\\n]{0,40}\\bNOT in sudoers\\b|a password is required[^\\n]{0,30}sudo|sudo[^\\n]{0,50}\\bno tty present\\b|\\bdoas\\b[^\\n]{0,50}(?:failed|denied|not permitted))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

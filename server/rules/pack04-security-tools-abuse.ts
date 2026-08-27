@@ -869,21 +869,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── API Security Advanced ──────────────────────────────────────────────────
   {
-    name: "Broken Object Level Authorization (BOLA) Attack",
-    description: "Detects API requests attempting to access other users' resources by manipulating object IDs in API endpoints.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IDOR.*detected|object.*level.*authori[sz]ation.*fail|api.*access.*other.*user.*resource|BOLA.*attempt|horizontal.*privilege.*escalation.*api)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "BOLA/IDOR API Authorization Bypass Attempt",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "API Key Leaked and Used from Unexpected Source",
     description: "Detects API key usage from IP addresses or user agents inconsistent with the key's normal usage pattern.",
     ruleType: "pattern_match",
@@ -978,7 +963,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // from an untrusted peer -- AnyTimeInterrogation, SendRoutingInfoForSM,
       // ProvideSubscriberLocation -- and the SS7 firewall's own screening
       // verdict. A location update inside the home network stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((AnyTimeInterrogation|SendRoutingInfo\\w{0,6}|ProvideSubscriber\\w{0,10}|SendIMSI|UpdateLocation|InsertSubscriberData|RegisterSS|PurgeMS)[^\\n]{0,120}(unexpected|untrusted|foreign|unauthori[sz]ed|not[\\s_-]?permitted|blocked|category[\\s_-]?[23])|(SS7|SIGTRAN|SCCP|\\bMAP\\b)[^\\n]{0,60}(firewall|screening)[^\\n]{0,40}(block|deny|drop|violat)|(SS7|SIGTRAN)[^\\n]{0,40}(intercept|track\\w{0,3}|hijack|fraud|attack)|global[\\s_-]?title[^\\n]{0,60}(spoof|unexpected|not[\\s_-]?registered|untrusted))" },
+      // 2.1142.0 absorbed "SS7 Protocol Attack Indicators", the other half of a
+      // PROVEN pair that read the same MAP operations. Three things were only on
+      // that side: SRI-SM (the SMS-routing query, which is how an interception
+      // starts), SendIdentification and RestoreData, and Diameter -- the protocol
+      // that replaces SS7 on 4G and carries the same attacks.
+      { field: "message", operator: "regex", value: "(?i)((AnyTimeInterrogation|SendRoutingInfo\\w{0,6}|ProvideSubscriber|SendIMSI|UpdateLocation|InsertSubscriberData|RegisterSS|PurgeMS|SRI[-_]?SM|SendIdentification|RestoreData)[^\\n]{0,120}(unexpected|untrusted|foreign|unauthori[sz]ed|blocked|reject|external[\\s_-]?GT)|(SS7|SIGTRAN|SCCP|Diameter|\\bMAP\\b)[^\\n]{0,60}(firewall|screening|filter)[^\\n]{0,40}(block|deny|drop|violat)|(SS7|SIGTRAN)[^\\n]{0,40}(intercept|track|hijack|fraud|attack)|global[\\s_-]?title[^\\n]{0,60}(spoof|unexpected|untrusted))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1339,7 +1329,14 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects slow HTTP denial-of-service attacks that hold connections open with partial requests to exhaust server resources.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bslowloris|slow.*http.*dos|incomplete.*http.*request.*accumulate|connection.*timeout.*flood|partial.*headers.*held.*open)" },
+      // Survivor of THREE slowloris rules. It counts, so it has to match one
+      // held-open connection: nginx writes 'client timed out while reading
+      // client request headers', Apache's mod_reqtimeout writes AH01382,
+      // HAProxy writes the cR termination state, and a 408 on a request that
+      // never finished is the same fact from the access log. The attack is
+      // invisible in any single one of those -- a hundred from one source in
+      // the window is the finding.
+      { field: "message", operator: "regex", value: "(?i)(client timed out[^\\n]{0,60}(?:reading client request header|while reading)|\\bAH013(?:82|83)\\b|mod_reqtimeout[^\\n]{0,50}(?:timeout|exceeded)|request header read timeout|\\bslowloris\\b|\\bslowhttptest\\b|\"[A-Z]{3,7} [^\"\\n]{0,70}\"\\s{1,2}408\\b|termination_state[\\s:=\"']{1,3}cR\\b)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "source_ip" },
     timeWindowMinutes: 5,

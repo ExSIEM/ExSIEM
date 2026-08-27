@@ -1235,7 +1235,13 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects bulk message export or API access to Slack/Teams message history.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Slack.*history.*bulk.*export|Slack.*API.*message.*harvest|Teams.*message.*archive.*export.*bulk|Slack.*token.*conversation.*read.*mass|messaging.*platform.*data.*exfil)" },
+      // Kept apart from 'Slack / Teams Data Exfiltration via Webhook', which is
+      // PROVEN and reads data leaving THROUGH a webhook. This is the other
+      // direction: reading the archive out. conversations.history and
+      // search.messages are the Slack API methods, the export events are what
+      // Enterprise Grid's audit log records, and Graph's
+      // /teams/../channels/../messages is the Teams equivalent.
+      { field: "message", operator: "regex", value: "(?i)(\\b(?:conversations\\.history|conversations\\.replies|search\\.messages|files\\.list)\\b|Slack[^\\n]{0,60}(?:export_started|export_completed|channel_exported|workspace_exported)|\\bExportSession\\b|graph\\.microsoft\\.com[^\\n]{0,80}/teams/[^\\s/]{1,60}/channels/[^\\s/]{1,60}/messages|(?:Slack|Teams)[^\\n]{0,60}(?:bulk|mass)[^\\n]{0,30}(?:export|download|archive)[^\\n]{0,40}\\b[0-9]{3,})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1486,21 +1492,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "AWS Root Account Access Key Created",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098.001"],
-  },
-  {
-    name: "GCP Service Account Key Exported",
-    description: "Detects export of GCP service account private keys which can enable persistent access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GCP.*service.*account.*key.*export|CreateServiceAccountKey.*GCP|serviceAccounts.*keys.*create.*external|GCP.*SA.*private.*key.*download|google.*cloud.*sa.*key.*export)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "GCP Service Account Private Key Exported",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.004"],
   },
 
   // ── Reconnaissance Advanced ────────────────────────────────────────────────

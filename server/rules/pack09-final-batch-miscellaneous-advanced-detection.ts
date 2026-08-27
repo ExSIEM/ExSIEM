@@ -420,21 +420,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1552.001"],
   },
   {
-    name: "Kubernetes Pod Security Admission Controller Bypass",
-    description: "Detects bypass of Kubernetes Pod Security Admission controller.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PodSecurity.*admission.*bypass|k8s.*pod.*security.*admission.*evade|PSA.*controller.*bypass|kubernetes.*admission.*label.*bypass|pod-security\\.kubernetes\\.io.*bypass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Kubernetes Pod Security Admission Controller Bypass",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
-  },
-  {
     name: "CSRF Token Predictability Exploitation",
     description: "Detects exploitation of predictable CSRF tokens in web applications.",
     ruleType: "pattern_match",
