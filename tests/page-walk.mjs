@@ -72,7 +72,16 @@ await ctx.addCookies((await login.headersArray()).filter(h => h.name.toLowerCase
 
 console.log(`\nwalking ${ROUTES.length} routes as ${EMAIL}\n`);
 const broken = [];
-for (const route of ROUTES) {
+// Queue with an attempt counter: a route that fails ONLY transiently (a NAV
+// timeout or the watchdog) gets one retry at the end of the walk. On a shared
+// 1-core runner the server's event loop can stall for seconds — long enough
+// for one goto to time out — without the page being broken at all: CI hit
+// exactly that on /artifacts while the identical production boot walks 93/93
+// locally. A crash screen, JS error, 5xx, empty render or reload loop is
+// never retried, and a second transient failure is recorded as real.
+const queue = ROUTES.map((r) => ({ route: r, attempt: 1 }));
+while (queue.length) {
+  const { route, attempt } = queue.shift();
   if (SKIP[route]) { console.log(`  ⊘ ${route.padEnd(26)} skipped — ${SKIP[route]}`); continue; }
   const errs = [], server5xx = [];
   const onErr = e => errs.push(String(e).split('\n')[0].slice(0, 120));
@@ -132,8 +141,15 @@ for (const route of ROUTES) {
 
   const why = [crashed && 'ERROR SCREEN', empty && 'EMPTY', looped && `RELOADED ${info.loads}×`,
                errs.length && `JS:${errs[0]}`, server5xx.length && `5xx:${server5xx[0]}`].filter(Boolean).join(' | ');
+  const transientOnly = bad && !crashed && !empty && !looped && server5xx.length === 0 &&
+    errs.every((e) => e.startsWith('NAV: ') || e.startsWith('WEDGED'));
+  if (bad && transientOnly && attempt === 1) {
+    console.log(`  ↻ ${route.padEnd(26)} transient (${why}) — will retry once at end of walk`);
+    queue.push({ route, attempt: 2 });
+    continue;
+  }
   ok(!bad, `${route} — ${why}`);
-  if (bad) { broken.push({ route, why }); console.log(`  ✗ ${route.padEnd(26)} ${why}`); }
+  if (bad) { broken.push({ route, why: why + (attempt > 1 ? ' (persisted across retry)' : '') }); console.log(`  ✗ ${route.padEnd(26)} ${why}`); }
   else console.log(`  ✓ ${route.padEnd(26)} ${info.text.slice(0, 52).replace(/\n/g, ' ')}`);
 }
 
