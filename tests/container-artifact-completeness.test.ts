@@ -218,6 +218,28 @@ function main(): void {
       "control: vite really does emit the client into dist/public");
   }
 
+  console.log("\n=== a directory COPY never flattens into the workdir ===");
+  {
+    // Docker COPY of a directory source copies its CONTENTS into the
+    // destination. `COPY drizzle.config.ts shared/ migrations/ ... ./` put
+    // schema.ts at /app/schema.ts instead of /app/shared/schema.ts, so the
+    // entrypoint's drizzle push found no schema and the app container looped
+    // forever on first boot — the documented stack's first CI bring-up proved
+    // it. Every directory source must land in a same-named destination.
+    const df = read("deploy/Dockerfile");
+    const offenders: string[] = [];
+    for (const line of df.split("\n").map((l) => l.trim())) {
+      if (!/^COPY\s/i.test(line)) continue;
+      const toks = line.replace(/^COPY\s+/i, "").split(/\s+/).filter((t) => !t.startsWith("--"));
+      if (toks.length < 2) continue;
+      const dest = toks[toks.length - 1];
+      const dirSources = toks.slice(0, -1).filter((t) => t.endsWith("/"));
+      if (dirSources.length && (dest === "./" || dest === ".")) offenders.push(line);
+    }
+    ok(offenders.length === 0,
+      `no COPY flattens a directory into the workdir${offenders.length ? " — offending: " + offenders.join(" | ") : ""}`);
+  }
+
   console.log(`\n${failed === 0 ? "✅" : "❌"} container-artifact-completeness: ${passed} passed, ${failed} failed`);
   if (failed) {
     console.log("FAILURES:\n - " + fails.join("\n - "));

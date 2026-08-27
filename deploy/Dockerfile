@@ -47,7 +47,17 @@ RUN npm ci --only=production --ignore-scripts && \
 # server serves in production) — there is no client/dist, and copying one made
 # the build fail the first time this Dockerfile was ever built in CI.
 COPY --from=builder --chown=exsiem:exsiem /app/dist ./dist
-COPY --chown=exsiem:exsiem drizzle.config.ts shared/ migrations/ scripts/ VERSION .env.example ./
+# One directory per COPY, each to a SAME-NAMED destination. Docker's COPY
+# flattens a directory source into the destination — the old combined form
+# `COPY drizzle.config.ts shared/ migrations/ scripts/ ... ./` put
+# schema.ts at /app/schema.ts, so drizzle.config's ./shared/schema.ts found
+# nothing and the entrypoint's schema push looped "No schema files found"
+# forever — the app container could never come up (proven on the first CI
+# run that got this far).
+COPY --chown=exsiem:exsiem drizzle.config.ts VERSION .env.example ./
+COPY --chown=exsiem:exsiem shared/ ./shared/
+COPY --chown=exsiem:exsiem migrations/ ./migrations/
+COPY --chown=exsiem:exsiem scripts/ ./scripts/
 # deploy/entrypoint.sh prefers tools/db-push.cjs and only falls back to an
 # opportunistic `npm install drizzle-kit` whose failure is swallowed at image
 # build time. Ship the canonical migrator so startup never depends on that.
