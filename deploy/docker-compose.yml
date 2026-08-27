@@ -154,7 +154,13 @@ services:
     networks:
       - exsiem-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      # clickhouse-client is guaranteed present in the image and the built-in
+      # `default` user is passwordless loopback-only (users.xml), so an
+      # in-container SELECT 1 is the reliable probe; wget stays as a fallback.
+      # The wget-only form sat "unhealthy" through a 200s window on CI while
+      # the same image answered /ping from the host in the clickhouse-schema
+      # job — the probe, not the server, was the failure.
+      test: ["CMD-SHELL", "clickhouse-client -q 'SELECT 1' || wget -q --spider http://127.0.0.1:8123/ping"]
       interval: 10s
       timeout: 5s
       # First boot initializes access management, the exsiem user and database
