@@ -6,7 +6,7 @@
     "wantFields": {
       "parserUsed": "proofpoint-tap-json",
       "category": "*",
-      "level": "warn",
+      "level": "error",
       "user": "*"
     }
   },

@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 302;    // may only grow
+  const FIXED_FLOOR = 308;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -8502,6 +8502,111 @@ const covered = new Set<string>();
     `3cz: CVE, package and image are columns (got ${JSON.stringify(aqua?.fields)})`);
   ok(aqua?.level === "error",
     `3cz: a critical vulnerability is not informational (got ${aqua?.level})`);
+}
+
+// ── 3da. `a || b` where the record carries both, so the richer half is dead ──
+//
+// Found by re-running the dark-rule sweep: for every realistic corpus record,
+// which rules match the RAW line but not the PARSED message? 1412 of the 1440
+// shipped rule conditions read `message` — nothing reads `fields.*` — so a fact
+// that reaches only a typed column is invisible to every shipped detection.
+//
+// Five parsers were building their message with a fallback chain (`a || b`,
+// `a ?? b`) over facts that are not alternatives at all. Real records carry
+// BOTH halves, the first always wins, and the second is dead code that no test
+// covered because no test fed it a record with both.
+{
+  // Defender alerts API: the alert is TITLED "Suspicious PowerShell command
+  // line" and carries the command line — and `Title || (…command line…)` chose
+  // the title. The alert named after the command line never showed it, so
+  // "Encoded PowerShell Execution" (critical, pattern_match, matches `-enc`)
+  // was dark against the one alert Defender raises for exactly that.
+  const dAlert: any = parseLogLine(JSON.stringify({
+    AlertId: "da637852364152340000_-1234567890", Title: "Suspicious PowerShell command line",
+    Category: "Execution", Severity: "High", DeviceName: "desktop-4f9a2b.contoso.com",
+    AccountName: "m.rossi", FileName: "powershell.exe",
+    ProcessCommandLine: "powershell.exe -nop -w hidden -enc SQBFAFgA",
+    DetectionSource: "WindowsDefenderAv", Status: "New" }));
+  ok(/-enc SQBFAFgA/.test(String(dAlert?.message)),
+    `3da: the Defender alert shows the command line it is named after (got ${dAlert?.message})`);
+  ok(/Suspicious PowerShell command line/.test(String(dAlert?.message)),
+    `3da: …without losing the title (got ${dAlert?.message})`);
+
+  // Same defect, same vendor, different API: Defender XDR keeps the command
+  // line in evidence[].processCommandLine and it reached the message nowhere.
+  const dXdr: any = parseLogLine(JSON.stringify({
+    id: "da637933136289666432_-1349860603", incidentId: 88213,
+    title: "Suspicious PowerShell command line", severity: "Medium", category: "Execution",
+    status: "New", detectionSource: "WindowsDefenderAtp",
+    computerDnsName: "fin-ws-2214.corp.example",
+    relatedUser: { userName: "amcguire", domainName: "CORP" },
+    evidence: [{ entityType: "Process", fileName: "powershell.exe",
+      processCommandLine: "powershell.exe -NoP -NonI -W Hidden -Enc JABzAD0ATgBlAHcA" }] }));
+  ok(/-Enc JABzAD0ATgBlAHcA/.test(String(dXdr?.message)),
+    `3da: Defender XDR evidence carries the command line into the message (got ${dXdr?.message})`);
+  ok(dXdr?.fields?.commandLine === "powershell.exe -NoP -NonI -W Hidden -Enc JABzAD0ATgBlAHcA",
+    `3da: …and into a column (got ${JSON.stringify(dXdr?.fields)})`);
+
+  // Proofpoint TAP per-message shape: `threatType` and `classification` are two
+  // different facts — the VECTOR and the VERDICT — and the `??` chain read only
+  // the first. On a record with threatType="url" and classification="phish" the
+  // message said "url", the word *phish* appeared nowhere, and the level test
+  // (/malware|phish|ransom/) saw "url" and filed a confirmed, active phishing
+  // threat at `warn`.
+  const tap: any = parseLogLine(JSON.stringify({
+    GUID: "9f3c1b2d8e7a4c0e", classification: "phish", threatID: "9f3c1b2d",
+    threatStatus: "active", threatType: "url",
+    threatUrl: "http://invoice-payments-secure.example/login",
+    messageTime: "2026-08-10T14:20:12.000Z", recipient: ["amcguire@acme.example"],
+    sender: "billing@vendor-invoices.example", senderIP: "203.0.113.99",
+    subject: "Overdue invoice - action required",
+    quarantineFolder: "Phish", quarantineRule: "inbound-phish" }));
+  ok(/phish/i.test(String(tap?.message)) && /url/i.test(String(tap?.message)),
+    `3da: TAP carries the classification AND the vector (got ${tap?.message})`);
+  ok(tap?.level === "error",
+    `3da: a confirmed active phish is not a warning (got ${tap?.level})`);
+  ok(tap?.fields?.threatClassification === "phish" && tap?.fields?.threatVector === "url",
+    `3da: verdict and vector are separate columns (got ${JSON.stringify(tap?.fields)})`);
+  // The malicious URL is the pivot for "who else was sent this". The IOC sweep
+  // walked threatsInfoMap[] and messageParts[] only, so on this shape — where
+  // the URL is at the top level — the record reached storage with no indicator.
+  ok((tap?.iocs ?? []).includes("url:http://invoice-payments-secure.example/login"),
+    `3da: the phishing URL is an indicator (got ${JSON.stringify(tap?.iocs)})`);
+
+  // A10 TPS: `kv.msg || <the detailed form>` — and every real TPS line carries
+  // msg=, so the detailed form was unreachable. The attack class, the port and
+  // the mitigation VERDICT were in the record and in no searchable text.
+  const a10: any = parseLogLine(
+    'a10-tps A10 Thunder: msg="SYN flood detected" attack_type=syn_flood '
+    + "src=203.0.113.200 dst=192.0.2.50 vip=192.0.2.50 dst_port=443 action=drop");
+  ok(/SYN flood detected/.test(String(a10?.message)),
+    `3da: A10 keeps the vendor's own message (got ${a10?.message})`);
+  ok(/action=drop/.test(String(a10?.message)) && /dst_port=443/.test(String(a10?.message)),
+    `3da: …and the verdict and port it dropped on (got ${a10?.message})`);
+
+  // Signal Sciences: `sigsci_tags` is in the parser's own guard — it recognises
+  // the field, then drops it. The tags ARE the detection; `_msgOrSummary` walks
+  // scalars, so the array was skipped in silence and a blocked SQL-injection
+  // attempt from a sqlmap client was filed at `info`.
+  const sigsci: any = parseLogLine(JSON.stringify({
+    sigsci_request_id: "r-9001", signal_sciences_site: "www-prod",
+    sigsci_tags: ["SQLI", "BACKDOOR"], remoteIP: "203.0.113.9", method: "POST",
+    path: "/login", responseCode: 406, agentResponseCode: 406,
+    userAgent: "sqlmap/1.7", timestamp: "2026-08-03T10:00:00Z" }));
+  ok(/SQLI/.test(String(sigsci?.message)) && /BACKDOOR/.test(String(sigsci?.message)),
+    `3da: the SigSci signals reach the message (got ${sigsci?.message})`);
+  ok(sigsci?.level === "warn",
+    `3da: a blocked SQLi is not informational (got ${sigsci?.level})`);
+  ok(sigsci?.fields?.findingType === "SQLI,BACKDOOR",
+    `3da: …and a column (got ${JSON.stringify(sigsci?.fields)})`);
+  // A tagless, unblocked request must NOT be elevated — the level follows what
+  // the agent reported, and an untagged 200 reported nothing.
+  const sigsciOk: any = parseLogLine(JSON.stringify({
+    sigsci_request_id: "r-9002", signal_sciences_site: "www-prod", sigsci_tags: [],
+    remoteIP: "198.51.100.4", method: "GET", path: "/", responseCode: 200,
+    agentResponseCode: 200, timestamp: "2026-08-03T10:00:01Z" }));
+  ok(sigsciOk?.level === "info",
+    `3da: a clean request stays informational (got ${sigsciOk?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

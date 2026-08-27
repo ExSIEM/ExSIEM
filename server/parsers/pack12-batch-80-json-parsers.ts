@@ -1058,6 +1058,15 @@ export function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
     if (typeof e?.ipAddress === "string") evIocs.push(`ip:${e.ipAddress}`);
   }
   const evFile = ev.find((e: any) => e?.fileName)?.fileName;
+  // evidence[].processCommandLine is the command that ran, and it reached the
+  // message nowhere: the alert titled "Suspicious PowerShell command line",
+  // whose evidence is
+  // `powershell.exe -NoP -NonI -W Hidden -Enc JABzAD0ATgBlAHcA…`, was searchable
+  // only by its title. Nearly every shipped rule condition reads `message`, so
+  // "Encoded PowerShell Execution" — which matches on `-Enc` — could not see the
+  // alert Defender raised for exactly that.
+  const evCmd = ev.find((e: any) => typeof e?.processCommandLine === "string"
+    && e.processCommandLine.trim())?.processCommandLine;
   if (!alertId || !title) return null;
   if (!/^da[0-9a-f]{10}/i.test(String(alertId)) && !/\b(?:ExecutionAlert|DefenderXDR|mdefender|T\d{4})\b/i.test(String(mitreTechniques) + String(category))) return null;
   const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
@@ -1066,7 +1075,7 @@ export function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
     source: "mdefender-xdr",
     level: sevMap[String(severity).toLowerCase()] ?? "warn",
     category: "edr",
-    message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}`,
+    message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}${evCmd ? ` cmd=${String(evCmd).slice(0, 500)}` : ""}`,
     user: safeUser(userName || undefined),
     hostname: deviceName || undefined,
     sourceIp: safeIp(ev.find((e: any) => typeof e?.ipAddress === "string")?.ipAddress),
@@ -1076,6 +1085,7 @@ export function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
     iocs: evIocs.length ? Array.from(new Set(evIocs)) : undefined,
     fields: {
       ...(evFile ? { fileName: String(evFile).slice(0, 300) } : {}),
+      ...(evCmd ? { commandLine: String(evCmd).slice(0, 500) } : {}),
       ...(obj.mitreTechniques?.[0] ? { mitreTechniqueId: String(obj.mitreTechniques[0]) } : {}),
       ...(obj.incidentId != null ? { incidentId: String(obj.incidentId) } : {}),
       ...(obj.detectionSource ? { detectionSource: String(obj.detectionSource) } : {}),

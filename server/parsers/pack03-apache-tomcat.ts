@@ -683,7 +683,19 @@ export function parseA10Networks(line: string): NormalizedLog | null {
     source: "a10-networks",
     level: /attack|ddos|flood|anomaly/i.test(line) ? "warn" : "info",
     category: /ddos|flood|amplif/i.test(kv.attack_type || "") ? "ddos" : "firewall",
-    message: kv.msg || `${kv.attack_type || "event"} src=${kv.src || kv.src_ip} dst=${kv.dst || kv.vip}`,
+    // `kv.msg || <the detailed form>` picks ONE, and every real TPS line carries
+    // `msg=`, so the detailed form was unreachable: `msg="SYN flood detected"
+    // attack_type=syn_flood src=… dst=… dst_port=443 action=drop` reduced to the
+    // four words "SYN flood detected". The attack class, the destination port
+    // and — most of all — the mitigation verdict were all in the record and in
+    // no searchable text, and every shipped rule condition but a handful reads
+    // `message`. Compose, do not choose.
+    message: [kv.msg || `${kv.attack_type || "event"} event`,
+              kv.attack_type && kv.attack_type !== kv.msg ? `attack_type=${kv.attack_type}` : "",
+              (kv.src || kv.src_ip) ? `src=${kv.src || kv.src_ip}` : "",
+              (kv.dst || kv.vip) ? `dst=${kv.dst || kv.vip}` : "",
+              kv.dst_port ? `dst_port=${kv.dst_port}` : "",
+              kv.action ? `action=${kv.action}` : ""].filter(Boolean).join(" ").slice(0, 500),
     sourceIp: safeIp(kv.src || kv.src_ip),
     destinationIp: safeIp(kv.dst || kv.vip),
     port: safePort(kv.dst_port ? parseInt(kv.dst_port) : undefined),

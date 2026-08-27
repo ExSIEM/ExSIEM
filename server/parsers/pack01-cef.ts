@@ -4341,15 +4341,21 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
       // parent) and never mentioned the command line at all — so the single most
       // valuable EDR field, and the one nearly every process-execution rule matches
       // on, was absent from the searchable text.
-      message: obj.Title || obj.Description || obj.AlertName
-        || (obj.ActionType
-            ? [obj.ActionType,
-               obj.FileName || obj.InitiatingProcessFileName || "",
-               obj.ProcessCommandLine || obj.InitiatingProcessCommandLine || "",
-               obj.InitiatingProcessFileName && obj.FileName ? `parent=${obj.InitiatingProcessFileName}` : "",
-               obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : "",
-              ].filter(Boolean).join(" ").trim()
-            : "")
+      //
+      // …but `Title || (…command line…)` picks ONE. The alerts API sends both,
+      // so the alert literally titled "Suspicious PowerShell command line" —
+      // carrying ProcessCommandLine="powershell.exe -nop -w hidden -enc SQBFAFgA"
+      // — reduced to its title and showed no command line at all. Every shipped
+      // rule condition but a handful reads `message`, so "Encoded PowerShell
+      // Execution", which matches on `-enc`, was dark against the one alert
+      // named after it. Compose, do not choose.
+      message: [obj.Title || obj.Description || obj.AlertName || obj.ActionType || "",
+                obj.Title || obj.Description || obj.AlertName ? (obj.ActionType ?? "") : "",
+                obj.FileName || obj.InitiatingProcessFileName || "",
+                obj.ProcessCommandLine || obj.InitiatingProcessCommandLine || "",
+                obj.InitiatingProcessFileName && obj.FileName ? `parent=${obj.InitiatingProcessFileName}` : "",
+                obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : "",
+               ].filter(Boolean).join(" ").trim()
         || JSON.stringify(obj).substring(0, 300),
       sourceIp: safeIp(obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress || obj.LocalIP),
       destinationIp: safeIp(obj.RemoteIP),

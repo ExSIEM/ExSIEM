@@ -1954,6 +1954,42 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "defender-alert-title-shortcircuited-the-command-line",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "defender-xdr-evidence-command-line-never-reached-the-message",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-tap-classification-lost-to-threattype-on-the-per-message-shape",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-tap-top-level-threaturl-reached-no-ioc-list",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "a10-vendor-message-shortcircuited-the-verdict-and-port",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "signal-sciences-guarded-on-sigsci-tags-then-dropped-them",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

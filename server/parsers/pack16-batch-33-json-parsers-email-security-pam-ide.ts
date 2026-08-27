@@ -56,6 +56,22 @@ export function parseProofpointTAPJson(obj: any): NormalizedLog | null {
   const tim = Array.isArray(obj.threatsInfoMap) ? obj.threatsInfoMap : [];
   const threatType = String(obj.threatType ?? obj.classification
     ?? tim[0]?.classification ?? tim[0]?.threatType ?? "email");
+  // …and on the SIAP per-message shape both live at the top level, where the
+  // `??` chain above reaches `threatType` first and the classification is never
+  // read at all. On the corpus record `threatType="url"` and
+  // `classification="phish"`, so the message said "url", the word *phish*
+  // appeared nowhere, "Phishing Email Detected" could not match the very record
+  // Proofpoint quarantined into a folder named Phish — and the level test below
+  // (/malware|phish|ransom/) saw "url" and filed an active, confirmed phishing
+  // threat at `warn`.
+  //
+  // The vector and the classification are two different facts: "phish,
+  // delivered as a link" and "phish, delivered as an attachment" call for
+  // different response. Carry both.
+  const ppVector = String(obj.threatType ?? tim[0]?.threatType ?? "");
+  const ppClass = String(obj.classification ?? tim[0]?.classification ?? "");
+  const ppDescriptor =
+    Array.from(new Set([ppClass, ppVector].filter(Boolean))).join("/") || threatType;
   const sender = String(obj.sender ?? "unknown");
   const recipList: string[] = Array.isArray(obj.recipients ?? obj.recipient)
     ? (obj.recipients ?? obj.recipient) : [obj.recipients ?? obj.recipient].filter(Boolean);
@@ -82,12 +98,19 @@ export function parseProofpointTAPJson(obj: any): NormalizedLog | null {
     }
     if (typeof t?.threatUrl === "string" && /^https?:\/\//.test(t.threatUrl)) ppIocs.push(`url:${t.threatUrl}`);
   }
+  // The same URL sits at the TOP level on the per-message shape, and this loop
+  // walked only threatsInfoMap[] and messageParts[] — so a record whose whole
+  // content is one malicious link reached storage with an empty `iocs`. The URL
+  // is the pivot for "who else was sent this", and it was in the record.
+  if (typeof obj.threatUrl === "string" && /^https?:\/\//.test(obj.threatUrl)) {
+    ppIocs.push(`url:${obj.threatUrl}`);
+  }
   return {
     timestamp: new Date(obj.messageTime ?? obj.eventTime ?? Date.now()),
     source: "proofpoint-tap",
-    level: /malware|phish|ransom/i.test(threatType) ? "error" : "warn",
+    level: /malware|phish|ransom/i.test(ppDescriptor) ? "error" : "warn",
     category: "email_security",
-    message: [`Proofpoint TAP: ${threatType} from ${sender}`,
+    message: [`Proofpoint TAP: ${ppDescriptor} from ${sender}`,
               recipients ? `to=${recipList.slice(0, 5).join(",")}` : "",
               subject ? `— ${subject}` : "",
               disposition ? `[${disposition}]` : "",
@@ -114,8 +137,11 @@ export function parseProofpointTAPJson(obj: any): NormalizedLog | null {
       // .classification, so it was never reached. "malware, delivered as an
       // attachment" and "malware, delivered as a link" call for different
       // response, and the record distinguishes them.
-      ...(tim[0]?.threatType ? { threatVector: String(tim[0].threatType).slice(0, 60) } : {}),
-      ...(tim[0]?.classification ? { threatClassification: String(tim[0].classification).slice(0, 60) } : {}),
+      // Read from the top level as well — on the per-message shape neither of
+      // these lives in threatsInfoMap[], so both columns were empty on exactly
+      // the records that name them.
+      ...(ppVector ? { threatVector: ppVector.slice(0, 60) } : {}),
+      ...(ppClass ? { threatClassification: ppClass.slice(0, 60) } : {}),
     },
     rawLine: JSON.stringify(obj),
     parserUsed: "proofpoint-tap-json",

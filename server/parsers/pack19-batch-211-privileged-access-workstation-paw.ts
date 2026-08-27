@@ -1911,12 +1911,29 @@ export function parseSignalSciencesB218Json(line: string): NormalizedLog | null 
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.sigsci_request_id && !obj.signal_sciences_site && !obj.sigsci_tags) return null;
+    // `sigsci_tags` is in this parser's own guard on the line above — the parser
+    // recognises the field, then drops it. Those tags ARE the detection: a
+    // request tagged ["SQLI","BACKDOOR"] and answered 406 by the agent is the
+    // whole reason a Signal Sciences feed exists, and neither word reached the
+    // message, any field, or the level. `_msgOrSummary` walks scalars, so the
+    // array was skipped in silence and a blocked SQL-injection attempt from a
+    // sqlmap client filed at `info`, alongside routine traffic.
+    const sigsciTags: string[] = Array.isArray(obj.sigsci_tags)
+      ? obj.sigsci_tags.filter((t: any) => typeof t === "string").slice(0, 20)
+      : typeof obj.sigsci_tags === "string" ? [obj.sigsci_tags] : [];
+    // 406 is how the SigSci agent reports that IT blocked the request — a
+    // reported enforcement action, not an inference from the tags.
+    const sigsciBlocked = obj.agentResponseCode === 406 || obj.responseCode === 406;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Signal Sciences",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: obj.severity || obj.level
+        ? mapSeverity(obj.severity || obj.level)
+        : (sigsciTags.length || sigsciBlocked) ? "warn" : "info",
       category: "security",
-      message: _msgOrSummary(obj),
+      message: [_msgOrSummary(obj),
+                sigsciTags.length ? `sigsci_tags=${sigsciTags.join(",")}` : ""]
+        .filter(Boolean).join(" ").slice(0, 600),
       // Signal Sciences names the client address `remoteIP` — src_ip is not in
       // its request schema, so every WAF request arrived with no attacker IP:
       // the one field a WAF feed exists to give you. `agentResponseCode` is how
@@ -1925,10 +1942,14 @@ export function parseSignalSciencesB218Json(line: string): NormalizedLog | null 
       // Stump Industries, LLC
       sourceIp: safeIp(obj.remoteIP || obj.remote_ip || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      action: obj.agentResponseCode === 406 || obj.responseCode === 406 ? "blocked"
+      action: sigsciBlocked ? "blocked"
         : obj.agentResponseCode !== undefined ? "allowed" : undefined,
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host || (typeof obj.signal_sciences_site === "string" ? obj.signal_sciences_site : undefined),
+      fields: sigsciTags.length ? {
+        findingType: sigsciTags.join(",").slice(0, 200),
+        ...(sigsciBlocked ? { outcome: "blocked" } : {}),
+      } : undefined,
       rawLine: line,
       parserUsed: "parseSignalSciencesB218Json",
     };
