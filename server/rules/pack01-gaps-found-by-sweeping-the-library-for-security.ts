@@ -708,7 +708,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // event its only single-event rule. A browser using DoH normally -- which
       // Firefox and Chrome both do by default -- stays quiet: the tunnel or
       // exfil wording has to be beside it.
-      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(\\btunnel|\\bexfil|\\bcovert)|\\bDoH\\b[^\\n]{0,24}(\\btunnel|\\bexfil|\\bcovert|\\bc2|\\bbeacon)|(\\btunnel|\\bexfil|\\bcovert|\\bc2)[^\\n]{0,24}\\bDoH\\b|\\biodine|\\bdnscat|\\bdns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(\\bTXT|\\bNULL)\\s|[a-zA-Z0-9+/=-]{30,}\\.[a-z0-9.-]{2,30}\\t|long.*subdomain.*dns|named.*query.*base64)" },
+      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(\\btunnel|\\bexfil|\\bcovert)|\\bDoH\\b[^\\n]{0,24}(\\btunnel|\\bexfil|\\bcovert|\\bc2|\\bbeacon)|(\\btunnel|\\bexfil|\\bcovert|\\bc2)[^\\n]{0,24}\\bDoH\\b|\\biodine|\\bdnscat|\\bdns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(\\bTXT|\\bNULL)\\s|[a-zA-Z0-9+/=-]{30,200}\\.[a-z0-9.-]{2,30}\\t|long.*subdomain.*dns|named.*query.*base64)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
