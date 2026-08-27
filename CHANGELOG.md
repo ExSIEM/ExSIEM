@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1148.0] - 2026-08-27
+
+### Fixed
+- **Windows 4625 decodes `FailureReason`.** `%%2313`, `%%2307`, `%%2309` and the rest are substitution codes resolved by the Event Viewer, not text; a forwarder sends the raw number. The decoded reason is published with the code alongside it.
+- **Sysmon `Hashes` is no longer cut mid-digest** at 32 characters.
+- **SentinelOne Deep Visibility publishes the whole SHA-256** in both its syslog and JSON parsers.
+- **Anchore publishes the whole image digest** instead of a 20-character stub.
+- **No empty assignments on records that do not carry the field** — a slapd RESULT line (`dn= ip=`), an osquery pack row (`user= pid=`), an Azure Front Door block (`uri=""`), and the Windows logon message's `from=?` / `auth=?`.
+
 ## [2.1147.0] - 2026-08-27
 
 ### Search stopped pretending to be one thing
