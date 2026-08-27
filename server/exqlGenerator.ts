@@ -298,6 +298,27 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
   }
 
   if (!exql || !v.valid) return null;
+
+  // V72-AI-001 indicator preservation: a structurally valid query that DROPPED
+  // or mangled an explicit high-signal indicator from the analyst's request
+  // (an IP, hash, or CVE literal) is semantically wrong no matter how clean
+  // its syntax — in the V72 reproduction such a query answered a live
+  // brute-force fixture with a confident zero. When any explicit indicator
+  // from the request is absent from the generated query, refuse the AI
+  // translation: the heuristic translator (the caller's fallback) constructs
+  // the documented canonical pivot (ip:/hash:/cve:) for exactly these.
+  const indicators = [
+    ...(nl.match(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g) ?? []),
+    ...(nl.match(/\b[a-f0-9]{64}\b|\b[a-f0-9]{40}\b|\b[a-f0-9]{32}\b/gi) ?? []),
+    ...(nl.match(/\bCVE-\d{4}-\d{4,7}\b/gi) ?? []),
+  ];
+  const exqlLower = exql.toLowerCase();
+  const missing = indicators.filter((i) => !exqlLower.includes(i.toLowerCase()));
+  if (missing.length > 0) {
+    log.warn(`generateExQL: model output dropped explicit indicator(s) [${missing.join(", ")}] — refusing the translation in favor of the canonical heuristic pivot`);
+    return null;
+  }
+
   return { exql, origin: "ai", modelUsed: resp.modelUsed, corrected };
 }
 

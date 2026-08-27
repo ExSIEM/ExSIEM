@@ -1828,6 +1828,24 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             ) as Filter["operator"];
             return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: wMatch[4].trim() };
           }
+          // field:value shortcut INSIDE a where clause (V72-AI-001). The AI
+          // generator — and any analyst copying base-filter syntax — writes
+          // `where src:198.51.100.44 AND port:22`. These leaves parsed to null
+          // and were SILENTLY DROPPED by the AND/OR assembly below: dropping
+          // an AND leaf WIDENS the filter (rows the analyst excluded come
+          // back), and in the V72 reproduction the dropped source-IP leaf left
+          // an aggregate query that matched nothing — reported as a
+          // confident "No results found" on live brute-force telemetry.
+          // Accept the colon form with the same alias map as everything else
+          // (src → sourceIp); numeric/IP-shaped values compare exact, text
+          // values match contains — the base-filter semantics.
+          const cMatch = clause.match(/^([\w.]+):(?:(['"])(.+?)\2|(\S+))$/);
+          if (cMatch) {
+            const nf = normalizeField(cMatch[1]);
+            const val = (cMatch[3] ?? cMatch[4]).trim();
+            const exactish = /^[0-9.:a-fA-F]+$/.test(val) && /\d/.test(val);
+            return { field: nf, rawField: cMatch[1] !== nf ? cMatch[1] : undefined, operator: exactish ? "=" : "contains", value: val };
+          }
           return null;
         };
 

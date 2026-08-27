@@ -947,17 +947,39 @@ async function performAiLogSearch(query: string, filters: {
   // rewrote past its own evidence is not a lagging index, and telling the
   // analyst it is sends them off to wait for nothing.
   let fallbackReason: "indexing-lag" | "query-rewrite" | null = null;
-  if (result.success && result.totalCount === 0 && !result.aggregation && !result.timechart && tenantId) {
-    // servesFallback: this surface REPLACES the rows and the count below, so the
-    // warning must describe the ExQL's zero, not "the search"'s.
-    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: true });
+  // V72-AI-001: the consistency contract must be INDEPENDENT of presentation
+  // mode. This check used to skip aggregate/timechart results entirely, so an
+  // AI-generated `… | count by user,dst` that matched nothing sailed past the
+  // fallback and answered a live brute-force fixture with an unqualified
+  // "No results found" and low-risk analysis — while plain source-IP search
+  // found 27 events. Aggregates now run the same probe; they don't REPLACE
+  // their (shape-incompatible) result with fallback rows, but they surface
+  // the matching evidence, a loud warning, and a false-negative flag that
+  // suppresses the no-result/low-risk narrative below.
+  const isAggregatePresentation = !!(result.aggregation || result.timechart);
+  let aggregateFallbackEvidence: { total: number; rows: any[] } | null = null;
+  if (result.success && result.totalCount === 0 && tenantId) {
+    // servesFallback (non-aggregate only): this surface REPLACES the rows and
+    // the count below, so the warning must describe the ExQL's zero, not "the
+    // search"'s.
+    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: !isAggregatePresentation });
     if (probe) {
       consistencyWarnings = probe.warnings;
-      if (probe.fallbackTotal > 0) {
+      if (probe.fallbackTotal > 0 && !isAggregatePresentation) {
         fallbackServed = true;
         fallbackReason = probe.fallbackReason;
         result.rows = probe.fallbackRows;
         result.totalCount = probe.fallbackTotal;
+      } else if (probe.fallbackTotal > 0 && isAggregatePresentation) {
+        // Aggregate zero with matching raw evidence: the executed query — not
+        // the estate — produced the zero. Keep the aggregate result shape,
+        // attach the evidence, and never let this read as a true no-match.
+        fallbackReason = probe.fallbackReason;
+        aggregateFallbackEvidence = { total: probe.fallbackTotal, rows: probe.fallbackRows.slice(0, 50) };
+        consistencyWarnings = [
+          `The generated aggregate query matched 0 events, but ${probe.fallbackTotal} accepted event(s) in this tenant match the search terms — this is a query fault, not an absence of activity. The matching evidence is attached; rewrite the query (or use the suggested direct filter) for a verified aggregate.`,
+          ...probe.warnings,
+        ];
       } else if (probe.warnings.length === 0) {
         consistencyWarnings = [
           probe.tenantEventsInWindow > 0
@@ -976,9 +998,24 @@ async function performAiLogSearch(query: string, filters: {
     void recordSuccessfulGeneration(query, exqlQuery, result.totalCount, tenantId);
   }
 
-  // Step 3: Build AI summary (works without LLM — keyword-based fallback)
-  const aiSummary = buildSearchSummary(query, result);
-  const threatAnalysis = buildThreatAnalysis(result);
+  // Step 3: Build AI summary (works without LLM — keyword-based fallback).
+  // V72-AI-001: when an aggregate zero has matching raw evidence, the
+  // "No results found" / low-risk narrative is a false negative — replace it
+  // with a qualified statement and do NOT synthesize a risk conclusion the
+  // executed query cannot support.
+  let aiSummary: string;
+  let threatAnalysis: { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] };
+  if (aggregateFallbackEvidence) {
+    aiSummary = `The generated aggregate query returned 0 direct results, but ${aggregateFallbackEvidence.total} matching event(s) exist in this tenant's evidence store — treat this as a query fault, NOT as an absence of activity. Review the attached evidence and refine the query.`;
+    threatAnalysis = {
+      riskLevel: "unverified",
+      suspiciousActivities: [`${aggregateFallbackEvidence.total} event(s) matching the search terms were found by the evidence-store control — the aggregate query did not evaluate them.`],
+      recommendations: ["Re-run with a direct filter (e.g. sourceIp:<ip>) or the attached suggested query before drawing any risk conclusion."],
+    };
+  } else {
+    aiSummary = buildSearchSummary(query, result);
+    threatAnalysis = buildThreatAnalysis(result);
+  }
 
   return {
     // Legacy fields (for existing log-search page)
@@ -1005,6 +1042,17 @@ async function performAiLogSearch(query: string, filters: {
     // fallback rather than the search tier (B50-UI-002) — the UI must present
     // them as fallback evidence with the accompanying warning.
     hotStoreFallback: fallbackServed,
+    // V72-AI-001: an aggregate query that returned zero while matching raw
+    // evidence exists. The aggregate result shape is kept (rows/counts above
+    // describe the EXECUTED query); this block carries the evidence-store
+    // control so the UI can show "0 direct results — but N matching events
+    // exist" prominently, never as a verified aggregate.
+    ...(aggregateFallbackEvidence ? { aggregateFallbackEvidence } : {}),
+    // Machine-readable reliability of this answer: "direct" (the executed
+    // query's own results), "fallback" (rows replaced by evidence-store
+    // matches), or "unverified-zero" (aggregate zero contradicted by matching
+    // evidence — no risk conclusion may be drawn from it).
+    reliability: aggregateFallbackEvidence ? "unverified-zero" : fallbackServed ? "fallback" : "direct",
     // WHICH fault the fallback covered for: "indexing-lag" (events accepted but
     // not yet searchable — retrying works) or "query-rewrite" (events indexed
     // and searchable, the executed ExQL missed them — the query has to change).
