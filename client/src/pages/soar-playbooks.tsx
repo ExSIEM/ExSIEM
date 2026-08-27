@@ -9,11 +9,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useRole } from "@/hooks/useRole";
 import { apiJson } from "@/lib/queryClient";
+import { relativeTime } from "@/lib/relativeTime";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
 import { AiPlaybookGenerateDialog, type AiDraft } from "@/components/AiPlaybookGenerateDialog";
@@ -32,6 +38,11 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
+  MoreHorizontal,
+  Rows3,
+  AlignJustify,
+  TrendingUp,
+  CircleSlash,
   Zap,
   Plus,
   Play,
@@ -1509,6 +1520,15 @@ export default function SoarPlaybooksPage() {
     ...pendingApprovals,
     ...executions.filter((e) => e.status !== "waiting_approval"),
   ].slice(0, Math.max(10, pendingApprovals.length + 5));
+  // Row density. Persisted per browser: an operator who works this page daily
+  // sets it once. localStorage can throw (blocked storage, sandboxed embeds).
+  const [density, setDensity] = useState<"comfortable" | "compact">(() => {
+    try { return localStorage.getItem("soar-density") === "compact" ? "compact" : "comfortable"; }
+    catch { return "comfortable"; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("soar-density", density); } catch { /* storage unavailable */ }
+  }, [density]);
   const activePlaybooks = playbooks.filter((p) => p.isEnabled);
   const totalExecutions = playbooks.reduce((sum, p) => sum + (p.executionCount || 0), 0);
   const successRate =
@@ -1517,6 +1537,13 @@ export default function SoarPlaybooksPage() {
           (playbooks.reduce((sum, p) => sum + (p.successCount || 0), 0) / totalExecutions) * 100,
         )
       : 0;
+  // Context for the health strip: a bare count says nothing about whether the
+  // automation estate is in good shape. These are all derived from data already
+  // on the page — no extra request.
+  const templateCount = playbooks.filter((p) => p.isTemplate).length;
+  const disabledCount = playbooks.length - activePlaybooks.length;
+  const neverRunCount = playbooks.filter((p) => !(p.executionCount || 0)).length;
+  const failedExecutions = playbooks.reduce((sum, p) => sum + (p.failureCount || 0), 0);
 
   // Every playbook the SOAR engine can execute must be listed here. The engine
   // does not consult isTemplate before running a playbook, so hiding template-
@@ -1555,11 +1582,11 @@ export default function SoarPlaybooksPage() {
         backTo="/"
       />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <h2 className="text-2xl font-bold">Security Orchestration & Automated Response</h2>
-            <p className="text-muted-foreground">Create and manage automated response playbooks for security incidents</p>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+          <div className="min-w-0">
+            <h2 className="text-xl font-semibold tracking-tight">Security Orchestration &amp; Automated Response</h2>
+            <p className="text-sm text-muted-foreground">Create and manage automated response playbooks for security incidents</p>
           </div>
           <div className="flex items-center gap-2">
           <AiPlaybookGenerateDialog />
@@ -1756,51 +1783,58 @@ export default function SoarPlaybooksPage() {
           </DialogContent>
         </Dialog>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-          <Card>
-            <CardContent className="p-4">
+        {/* ── Automation health strip ──────────────────────────────────────
+            Four hollow cards ("52 Total Playbooks") stated numbers and nothing
+            else: a 22% success rate carried a GREEN check, reading as healthy
+            when it is the single worst number on the page. Each figure now
+            carries the one line of context that makes it actionable, and the
+            success rate is coloured by its own value. */}
+        <div className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border lg:grid-cols-4">
+          {[
+            {
+              key: "total",
+              icon: Zap,
+              value: playbooks.length,
+              label: "Playbooks",
+              sub: `${templateCount} from the out-of-box library`,
+              tone: "text-primary",
+            },
+            {
+              key: "enabled",
+              icon: CheckCircle,
+              value: activePlaybooks.length,
+              label: "Enabled",
+              sub: disabledCount === 0 ? "all available to trigger" : `${disabledCount} disabled`,
+              tone: "text-emerald-500",
+            },
+            {
+              key: "runs",
+              icon: Play,
+              value: totalExecutions,
+              label: "Executions",
+              sub: neverRunCount > 0 ? `${neverRunCount} playbooks never run` : "every playbook has run",
+              tone: "text-violet-400",
+            },
+            {
+              key: "rate",
+              icon: successRate >= 80 ? TrendingUp : AlertTriangle,
+              value: `${successRate}%`,
+              label: "Success rate",
+              sub: failedExecutions > 0 ? `${failedExecutions} run${failedExecutions === 1 ? "" : "s"} failed or errored` : "no failed runs",
+              tone: successRate >= 80 ? "text-emerald-500" : successRate >= 50 ? "text-amber-500" : "text-red-500",
+            },
+          ].map((m) => (
+            <div key={m.key} className="group relative bg-card px-4 py-3.5 transition-colors hover:bg-accent/40">
               <div className="flex items-center gap-2">
-                <Zap className="h-5 w-5 text-blue-600" />
-                <div>
-                  <p className="text-2xl font-bold">{playbooks.length}</p>
-                  <p className="text-sm text-muted-foreground">Total Playbooks</p>
-                </div>
+                <m.icon className={`h-3.5 w-3.5 ${m.tone}`} />
+                <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{m.label}</span>
               </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <CheckCircle className="h-5 w-5 text-green-600" />
-                <div>
-                  <p className="text-2xl font-bold">{activePlaybooks.length}</p>
-                  <p className="text-sm text-muted-foreground">Active Playbooks</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <Play className="h-5 w-5 text-purple-600" />
-                <div>
-                  <p className="text-2xl font-bold">{totalExecutions}</p>
-                  <p className="text-sm text-muted-foreground">Total Executions</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <CheckCircle className="h-5 w-5 text-green-600" />
-                <div>
-                  <p className="text-2xl font-bold">{successRate}%</p>
-                  <p className="text-sm text-muted-foreground">Success Rate</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+              <p className={`mt-1 text-2xl font-semibold tabular-nums leading-none ${m.key === "rate" ? m.tone : "text-foreground"}`}>
+                {m.value}
+              </p>
+              <p className="mt-1.5 truncate text-xs text-muted-foreground" title={m.sub}>{m.sub}</p>
+            </div>
+          ))}
         </div>
 
         {/* Visual Builder Section */}
@@ -1926,9 +1960,34 @@ export default function SoarPlaybooksPage() {
                   </Select>
                 </div>
 
-                <p className="text-sm text-muted-foreground" data-testid="playbook-visible-count">
-                  Showing {visiblePlaybooks.length} of {playbooks.length} playbook{playbooks.length === 1 ? "" : "s"}
-                </p>
+                {/* The count line used to sit alone under the filters. Pairing
+                    it with the density control gives the row a job and keeps the
+                    control next to the list it reflows. */}
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm text-muted-foreground" data-testid="playbook-visible-count">
+                    Showing {visiblePlaybooks.length} of {playbooks.length} playbook{playbooks.length === 1 ? "" : "s"}
+                  </p>
+                  <div className="flex items-center rounded-lg border border-border p-0.5" role="group" aria-label="Row density">
+                    {([["comfortable", Rows3, "Comfortable"], ["compact", AlignJustify, "Compact"]] as const).map(([mode, Icon, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setDensity(mode)}
+                        aria-pressed={density === mode}
+                        title={`${label} rows`}
+                        data-testid={`density-${mode}`}
+                        className={`flex h-7 w-8 items-center justify-center rounded-md transition-colors ${
+                          density === mode
+                            ? "bg-primary/15 text-primary"
+                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span className="sr-only">{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 {visiblePlaybooks.length === 0 ? (
                   <Card>
@@ -1947,144 +2006,195 @@ export default function SoarPlaybooksPage() {
                     </CardContent>
                   </Card>
                 ) : (
-              <div className="grid gap-4">
-                {visiblePlaybooks.map((playbook) => (
-                  <Card key={playbook.id} className={!playbook.isEnabled ? "opacity-60" : ""}>
-                    <CardContent className="p-6">
-                      <div className="flex items-start justify-between">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-2 mb-2">
-                            {playbook.icon && (
-                              <img src={playbook.icon} alt="" className="h-7 w-7 rounded object-contain shrink-0" />
-                            )}
-                            <h3 className="text-lg font-semibold">{playbook.name}</h3>
-                          </div>
-                          {/* Badges get their own wrapping row. Sharing a row
-                              with the title let a long category name wrap
-                              mid-badge and squeeze the title onto two lines. */}
-                          <div className="flex flex-wrap items-center gap-2 mb-3">
-                            <Badge className={`${getCategoryColor(playbook.category)} whitespace-nowrap`}>
-                              {categoryLabel(playbook.category)}
-                            </Badge>
-                            <Badge variant="outline" className="whitespace-nowrap">
-                              {triggerLabel(playbook.triggerType)}
-                            </Badge>
-                            {playbook.requiresApproval && (
-                              <Badge variant="secondary" className="whitespace-nowrap">Requires Approval</Badge>
-                            )}
-                            {playbook.isTemplate && (
-                              <Badge variant="outline" className="whitespace-nowrap" title="Also listed under Templates">Template</Badge>
-                            )}
-                          </div>
-                          <p className="text-muted-foreground mb-4">{playbook.description}</p>
-                          <div className="flex items-center gap-6 text-sm">
-                            <div className="flex items-center gap-1">
-                              <Play className="h-4 w-4" />
-                              <span>{playbook.executionCount || 0} runs</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <CheckCircle className="h-4 w-4 text-green-600" />
-                              <span>{playbook.successCount || 0} success</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <XCircle className="h-4 w-4 text-red-600" />
-                              <span>{playbook.failureCount || 0} failed</span>
-                            </div>
-                            {playbook.lastExecutedAt && (
-                              <div className="flex items-center gap-1 text-muted-foreground">
-                                <Clock className="h-4 w-4" />
-                                <span>Last: {playbook.lastExecutedAt && !isNaN(new Date(playbook.lastExecutedAt).getTime()) ? new Date(playbook.lastExecutedAt).toLocaleString() : "Never"}</span>
-                              </div>
-                            )}
-                          </div>
+              /* ── Playbook rows ────────────────────────────────────────────
+                  The old card spent ~220px of height per playbook on three
+                  lines of content, so the 52 shipped playbooks were a ~12,000px
+                  scroll, and every row carried EIGHT competing controls — a
+                  switch, three labelled buttons and four unlabelled icons, with
+                  an unlabelled destructive delete sitting next to edit. These
+                  rows lead with the one thing being scanned for (name, health,
+                  when it last ran), keep Run as the single primary action, and
+                  put everything else behind one menu. Compact mode drops the
+                  description for a pure index. */
+              <div className="overflow-hidden rounded-xl border border-border">
+                {visiblePlaybooks.map((playbook) => {
+                  const runs = playbook.executionCount || 0;
+                  const ok = playbook.successCount || 0;
+                  const bad = playbook.failureCount || 0;
+                  const pct = runs > 0 ? Math.round((ok / runs) * 100) : null;
+                  const lastAt = playbook.lastExecutedAt && !isNaN(new Date(playbook.lastExecutedAt).getTime())
+                    ? new Date(playbook.lastExecutedAt) : null;
+                  // A status rail carries the state a switch alone cannot: never
+                  // run is not the same as healthy, and a playbook whose runs
+                  // mostly fail should not look like one that has never failed.
+                  const rail = !playbook.isEnabled ? "bg-muted-foreground/30"
+                    : runs === 0 ? "bg-muted-foreground/40"
+                    : pct !== null && pct >= 80 ? "bg-emerald-500"
+                    : pct !== null && pct >= 50 ? "bg-amber-500"
+                    : "bg-red-500";
+                  return (
+                    <div
+                      key={playbook.id}
+                      data-testid="playbook-row"
+                      className={`group relative flex items-center gap-4 border-b border-border bg-card px-4 transition-colors last:border-b-0 hover:bg-accent/40 ${
+                        density === "compact" ? "py-2.5" : "py-3.5"
+                      } ${playbook.isEnabled ? "" : "opacity-60"}`}
+                    >
+                      <span className={`absolute inset-y-0 left-0 w-[3px] ${rail}`} aria-hidden="true" />
+
+                      {playbook.icon ? (
+                        <img src={playbook.icon} alt="" className="h-8 w-8 shrink-0 rounded-md object-contain" />
+                      ) : (
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                          <Zap className="h-4 w-4" />
                         </div>
-                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                          <Switch
-                            checked={playbook.isEnabled}
-                            onCheckedChange={(v) => toggleMutation.mutate({ id: playbook.id, isEnabled: v })}
-                            aria-label={`${playbook.isEnabled ? 'Disable' : 'Enable'} ${playbook.name}`}
-                          />
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              const offenseId = window.prompt(
-                                "Dry-run against an offense (optional). Enter an offense UUID to template the steps with its data, or leave blank to dry-run without context:"
-                              );
-                              if (offenseId === null) return; // user cancelled
-                              dryRunMutation.mutate({ playbookId: playbook.id, offenseId: offenseId.trim() || undefined });
-                            }}
-                            disabled={dryRunMutation.isPending}
-                            title="Walk through steps without side effects — see what each action would do"
-                          >
-                            {dryRunMutation.isPending && dryRunMutation.variables?.playbookId === playbook.id ? (
-                              <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-                            ) : (
-                              <TestTube className="h-4 w-4 mr-1" />
-                            )}
-                            Test
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => executeMutation.mutate(playbook.id)}
-                            disabled={!playbook.isEnabled || executeMutation.isPending}
-                            title={!playbook.isEnabled ? "Enable the playbook to run it" : "Run playbook now"}
-                          >
-                            <Play className="h-4 w-4 mr-1" />
-                            Run
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openVisualBuilder(playbook)}
-                            className="border-blue-700 text-blue-400 hover:bg-blue-950 hover:text-blue-200"
-                          >
-                            <LayoutDashboard className="h-4 w-4 mr-1" />
-                            Visual Builder
-                          </Button>
-                          <AiRefinePlaybookDialog playbook={playbook} />
-                          <PlaybookHistoryDialog playbook={playbook} />
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setEditPlaybook({
-                                name: playbook.name,
-                                description: playbook.description || "",
-                                category: playbook.category,
-                                triggerType: playbook.triggerType,
-                                isEnabled: playbook.isEnabled,
-                                requiresApproval: playbook.requiresApproval || false,
-                                priority: playbook.priority || 5,
-                                icon: playbook.icon ?? null,
-                              });
-                              setSelectedPlaybook(playbook);
-                              setIsEditOpen(true);
-                            }}
-                            aria-label={`Edit ${playbook.name}`}
-                            title={`Edit ${playbook.name}`}
-                          >
-                            <Edit className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              if (confirm(`Delete playbook "${playbook.name}"? This cannot be undone.`)) {
-                                deleteMutation.mutate(playbook.id);
-                              }
-                            }}
-                            aria-label={`Delete ${playbook.name}`}
-                            title={`Delete ${playbook.name}`}
-                          >
-                            <Trash2 className="h-4 w-4 text-red-600" />
-                          </Button>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        {/* Compact mode must keep a CONSTANT row height — an
+                            approval chip wrapping to a second line broke the
+                            scan rhythm exactly where density was the point. */}
+                        <div className={`flex items-center gap-x-2 gap-y-1 ${density === "compact" ? "flex-nowrap overflow-hidden" : "flex-wrap"}`}>
+                          <h3 className="truncate text-sm font-semibold text-foreground">{playbook.name}</h3>
+                          <Badge className={`${getCategoryColor(playbook.category)} whitespace-nowrap px-1.5 py-0 text-[10px] font-medium`}>
+                            {categoryLabel(playbook.category)}
+                          </Badge>
+                          <span className="whitespace-nowrap text-[11px] text-muted-foreground">
+                            {triggerLabel(playbook.triggerType)}
+                          </span>
+                          {playbook.requiresApproval && (
+                            <span
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                              title="Runs are held for human approval before any step executes"
+                            >
+                              <Shield className="h-2.5 w-2.5" /> Approval
+                            </span>
+                          )}
                         </div>
+                        {density === "comfortable" && playbook.description && (
+                          <p className="mt-0.5 truncate text-xs text-muted-foreground" title={playbook.description}>
+                            {playbook.description}
+                          </p>
+                        )}
                       </div>
-                    </CardContent>
-                  </Card>
-                ))}
+
+                      {/* Run health — a proportional bar beats three separate
+                          counts a reader has to divide in their head. */}
+                      <div className="hidden w-40 shrink-0 lg:block">
+                        {runs === 0 ? (
+                          <span className="text-xs text-muted-foreground">Never run</span>
+                        ) : (
+                          <div title={`${ok} succeeded, ${bad} failed, of ${runs} runs`}>
+                            <div className="flex items-baseline justify-between text-xs">
+                              <span className="tabular-nums text-muted-foreground">{runs} run{runs === 1 ? "" : "s"}</span>
+                              <span className={`tabular-nums font-medium ${
+                                pct! >= 80 ? "text-emerald-500" : pct! >= 50 ? "text-amber-500" : "text-red-500"
+                              }`}>{pct}%</span>
+                            </div>
+                            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
+                              <div
+                                className={`h-full rounded-full ${pct! >= 80 ? "bg-emerald-500" : pct! >= 50 ? "bg-amber-500" : "bg-red-500"}`}
+                                style={{ width: `${Math.max(pct!, 2)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="hidden w-28 shrink-0 text-right text-xs text-muted-foreground xl:block">
+                        {lastAt ? (
+                          <span title={lastAt.toLocaleString()}>{relativeTime(lastAt)}</span>
+                        ) : (
+                          <span className="opacity-60">—</span>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Switch
+                          checked={playbook.isEnabled}
+                          onCheckedChange={(v) => toggleMutation.mutate({ id: playbook.id, isEnabled: v })}
+                          aria-label={`${playbook.isEnabled ? "Disable" : "Enable"} ${playbook.name}`}
+                        />
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => executeMutation.mutate(playbook.id)}
+                          disabled={!playbook.isEnabled || executeMutation.isPending}
+                          title={!playbook.isEnabled ? "Enable the playbook to run it" : "Run playbook now"}
+                          className="h-8 border-primary/40 text-primary hover:bg-primary hover:text-primary-foreground"
+                        >
+                          <Play className="mr-1 h-3.5 w-3.5" />
+                          Run
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openVisualBuilder(playbook)}
+                          className="h-8 text-muted-foreground hover:text-foreground"
+                          title="Open the visual step builder"
+                        >
+                          <LayoutDashboard className="h-3.5 w-3.5" />
+                          <span className="ml-1 hidden 2xl:inline">Builder</span>
+                        </Button>
+                        <AiRefinePlaybookDialog playbook={playbook} />
+                        <PlaybookHistoryDialog playbook={playbook} />
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" aria-label={`More actions for ${playbook.name}`}>
+                              <MoreHorizontal className="h-4 w-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-56">
+                            <DropdownMenuItem
+                              disabled={dryRunMutation.isPending}
+                              onSelect={() => {
+                                const offenseId = window.prompt(
+                                  "Dry-run against an offense (optional). Enter an offense UUID to template the steps with its data, or leave blank to dry-run without context:"
+                                );
+                                if (offenseId === null) return;
+                                dryRunMutation.mutate({ playbookId: playbook.id, offenseId: offenseId.trim() || undefined });
+                              }}
+                            >
+                              <TestTube className="mr-2 h-4 w-4" />
+                              Dry run (no side effects)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() => {
+                                setEditPlaybook({
+                                  name: playbook.name,
+                                  description: playbook.description || "",
+                                  category: playbook.category,
+                                  triggerType: playbook.triggerType,
+                                  isEnabled: playbook.isEnabled,
+                                  requiresApproval: playbook.requiresApproval || false,
+                                  priority: playbook.priority || 5,
+                                  icon: playbook.icon ?? null,
+                                });
+                                setSelectedPlaybook(playbook);
+                                setIsEditOpen(true);
+                              }}
+                            >
+                              <Edit className="mr-2 h-4 w-4" />
+                              Edit details
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className="text-red-600 focus:text-red-600"
+                              onSelect={() => {
+                                if (confirm(`Delete playbook "${playbook.name}"? This cannot be undone.`)) {
+                                  deleteMutation.mutate(playbook.id);
+                                }
+                              }}
+                            >
+                              <Trash2 className="mr-2 h-4 w-4" />
+                              Delete playbook
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
                 )}
               </>
@@ -2107,27 +2217,50 @@ export default function SoarPlaybooksPage() {
                     No executions yet. Run a playbook to see execution history.
                   </div>
                 ) : (
-                  <div className="space-y-4">
+                  /* A run's shape — how far it got, and how much of it worked —
+                     is the question this tab exists to answer, and the old rows
+                     answered it with the bare text "6/7 steps". Each run now
+                     carries a step-progress bar tinted by outcome, on a timeline
+                     rail, so a column of runs can be read at a glance. */
+                  <div className="relative space-y-2 before:absolute before:left-[13px] before:top-2 before:bottom-2 before:w-px before:bg-border">
                     {recentExecutions.map((execution) => {
                       const playbook = playbooks.find((p) => p.id === execution.playbookId);
+                      const total = execution.totalSteps || 0;
+                      const done = execution.stepsCompleted || 0;
+                      const progress = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+                      const tone = execution.status === "completed" ? "bg-emerald-500"
+                        : execution.status === "completed_with_errors" ? "bg-amber-500"
+                        : execution.status === "failed" ? "bg-red-500"
+                        : execution.status === "running" ? "bg-primary"
+                        : "bg-muted-foreground/50";
+                      const started = execution.startedAt && !isNaN(new Date(execution.startedAt).getTime())
+                        ? new Date(execution.startedAt) : null;
                       return (
-                        <div key={execution.id} className="flex items-center justify-between p-4 border rounded-lg">
-                          <div className="flex items-center gap-4">
-                            <div>
-                              {execution.status === "completed" && <CheckCircle className="h-6 w-6 text-green-600" />}
-                              {execution.status === "completed_with_errors" && <AlertTriangle className="h-6 w-6 text-amber-600" />}
-                              {execution.status === "running" && <Loader2 className="h-6 w-6 text-blue-600 animate-spin" />}
-                              {execution.status === "failed" && <XCircle className="h-6 w-6 text-red-600" />}
-                              {execution.status === "waiting_approval" && <AlertTriangle className="h-6 w-6 text-yellow-600" />}
-                            </div>
-                            <div>
-                              <p className="font-medium">{playbook?.name || "Unknown Playbook"}</p>
-                              <p className="text-sm text-muted-foreground">
-                                {execution.triggerSource} trigger • {execution.startedAt && !isNaN(new Date(execution.startedAt).getTime()) ? new Date(execution.startedAt).toLocaleString() : "—"}
-                              </p>
-                            </div>
+                        <div key={execution.id} data-testid="execution-row" className="relative flex items-center justify-between gap-4 rounded-lg border border-border bg-card p-3 pl-10 transition-colors hover:bg-accent/40">
+                          <span className="absolute left-[6px] top-1/2 z-10 -translate-y-1/2 rounded-full bg-card p-0.5">
+                            {execution.status === "completed" && <CheckCircle className="h-4 w-4 text-emerald-500" />}
+                            {execution.status === "completed_with_errors" && <AlertTriangle className="h-4 w-4 text-amber-500" />}
+                            {execution.status === "running" && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
+                            {execution.status === "failed" && <XCircle className="h-4 w-4 text-red-500" />}
+                            {execution.status === "waiting_approval" && <Clock className="h-4 w-4 text-amber-500" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium">{playbook?.name || "Unknown Playbook"}</p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {execution.triggerSource} trigger
+                              {started && <> · <span title={started.toLocaleString()}>{relativeTime(started)}</span></>}
+                              {typeof execution.duration === "number" && execution.duration > 0 && <> · {Math.round(execution.duration / 1000)}s</>}
+                            </p>
+                            {total > 0 && (
+                              <div className="mt-1.5 flex items-center gap-2">
+                                <div className="h-1 w-32 overflow-hidden rounded-full bg-muted">
+                                  <div className={`h-full rounded-full ${tone}`} style={{ width: `${Math.max(progress, 2)}%` }} />
+                                </div>
+                                <span className="text-[11px] tabular-nums text-muted-foreground">{done}/{total} steps</span>
+                              </div>
+                            )}
                           </div>
-                          <div className="flex items-center gap-4">
+                          <div className="flex shrink-0 items-center gap-3">
                             {["completed", "completed_with_errors", "failed"].includes(execution.status) && (
                               <ExecutionSummaryButton executionId={execution.id} />
                             )}
@@ -2156,19 +2289,9 @@ export default function SoarPlaybooksPage() {
                                 </Button>
                               </div>
                             )}
-                            <div className="text-right">
-                              <Badge className={getStatusColor(execution.status)}>
-                                {execution.status.replace(/_/g, " ")}
-                              </Badge>
-                              <p className="text-sm text-muted-foreground mt-1">
-                                {execution.stepsCompleted}/{execution.totalSteps} steps
-                              </p>
-                            </div>
-                            {execution.duration && (
-                              <div className="text-sm text-muted-foreground">
-                                {Math.round(execution.duration / 1000)}s
-                              </div>
-                            )}
+                            <Badge className={`${getStatusColor(execution.status)} whitespace-nowrap`}>
+                              {execution.status.replace(/_/g, " ")}
+                            </Badge>
                           </div>
                         </div>
                       );

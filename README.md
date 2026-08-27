@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1165.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1166.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -143,7 +143,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1165.0):** the SOAR vocabulary gate could not run on a machine without a database. A static `import` of the engine is hoisted above every statement in the file, so the `DATABASE_URL` default set at the top of the test was assigned *after* `server/db` had already thrown — it passed everywhere a database happened to be in the environment and failed the one place that matters. The engine is pulled in with a dynamic import inside `main()` now, matching the sibling claims gate; verified green with `DATABASE_URL` unset, and its red-proof still fails on cue.
+> **Latest (2.1166.0):** the SOAR console is a list you can actually read. Each playbook used to cost ~220px of stacked card, so the 52 shipped playbooks were a ~12,000px scroll showing **two and a half at a time**, under eight competing controls per row — including an unlabelled destructive delete beside edit. Rows are ~53px compact / ~67px comfortable now (measured in a real browser: **10 on screen instead of 2.5**), with a status rail, a proportional run-health bar and a relative last-run time. Run stays the one primary action; the rest is one menu. The success-rate tile no longer wears a green check at 22% — icon and colour come from the value, and it says *why*: "108 runs failed or errored". Execution history became a timeline with outcome-tinted step progress. Verified in both themes; 43 assertions, red-proven five ways.
+
+> **2.1165.0**: the SOAR vocabulary gate could not run on a machine without a database. A static `import` of the engine is hoisted above every statement in the file, so the `DATABASE_URL` default set at the top of the test was assigned *after* `server/db` had already thrown — it passed everywhere a database happened to be in the environment and failed the one place that matters. The engine is pulled in with a dynamic import inside `main()` now, matching the sibling claims gate; verified green with `DATABASE_URL` unset, and its red-proof still fails on cue.
 
 > **2.1164.0** — **`a || b`, where the record carries both.** Five parsers chose between two facts a real record sends together, so the richer half was dead code. A Defender alert titled "Suspicious PowerShell command line" now shows the command line. Proofpoint TAP now reports the phishing verdict as well as the delivery vector, and carries the malicious link as an indicator. An A10 mitigation now names the attack, the port and the drop; a Signal Sciences request now names the SQLI signal its agent blocked on.
 
