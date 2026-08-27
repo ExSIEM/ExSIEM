@@ -62,7 +62,7 @@ const ctx = await b.newContext();
 await ctx.addInitScript(() => {
   try { const n = (parseInt(sessionStorage.getItem('__pl') || '0', 10) || 0) + 1; sessionStorage.setItem('__pl', String(n)); } catch (e) { }
 });
-const p = await ctx.newPage();
+let p = await ctx.newPage();
 
 // Log in once; the session cookie carries through every route.
 const login = await p.request.post(BASE + '/api/auth/login', { data: { email: EMAIL, password: PASS } });
@@ -72,13 +72,31 @@ await ctx.addCookies((await login.headersArray()).filter(h => h.name.toLowerCase
 
 console.log(`\nwalking ${ROUTES.length} routes as ${EMAIL}\n`);
 const broken = [];
-for (const route of ROUTES) {
+// Queue with an attempt counter: a route that fails ONLY transiently (a NAV
+// timeout or the watchdog) gets one retry at the end of the walk. On a shared
+// 1-core runner the server's event loop can stall for seconds — long enough
+// for one goto to time out — without the page being broken at all: CI hit
+// exactly that on /artifacts while the identical production boot walks 93/93
+// locally. A crash screen, JS error, 5xx, empty render or reload loop is
+// never retried, and a second transient failure is recorded as real.
+const queue = ROUTES.map((r) => ({ route: r, attempt: 1 }));
+while (queue.length) {
+  const { route, attempt } = queue.shift();
   if (SKIP[route]) { console.log(`  ⊘ ${route.padEnd(26)} skipped — ${SKIP[route]}`); continue; }
   const errs = [], server5xx = [];
   const onErr = e => errs.push(String(e).split('\n')[0].slice(0, 120));
   const onRes = r => { if (r.status() >= 500) server5xx.push(r.status() + ' ' + new URL(r.url()).pathname); };
   p.on('pageerror', onErr); p.on('response', onRes);
   let info = { kids: 0, text: '', loads: '1', crashed: false };
+  // Hard per-route watchdog OUTSIDE Playwright's own timeouts: goto has one,
+  // but p.evaluate does not, and a route whose page wedges the renderer (or a
+  // navigation stuck beyond goto's deadline) hangs every later call. On CI the
+  // first such route froze the walk for 52 minutes with zero output until the
+  // job timeout killed it. The watchdog fails the ROUTE and the walk recreates
+  // the page so one bad route can never take the other ninety down with it.
+  let wedged = false;
+  const watchdog = new Promise((resolve) => setTimeout(() => { wedged = true; resolve('WEDGED'); }, 75000));
+  const visit = (async () => {
   try {
     // Reset the per-route load counter BEFORE navigating. The script that
     // increments it is registered ONCE, on the context — registering it per
@@ -107,7 +125,14 @@ for (const route of ROUTES) {
       crashed: !!document.querySelector('[data-testid="error-boundary"]'),
     }));
   } catch (e) { errs.push('NAV: ' + e.message.slice(0, 100)); }
+  })();
+  await Promise.race([visit, watchdog]);
   p.off('pageerror', onErr); p.off('response', onRes);
+  if (wedged) {
+    errs.push('WEDGED: route did not settle within 75s — page recreated');
+    try { await p.close({ runBeforeUnload: false }); } catch (e) { }
+    p = await ctx.newPage();
+  }
 
   const crashed = !!info.crashed;
   const empty = info.kids === 0 || info.text.length < 25;
@@ -116,8 +141,15 @@ for (const route of ROUTES) {
 
   const why = [crashed && 'ERROR SCREEN', empty && 'EMPTY', looped && `RELOADED ${info.loads}×`,
                errs.length && `JS:${errs[0]}`, server5xx.length && `5xx:${server5xx[0]}`].filter(Boolean).join(' | ');
+  const transientOnly = bad && !crashed && !empty && !looped && server5xx.length === 0 &&
+    errs.every((e) => e.startsWith('NAV: ') || e.startsWith('WEDGED'));
+  if (bad && transientOnly && attempt === 1) {
+    console.log(`  ↻ ${route.padEnd(26)} transient (${why}) — will retry once at end of walk`);
+    queue.push({ route, attempt: 2 });
+    continue;
+  }
   ok(!bad, `${route} — ${why}`);
-  if (bad) { broken.push({ route, why }); console.log(`  ✗ ${route.padEnd(26)} ${why}`); }
+  if (bad) { broken.push({ route, why: why + (attempt > 1 ? ' (persisted across retry)' : '') }); console.log(`  ✗ ${route.padEnd(26)} ${why}`); }
   else console.log(`  ✓ ${route.padEnd(26)} ${info.text.slice(0, 52).replace(/\n/g, ' ')}`);
 }
 

@@ -3,6 +3,49 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1156.0] - 2026-08-27
+
+### The app image never finished booting, and one stalled route froze the walk
+
+The 2.1155.0 run was the best yet: db-simulation green for the first time,
+14 of 18 jobs green, and the Compose stack further than it had ever been —
+ClickHouse healthy in five seconds under the `clickhouse-client` probe,
+migrations applied, the app container started. Which is exactly what let
+the next two defects show themselves.
+
+**The production image flattened its directories.** Docker's COPY semantics
+put a directory *source's contents* into the destination, so the combined
+`COPY drizzle.config.ts shared/ migrations/ scripts/ VERSION .env.example ./`
+landed schema.ts at `/app/schema.ts` — not `/app/shared/schema.ts` where
+drizzle.config points. The entrypoint's schema push looped "No schema files
+found for path ['./shared/schema.ts']" forever, and the app container could
+never come up. Each directory now copies to a same-named destination, and
+`container-artifact-completeness` pins that no COPY flattens a directory
+into the workdir (28/28; red-proof shown by restoring the flatten).
+
+**One stalled route hung the 92-route walk for 52 minutes.** The walk moved
+at ~1.2 s per route through eleven routes, hit a 45-second `goto` timeout on
+`/artifacts`, and then printed nothing until the job's own timeout killed
+it: `p.evaluate` has no default timeout, so a page wedged by a stuck
+navigation hangs every later Playwright call. The walker now runs each
+route under a 75-second watchdog *outside* Playwright's own timeouts,
+recreates the page after a wedge, and gives a transient-only failure (NAV
+timeout or watchdog — never a crash screen, JS error, 5xx, empty render or
+reload loop) one retry at the end of the walk. A second failure is recorded
+as real, marked "persisted across retry".
+
+The retry is justified by measurement, not hope: on an identical local
+production boot against a virgin database, the full walk passes **93 of 93
+pages — `/artifacts` included** — so the CI stall was the shared 1-core
+runner's server event loop pausing at the wrong moment, not the page.
+
+**Verified here, end to end on a real production boot:** `npm run build`;
+virgin database; `NODE_ENV=production node dist/index.js`; first-run
+journey 11/11; full page-walk 93/93; container gate 28/28 with red-proof;
+walker syntax + live re-run with the retry queue in place. **Not
+exercisable here:** the Docker image build — this release's own
+`container-install-smoke` run is the test.
+
 ## [2.1155.0] - 2026-08-27
 
 ### Hotfix: round four's workflow never parsed
