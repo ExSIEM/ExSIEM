@@ -3,6 +3,83 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1159.0] - 2026-08-27
+
+### Two layers, stacked
+
+The ICS packs turned out to hold two generations of the same coverage.
+
+The lower layer reads the wire, and most of it is PROVEN: s7comm download-block,
+IEC 60870-5-104 command types, IEC 61850 logical nodes for a wind turbine, CBTC
+and ERTMS for rail, PI Data Archive on port 5450. That vocabulary *is* the
+plant.
+
+The upper layer was prose over the same ground, one rule per **sector** — water,
+nuclear, rail, wind, power grid. Five ways of saying that a process value was
+written by somebody who should not have written it. Rail, wind and grid earn
+their keep, because each speaks a protocol nobody else does. Water and nuclear
+did not: a chlorine dose is a setpoint, and a reactor protection system is a
+safety instrumented system.
+
+Six retired, seven rewritten, four given a token their duplicate knew first.
+
+### One rule withdrawn with no survivor
+
+`Cyber-Physical Attack Integration Pattern` asked for a cyber event and a
+physical event to coincide. The physical half is not in the log stream — it is a
+pressure reading, a plume, a stopped train — and a single message cannot carry a
+coincidence between two sources. It shipped enabled, counted toward the
+advertised rule total, and could never have fired.
+
+The honest form of that detection is a cross-source correlation the library does
+not have today. A rule that pretends otherwise is worse than a gap, because a gap
+is at least visible.
+
+### Three defects found by running drafts, not reading them
+
+- The OPC rewrite **duplicated `OPC-UA Protocol Exploitation`** — critical,
+  PROVEN, and already reading SecurityPolicy None, anonymous sessions, port 4840,
+  CreateSession and rejected certificates. The name-collision audit cannot see a
+  pair like that: the two names share no word, and they live in different files.
+  OPC went to the rule that owns it. What stays behind is the half nothing else
+  held — the engineering channel itself, ISO-TSAP on TCP 102, the port a Siemens
+  PLC is programmed over.
+- The water retirement **pointed at the wrong survivor**. The plan sent it to
+  `Process Control Setpoint Changed`; running the draft showed a third rule
+  firing on the same line, `Water Treatment Facility Attack`, PROVEN and specific
+  to the sector.
+- That rule then turned out to fire on **any** chlorine dose change — chlorine,
+  dose, changed, with no qualifier — and a treatment plant adjusts chlorine every
+  shift against raw-water quality. A critical alert on a routine operator action
+  is a critical alert nobody reads by the end of the week.
+
+### And one introduced while fixing the third
+
+Oldsmar's real log line reads `chlorine setpoint changed from 1.2 to 11.0 ppm`
+and contains no qualifying word at all. What marks it is the **magnitude** —
+drinking water runs under 4 mg/L — so the qualifier list gained a number.
+
+Opening that branch with `\b` meant `1.99 ppm` matched too: there *is* a word
+boundary before the `99`, so the decimal part of a perfectly safe dose read as a
+two-digit concentration. The false-positive bench caught it at 90 hits out of
+100 on the benign line. It is a lookbehind now — the digits must not follow a
+decimal point.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| Detection efficacy | 987 scenarios | **1001 / 1001 detected** (floor 636) |
+| False-positive rate | 0.00% | **0.00%** — reached 0.15% on the `\b` draft |
+| Alert multiplicity | 1.48 mean / 775 covered | **1.48 mean / 921 covered** |
+| Rules PROVEN | 649 | **652** |
+| Rules UNTESTED | 754 | **745** (critical 100 → 92) |
+| Prose-chain conditions | 740 | **731** |
+| Shipped rules | 1,426 | **1,420** |
+
+The prose-chain ratchet was lowered to 731 and shown to fail at 730 before being
+restored, so it is still a gate rather than decoration.
+
 ## [2.1158.0] - 2026-08-27
 
 ### CI round eight: the journey learns the page-walk's lesson about shared runners
