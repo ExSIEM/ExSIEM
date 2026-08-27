@@ -157,8 +157,13 @@ services:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 20s
+      # First boot initializes access management, the exsiem user and database
+      # before /ping answers — on a small shared host (CI's 1-core runner, a
+      # modest VPS) that can exceed the old 20s+5×10s window, and the app
+      # container then aborts with "dependency failed to start" through no
+      # fault of ClickHouse. A generous window costs nothing once healthy.
+      retries: 12
+      start_period: 90s
 
   # Redis for session storage and caching (optional)
   redis:

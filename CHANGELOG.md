@@ -3,6 +3,49 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1153.0] - 2026-08-27
+
+### CI round three: the last three red jobs, each one past its old blocker
+
+2.1152.0's run put 13 of 18 jobs green. Every fix from the first two rounds
+held, and each of the three remaining failures had moved *past* its previous
+blocker into new territory — compounding progress, not churn.
+
+- **The browser journeys ran a dev server.** Round two's portable Chromium
+  path worked — the browser launched, the journey started, and then
+  `page.goto` got `ERR_EMPTY_RESPONSE`. The step booted `node dist/index.js`
+  with no `NODE_ENV`, so the bundled server mounted **vite dev middleware**
+  (which asks for `/src/main.tsx`, a path that only exists under the dev
+  toolchain) instead of serving the built client from `dist/public`. Both
+  journey steps (`first-run-journey`, `page-walk`) now boot with
+  `NODE_ENV=production COOKIE_SECURE=false` — exactly how the already-green
+  ui-clickthrough job boots the same bundle; the cookie flag is so the
+  first-admin login's session cookie survives plain-HTTP loopback.
+- **The retention gate hit the installer's directory.** Round two's hermetic
+  rule ledger worked, and db-simulation marched on to
+  `raw-log-retention-and-search-routing`, which failed on `EACCES: mkdir
+  /var/lib/exsiem` — the tiering engine's default cold/frozen roots are
+  created by install.sh *for the service user*, which a CI runner is not.
+  The step now sets `COLD_STORAGE_PATH` and `FROZEN_STORAGE_PATH` to the
+  runner workspace. Verified locally 19/19 against live sandbox PostgreSQL
+  with exactly those variables.
+- **ClickHouse needed a realistic first-boot window.** Round two's migrate
+  network fix worked: the Compose stack built both images, applied every
+  migration, and started ClickHouse — then died on `dependency failed to
+  start: container exsiem-clickhouse is unhealthy`. First boot initializes
+  access management, the `exsiem` user and database before `/ping` answers,
+  and on a small shared host (CI's 1-core runner — or a modest VPS running
+  the documented stack) that can exceed the old 20 s + 5×10 s healthcheck
+  window. Now 90 s grace + 12 retries: free once healthy, and it makes the
+  documented deployment robust on small hardware, not just on CI.
+
+**Verified here:** ci.yml and docker-compose.yml both parse; the retention
+gate 19/19 against live sandbox PostgreSQL using the new storage-path
+variables. **Not exercisable here:** the journeys and the Compose bring-up
+run only on a real runner — this release's own CI run is the test. The
+trajectory across rounds (8 red → 4 → 3, no failure repeating) is the
+evidence the loop is converging.
+
 ## [2.1152.0] - 2026-08-27
 
 ### CI round two: four red jobs, two of them real product defects
