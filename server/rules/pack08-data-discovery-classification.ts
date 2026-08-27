@@ -768,36 +768,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T0855"],
   },
-  {
-    name: "Water Treatment SCADA Anomaly",
-    description: "Detects anomalous commands to water treatment SCADA systems (Oldsmar-style attack).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(water.*treatment.*SCADA.*anomaly|chlorine.*level.*command.*unauth|water.*pump.*SCADA.*unauth|treatment.*plant.*control.*attack|water.*utility.*SCADA.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Water Treatment SCADA System Unauthorized Command",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0855"],
-  },
-  {
-    name: "Nuclear Facility Safety System Alert",
-    description: "Detects any unauthorized access or command to nuclear facility safety systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nuclear.*safety.*system.*unauth|reactor.*control.*unauth.*command|nuclear.*facility.*SCADA.*attack|reactor.*protection.*system.*tamper|nuclear.*ICS.*anomaly.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "CRITICAL: Nuclear Facility Safety System Anomaly",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0838"],
-  },
 
   // ── Multi-Cloud Security ────────────────────────────────────────────────────
   {
@@ -1450,21 +1420,6 @@ export const RULES_PACK08: SeedRule[] = [
     alertTitle: "Living-Off-the-Cloud C2 via Legitimate Service",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1102"],
-  },
-  {
-    name: "Cyber-Physical Attack Integration Pattern",
-    description: "Detects cyber attack patterns timed with physical events indicating coordinated cyber-physical attack.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cyber.*physical.*coordinated|cyber.*attack.*physical.*event.*coincide|ICS.*attack.*physical.*disruption|digital.*physical.*attack.*sync|cyber.*physical.*attack.*pattern)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Coordinated Cyber-Physical Attack Pattern Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0879"],
   },
 
   // ── Network Access Control (NAC) ─────────────────────────────────────────

@@ -271,11 +271,14 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects notification from threat intel of corporate data posted on ransomware leak sites.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `ransomware.*leak.*site.*corp.*data`. Now reads a leak/extortion site
-      // naming a victim, the current groups by name, and a .onion portal
-      // publishing. `Play` is deliberately absent from the group list: it is too
-      // common a word to carry a critical, and the leak-site branch covers it.
-      { field: "message", operator: "regex", value: "(?i)((leak|extortion|shame)[\\s_-]?(site|blog|portal)[^\\n]{0,60}(post|publish|listed|victim|company)|(LockBit|Cl0p|\\bClop\\b|BlackBasta|Akira|RansomHub|BianLian|Medusa|Qilin|INC Ransom)[^\\n]{0,60}(leak[\\s_-]?site|victim|publish|post)|double[\\s_-]?extortion[^\\n]{0,40}(post|publish|leak)|\\.onion[^\\n]{0,60}(victim|leak|publish))" },
+      // Absorbs "Ransomware Group Leak Site Activity", a prose chain for the
+      // same event. The gap it exposed is that a list of ransomware brands goes
+      // stale faster than anything else in a detection library: ALPHV/BlackCat,
+      // Play, Royal and Rhysida were all missing, and Royal became BlackSuit
+      // while this rule sat unchanged. The generic leak-site and
+      // double-extortion branches are what actually carry this rule over time;
+      // the brand list is a convenience that needs re-reading every few months.
+      { field: "message", operator: "regex", value: "(?i)((leak|extortion|shame)[\\s_-]?(site|blog|portal)[^\\n]{0,60}(post|publish|listed|victim|company)|(LockBit|Cl0p|\\bClop\\b|BlackBasta|Akira|RansomHub|BianLian|Medusa|Qilin|INC Ransom|ALPHV|BlackCat|BlackSuit|Rhysida|\\bPlay\\b[\\s_-]?ransom|Royal[\\s_-]?ransom|Hunters[\\s_-]?International)[^\\n]{0,60}(leak[\\s_-]?site|victim|publish|post|listed)|double[\\s_-]?extortion[^\\n]{0,40}(post|publish|leak)|\\.onion[^\\n]{0,60}(victim|leak|publish))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

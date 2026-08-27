@@ -1217,7 +1217,23 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects unauthori[sz]ed access to PLC programming interfaces like OPC-UA or DCOM.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PLC.*program.*unauth.*access|OPC.*UA.*unauthori[sz]ed.*write|OPC.*DA.*exploit.*detect|DCOM.*ICS.*lateral.*move|PLC.*ladder.*logic.*modify|Siemens.*S7.*unauth.*program|Allen.*Bradley.*unauth.*program)" },
+      // Rewritten, then narrowed after running it. The first rewrite built this
+      // around OPC, on the belief that OPC was the library's gap. It was not:
+      // OPC-UA Protocol Exploitation is critical, PROVEN, and already reads
+      // SecurityPolicy None, anonymous sessions, port 4840, CreateSession and
+      // ActivateSession, rejected certificates and opc.tcp:// URIs. The
+      // name-collision audit could not see that -- the two names share no word
+      // -- and neither could reading the pack, because the rules live in
+      // different files. Running the draft through the pipeline showed both
+      // firing on the same line, which is the only check that does not depend
+      // on guessing what the neighbour is called. So OPC went to the rule that
+      // owns it, and what stays here is the half nothing else holds: the
+      // ENGINEERING CHANNEL itself. ISO-TSAP on TCP 102 is the port a Siemens
+      // PLC is programmed over, and PG/OP is the connection type an engineering
+      // tool asks for. PLC Configuration Change Detected reads what an
+      // engineering tool SAYS once connected; this reads an unexpected host
+      // opening the connection at all, which is the step before it.
+      { field: "message", operator: "regex", value: "(?i)((ISO[\\s_-]?TSAP|\\bPG/OP\\b|\\bCOTP\\b|(dst|dest|destination)?[\\s_]?port[\\s_=:-]{1,3}102\\b)[^\\n]{0,50}(unauthori[sz]|unexpected|unapproved|rogue|scan|not[\\s_-]in[\\s_-](the[\\s_-])?(baseline|allow[\\s_-]?list))|(unauthori[sz]ed|unexpected|rogue)[^\\n]{0,40}(ISO[\\s_-]?TSAP|engineering[\\s_-]?(channel|session|connection))|(programming|engineering)[\\s_-]?(interface|port|channel|workstation)[^\\n]{0,50}(unauthori[sz]|abuse|unexpected|rogue|not[\\s_-]in))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

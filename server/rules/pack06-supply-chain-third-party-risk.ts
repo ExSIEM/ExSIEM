@@ -437,41 +437,22 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T0855"],
   },
   {
-    name: "PLC Program Modification Detected",
-    description: "Detects unauthorized modifications to PLC ladder logic programs on OT networks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PLC.*program.*modified|ladder.*logic.*change.*unauthori[sz]ed|Siemens.*S7.*program.*write|Allen-Bradley.*program.*download.*unauth|ICS.*PLC.*code.*changed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "PLC Program Unauthorized Modification",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0836"],
-  },
-  {
     name: "Safety Instrumented System Bypass",
     description: "Detects attempts to bypass or inhibit Safety Instrumented Systems (SIS/SIL).",
     ruleType: "pattern_match",
     conditions: [
-      // Rewritten on real evidence, and absorbs BOTH "Safety System Tampering
-      // Detected" and "Safety Instrumented System (SIS) Attack" -- three rules
-      // for one technique across three packs, all prose chains, all carrying
-      // TRITON and "SIS bypass". A safety instrumented system is the last thing
-      // standing between a process excursion and people being hurt, so its
-      // bypass is worth one unambiguous alert rather than three competing ones.
-      // TRITON / TRISIS / HatMan are the three names for the malware that
-      // attacked a Triconex controller, and they are matched bare because
-      // nothing else is called that. TriStation is the engineering protocol
-      // that malware spoke, and a key switch left in PROGRAM is the physical
-      // precondition for writing to the controller at all -- both came from the
-      // rule this now replaces, as did a disabled safety integrity level. The
-      // key-switch gap is 46 characters because a historian names the
-      // controller between the switch and its position. Everything else is
-      // qualified: SIS and SIL appear in ordinary process engineering all day.
-      { field: "message", operator: "regex", value: "(?i)(\\bTRITON\\b|\\bTRISIS\\b|\\bHatMan\\b|\\bTriStation\\b|(Triconex|\\bSIS\\b|safety[\\s_-]?(instrumented[\\s_-]?system|controller|PLC))[^\\n]{0,70}(bypass|inhibit|overrid|disabl|tamper|unauthori[sz]ed|forced|defeat)|safety[\\s_-]?interlock[^\\n]{0,40}(bypass|overrid|disabl|jump)|key[\\s_-]?switch[^\\n]{0,46}PROGRAM|\\bSIL[\\s_-]?[1-4]\\b[^\\n]{0,40}(overrid|bypass|degrad|disabl|compromis)|IEC[\\s_-]?61511[^\\n]{0,30}violat)" },
+      // Absorbs "Nuclear Facility Safety System Alert" as well as the two rules
+      // folded in before it. A reactor protection system IS a safety
+      // instrumented system -- the same function, the same failure consequence,
+      // a different regulator -- so it joins the group here rather than keeping
+      // a rule of its own that no log line could reach. TRITON / TRISIS /
+      // HatMan are the three names for the malware that attacked a Triconex
+      // controller, matched bare because nothing else is called that.
+      // TriStation is the engineering protocol that malware spoke, and a key
+      // switch left in PROGRAM is the physical precondition for writing to the
+      // controller at all. Everything else is qualified: SIS and SIL appear in
+      // ordinary process engineering all day.
+      { field: "message", operator: "regex", value: "(?i)(\\bTRITON\\b|\\bTRISIS\\b|\\bHatMan\\b|\\bTriStation\\b|(Triconex|\\bSIS\\b|reactor[\\s_-]?protection|safety[\\s_-]?(instrumented[\\s_-]?system|controller|PLC))[^\\n]{0,70}(bypass|inhibit|overrid|disabl|tamper|unauthori[sz]ed|forced|defeat)|safety[\\s_-]?interlock[^\\n]{0,40}(bypass|overrid|disabl|jump)|key[\\s_-]?switch[^\\n]{0,46}PROGRAM|\\bSIL[\\s_-]?[1-4]\\b[^\\n]{0,40}(overrid|bypass|degrad|disabl)|IEC[\\s_-]?61511[^\\n]{0,30}violat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

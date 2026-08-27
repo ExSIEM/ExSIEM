@@ -1787,21 +1787,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Operational Technology / ICS Extended ────────────────────────────────────
   {
-    name: "Historian Server Unauthorized Data Access",
-    description: "Detects unauthorized access to OT/ICS historian servers containing process data time series.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(historian.*server.*unauthori[sz]ed.*access|OSIsoft.*PI.*unauthori[sz]ed|Wonderware.*historian.*unauthori[sz]ed|AVEVA.*historian.*breach|OPC.*historian.*unauthori[sz]ed.*query|process.*historian.*data.*exfil)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "ICS/OT",
-    alertTitle: "OT Historian Server Unauthorized Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "Engineering Workstation Compromise",
     description: "Detects compromise of OT/ICS engineering workstations used to configure industrial control systems.",
     ruleType: "pattern_match",
@@ -1825,18 +1810,14 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects exploitation of OPC-UA (Unified Architecture) protocol vulnerabilities in industrial environments.",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch of this rule needed the log to state a CONCLUSION —
-      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
-      // this protocol describes its own traffic that way, so the rule could
-      // not fire on a real estate however the attack went. The reachability
-      // audit passed it because a record built from the rule's own conditions
-      // contains the verdict word — that is the gap a per-BRANCH sweep closes
-      // and a whole-rule one does not.
-      //
-      // The verdict branches STAY: a product that genuinely does say this is
-      // real evidence. What is added is what the protocol actually puts on the
-      // wire, so the rule no longer depends on somebody else's conclusion.
-      { field: "message", operator: "regex", value: "(?i)(opc[\\s_-]?ua[^\\n]{0,40}(exploit|unauthori[sz]|anonymous|WriteRequest|CreateSession|ActivateSession|SecurityPolicy[^\\n]{0,10}None)|opc\\.tcp://|\\b4840\\b[^\\n]{0,40}(opc|session|write)|(ActivateSession|CreateSession)[^\\n]{0,40}(Anonymous|None\\b)|OPCUA[^\\n]{0,30}(certificate[^\\n]{0,20}(reject|invalid)|BadUserAccessDenied))" },
+      // Absorbs the OPC half of the first draft of PLC Programming Interface
+      // Abuse, which was written as though this rule did not exist. It does, it
+      // is PROVEN, and it already held nearly all of it. Two things it did not:
+      // OPC DA and OPC Classic, the pre-2008 DCOM-based protocol that a very
+      // large number of plants still run underneath a UA wrapper, and AddNodes,
+      // the service that writes new nodes into a server's address space rather
+      // than writing a value to an existing one.
+      { field: "message", operator: "regex", value: "(?i)(opc[\\s_-]?(ua|da|xml|classic)[^\\n]{0,40}(exploit|unauthori[sz]|anonymous|WriteRequest|AddNodes|CreateSession|ActivateSession|SecurityPolicy[^\\n]{0,10}None)|opc\\.tcp://|\\b4840\\b[^\\n]{0,40}(opc|session|write)|(ActivateSession|CreateSession|AddNodes)[^\\n]{0,40}(Anonymous|None\\b|denied)|OPCUA[^\\n]{0,30}(certificate[^\\n]{0,20}(reject|invalid)|BadUserAccessDenied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

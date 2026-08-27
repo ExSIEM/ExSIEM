@@ -1606,4 +1606,28 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 27 20:1{i}:00 fs01 windows: 4624 logon for ACME\\jdoe{i} from 10.20.4.1{i}, logon type 3, authentication package Kerberos` },
   { id: "edr-callback-registered", bucket: "clean", why: "A healthy sensor REGISTERS its kernel callback at boot and says so. This decoy is why the callback rule no longer matches those API names on sight — registration and removal are opposite events that share a vocabulary.",
     line: `<134>Aug 27 20:1{i}:00 wks41 edr: driver csagent.sys registered kernel callback PsSetCreateProcessNotifyRoutine — sensor healthy` },
+
+  // ── 2.1159.0 — decoys for the ICS sweep ─────────────────────────────────
+  // The chlorine line is the one that changed a rule. "Water Treatment Facility
+  // Attack" was PROVEN and critical and fired on ANY dose change, which a plant
+  // makes every shift. Finding that cost nothing but running a benign line past
+  // it; leaving it would have cost the alert its credibility.
+  { id: "s7comm-routine-read", bucket: "clean", why: "An HMI polls its PLC continuously. The PLC rule reads the DOWNLOAD verbs — request-download, download-block, an online edit — not a read.",
+    line: `<134>Aug 27 22:0{i}:00 ot-ids01 claroty: s7comm read-var from HMI 10.20.44.9{i} to PLC 10.20.44.1{i} — 41{i} tags polled, baseline host` },
+  { id: "opc-ua-secure-session", bucket: "clean", why: "A properly configured OPC UA session presents a certificate and a real security policy. The rule reads SecurityPolicy None, anonymous identity, and rejected certificates.",
+    line: `<134>Aug 27 22:0{i}:00 opc01 kepware: OPC UA session established — client HMI-0{i}, SecurityPolicy Basic256Sha256, certificate valid until 2027-04-12` },
+  { id: "setpoint-within-limits", bucket: "clean", why: "Setpoints change hundreds of times a shift in a working plant. The rule needs the change to have fallen outside a limit, a window, or a work order — this one has all three.",
+    line: `<134>Aug 27 22:0{i}:00 scada01 wonderware: setpoint FIC-441{i} changed 72.0 -> 74.5 by OP0{i} — within limits, work order WO-9941{i}` },
+  { id: "ot-firmware-in-window", bucket: "clean", why: "OT firmware IS updated, on a schedule, under a work order. The rule reads the flash that had no ticket behind it, was not signed, or moved the revision backward.",
+    line: `<134>Aug 27 22:0{i}:00 ot-ids01 dragos: firmware update on PLC-0{i} completed during maintenance window MW-2026-3{i} — revision 4.2.1 to 4.3.0, signed` },
+  { id: "historian-routine-query", bucket: "clean", why: "A trend screen queries the historian every time an operator opens it. The rule reads bulk export, exfiltration, and access that was denied or unexpected.",
+    line: `<134>Aug 27 22:0{i}:00 ot-hist01 pi: PI Data Archive query by account hmi-svc — 41{i} values, tag TT-10{i}, routine trend` },
+  { id: "chlorine-routine-dose", bucket: "clean", why: "A treatment plant adjusts chlorine every shift against raw-water quality. This decoy is why the chemical branch was made to demand a qualifier: it fired on any dose change, and a critical alert on a routine operator action is one nobody reads by the end of the week. 1.2 ppm is the routine value and does not match the magnitude branch either.",
+    line: `<134>Aug 27 22:0{i}:00 scada01 ignition: chlorine dosing rate changed to 1.{i} ppm by OP03 — within envelope 0.8-1.6, shift log updated` },
+  { id: "iso-tsap-baseline-host", bucket: "clean", why: "The engineering workstation is supposed to open the programming channel; that is what it is for. The rule reads the host that is NOT in the baseline.",
+    line: `<134>Aug 27 22:0{i}:00 fw01 zeek: conn 10.20.44.90 -> 10.20.44.1{i} port 102 ESTABLISHED — engineering workstation in baseline allow-list` },
+  { id: "ot-asset-inventory", bucket: "clean", why: "An asset tool catalogues firmware revisions on every sweep. Cataloguing a revision is not changing one.",
+    line: `<134>Aug 27 22:0{i}:00 ot-asset01 nozomi: asset inventory refresh — 41{i} devices, 3{i} firmware revisions catalogued, no changes` },
+  { id: "water-scada-routine-command", bucket: "clean", why: "A SCADA system issues pump commands all day; that is the plant running. The water branch reads the command that was unauthorised, tampered with, anomalous, or arrived over a remote-access session.",
+    line: `<134>Aug 27 22:1{i}:00 scada01 wincc: water treatment SCADA command issued by HMI-0{i} — pump P-0{i} start, operator OP03, routine` },
 ];

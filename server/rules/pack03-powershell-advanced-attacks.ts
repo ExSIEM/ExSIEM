@@ -700,11 +700,13 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects unauthorized access to industrial data historians (OSIsoft PI, GE Historian, Wonderware) which store operational data.",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch needed the log to state a CONCLUSION, so the rule could not
-      // fire on a real estate however the attack went. The verdict branches stay
-      // — a product that genuinely says this is real evidence — and what the
-      // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)((OSIsoft|\\bPI[\\s_-]?(Data[\\s_-]?Archive|Web[\\s_-]?API|Vision|AF)\\b|Wonderware|AVEVA[\\s_-]?Historian|Canary[\\s_-]?Historian|GE[\\s_-]?(Proficy|Historian)|\\bPHD\\b)[^\\n]{0,60}(unauthori[sz]|denied|anomal|unexpected|bulk[\\s_-]?export|PIWorld)|\\b5450\\b[^\\n]{0,40}(pi|historian)|historian[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?access|bulk[\\s_-]?(read|export)))" },
+      // Absorbs "Historian Server Unauthorized Data Access", a prose chain
+      // naming the same products this rule already names on the real artifact
+      // -- PI Data Archive, Wonderware, AVEVA, port 5450. Its one branch with
+      // nowhere to go was exfiltration, which is what a bulk historian read is
+      // FOR: process history is the recipe, and a competitor who has it knows
+      // how the plant is run.
+      { field: "message", operator: "regex", value: "(?i)((OSIsoft|\\bPI[\\s_-]?(Data[\\s_-]?Archive|Web[\\s_-]?API|Vision|AF)\\b|Wonderware|AVEVA[\\s_-]?Historian|Canary[\\s_-]?Historian|GE[\\s_-]?(Proficy|Historian)|\\bPHD\\b)[^\\n]{0,60}(unauthori[sz]|denied|anomal|unexpected|bulk[\\s_-]?export|exfil|PIWorld)|\\b5450\\b[^\\n]{0,40}(pi|historian)|historian[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?access|exfil|bulk[\\s_-]?(read|export)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

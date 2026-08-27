@@ -826,7 +826,18 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects firmware updates applied to OT devices outside of scheduled maintenance windows, which could introduce malicious code.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firmware.*update.*outside.*maintenance|OT.*device.*firmware.*unauthori[sz]ed.*update|plc.*firmware.*download.*unscheduled|HMI.*firmware.*unexpected.*update)" },
+      // Rewritten. Distinct from Firmware Destruction Attack, which reads BIOS,
+      // UEFI and baseboard controllers being erased -- this is the field device
+      // being reflashed, which is a different device class and a different
+      // verb. The old chain wanted "firmware .* update .* outside .*
+      // maintenance" in that order. The qualifier is load-bearing rather than
+      // decorative and so it is matched in both directions: OT firmware IS
+      // updated, on a schedule, under a work order, and a rule that alerts on
+      // every flash is a rule an ICS team mutes in a week. What makes it an
+      // incident is the flash that had no ticket behind it, was not signed, or
+      // moved the revision BACKWARD -- a downgrade is how a patched
+      // vulnerability gets put back.
+      { field: "message", operator: "regex", value: "(?i)(firmware[^\\n]{0,60}(outside[^\\n]{0,26}(maintenance|window|change[\\s_-]?control)|unscheduled|no[\\s_-]?(work[\\s_-]?order|change[\\s_-]?ticket)|unauthori[sz]|unapproved|unexpected|unsigned|rollback|downgrad)|(outside[^\\n]{0,26}(maintenance|window)|unscheduled|unauthori[sz]ed|unapproved)[^\\n]{0,50}firmware[^\\n]{0,30}(updat|upgrad|flash|download)|(PLC|RTU|\\bIED\\b|\\bHMI\\b|\\bDCS\\b|\\bVFD\\b|SIPROTEC|SIMATIC|ControlLogix|Modicon)[^\\n]{0,40}firmware[^\\n]{0,40}(flash|downgrad|rollback|unsigned))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -841,7 +852,26 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized changes to industrial process control setpoints that could cause physical damage or safety hazards.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(setpoint.*changed.*unauthori[sz]ed|process.*parameter.*modified.*unexpected|control.*loop.*setpoint.*anomaly|temperature.*setpoint.*override|pressure.*setpoint.*unauthori[sz]ed)" },
+      // Rewritten. The old chain wanted "setpoint .* changed .* unauthorized"
+      // in that order on one line, and an HMI writes neither of those
+      // sentences. What it writes is the tag, the old value, the new value and
+      // who did it. The rule therefore demands a QUALIFIER, and that is the
+      // whole design: setpoints change hundreds of times a shift in a working
+      // plant, so the alert is not the change, it is the change that fell
+      // outside a limit, a window, or a work order. The operating-envelope
+      // vocabulary sits alongside the security vocabulary because a dose driven
+      // out of range is the Oldsmar failure mode and no log line calls it
+      // unauthorized. Two things were cut. The first draft listed the measured
+      // variables -- temperature setpoint, pressure setpoint -- which was pure
+      // redundancy, since every one contains the word setpoint. The second was
+      // a water-treatment branch, added to catch a retired rule's tokens before
+      // it turned out Water Treatment Facility Attack already held them; this
+      // rule is the sector-neutral one and keeping the branch would have meant
+      // two alerts on every dosing event. Dosing went with it, for the same
+      // reason and one step further: dosing is a water and chemical-treatment
+      // word, not a sector-neutral one, and leaving it here kept both rules
+      // firing on the same chlorine line after the branch itself was gone.
+      { field: "message", operator: "regex", value: "(?i)((set[\\s_-]?point|control[\\s_-]?loop|process[\\s_-]?variable)[^\\n]{0,60}(unauthori[sz]|unapproved|unexpected|out[\\s_-]?of[\\s_-]?range|exceed\\w{0,3}[^\\n]{0,20}limit|outside[^\\n]{0,24}(envelope|window|limit|baseline)|no[\\s_-]?work[\\s_-]?order|rejected)|(unauthori[sz]ed|unapproved|out[\\s_-]?of[\\s_-]?range|no[\\s_-]?work[\\s_-]?order)[^\\n]{0,40}(set[\\s_-]?point|control[\\s_-]?loop|process[\\s_-]?(value|parameter)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1784,21 +1814,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Breached Credential Used for Login",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1110.004"],
-  },
-  {
-    name: "Ransomware Group Leak Site Activity",
-    description: "Detects intelligence indicating company data has appeared or been threatened to be posted on ransomware group leak sites.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(leak.*site.*company.*data|ransomware.*blog.*victim|LockBit.*victim.*page|Cl0p.*leak.*company|ALPHV.*company.*listed|double.*extortion.*company)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Company Listed on Ransomware Leak Site",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
   },
 
   // ── Incident Response & Forensic Artifacts ────────────────────────────────

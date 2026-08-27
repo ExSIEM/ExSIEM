@@ -136,6 +136,53 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1159.0 ─────────────────────────────────────────────────────────────
+  // The ICS packs, which turned out to have two layers stacked on each other.
+  //
+  // The lower layer is genuinely good and mostly PROVEN: it reads the wire.
+  // S7comm download-block. IEC 60870-5-104 ASDU command types. IEC 61850
+  // logical nodes for a wind turbine. CBTC and ERTMS for rail. PI Data Archive
+  // on 5450. That vocabulary is the plant, not a description of it.
+  //
+  // The upper layer was prose over the same ground, one rule per SECTOR. Water
+  // treatment, nuclear, rail, wind, power grid — five ways of saying that a
+  // process value was written by somebody who should not have written it. Rail,
+  // wind and grid earned their keep because each speaks a protocol nobody else
+  // does. Water and nuclear did not: a chlorine dose is a setpoint, and a
+  // reactor protection system is a safety instrumented system.
+  "PLC Program Modification Detected": "PLC Configuration Change Detected",
+  "Water Treatment SCADA Anomaly": "Water Treatment Facility Attack",
+  "Nuclear Facility Safety System Alert": "Safety Instrumented System Bypass",
+  "Historian Server Unauthorized Data Access": "Historian Database Unauthorized Access",
+  //
+  // The water mapping above was wrong in the first draft, and how it was caught
+  // is the point. The plan retired that rule into Process Control Setpoint
+  // Changed, because a chlorine dose IS a setpoint. Running the rewrite through
+  // the real pipeline showed a THIRD rule firing on the same line — "Water
+  // Treatment Facility Attack", PROVEN, sector-specific, already reading the
+  // chemicals by name and remote-access tools reaching an HMI, which is how
+  // Oldsmar happened. The name-collision audit cannot see a pair like that: the
+  // names share no word. Neither can reading one pack, because they sit in
+  // different files. The same sweep found the first OPC rewrite duplicating
+  // "OPC-UA Protocol Exploitation" for exactly the same reason.
+  //
+  // Running a draft against the library is the only pre-flight that does not
+  // depend on guessing what the neighbour is called.
+  //
+  // Withdrawn outright, with no survivor, because there is no log line to write
+  // it against. "Cyber-Physical Attack Integration Pattern" asked for a cyber
+  // event and a physical event to coincide. The physical half is not in the log
+  // stream — it is a pressure reading, a plume, a stopped train — and a single
+  // message cannot carry a coincidence between two sources. It shipped enabled,
+  // counted toward the advertised total, and could never have fired. The honest
+  // form of this is a correlation across sources, and the library does not have
+  // that mechanism today; a rule that pretends otherwise is worse than a gap,
+  // because a gap is at least visible.
+  "Cyber-Physical Attack Integration Pattern": null,
+  //
+  // And one outside the ICS packs, from the same sweep.
+  "Ransomware Group Leak Site Activity": "Corporate Data Posted on Ransomware Leak Site",
+
   // ── 2.1148.0 ─────────────────────────────────────────────────────────────
   // The Windows attack chain, where the duplicates cluster hardest, because
   // every pack was written by somebody who knew this ground and each of them

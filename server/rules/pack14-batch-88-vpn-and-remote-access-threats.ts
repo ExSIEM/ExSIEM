@@ -232,11 +232,38 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects attacks targeting water treatment SCADA systems",
     ruleType: "pattern_match",
     conditions: [
-      // Most branches waited for a product to state a conclusion, so the rule's
-      // real coverage was a fraction of its name. Rewritten on what the system
-      // records; the verdict branches stay, because a product that genuinely
-      // does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)((chlorine|fluoride|caustic|\\bNaOH\\b|hypochlorite|\\bpH\\b|coagulant|dosing|setpoint)[^\\n]{0,50}(setpoint|dose|rate)[^\\n]{0,40}(chang|modif|writ|overrid|increas|set)|(water|treatment|WTP|WWTP)[^\\n]{0,40}(SCADA|HMI|PLC)[^\\n]{0,40}(unauthori[sz]|remote[\\s_-]?session|write|command)|(TeamViewer|AnyDesk|VNC|RDP)[^\\n]{0,40}(HMI|SCADA|operator[\\s_-]?station)|oldsmar)" },
+      // Absorbs "Water Treatment SCADA Anomaly", and a defect was found in the
+      // process. This rule's chemical branch fired on ANY dose change --
+      // chlorine, dose, changed, in that order, with no qualifier -- and a
+      // treatment plant adjusts chlorine every shift against raw-water quality.
+      // A critical alert on a routine operator action is a critical alert
+      // nobody reads by the end of the week, which is the failure mode that
+      // matters here more than a missed detection: Oldsmar was caught by an
+      // operator watching the screen. The chemical branch now demands what
+      // makes a dose an incident -- outside the envelope, out of range,
+      // exceeding a limit, or unauthorised -- in either word order. Outside is
+      // matched bare rather than spelled out as envelope, limit or range: it
+      // only ever applies after a chemical and a dose have already matched, so
+      // the specificity is carried by the branch rather than by that one word,
+      // and the shape gate's 500-character cap left no room for both. The
+      // remote-access branch is untouched, because TeamViewer reaching an HMI
+      // needs no qualifier; that IS the Oldsmar event. And the qualifier list
+      // ends with a NUMBER, which is the part that took a lost scenario to
+      // find: the real Oldsmar line reads "chlorine setpoint changed from 1.2
+      // to 11.0 ppm" and contains no qualifying word at all. What marks it is
+      // the magnitude. Drinking water runs under 4 mg/L, so a two- or
+      // three-digit ppm figure beside a chlorine setpoint is outside any
+      // envelope without anyone having to say so -- and 1.2 ppm, the routine
+      // value, does not match it. The first version of that branch opened with
+      // \\b, and the false-positive bench caught it firing 90 times out of 100
+      // on the benign line: in "1.99 ppm" there IS a word boundary before the
+      // 99, so the DECIMAL part of a perfectly safe dose read as a two-digit
+      // concentration. It is a lookbehind now -- the digits must not follow a
+      // decimal point. Four words came across from the retired rule: anomaly
+      // and tamper as outcomes, level as a dosing target, and control alongside
+      // SCADA and HMI, because "treatment plant control" is how an operator
+      // writes it.
+      { field: "message", operator: "regex", value: "(?i)((chlorine|fluoride|caustic|\\bNaOH\\b|hypochlorite|dosing)[^\\n]{0,50}(setpoint|dose|rate|level)[^\\n]{0,60}(unauthori[sz]|outside|exceed|out[\\s_-]?of[\\s_-]?range|unexpected|abnormal|tamper|(?<![.\\d])[1-9]\\d{1,2}(\\.\\d)?\\s?(ppm|mg/L))|(unauthori[sz]ed|out[\\s_-]?of[\\s_-]?range)[^\\n]{0,40}(chlorine|dosing)|(water|treatment|WTP)[^\\n]{0,40}(SCADA|HMI|PLC|control)[^\\n]{0,40}(unauthori[sz]|remote[\\s_-]?session|anomal|tamper|attack)|(TeamViewer|AnyDesk|VNC|RDP)[^\\n]{0,40}(HMI|SCADA|operator))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

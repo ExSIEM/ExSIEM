@@ -1361,4 +1361,24 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1486", desc: "EDR records a file rename by an unknown process", line: "<134>Aug 27 19:41:00 fs01 edr: file renamed by process locker.exe \u2014 D:\\Shares\\HR\\policy.docx" },
   { technique: "T1078.003", desc: "Offboarded account still active 57 days after leaving", line: "<134>Aug 27 19:45:00 hr-sso okta: user rsmith (offboarded 2026-07-01) still active \u2014 account not disabled, 57 days after leaver date" },
   { technique: "T1078.003", desc: "Network logon by a terminated employee account", line: "<134>Aug 27 19:46:00 fs01 windows: 4624 logon for terminated employee account ACME\\dgarcia from 10.9.9.9, logon type 3" },
+
+  // ── 2.1159.0 — the ICS packs had two layers stacked on each other ──────
+  // The lower layer reads the wire: s7comm download-block, IEC 104 command
+  // types, IEC 61850 logical nodes, PI Data Archive on 5450. The upper layer
+  // was prose over the same ground, one rule per SECTOR — five ways of saying a
+  // process value was written by somebody who should not have written it.
+  { technique: "T0843", desc: "s7comm download-block to a PLC from an engineering station", line: "<134>Aug 27 21:01:00 ot-ids01 claroty: s7comm request download block OB1 to PLC 10.20.44.12 from engineering station 10.20.4.99" },
+  { technique: "T0843", desc: "Studio 5000 online edit applied to a ControlLogix controller", line: "<134>Aug 27 21:02:00 ot-ids01 dragos: Allen-Bradley Studio 5000 online edit applied to controller CLX-4412 by user contractor04" },
+  { technique: "T0843", desc: "PLC ladder logic overwritten with no work order", line: "<134>Aug 27 21:03:00 ot-hist01 pi: PLC program modified on controller PLC-07 \u2014 ladder logic overwritten, no work order referenced" },
+  { technique: "T0886", desc: "OPC UA session offering SecurityPolicy None and anonymous identity", line: "<134>Aug 27 21:05:00 opc01 kepware: OPC UA session rejected \u2014 SecurityPolicy None requested by client 10.9.9.9, anonymous identity token" },
+  { technique: "T0886", desc: "Anonymous OPC UA connect on 4840 browsing the address space", line: "<134>Aug 27 21:06:00 fw01 zeek: conn 10.9.9.9 -> 10.20.44.12 port 4840 \u2014 anonymous OPC UA connect, 214 nodes browsed" },
+  { technique: "T0886", desc: "ISO-TSAP engineering session from an unexpected host", line: "<134>Aug 27 21:07:00 ot-ids01 claroty: ISO-TSAP session to 10.20.44.12 from unexpected host 10.9.9.9 \u2014 engineering channel" },
+  { technique: "T0836", desc: "Setpoint driven past its configured high limit", line: "<134>Aug 27 21:10:00 scada01 wonderware: setpoint FIC-4412 changed 72.0 -> 95.0 by OP03 \u2014 exceeds configured high limit 80.0" },
+  { technique: "T0836", desc: "Chlorine dose set well outside the operating envelope", line: "<134>Aug 27 21:11:00 scada01 ignition: chlorine dosing rate changed to 12.0 ppm \u2014 outside operating envelope 0.8-1.6" },
+  { technique: "T0836", desc: "Setpoint write with no work order behind it", line: "<134>Aug 27 21:12:00 scada01 wincc: setpoint write to TT-101.SP by account contractor04 \u2014 no work order, change rejected" },
+  { technique: "T0857", desc: "PLC firmware downgraded outside the maintenance window", line: "<134>Aug 27 21:15:00 ot-ids01 dragos: firmware update on PLC-07 outside maintenance window \u2014 revision 4.2.1 to 3.9.0" },
+  { technique: "T0857", desc: "Protection relay flashed with an unsigned image", line: "<134>Aug 27 21:16:00 ot-asset01 nozomi: SIPROTEC relay firmware flash detected \u2014 unsigned image, no change ticket" },
+  { technique: "T0811", desc: "Historian bulk export of four million process values", line: "<134>Aug 27 21:20:00 ot-hist01 pi: PI Data Archive bulk export of 4,120,000 values by account contractor04 \u2014 exfil suspected" },
+  { technique: "T0880", desc: "Reactor protection channel inhibited from an engineering workstation", line: "<134>Aug 27 21:25:00 ot-ids01 claroty: reactor protection system channel B inhibited by engineering workstation 10.9.9.9" },
+  { technique: "T1657", desc: "Ransomware group lists the company on its leak site", line: "<134>Aug 27 21:30:00 ti01 recordedfuture: ALPHV leak site listed victim Acme Manufacturing \u2014 412 GB published" },
 ];

@@ -842,14 +842,23 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects unauthori[sz]ed modifications to Programmable Logic Controller configurations, which could cause equipment damage or safety hazards.",
     ruleType: "pattern_match",
     conditions: [
-      // Rewritten on real evidence. An ICS monitor decodes the protocol and names the
-      // operation: S7comm's request-download and PLC-control functions, or the
-      // engineering suite pushing a project. A logic download and a run/program mode
-      // switch are both legitimate maintenance actions, which is why this rule is
-      // MEDIUM rather than critical -- the finding is that the plant's logic changed,
-      // and whether that was authorised is a question for a change record, not a
-      // claim this rule can make.
-      { field: "message", operator: "regex", value: "(?i)(s7comm[^\\n]{0,60}(request[\\s_-]?download|download[\\s_-]?block|plc[\\s_-]?(control|stop|start))|(TIA[\\s_-]?Portal|STEP\\s?7|Studio\\s?5000|RSLogix|Unity[\\s_-]?Pro|CODESYS|GX[\\s_-]?Works)[^\\n]{0,60}(download|program[\\s_-]?(chang|updat)|online[\\s_-]?edit)|(ladder[\\s_-]?logic|function[\\s_-]?block|\\bOB1\\b)[^\\n]{0,50}(download|modif|overwrit|chang)|PLC[^\\n]{0,30}(key[\\s_-]?switch|mode)[^\\n]{0,30}(RUN|PROG|STOP|REMOTE)[^\\n]{0,30}(chang|switch|forced))" },
+      // Absorbs "PLC Program Modification Detected", a critical prose chain
+      // over ground this rule already held on the real artifact -- s7comm
+      // download-block, the engineering suites by name, ladder logic being
+      // overwritten. Three of its branches needed folding: it asked for the
+      // plain words PLC program, which the engineering-suite branch does not
+      // carry, and it named Allen-Bradley where this rule named only Rockwell's
+      // software. Severity is deliberately left at medium rather than promoted
+      // to the retired rule's critical. A program download IS the Stuxnet-class
+      // event, but this pattern cannot tell a commissioning engineer from an
+      // attacker, and an ICS estate that pages on every download during a
+      // change window stops reading the page. The rules that add the missing
+      // half -- an unexpected source, no work order -- are OT Protocol Anomaly
+      // Detected and EtherNet/IP Unauthorized Tag Write, and both are critical.
+      // Folding cost one engineering suite against the shape gate's
+      // 500-character cap: GX Works, Mitsubishi's, which is the least common of
+      // the six in the estates this ships to.
+      { field: "message", operator: "regex", value: "(?i)(s7comm[^\\n]{0,60}(request[\\s_-]?download|download[\\s_-]?block|plc[\\s_-]?(control|stop|start))|(TIA[\\s_-]?Portal|STEP\\s?7|Studio\\s?5000|RSLogix|Unity[\\s_-]?Pro|CODESYS|Allen[\\s_-]?Bradley)[^\\n]{0,60}(download|program[\\s_-]?(chang|updat|writ)|online[\\s_-]?edit)|(ladder[\\s_-]?logic|function[\\s_-]?block|\\bOB1\\b|PLC[\\s_-]?(program|code))[^\\n]{0,50}(download|modif|overwrit|chang|writ)|PLC[^\\n]{0,29}(key[\\s_-]?switch|mode)[^\\n]{0,30}(RUN|PROG|STOP|REMOTE)[^\\n]{0,30}(chang|switch|forced))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
