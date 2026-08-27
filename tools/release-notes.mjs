@@ -171,7 +171,16 @@ if (bannerAt < 0) { console.error("README.md: no release banner to insert above"
 // pattern that missed one form left two "Latest" banners and a red build.
 const readmeDemoted = readme
   .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
-  .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
+  .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\) — /gm, "> **$1** — **")
+  // A THIRD spelling reached main: `> **Latest (2.1158.0):** text`, with the
+  // colon inside the bold span. Neither pattern above matches it, so the
+  // previous release was never demoted and the next cut left TWO "Latest"
+  // banners — the exact red build the demotion pass exists to prevent, and the
+  // second time this tool has been caught knowing fewer spellings than the
+  // README uses. Handled here rather than by normalising the README, because
+  // the README is written by whatever cut the last release and this tool is
+  // the thing that has to cope with what it finds.
+  .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\):\*\*/gm, "> **$1**:");
 const readmeVersioned = readmeDemoted.replace(rmFrom, `**Version ${next}**`);
 // After demotion there is no "Latest" left, so insert above the first versioned
 // banner instead. Recomputed on the post-replacement text — an index taken

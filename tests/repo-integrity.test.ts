@@ -182,8 +182,14 @@ function main() {
     // duplicate rather than the shipped code.
     const rules = [...tool.matchAll(/\.replace\(\/(\^> \\\*\\\*Latest[^/]*)\/gm,\s*"([^"]*)"\)/g)]
       .map(([, body, repl]) => [new RegExp(body, "gm"), repl] as const);
-    ok(rules.length === 2,
-      `the demotion patterns are readable out of the tool source (found ${rules.length}, expected 2)`);
+    // Pinning the COUNT was itself the brittle thing: a third spelling reached
+    // main (`> **Latest (X.Y.Z):** text`, colon inside the bold span), the tool
+    // correctly grew a pattern for it, and this assertion failed on the fix.
+    // What matters is that the patterns are extractable and that every spelling
+    // the README has carried is demoted — which the check below actually
+    // tests. The count is not the property.
+    ok(rules.length >= 2,
+      `the demotion patterns are readable out of the tool source (found ${rules.length})`);
 
     // Every spelling the README has actually carried, both with and without
     // the optional `v`. A version prefix is cosmetic to a reader and invisible
@@ -193,6 +199,10 @@ function main() {
       '> **Latest (2.0.0) — inline form.**',
       '> **Latest (v2.1.0)** — parenthesised, v-prefixed.',
       '> **Latest (v2.0.0) — inline, v-prefixed.**',
+      // The spelling that reached main and was not demoted, leaving two
+      // "Latest" banners and a red build.
+      '> **Latest (2.2.0):** colon inside the bold span.',
+      '> **Latest (v2.2.0):** colon, v-prefixed.',
     ].join("\n\n");
     const demoted = rules.reduce((text, [re, repl]) => text.replace(re, repl), sample);
     ok(!/\*\*Latest/.test(demoted),

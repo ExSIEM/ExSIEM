@@ -148,10 +148,14 @@ check("1a no interpreter caches or build-host artifacts in the tree",
     fs.writeFileSync(path.join(sand, "package-lock.json"),
       JSON.stringify({ name: "x", version: "9.0.0", lockfileVersion: 3,
         packages: { "": { name: "x", version: "9.0.0" } } }, null, 2) + "\n");
+    // …and a SECOND shape that broke: `> **Latest (X.Y.Z):** text`, with the
+    // colon inside the bold span. Neither demotion pattern matched it, so the
+    // previous release survived as a second "Latest" banner and the build went
+    // red on "found 2".
     // A README in the exact shape that broke: a versioned banner, no `Latest`.
     fs.writeFileSync(path.join(sand, "README.md"),
       "# x\n\n**Version 9.0.0** | 1 Log Parsers\n\n" +
-      "> **9.0.0** — **prior release.** body\n\n" +
+      "> **Latest (9.0.0):** prior release body\n\n" +
       "> **8.9.0** — **older.** body\n");
     fs.writeFileSync(path.join(sand, "CHANGELOG.md"),
       "# Changelog\n\n## [9.0.0] - 2026-01-01\n\n- prior\n");
@@ -182,7 +186,7 @@ check("1a no interpreter caches or build-host artifacts in the tree",
         /^> \*\*Latest \(9\.1\.0\)\*\* — \*\*the headline\.\*\*/m.test(readme),
         readme.split("\n").find((l) => l.startsWith("> **Latest")) ?? "(no Latest banner)");
       check("4d the previous release is demoted, not left labelled",
-        /^> \*\*9\.0\.0\*\* — /m.test(readme),
+        /^> \*\*9\.0\.0\*\*:/m.test(readme),
         readme.split("\n").filter((l) => l.startsWith("> **")).join(" | ").slice(0, 200));
       // The headline text must survive promotion intact — a label rewrite that
       // eats or doubles the bold span corrupts every banner it touches.
