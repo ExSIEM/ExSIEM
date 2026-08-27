@@ -3,6 +3,67 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1168.0] - 2026-08-27
+
+### A retry that lands inside the next stall is not a retry
+
+2.1167.0's run left one red job: the 94-route page-walk, 87 OK and 6 broken —
+`/branding`, `/breach-calculator`, `/retention-settings`, `/roi-dashboard`,
+`/security-audit-logs`, `/sso-config` — every one of them "persisted across
+retry". The retry machinery added in 2.1156.0 had fired and failed again, which
+normally means the failure is real.
+
+It is not. Read the timestamps and the shape is unmistakable:
+
+```
+21:06:00  ✓ /attack-chains        1.2s
+21:06:45  ✗ /branding             NAV timeout 45s
+21:08:01  ✗ /breach-calculator    WEDGED 75s
+21:08:02  ✓ /compliance           1.3s
+21:08:03  ✓ /correlation-rules    1.2s   ← healthy again, instantly
+21:08:50  ✗ /retention-settings   NAV timeout 45s
+21:10:06  ✗ /roi-dashboard        WEDGED 75s
+21:10:07  ✓ /scheduled-reports    1.3s
+```
+
+Healthy pages render in ~1.2 s. The failures come in NAV+WEDGED **pairs** on a
+roughly two-minute cycle, and they are **time-based, not route-based** — a route
+that failed would have passed if it had been visited seconds later. Re-queuing to
+the end of the walk therefore spends the retry at an arbitrary point in that
+cycle, and with stall windows of ~2 minutes separated by seconds of health, it
+lands inside a stall about as often as not.
+
+Reproduced against the same build locally: **93 of 94 routes OK, 0 broken**, and
+a one-second poll of `/api/health` across the entire walk recorded **zero
+blocking events over 2 s**. The stall is the shared runner starving for CPU
+(server, Chromium and PostgreSQL on one core), not something in the product this
+walk can point at — so the honest fix is to make the retry meaningful rather than
+to chase a defect the evidence does not support.
+
+A retry now waits for the server to actually be responsive before it is spent:
+`/api/health` must answer within 2 s, polled for up to three minutes. The wait is
+reported when it happens, and it is capped rather than infinite — if the server
+never becomes responsive, that is itself the finding, and the retry proceeds
+anyway so the walk fails honestly instead of hanging.
+
+**Verified here:** the walk still passes 93/94 with the waiter costing nothing on
+a healthy server (it prints only when it actually waits). Then the runner's
+behaviour was simulated directly — `SIGSTOP`/`SIGCONT` on the server in three
+55-second bursts mid-walk — and **every NAV/WEDGED failure recovered on retry**,
+against six that persisted on CI. Three routes still broke in that simulation, on
+`RELOADED 2×` and `EMPTY`: those are not navigation timeouts, the transient
+predicate correctly refused to retry them, and they are artifacts of freezing a
+process mid-response, which a CPU stall does not do. The waiter's premise was
+checked on both sides: frozen, `/api/health` does not answer within 6 s (so the
+retry is not burned); resumed, it answers in 0.00 s.
+
+Also on this run, and worth recording: **17 of 18 jobs were green**, including
+the first real execution of three gates that had never run on a runner —
+`soar-config-vocabulary` (2.1165.0), `soar-console-ui` (2.1166.0) and
+`case-triage-workflow` (2.1167.0) — plus the case tables' self-heal check against
+the new boot-created `case_info_requests` table and the new `info_request`
+activity type.
+
 ## [2.1167.0] - 2026-08-27
 
 ### The case page now answers the question it exists to answer
