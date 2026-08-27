@@ -3,6 +3,62 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1170.0] - 2026-08-27
+
+### The walker was calling the app's recovery a defect, and measuring nothing
+
+Seventeen of eighteen matrix jobs are green. The 92-route page-walk reported two
+broken routes, and only one of them was a stall.
+
+`/ai-models` came back **RELOADED 2×** — a reload loop, the single defect this
+walker was built to catch. It was not one. `client/src/lib/lazyWithReload.ts`
+reloads the document **exactly once, on purpose**, when a lazy page's chunk
+import fails or exceeds its 20-second timeout; on a starved runner that fires,
+the page reloads, and the page then renders perfectly. The walker counted
+document loads and nothing else, so the designed recovery and the catastrophic
+loop looked identical to it. Verified here: `/ai-models` loads exactly once
+locally, three visits in a row, with the self-heal flag never set.
+
+The distinction is the flag the app already writes. A route that loaded twice,
+**with** `exsiem-chunk-reload` set, **and** rendered real content is
+`lazyWithReload` doing its job — reported as a self-heal and retried once, and
+still red if it repeats on the retry. Two loads with no flag stays an
+unexplained reload and stays broken. Three or more loads is a loop no flag can
+excuse: the real one measured against production ran at ~1.4 loads per second
+with a blank page and an empty console.
+
+That judgement now lives in `tests/lib/page-walk-classify.mjs` as a pure
+function, because the walker only runs with a built `dist/`, a seeded database
+and a real browser — everywhere else its verdict logic was unexercised, and it
+has already been wrong in **both** directions on CI: 24 infrastructure stalls
+recorded as permanently broken pages, and now a deliberate self-heal recorded as
+a loop. `tests/page-walk-classification.test.ts` (35 assertions) pins the
+boundary and reads the flag's name out of `lazyWithReload.ts` rather than
+copying it.
+
+Shown to fail, four ways: with `selfHealed` forced off (the pre-fix behaviour) 3
+assertions go red; with the flag ignored, 6; with the two-load cap and the
+content check removed — the loop detector defeated — 9, including all three of
+the 3/4/9-load loop cases; and renaming `CHUNK_RELOAD_FLAG` in the app turns the
+ground-truth check red on its own.
+
+The second route, `/network-hierarchy`, was a genuine stall, and this release
+**does not widen a single budget** — the third widening in a row would have been
+guessing. The run's own log is why: the stalls arrive as five blocks of exactly
+45s + 75s, which is not a property of the runner but the sum of the walker's own
+two timeouts, and every block ends the moment the walker gives up. So the walk
+now *measures* instead: when a route stalls, it times `/api/health` through
+Playwright's Node-side request context — not the browser — which separates a
+pinned server event loop (health hangs too; a product defect worth chasing) from
+a starved browser or runner (health answers in milliseconds while the page
+cannot navigate). Three rounds of stall tolerance never collected that number.
+Exercised here against a forced navigation timeout: `[/api/health 200 in 7ms]`.
+
+**Verified here:** the classification gate 35/35 with all four red-proofs; `tsc`
+clean; the full 94-route walk green locally against a production build. **Not
+exercisable here:** the CI stall itself, which has never reproduced locally —
+this release's own run is what reads the health latency back.
+
 ## [2.1169.0] - 2026-08-27
 
 ### The one route that survived the retry was the one that proved the point

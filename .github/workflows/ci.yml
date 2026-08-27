@@ -172,6 +172,13 @@ jobs:
         run: npx tsx tests/soar-scheduler.test.ts
       - name: README claims match the source (parser, rule, cloud and playbook counts)
         run: npx tsx tests/readme-claims-match-source.test.ts
+      # The page-walk's own verdict logic. It only runs with a built dist/, a
+      # seeded database and a real browser, so its judgement is unexercised
+      # everywhere else — and it has already been wrong in both directions on
+      # CI: 24 stalls reported as broken pages, and lazyWithReload's deliberate
+      # one-shot self-heal reported as the reload loop the walker exists to catch.
+      - name: Page-walk verdicts (stall vs self-heal vs the reload loop it must still catch)
+        run: npx tsx tests/page-walk-classification.test.ts
       - name: System Health tells verified from unproven from not-configured (no "all systems healthy" without evidence)
         run: npx tsx tests/health-status-truthfulness.test.ts
       # This gate already existed and already caught maintenance_check_state being

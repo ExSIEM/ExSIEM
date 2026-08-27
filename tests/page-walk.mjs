@@ -28,6 +28,7 @@ import { existsSync } from 'node:fs';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { classifyVisit, CHUNK_RELOAD_FLAG } from './lib/page-walk-classify.mjs';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:5210';
 const EMAIL = process.argv[3] || 'firstuser@local.test';
@@ -116,7 +117,7 @@ while (queue.length) {
   const onErr = e => errs.push(String(e).split('\n')[0].slice(0, 120));
   const onRes = r => { if (r.status() >= 500) server5xx.push(r.status() + ' ' + new URL(r.url()).pathname); };
   p.on('pageerror', onErr); p.on('response', onRes);
-  let info = { kids: 0, text: '', loads: '1', crashed: false };
+  let info = { kids: 0, text: '', loads: '1', chunkFlag: null, crashed: false };
   // Hard per-route watchdog OUTSIDE Playwright's own timeouts: goto has one,
   // but p.evaluate does not, and a route whose page wedges the renderer (or a
   // navigation stuck beyond goto's deadline) hangs every later call. On CI the
@@ -141,7 +142,13 @@ while (queue.length) {
     // increments it is registered ONCE, on the context — registering it per
     // iteration stacks another copy each time, so every load counts N and the
     // walker reports a reload loop that is purely its own bookkeeping.
-    await p.evaluate(() => { try { sessionStorage.setItem('__pl', '0'); } catch (e) { } }).catch(() => { });
+    // Clear the app's self-heal flag together with the counter. Without this a
+    // flag left behind by an EARLIER route would excuse the next route's extra
+    // document load, and the reload-loop detector — the reason this walker
+    // exists — would stop being able to fail.
+    await p.evaluate((flagKey) => {
+      try { sessionStorage.setItem('__pl', '0'); sessionStorage.removeItem(flagKey); } catch (e) { }
+    }, CHUNK_RELOAD_FLAG).catch(() => { });
     await p.goto(BASE + route, { waitUntil: 'domcontentloaded', timeout: navBudget });
     // Wait for the page to actually render, rather than sleeping a fixed amount.
     // A flat 2.6s reported /ueba as EMPTY purely because that page hydrates more
@@ -153,16 +160,20 @@ while (queue.length) {
       undefined, { timeout: 15000 },
     ).catch(() => { /* fall through — the assertions below record what it is */ });
     await p.waitForTimeout(900);   // let the last render settle
-    info = await p.evaluate(() => ({
+    info = await p.evaluate((flagKey) => ({
       kids: document.getElementById('root')?.childElementCount ?? 0,
       text: (document.body.innerText || '').replace(/\s+/g, ' ').trim(),
       loads: sessionStorage.getItem('__pl') || '?',
+      // What the APP says about any extra document load. lazyWithReload records
+      // its one deliberate self-heal here; without this the walker could only
+      // see "it loaded twice" and never why.
+      chunkFlag: sessionStorage.getItem(flagKey),
       // A dedicated marker, never prose. Matching visible text for "application
       // error" reported /exql as crashed because that page lists a saved query
       // called "Application error rate by service" — a real page failing a real
       // check for a completely unrelated reason.
       crashed: !!document.querySelector('[data-testid="error-boundary"]'),
-    }));
+    }), CHUNK_RELOAD_FLAG);
   } catch (e) { errs.push('NAV: ' + e.message.slice(0, 100)); }
   })();
   await Promise.race([visit, watchdog]);
@@ -173,24 +184,23 @@ while (queue.length) {
     p = await ctx.newPage();
   }
 
-  const crashed = !!info.crashed;
-  const empty = info.kids === 0 || info.text.length < 25;
-  const looped = Number(info.loads) > 1;
-  const bad = crashed || empty || errs.length > 0 || server5xx.length > 0 || looped;
-
-  const why = [crashed && 'ERROR SCREEN', empty && 'EMPTY', looped && `RELOADED ${info.loads}×`,
-               errs.length && `JS:${errs[0]}`, server5xx.length && `5xx:${server5xx[0]}`].filter(Boolean).join(' | ');
-  // A failed navigation leaves `info` at its defaults, so the route ALSO reads
-  // as EMPTY — that emptiness is bookkeeping fallout of the failure, not an
-  // observed page state, and must not disqualify the retry (on CI it did, and
-  // 24 transient stalls were recorded as permanent without a single retry).
-  // An emptiness OBSERVED on a page that actually navigated still disqualifies.
-  const navFailed = errs.some((e) => e.startsWith('NAV: ') || e.startsWith('WEDGED'));
-  const transientOnly = bad && !crashed && !looped && server5xx.length === 0 &&
-    navFailed && (!empty || info.text.length === 0) &&
-    errs.every((e) => e.startsWith('NAV: ') || e.startsWith('WEDGED'));
-  if (bad && transientOnly && attempt === 1) {
-    console.log(`  ↻ ${route.padEnd(26)} transient (${why}) — will retry once at end of walk`);
+  const { bad, transient, why, stallOnly } = classifyVisit({ ...info, errs, server5xx, attempt });
+  if (transient) {
+    // MEASURE the stall rather than assuming its cause. Playwright's request
+    // context is the Node process's own HTTP stack, not the browser's, so this
+    // latency separates the two candidate explanations that budget-widening
+    // cannot: a pinned SERVER event loop (health hangs too — a product defect)
+    // versus a starved BROWSER or runner (health answers in milliseconds while
+    // the page cannot navigate). Three rounds of widening never collected it.
+    let health = 'not probed';
+    if (stallOnly) {
+      const t0 = Date.now();
+      try {
+        const r = await p.request.get(BASE + '/api/health', { timeout: 10000 });
+        health = `/api/health ${r.status()} in ${Date.now() - t0}ms`;
+      } catch (e) { health = `/api/health did not answer within ${Date.now() - t0}ms`; }
+    }
+    console.log(`  ↻ ${route.padEnd(26)} transient (${why}) [${health}] — will retry once at end of walk`);
     queue.push({ route, attempt: 2 });
     continue;
   }
