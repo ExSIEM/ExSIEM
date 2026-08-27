@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1145.0] - 2026-08-27
+
+### Added
+- **`parseWildFireJson`** — Palo Alto WildFire sandbox verdicts, gated on WildFire's own shape and a full SHA-256, publishing the digest as an indicator.
+- **`parseVelociraptorFlowJson`** — Velociraptor DFIR flow results, gated on the `C.<hex>` client id and an artifact name.
+
+### Fixed
+- **Claroty's JSON gate no longer claims other vendors' alerts.** `alert_id` + `asset_type` matched an Orca cloud finding and rendered it as an OT event at `info`. `claroty_version` and `network_id` are Claroty's own; the generic pair is no longer enough.
+- **Orca CNAPP reads `risk_level`.** Its own severity field was in no chain, so every finding defaulted to `info`.
+- **Orca CNAPP keeps `type_string` and the top-level `asset_name`** — the finding class and the resource it is about.
+
+### Changed
+- 4 realistic records added to the parser corpus. Identities proven against a real record 774 → 777; README parser count 3,882 → 3,884.
+
 ## [2.1144.0] - 2026-08-27
 
 ### The V72 external validation, answered
