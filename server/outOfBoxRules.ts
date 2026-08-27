@@ -136,6 +136,52 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1141.0 ─────────────────────────────────────────────────────────────
+  // Five retirements, eight rewrites, and the pre-flight run for EVERY survivor
+  // before a pattern was written — which is the whole change from last release,
+  // where three rewrites duplicated existing rules because it was skipped for
+  // them. It paid immediately: `rules:names --rule` surfaced "Just-in-Time
+  // Privileged Access Abuse" and "Legal Case Management System Unauthorized
+  // Access", neither of which appears in the 0.60 sweep, and both changed what
+  // this batch did. The legal rule is PROVEN and works because it names PRODUCTS
+  // — Clio, iManage, NetDocuments — which is exactly the fix the lab and student
+  // rules needed and the reason they were rewritten rather than retired.
+  //
+  // HPP twice, at two severities, describing two CONSEQUENCES of one input. A
+  // duplicated query parameter is the whole technique and the log line is
+  // identical whether it lands on the auth check or the WAF, so there is one
+  // detection here and it needed a backreference to express — no list of
+  // literals can say "the same parameter name, twice".
+  "WAF Bypass via HTTP Parameter Pollution": "Authentication Bypass via HTTP Parameter Pollution",
+  // Mass assignment twice, the second with "REST API" in front of it. Both read
+  // `mass.*assignment.*exploit`, which is the name of the vulnerability class
+  // rather than anything a request contains.
+  "REST API Mass Assignment Vulnerability Exploitation": "Mass Assignment Vulnerability Exploitation",
+  // The same rule with a vendor in front of it: `cloudflare.*bypass.*encoding`
+  // against `WAF.*bypass.*unicode`. The survivor now reads the encodings
+  // themselves — %c0%ae, %252e, %u002e, %ef%bc — which is what a bypass looks
+  // like on the wire regardless of whose WAF is in front of it.
+  "Cloud WAF Bypass via Encoding": "WAF Bypass via Unicode Encoding",
+  // A strict subset. The survivor is PROVEN and already lists MMC20.Application,
+  // ShellWindows, ShellBrowserWindow, dcomexec and the Excel and Outlook COM
+  // objects; this described them.
+  "DCOM-Based Lateral Movement via ShellBrowserWindow": "DCOM Lateral Movement Detected",
+  // Both prose, and the split between them was wrong anyway. Activating a PIM
+  // role is what PIM is FOR and happens hundreds of times a week, so counting
+  // activations belongs to "Just-in-Time Privileged Access Abuse" at a threshold
+  // of fifty. What makes a single event a finding is the POLICY being weakened —
+  // approval, MFA or justification turned off — and that is now the survivor's
+  // scope.
+  "Privileged Identity Management (PIM) Activation Anomaly": "Privileged Identity Management Alert",
+  // Found by its own scenario, and the fourth time in this sequence a rewrite
+  // has duplicated a rule already present. The pre-flight DID list it — the
+  // failure was reading only the first four rows of the output. "FERPA Student
+  // Education Record Access Violation" scores 0.25 against this name and sits
+  // further down; it already reads PowerSchool, Ellucian, Infinite Campus and
+  // Skyward next to a transcript or gradebook. Jenzabar, Workday Student and
+  // Campus Nexus went into it first — three vendors is what the rewrite was
+  // worth, and the rest of it was already there.
+  "Student Information System Unauthorized Access": "FERPA Student Education Record Access Violation",
   // ── 2.1138.0 ─────────────────────────────────────────────────────────────
   // Ten retirements, seven rewrites, two folds and — a first for this sequence
   // — one RENAME. The rename is the interesting entry, because it is a defect

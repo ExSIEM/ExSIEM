@@ -61,7 +61,14 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects excessive OAuth token refresh indicating token theft or automated abuse.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OAuth.*token.*refresh.*excessive|refresh.*token.*reuse.*high.*rate|OAuth.*token.*rotate.*rapid|access.*token.*refresh.*anomaly|OAuth.*refresh.*rate.*spike)" },
+      // A rate rule has to match ONE refresh or the counter never sees an
+      // event, and the old pattern described the rate instead.
+      // grant_type=refresh_token is the literal form parameter in the OAuth
+      // spec, so it is what a token endpoint logs. Distinct from 'OAuth Token
+      // Abuse - Refresh Token Reuse', which is PROVEN and reads a token being
+      // replayed AFTER revocation -- one is volume, the other is a token used
+      // twice.
+      { field: "message", operator: "regex", value: "(?i)(grant_type[\\s:=\"']{1,4}refresh_token|\\brefresh_token\\b[^\\n]{0,40}(?:grant|exchang|redeem)|/oauth2?/(?:v2\\.0/)?token\\b[^\\n]{0,80}refresh|(?:token[\\s_-]?refresh|refreshToken)[^\\n]{0,30}(?:success|issued|granted)|RefreshTokenIssued)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "user" },
     timeWindowMinutes: 10,

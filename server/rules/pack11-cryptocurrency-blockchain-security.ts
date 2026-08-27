@@ -505,21 +505,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── API Security Advanced ─────────────────────────────────────────────────────
   {
-    name: "REST API Mass Assignment Vulnerability Exploitation",
-    description: "Detects exploitation of mass assignment vulnerabilities in REST APIs to set unauthorized fields.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass.*assignment.*exploit|API.*isAdmin.*true.*inject|role.*privilege.*API.*inject.*body|API.*unauthori[sz]ed.*field.*set|REST.*mass.*assign.*privesc|API.*body.*admin.*field.*inject)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "REST API Mass Assignment Exploitation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "gRPC Service Enumeration",
     description: "Detects enumeration of gRPC service definitions using reflection or brute-force method discovery.",
     ruleType: "threshold",
@@ -1358,7 +1343,12 @@ export const RULES_PACK11: SeedRule[] = [
       // fire on a real estate however the attack went. The verdict branches stay
       // — a product that genuinely says this is real evidence — and what the
       // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)((PowerSchool|Ellucian|Blackbaud|Infinite[\\s_-]?Campus|Skyward|Canvas|Blackboard)[^\\n]{0,40}(transcript|gradebook|student[\\s_-]?record)[^\\n]{0,40}(unauthori[sz]|bulk|export|\\d{3,}|without)|(transcript|gradebook|student[\\s_-]?record|education[\\s_-]?record)[^\\n]{0,50}(unauthori[sz]|bulk[\\s_-]?export|without[\\s_-]?consent|FERPA)|FERPA[^\\n]{0,30}(violat|breach|unauthori[sz]))" },
+      // 2.1141.0: Jenzabar, Workday Student and Campus Nexus arrived from
+      // "Student Information System Unauthorized Access", retired in the same
+      // release. That rule was rewritten on product names first and only then
+      // measured against this one, which already did the same thing — the
+      // scenario written for it fired both. Three vendors is what it was worth.
+      { field: "message", operator: "regex", value: "(?i)((PowerSchool|Ellucian|Blackbaud|Infinite[\\s_-]?Campus|Skyward|Canvas|Blackboard|Jenzabar|Workday[\\s_-]?Student|Campus[\\s_-]?Nexus)[^\\n]{0,40}(transcript|gradebook|student[\\s_-]?record)[^\\n]{0,40}(unauthori[sz]|bulk|export|\\d{3,}|without)|(transcript|gradebook|student[\\s_-]?record|education[\\s_-]?record)[^\\n]{0,50}(unauthori[sz]|bulk[\\s_-]?export|without[\\s_-]?consent|FERPA)|FERPA[^\\n]{0,30}(violat|breach|unauthori[sz]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

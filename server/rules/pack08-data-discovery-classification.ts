@@ -63,7 +63,17 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects HTTP parameter pollution attacks targeting authentication endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HPP.*auth.*bypass|HTTP.*parameter.*pollution.*login|duplicate.*param.*auth.*bypass|HPP.*authentication.*exploit|parameter.*pollution.*token.*bypass)" },
+      // HPP is visible in the request itself, and a BACKREFERENCE is the only
+      // way to say so: the same parameter name appearing twice in one query
+      // string is the whole technique, and no list of literals can express it.
+      // Merged with 'WAF Bypass via HTTP Parameter Pollution' because auth
+      // bypass and WAF bypass are two consequences of one input, not two
+      // detections -- the log line is identical either way. The gap between the
+      // two occurrences is a FLAT bounded run, not a repeated group: the first
+      // draft wrote `(?:[^&\s"]{0,50}&){0,4}`, which is a nested quantifier,
+      // and isSafeRegexShape drops a condition it rejects SILENTLY -- the rule
+      // shipped enabled with nothing to match on, and only a scenario found it.
+      { field: "message", operator: "regex", value: "(?i)(\\b(\\w{2,20})=[^&\\s\"]{0,40}&[^\\s\"]{0,140}\\2=|(?:id|rule_?id|ruleId)[\\s:=\"\\']{1,4}921(?:1[238]0)\\b|ModSecurity[^\\n]{0,80}(?:Parameter Pollution|Multiple[\\s_-]?[Uu]rl[\\s_-]?[Ee]ncod)|HTTP[\\s_-]?Parameter[\\s_-]?Pollution)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -314,13 +324,14 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized access to Laboratory Information Systems containing patient test results.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(LIS.*unauthori[sz]ed.*access|lab.*information.*system.*unauth|laboratory.*test.*results.*unauth|LIS.*patient.*data.*unusual|clinical.*lab.*system.*access.*alert))|(?:(LIMS.*unauthori[sz]ed.*access|lab.*information.*system.*breach|laboratory.*data.*exfil|research.*database.*unauthori[sz]ed|biorepository.*system.*access.*anomaly|sample.*tracking.*system.*tamper))" },
+      // Modelled on 'Legal Case Management System Unauthorized Access', which
+      // is PROVEN and works because it names the PRODUCTS -- Clio, iManage,
+      // NetDocuments. A vertical rule that says 'laboratory information system'
+      // detects nothing, because no laboratory information system writes that
+      // phrase about itself. Sunquest, Epic Beaker, STARLIMS and LabWare do
+      // write their own names, and HL7 message types (ORU for a result, OML for
+      // an order) are the wire format underneath all of them.
+      { field: "message", operator: "regex", value: "(?i)((?:Sunquest|Epic[\\s_-]?Beaker|LabWare|STARLIMS|SoftLab|Orchard[\\s_-]?Harvest|Clinisys|LabVantage|SampleManager|\\bLIMS\\b)[^\\n]{0,70}(?:unauthori[sz]|access denied|\\bdenied\\b|bulk[\\s_-]?(?:export|download)|mass[\\s_-]?(?:export|download)|breach)|(?:lab(?:oratory)?[\\s_-]?(?:result|order|specimen)|biorepositor\\w{1,3})[^\\n]{0,50}(?:bulk|mass)[^\\n]{0,20}(?:export|download|extract)|\\bHL7\\b[^\\n]{0,40}\\b(?:ORU|OML)\\b[^\\n]{0,50}(?:unauthori[sz]|bulk|external))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

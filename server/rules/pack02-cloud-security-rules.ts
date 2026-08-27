@@ -1368,7 +1368,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects suspicious activity during JIT privileged access windows, such as mass data access or configuration changes inconsistent with the stated reason.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(jit.*access.*granted|just.*in.*time.*elevation|temporary.*admin.*access)" },
+      // Counts elevations, so it has to match one. Azure writes 'Add member to
+      // role completed (PIM activation)' on every JIT activation, which is the
+      // event -- fifty of them by one user in the window is the finding, and a
+      // single one is the product working. The neighbouring PIM rule reads the
+      // POLICY being weakened instead, so the two do not restate each other.
+      { field: "message", operator: "regex", value: "(?i)(Add (?:eligible )?member to role[^\\n]{0,60}\\(PIM[^\\n]{0,25}activation\\)|just[\\s_-]?in[\\s_-]?time[^\\n]{0,40}(?:elevat|activat|grant|access)|\\bJIT\\b[^\\n]{0,40}(?:elevat|activat|access[\\s_-]?grant)|temporary[\\s_-]?(?:admin|privileg\\w{0,3})[^\\n]{0,30}(?:grant|assign|activat)|(?:eligible|time[\\s_-]?bound)[^\\n]{0,30}(?:role|assignment)[^\\n]{0,30}activat)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user" },
     timeWindowMinutes: 30,

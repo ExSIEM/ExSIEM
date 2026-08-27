@@ -1501,4 +1501,24 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"CreationTime":"2026-08-26T14:2{i}:00","Operation":"MailItemsAccessed","Workload":"Exchange","UserId":"jdoe{i}@corp.com","MailboxOwnerUPN":"jdoe{i}@corp.com","LogonType":0,"OperationCount":3}` },
   { id: "nft-marketplace-listing", bucket: "clean", why: "setApprovalForAll is how every legitimate marketplace listing works — the seller approves the marketplace contract. The rule needs a drain, an attacker or an unknown operator beside it.",
     line: `<134>Aug 26 14:3{i}:00 chain-mon forta: setApprovalForAll on 0x41c2ab granted to OpenSea Seaport 0x00000000000000adc04c56bf30ac9d3c0aaf14dc by owner` },
+
+  // ── 2.1141.0 ──────────────────────────────────────────────────────────────
+  // Three of these guard rules that count rather than judge: an OAuth refresh, a
+  // PIM activation, a duplicated-looking query string. A threshold rule is
+  // excluded from the false-positive rate by design, so these are here to keep
+  // the CONDITION honest — the counter is only as good as what feeds it.
+  { id: "querystring-distinct-params", bucket: "clean", why: "Every request has multiple parameters. The HPP rule needs the SAME name twice, which is a backreference and not a count.",
+    line: `<14>Aug 27 09:0{i}:00 web01 nginx: 10.4.1.{i} - - [27/Aug/2026:09:01:00 +0000] "GET /api/search?q=invoice&page={i}&sort=date&limit=50 HTTP/1.1" 200 41{i}2` },
+  { id: "api-profile-update-safe", bucket: "clean", why: "Users update their own profiles constantly. The mass-assignment rule needs a privilege field and a privileged value together, not any PATCH body.",
+    line: `<14>Aug 27 09:0{i}:00 api01 app: PATCH /api/v2/users/441{i} body={"displayName":"J Doe","timezone":"Europe/London","locale":"en-GB"} from 10.4.1.{i}` },
+  { id: "url-percent-encoded-space", bucket: "clean", why: "Percent-encoding is how URLs work — %20, %2F and friends are everywhere. The rule reads OVERLONG and DOUBLE encodings, which no browser emits.",
+    line: `<14>Aug 27 09:1{i}:00 web01 nginx: 10.4.1.{i} - - [27/Aug/2026:09:10:00 +0000] "GET /reports/Q3%20summary%20{i}.pdf HTTP/1.1" 200 8412{i}` },
+  { id: "pim-activation-normal", bucket: "policy", why: "Activating a PIM role is what PIM is FOR. The alert rule reads the POLICY being weakened; counting activations is the JIT rule's job, at fifty per user.",
+    line: `<134>Aug 27 09:1{i}:00 aad-audit azure: Add member to role completed (PIM activation) — role Exchange Administrator, user opsadmin{i}@acme.com, justification "ticket INC-41{i}", duration PT4H` },
+  { id: "oauth-authorization-code", bucket: "clean", why: "The authorization-code exchange happens on every fresh sign-in. The rate rule counts refresh_token grants specifically.",
+    line: `<14>Aug 27 09:2{i}:00 idp01 nginx: 10.4.1.{i} - - [27/Aug/2026:09:25:00 +0000] "POST /oauth2/v2.0/token HTTP/1.1" 200 141{i} grant_type=authorization_code client_id=9f2b4a1c` },
+  { id: "lis-normal-result-release", bucket: "clean", why: "A lab releases results all day and the LIS names itself in every line. The rule needs a denial, a breach, or a bulk export beside the product name.",
+    line: `<134>Aug 27 09:3{i}:00 lis01 sunquest: Sunquest Laboratory — result released for accession 26082{i}, panel CBC, verified by tech rtech0{i}` },
+  { id: "sis-normal-enrolment", bucket: "clean", why: "Registration systems write student records constantly. The FERPA rule needs an unauthorized, bulk or without-consent verdict beside the product.",
+    line: `<134>Aug 27 09:3{i}:00 sis01 ellucian: Ellucian Banner — enrolment updated for student 90210{i}, term 202609, by advisor advisor0{i}` },
 ];

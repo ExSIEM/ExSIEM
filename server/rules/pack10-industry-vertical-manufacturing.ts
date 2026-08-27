@@ -81,21 +81,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Industry Vertical - Education ────────────────────────────────────────
   {
-    name: "Student Information System Unauthorized Access",
-    description: "Detects unauthorized access to student records in SIS systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIS.*student.*unauth.*access|Banner.*Ellucian.*unauth|Canvas.*student.*record.*unauth|FERPA.*violation.*access|student.*information.*system.*breach)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Student Information System Unauthorized Access (FERPA Violation)",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "Exam System Integrity Attack",
     description: "Detects attacks targeting online exam systems for cheating or data theft.",
     ruleType: "pattern_match",

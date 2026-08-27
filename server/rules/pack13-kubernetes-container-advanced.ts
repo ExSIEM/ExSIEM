@@ -29,21 +29,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Identity Governance & Administration ──────────────────────────────────────
   {
-    name: "Privileged Identity Management (PIM) Activation Anomaly",
-    description: "Detects anomalous Azure PIM or similar JIT privilege activation patterns.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PIM.*activation.*anomaly|Just-In-Time.*privilege.*activate.*unusual|Azure.*PIM.*activation.*outside.*hours|PIM.*role.*activate.*anomaly|JIT.*access.*activate.*anomaly|privileged.*access.*workstation.*PIM.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Privileged Identity Management Activation Anomaly",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "Service Principal / App Registration Abuse",
     description: "Detects abuse of Azure AD service principals or app registrations for persistence or privilege escalation.",
     ruleType: "pattern_match",

@@ -322,21 +322,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1047"],
   },
   {
-    name: "DCOM-Based Lateral Movement via ShellBrowserWindow",
-    description: "Detects lateral movement via DCOM ShellBrowserWindow or ShellWindows objects.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCOM.*ShellBrowserWindow.*lateral|ShellWindows.*DCOM.*exec|DCOM.*MMC20.*lateral|Excel.*DCOM.*lateral.*move|DCOM.*lateral.*SWbemObjectSet|DCOM.*remote.*COM.*exec.*lateral)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "DCOM ShellBrowserWindow Lateral Movement",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.003"],
-  },
-  {
     name: "WinRM Remote Command Execution",
     description: "Detects lateral movement using Windows Remote Management (WinRM) for remote command execution.",
     ruleType: "pattern_match",
@@ -529,7 +514,14 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects WAF evasion attempts using Unicode encoding, homoglyph attacks, or overlong UTF-8 sequences.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WAF.*bypass.*unicode|unicode.*encode.*WAF.*evade|overlong.*UTF-8.*WAF.*bypass|homoglyph.*attack.*WAF|unicode.*normalization.*bypass.*WAF|UTF-8.*overlong.*inject)" },
+      // Encodings, not adjectives. %c0%ae is an overlong UTF-8 dot, %252e is a
+      // double-encoded one, %u002e is the IIS form, and %ef%bc is the fullwidth
+      // block homoglyph attacks use. A WAF that normalises once and inspects
+      // once sees none of them; a server that normalises twice sees a
+      // traversal. Merged with 'Cloud WAF Bypass via Encoding', which read
+      // `cloudflare.*bypass.*encoding` and was the same rule with a vendor in
+      // front of it.
+      { field: "message", operator: "regex", value: "(?i)(%c0%(?:ae|af|8[0-9a-f])|%e0%80%a[ef]|%25(?:2[e2f7]|3[cd]|5c)\\b|%u00(?:27|2e|3c|5c)|%ef%bc%[89][0-9a-f]|\\\\u00(?:27|2e|3c)|(?:overlong|double)[\\s_-]?(?:utf-?8|encod\\w{0,3})[^\\n]{0,40}(?:bypass|evad|waf)|unicode[\\s_-]?normali[sz]ation[^\\n]{0,30}bypass)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 5,
@@ -538,21 +530,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "WAF Bypass via Unicode Encoding Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1027"],
-  },
-  {
-    name: "WAF Bypass via HTTP Parameter Pollution",
-    description: "Detects HTTP Parameter Pollution (HPP) attacks used to bypass WAF rules by duplicating parameters.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTP.*parameter.*pollution.*WAF|HPP.*bypass.*WAF|duplicate.*parameter.*inject|parameter.*pollution.*detect|query.*param.*duplicate.*bypass|HPP.*attack.*detect)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "HTTP Parameter Pollution WAF Bypass",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1190"],
   },
 
   // ── Specific Industry: Banking & Financial Services Advanced ──────────────────

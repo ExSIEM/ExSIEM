@@ -16435,10 +16435,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and concurrent multi-gigabyte pulls are capped per tenant rather than per process");
 
   // Both routes are admin-gated and tenant-scoped, like the sibling discovery routes.
+  // Find the REGISTRATION, not the first mention. 2.1141.0: this used indexOf on
+  // the bare quoted path, and a path-rewrite block added earlier in routes.ts
+  // mentions "/api/ai/models/install" ~19,000 lines above where the route is
+  // actually declared. The slice then landed on the rewrite and found no guards,
+  // so the gate went red on main against a route that has all three. A test that
+  // fails for the wrong reason costs the same as one that cannot fail.
   for (const route of ["/api/ai/model-recommendations", "/api/ai/models/install"]) {
-    const i = routes.indexOf(`"${route}"`);
-    ok(i > 0, `${route} is registered`);
-    const decl = routes.slice(i, i + 200);
+    const m = new RegExp(`app\\.(?:post|get|put|patch|delete)\\(\\s*"${route.replace(/\//g, "\\/")}"`).exec(routes);
+    ok(!!m, `${route} is registered`);
+    const decl = routes.slice(m?.index ?? 0, (m?.index ?? 0) + 200);
     ok(/isAuthenticated/.test(decl) && /requireAdmin/.test(decl) && /enforceTenantIsolation/.test(decl),
       `${route} is authenticated, admin-only and tenant-scoped — it registers models and reads hardware`);
   }
@@ -17478,7 +17484,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 809;
+  const CEILING = 796;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

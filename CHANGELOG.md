@@ -3,6 +3,119 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1141.0] - 2026-08-27
+
+### A rule shipped enabled with no condition, and only a scenario found it
+
+HTTP Parameter Pollution is visible in the request itself, and saying so needs a
+**backreference** — the same parameter name appearing twice in one query string
+is the entire technique, and no list of literals can express it:
+
+    \b(\w{2,20})=[^&\s"]{0,40}&(?:[^&\s"]{0,50}&){0,4}\2=
+
+That middle group is a nested quantifier. `isSafeRegexShape` rejects those as a
+ReDoS shape, and **a rejected condition is dropped silently**. Every check in the
+path stayed green:
+
+- `tsc` compiled it.
+- The apply script's 500-character check passed it.
+- `resolveRuleLibrary` still listed the pattern.
+- The seeded database row had lost the condition.
+
+The rule shipped enabled, with nothing to match on. Two scenarios written for it
+both missed, which is the only reason it was found.
+
+The gap between the two occurrences is now a flat bounded run — `&[^\s"]{0,140}\2=`
+— which says the same thing and is not a nested quantifier. And the apply tooling
+now shells out to the **real** `isSafeRegexShape`, in the real module, before it
+writes anything, rather than reimplementing half of it. Reintroducing the nested
+form makes it refuse; the flat form passes.
+
+### The pre-flight was run for every survivor, and still was not enough
+
+Last release three rewrites duplicated existing rules because
+`rules:names --rule "<name>"` was skipped for them. It was run for all eight this
+time, and changed the batch twice before a pattern existed:
+
+- It surfaced **`Legal Case Management System Unauthorized Access`** — PROVEN, and
+  working *because it names products*: Clio, iManage, NetDocuments, Relativity.
+  That is exactly what the lab and student rules were missing, and the reason
+  they were rewritten on Sunquest, Epic Beaker, STARLIMS, Ellucian and
+  PowerSchool rather than retired as sector-flavoured noise. A vertical rule that
+  says "laboratory information system" detects nothing, because no laboratory
+  information system writes that phrase about itself.
+- It surfaced **`Just-in-Time Privileged Access Abuse`**, which reshaped the PIM
+  work: activating a PIM role is what PIM is *for* and happens hundreds of times
+  a week, so counting activations belongs to that rule at a threshold of fifty,
+  and the alert rule was rescoped to the **policy being weakened** — approval,
+  MFA or justification turned off, or a permanent assignment where an eligible
+  one belongs.
+
+It still was not enough. The student rule turned out to duplicate
+`FERPA Student Education Record Access Violation`, which the pre-flight *did*
+list — further down the output than was read. Its three new vendors (Jenzabar,
+Workday Student, Campus Nexus) were folded into the survivor and the rewrite was
+retired. Reading four rows of a twelve-row report is the same failure as not
+running it.
+
+### The other retirements
+
+- **HPP twice, at two severities**, describing two *consequences* of one input.
+  The log line is identical whether a duplicated parameter lands on the auth
+  check or the WAF, so there is one detection here.
+- **Mass assignment twice**, the second with "REST API" in front of it. Both read
+  `mass.*assignment.*exploit` — the name of the vulnerability class rather than
+  anything a request contains. The survivor reads the field and the value
+  together, with the write verb, so a GET whose *response* contains `role` does
+  not read as an attempt to set it.
+- **WAF encoding twice**, the second with a vendor in front of it:
+  `cloudflare.*bypass.*encoding` against `WAF.*bypass.*unicode`. The survivor now
+  reads the encodings themselves — `%c0%ae` is an overlong UTF-8 dot, `%252e` a
+  double-encoded one, `%u002e` the IIS form, `%ef%bc` the fullwidth block. A WAF
+  that normalises once and inspects once sees none of them; a server that
+  normalises twice sees a traversal.
+- **DCOM twice.** The survivor is PROVEN and lists `MMC20.Application`,
+  `ShellWindows`, `ShellBrowserWindow`, `dcomexec` and the Excel and Outlook COM
+  objects. The retired one described them.
+- **PIM twice**, resolved as above.
+
+### A red build on main, for the wrong reason
+
+Unrelated to rules, and worth two paragraphs because of what it was.
+
+`test:gate` was failing on `/api/ai/models/install is authenticated, admin-only
+and tenant-scoped`. The route has all three guards. The assertion located it with
+`routes.indexOf('"/api/ai/models/install"')` — the *first* mention — and a
+path-rewrite block added upstream mentions that path some 19,000 lines above
+where the route is actually declared. The 200-character slice landed on the
+rewrite, found no guards, and went red.
+
+It now finds the registration (`app.post("…"`), not any mention of the string.
+Removing the guards from the real route still turns it red, which is the property
+worth having: a test that fails for the wrong reason costs exactly as much as one
+that cannot fail.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| detection efficacy | 900/900 | **913/913** (floor 636) |
+| false positives, clean corpus | 0.00% | **0.00%** |
+| alert multiplicity (mean / worst / covered) | 1.46 / 4 / 843 | **1.45 / 4 / 852** |
+| rules PROVEN | 621 | **629** |
+| rules UNTESTED | 824 | **810** |
+| critical + UNTESTED | 111 | **111** |
+| high + UNTESTED | 527 | **515** |
+| prose-chain conditions (ratchet) | 809 | **796** |
+| shipped rules | 1,470 | **1,464** |
+
+Every gate was run on a reseeded database — `test:gate` (3,117 invariants),
+efficacy, both benches, `rules:healthy`, `rules:reachable`, `rules:deadbranch`,
+`rules:collide`, `rules:verify`, `parsers:claims` and `repo-integrity` — all
+green. Nothing here was exercised against a live customer estate; the corpora are
+curated, and the false-positive rate is a lower bound on noise rather than a
+guarantee.
+
 ## [2.1140.0] - 2026-08-27
 
 ### Fixed

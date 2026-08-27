@@ -1324,21 +1324,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1525"],
   },
   {
-    name: "Cloud WAF Bypass via Encoding",
-    description: "Detects attempts to bypass cloud WAF rules using various encoding techniques.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WAF.*bypass.*unicode.*encode|cloudflare.*bypass.*encoding|WAF.*evade.*double.*encode|cloud.*WAF.*bypass.*attempt|web.*application.*firewall.*evade)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Cloud WAF Bypass Attempt via Encoding",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1027"],
-  },
-  {
     name: "Terraform/IaC State File Exfiltration",
     description: "Detects unauthorized access to Terraform state files containing sensitive infrastructure secrets.",
     ruleType: "pattern_match",

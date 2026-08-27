@@ -743,8 +743,14 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects events from Privileged Identity Management (PIM) systems including out-of-policy elevation requests and approval bypass.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(Azure.*PIM|CyberArk.*PIM|\\bSailPoint|\\bSaviynt)" },
-      { field: "message", operator: "regex", value: "(?i)(PIM.*policy.*violation|elevation.*without.*approval|privileged.*role.*bypass|out.*of.*policy.*activation)" },
+      // Scoped to the POLICY being weakened rather than a role being activated,
+      // which is what PIM is for and happens hundreds of times a week. Azure
+      // writes 'Update role setting in PIM' when approval, MFA or justification
+      // requirements are turned off, and a permanent assignment where an
+      // eligible one belongs is the same move made structural. Counting
+      // ordinary activations is the neighbouring rule's job.
+      { field: "message", operator: "regex", value: "(?i)(\\bPIM\\b|CyberArk|\\bSailPoint\\b|\\bSaviynt\\b|BeyondTrust|Delinea|Thycotic|RoleAssignmentSchedule|PrivilegedAccess)" },
+      { field: "message", operator: "regex", value: "(?i)(Update role setting in PIM|role setting[^\\n]{0,50}(?:approval|\\bMFA\\b|justification)[^\\n]{0,30}(?:disabled|removed|false|not required)|activat\\w{0,4}[^\\n]{0,50}(?:without approval|no approval|approval[\\s_-]?(?:bypass|skipped|waived|not required))|(?:out[\\s_-]?of[\\s_-]?policy|policy violation)[^\\n]{0,40}(?:activat|elevat)|permanent[^\\n]{0,25}(?:assignment|eligib\\w{0,4})[^\\n]{0,30}(?:granted|created|added)|privileged[\\s_-]?role[^\\n]{0,30}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

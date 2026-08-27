@@ -1250,4 +1250,24 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1053.005", desc: "Event 4698 with a task that launches PowerShell from Public", line: "<13>Aug 26 14:31:00 ws-4471 Microsoft-Windows-Security-Auditing: 4698 A scheduled task was created. Task Name: \\Updater TaskContent: <Command>powershell.exe</Command><Arguments>-nop -w hidden -f C:\\Users\\Public\\u.ps1</Arguments>" },
   { technique: "T1195", desc: "NFT approval handed to an unknown operator", line: "<134>Aug 26 14:35:00 chain-mon forta: setApprovalForAll on 0x41c2ab collection granted to unknown operator 0x9f2b4a1c — wallet drain pattern, 14 tokens moved" },
   { technique: "T1195", desc: "Integer overflow reported in a contract mint", line: "<134>Aug 26 14:36:00 chain-mon forta: integer overflow in contract 0x41c2ab mint() — supply wrapped, 2^256-1 tokens issued" },
+
+  // ── 2.1141.0 — the pre-flight was run for every survivor this time ───────
+  // Last release three rewrites duplicated existing rules because it was
+  // skipped; here it changed the batch twice before a pattern was written. The
+  // lab and student rules are the visible result: "Legal Case Management System
+  // Unauthorized Access" is PROVEN and works because it names PRODUCTS, so
+  // those two were rewritten the same way rather than retired as sector noise.
+  { technique: "T1190", desc: "Duplicated query parameter in a login request", line: '<14>Aug 27 09:01:00 web01 nginx: 10.9.9.9 - - [27/Aug/2026:09:01:00 +0000] "POST /api/login?user=guest&role=user&user=admin HTTP/1.1" 200 812' },
+  { technique: "T1190", desc: "ModSecurity flags HTTP parameter pollution", line: '<14>Aug 27 09:02:00 web01 modsec: [id "921180"] [msg "HTTP Parameter Pollution (ARGS:role)"] [severity "CRITICAL"] client 10.9.9.9' },
+  { technique: "T1190", desc: "Privilege field injected into a profile update", line: '<14>Aug 27 09:05:00 api01 app: PATCH /api/v2/users/4412 body={"displayName":"J Doe","is_admin":true,"accountType":"owner"} from 10.9.9.9' },
+  { technique: "T1190", desc: "Overlong UTF-8 traversal past the WAF", line: '<14>Aug 27 09:10:00 web01 nginx: 10.9.9.9 - - [27/Aug/2026:09:10:00 +0000] "GET /static/%c0%ae%c0%ae/%c0%ae%c0%ae/etc/passwd HTTP/1.1" 200 1841' },
+  { technique: "T1190", desc: "Double-encoded dot in a request path", line: '<14>Aug 27 09:11:00 web01 nginx: 10.9.9.9 - - [27/Aug/2026:09:11:00 +0000] "GET /files/%252e%252e/%252e%252e/etc/shadow HTTP/1.1" 403 162' },
+  { technique: "T1078.004", desc: "PIM role setting loses its approval requirement", line: '<134>Aug 27 09:15:00 aad-audit azure: Update role setting in PIM — role Global Administrator, requireApproval changed to false, requireMfaOnActivation removed, by svc-automation' },
+  { technique: "T1078.004", desc: "Permanent assignment created where an eligible one belongs", line: '<134>Aug 27 09:16:00 aad-audit azure: PrivilegedAccess — permanent assignment granted for role Privileged Role Administrator to jdoe@acme.com, no expiry, initiated by svc-automation' },
+  { technique: "T1078.004", desc: "JIT role activation recorded", line: '<134>Aug 27 09:20:00 aad-audit azure: Add member to role completed (PIM activation) — role Global Administrator, user jdoe@acme.com, duration PT8H' },
+  { technique: "T1550.001", desc: "Token endpoint issues a refresh-token grant", line: '<14>Aug 27 09:25:00 idp01 nginx: 10.9.9.9 - - [27/Aug/2026:09:25:00 +0000] "POST /oauth2/v2.0/token HTTP/1.1" 200 1412 grant_type=refresh_token client_id=9f2b4a1c' },
+  { technique: "T1530", desc: "Bulk lab-result export refused by Sunquest", line: "<134>Aug 27 09:30:00 lis01 sunquest: Sunquest Laboratory — bulk export of 41,208 result records by user rtech04 denied, unauthorized report template" },
+  { technique: "T1530", desc: "HL7 result feed pulled to an external host", line: "<134>Aug 27 09:31:00 intf01 mirth: HL7 ORU^R01 batch of 8,412 messages routed to external endpoint 10.9.9.9:2575 — unauthorized destination" },
+  { technique: "T1530", desc: "Student records bulk-exported from Ellucian Banner (FERPA)", line: "<134>Aug 27 09:35:00 sis01 ellucian: Ellucian Banner — bulk export of 12,904 student records by account regsvc, unauthorized report job SZRSTUD" },
+  { technique: "T1530", desc: "FERPA violation reported on a transcript disclosure", line: "<134>Aug 27 09:36:00 sis01 audit: FERPA violation — transcript disclosure to third party without consent, 214 students affected, by account regsvc" },
 ];

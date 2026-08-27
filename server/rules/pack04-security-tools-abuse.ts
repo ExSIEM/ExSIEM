@@ -903,7 +903,13 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects mass assignment attacks where attackers inject unauthorized fields into API requests to escalate privileges.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass.*assignment.*exploit|isAdmin.*inject.*api|role.*inject.*request.*body|privilege.*field.*inject.*api|unexpected.*field.*accepted.*api)" },
+      // The attack is a request body carrying a field the client was never
+      // meant to set, so the rule reads the field and the value together.
+      // is_admin true is the textbook case; role, accountType and permissions
+      // are the ones that actually turn up. Requiring the write verb keeps a
+      // GET whose response merely CONTAINS those keys from reading as an
+      // attempt to set them.
+      { field: "message", operator: "regex", value: "(?i)((?:POST|PUT|PATCH)[^\\n]{0,200}[\"'](?:is_?admin|is_?superuser|is_?staff|role|roles|userRole|accountType|permissions|isVerified|email_?verified)[\"']\\s{0,3}:\\s{0,3}[\"']?(?:true|admin|superuser|root|owner)\\b|[\"'](?:is_?admin|is_?superuser|is_?staff)[\"']\\s{0,3}:\\s{0,3}true|mass[\\s_-]?assignment)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
