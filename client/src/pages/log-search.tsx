@@ -106,6 +106,16 @@ interface SearchResult {
    * missed them, so only changing the query helps.
    */
   fallbackReason?: "indexing-lag" | "query-rewrite" | null;
+  /**
+   * Machine-readable trustworthiness of this answer (V72-AI-001):
+   * "direct" — the executed query's own results; "fallback" — rows replaced by
+   * evidence-store matches; "unverified-zero" — an AGGREGATE query returned 0
+   * while matching raw evidence exists: a query fault, never a low-risk
+   * conclusion. This page must render unverified-zero as loudly as an error.
+   */
+  reliability?: "direct" | "fallback" | "unverified-zero";
+  /** The matching raw evidence behind an unverified-zero aggregate. */
+  aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
 }
 
 interface LearnedSearch {
@@ -338,6 +348,20 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
 
 export default function LogSearchPage() {
   const [searchQuery, setSearchQuery] = useState("");
+  // ── Search modes (V72 UX revamp) ─────────────────────────────────────────
+  // One page, three EXPLICIT ways to search — the old page was AI-only under a
+  // generic "Log Search" name while deterministic search hid in a separately
+  // named ExQL Explorer, and the V72 first-user validation called the split
+  // "confusing": a novice couldn't tell which surface was exact and which was
+  // model-interpreted. Filters is the default: deterministic, no DSL, no model.
+  const [searchMode, setSearchMode] = useState<"filters" | "exql" | "ai">("filters");
+  // Filters-mode fields (level/category/source/time reuse the shared controls below).
+  const [fSourceIp, setFSourceIp] = useState("");
+  const [fText, setFText] = useState("");
+  const [fUser, setFUser] = useState("");
+  // ExQL-mode raw query (kept separate from the AI textarea so switching modes
+  // never rewrites what the analyst typed).
+  const [exqlText, setExqlText] = useState("");
   const [timeRange, setTimeRange] = useState("24h");
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
@@ -492,12 +516,23 @@ export default function LogSearchPage() {
       return apiJson<SearchResult>("/api/logs/ai-search", "POST", searchData);
     },
     onSuccess: (data: any) => {
+      // V72-AI-001: an aggregate zero contradicted by matching evidence ships
+      // its evidence in aggregateFallbackEvidence (the aggregate's own rows are
+      // empty). Surface those rows in the normal table — clearly labeled by the
+      // unverified-zero banner — so the analyst sees the matching events, not a
+      // blank screen under a red warning.
+      if (data?.reliability === "unverified-zero" && data.aggregateFallbackEvidence?.rows?.length) {
+        data = { ...data, logs: data.aggregateFallbackEvidence.rows };
+      }
       setSearchResults(data);
       toast({
-        title: "Search Completed",
-        description: data.hotStoreFallback
+        title: data?.reliability === "unverified-zero" ? "Query matched 0 — but matching evidence exists" : "Search Completed",
+        description: data?.reliability === "unverified-zero"
+          ? `The executed query found nothing, yet ${data.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist — review the evidence and refine the query.`
+          : data.hotStoreFallback
           ? `The query matched 0 directly — showing ${data.totalCount} evidence-store match(es), in ${data.executionTime}ms`
           : `Found ${data.totalCount} matching logs in ${data.executionTime}ms`,
+        ...(data?.reliability === "unverified-zero" ? { variant: "destructive" as const } : {}),
       });
     },
     onError: (error: any) => {
@@ -588,21 +623,56 @@ export default function LogSearchPage() {
     },
   });
 
-  const handleSearch = () => {
-    if (!searchQuery.trim()) {
-      toast({
-        title: "Search Required",
-        description: "Please enter a search query",
-        variant: "destructive",
-      });
-      return;
-    }
+  // Compile the Filters form into deterministic ExQL — client-built from
+  // allowlisted fields with CANONICAL values (level is warn, not warning), so
+  // what runs is exactly what the form shows and no model is ever consulted.
+  // The executed query comes back in the results banner, teaching the DSL.
+  const buildFilterExQL = (): string | null => {
+    const parts: string[] = ["logs"];
+    const ip = fSourceIp.trim();
+    if (ip) parts.push(`sourceIp:${ip}`);
+    const usr = fUser.trim();
+    if (usr) parts.push(`user:${usr}`);
+    if (logLevel !== "all" && logLevel) parts.push(`level:${logLevel}`);
+    const text = fText.trim();
+    if (text) parts.push(`"${text.replace(/"/g, "")}"`);
+    if (parts.length === 1 && categoryFilter === "all" && sourceFilter === "all") return null;
+    return `${parts.join(" ")} | head 200`;
+  };
 
-    saveQueryToHistory(searchQuery);
+  const handleSearch = () => {
+    // Per-mode input: Filters compiles the form; ExQL runs verbatim; Ask AI
+    // sends the natural-language question.
+    let effectiveQuery: string;
+    if (searchMode === "filters") {
+      const built = buildFilterExQL();
+      if (!built) {
+        toast({ title: "Add a filter", description: "Fill in at least one field (IP, text, user, level, category, or source).", variant: "destructive" });
+        return;
+      }
+      effectiveQuery = built;
+    } else if (searchMode === "exql") {
+      if (!exqlText.trim()) {
+        toast({ title: "Query required", description: "Type an ExQL query, e.g. logs sourceIp:10.0.0.5 last 24h | head 50", variant: "destructive" });
+        return;
+      }
+      effectiveQuery = exqlText.trim();
+    } else {
+      if (!searchQuery.trim()) {
+        toast({
+          title: "Search Required",
+          description: "Please enter a search query",
+          variant: "destructive",
+        });
+        return;
+      }
+      effectiveQuery = searchQuery;
+      saveQueryToHistory(searchQuery);
+    }
     setShowSuggestions(false);
 
     searchMutation.mutate({
-      query: searchQuery,
+      query: effectiveQuery,
       timeRange,
       startDate: timeRange === "custom" && customStartDate ? customStartDate : undefined,
       endDate:   timeRange === "custom" && customEndDate   ? customEndDate   : undefined,
@@ -702,16 +772,79 @@ export default function LogSearchPage() {
           <Card className="mb-8">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Brain className="h-5 w-5" />
-                Natural Language Security Log Search
+                <Search className="h-5 w-5" />
+                Log Search
               </CardTitle>
               <CardDescription>
-                Search your security logs using natural language. Ask questions like "Show me failed logins" or "Find suspicious network activity"
+                Three explicit ways to search — pick the one you mean. Filters and ExQL are exact and never involve a model; Ask AI interprets your words and always shows you the query it ran.
               </CardDescription>
+              {/* Mode selector (V72 UX revamp): the old page was AI-only under a
+                  generic name; a first-user validation could not tell exact
+                  search from model-interpreted search. Deterministic is the
+                  default. */}
+              <div className="flex gap-2 pt-2" role="tablist" aria-label="Search mode" data-testid="search-mode-tabs">
+                <Button role="tab" aria-selected={searchMode === "filters"} variant={searchMode === "filters" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("filters")} data-testid="mode-filters">
+                  Filters
+                  <span className="ml-1.5 text-xs opacity-70">exact</span>
+                </Button>
+                <Button role="tab" aria-selected={searchMode === "exql"} variant={searchMode === "exql" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("exql")} data-testid="mode-exql">
+                  ExQL
+                  <span className="ml-1.5 text-xs opacity-70">exact query language</span>
+                </Button>
+                <Button role="tab" aria-selected={searchMode === "ai"} variant={searchMode === "ai" ? "default" : "outline"} size="sm" onClick={() => setSearchMode("ai")} data-testid="mode-ai">
+                  <Brain className="h-3.5 w-3.5 mr-1" />
+                  Ask AI
+                  <span className="ml-1.5 text-xs opacity-70">interpreted</span>
+                </Button>
+              </div>
             </CardHeader>
-          
+
             <CardContent className="space-y-6">
-              {/* Search Query with Suggestions */}
+              {/* ── Filters mode: exact, form-driven, canonical values ── */}
+              {searchMode === "filters" && (
+                <div className="space-y-3" data-testid="filters-mode">
+                  <div className="grid gap-3 md:grid-cols-3">
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium" htmlFor="f-source-ip">Source IP</label>
+                      <Input id="f-source-ip" placeholder="e.g. 198.51.100.44" value={fSourceIp} onChange={(e) => setFSourceIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-source-ip" />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium" htmlFor="f-text">Message contains</label>
+                      <Input id="f-text" placeholder='e.g. Failed password' value={fText} onChange={(e) => setFText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-text" />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium" htmlFor="f-user">User</label>
+                      <Input id="f-user" placeholder="e.g. admin" value={fUser} onChange={(e) => setFUser(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} data-testid="filter-user" />
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Level, category, source and time range apply from the controls below. Stored level values are canonical: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> (a device's "warning" is stored as <code>warn</code>). This mode compiles to an exact ExQL query — shown with your results — and never calls a model.
+                  </p>
+                </div>
+              )}
+
+              {/* ── ExQL mode: the exact query language, in place ── */}
+              {searchMode === "exql" && (
+                <div className="space-y-2" data-testid="exql-mode">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-medium" htmlFor="exql-input">ExQL query</label>
+                    <a href="/exql" className="text-xs text-primary hover:underline">Open the full ExQL Explorer (syntax help, templates) →</a>
+                  </div>
+                  <Textarea
+                    id="exql-input"
+                    placeholder={'logs sourceIp:198.51.100.44 last 24h | head 50'}
+                    value={exqlText}
+                    onChange={(e) => setExqlText(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) handleSearch(); }}
+                    maxLength={8000}
+                    className="min-h-[80px] font-mono text-sm"
+                  />
+                  <p className="text-xs text-muted-foreground">Runs exactly what you type. Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
+                </div>
+              )}
+
+              {/* ── Ask AI mode: interpreted — the generated query is always shown ── */}
+              {searchMode === "ai" && (
               <div className="space-y-2 relative">
                 <div className="flex items-center justify-between">
                   <label className="text-sm font-medium">Search Query</label>
@@ -871,6 +1004,7 @@ export default function LogSearchPage() {
                   </Card>
                 )}
               </div>
+              )}
 
               {/* Filters */}
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
@@ -1161,8 +1295,56 @@ export default function LogSearchPage() {
                       {searchResults.aiCorrected && (
                         <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300">self-corrected</Badge>
                       )}
+                      {/* Cross-mode handoff: the interpreted query becomes an editable
+                          exact query in one click — the analyst can verify or refine
+                          without retyping (V72 UX revamp). */}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="ml-2 h-6 text-xs"
+                        data-testid="edit-as-exql"
+                        onClick={() => { setExqlText(searchResults.query); setSearchMode("exql"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+                      >
+                        Edit as ExQL
+                      </Button>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* V72-AI-001: an AGGREGATE query returned zero while matching raw
+                  evidence exists — a query fault, never a "no results / low risk"
+                  conclusion. Rendered as loudly as an error, with the evidence
+                  attached below in place of the empty result. */}
+              {searchResults.reliability === "unverified-zero" && (
+                <div className="rounded-md border-2 border-red-400 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-3" data-testid="unverified-zero-banner">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-5 w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
+                    <div className="text-sm space-y-1">
+                      <p className="font-semibold text-red-800 dark:text-red-300">
+                        The executed query matched 0 events — but {searchResults.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist in this tenant.
+                      </p>
+                      <p className="text-red-700 dark:text-red-400">
+                        This zero is a <strong>query fault, not an absence of activity</strong>. Do not treat it as low risk. The matching evidence is shown below; refine the query, or
+                        <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs underline" data-testid="unverified-edit-exql"
+                          onClick={() => { setExqlText(searchResults.query); setSearchMode("exql"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                          edit it as ExQL
+                        </Button>.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Exact-mode receipt: input was ExQL (typed or compiled from the
+                  Filters form) and ran verbatim — no model, no interpretation.
+                  The complement of the AI banner above, so every result answers
+                  "how did this run?" (V72 UX revamp). */}
+              {!searchResults.naturalLanguage && (
+                <div className="rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2 text-sm" data-testid="exact-query-banner">
+                  <span className="text-emerald-800 dark:text-emerald-300 font-medium">Exact search</span>
+                  <span className="text-muted-foreground"> — ran verbatim, no model involved: </span>
+                  <code className="font-mono break-all">{searchResults.query}</code>
                 </div>
               )}
 
@@ -1374,7 +1556,9 @@ export default function LogSearchPage() {
                 <CardHeader>
                   <div className="flex items-center justify-between">
                     <CardTitle>
-                      {searchResults.hotStoreFallback ? "Evidence-Store Entries" : "Log Entries"} ({(searchResults.logs ?? []).length})
+                      {searchResults.reliability === "unverified-zero"
+                        ? "Matching Evidence (query itself matched 0)"
+                        : searchResults.hotStoreFallback ? "Evidence-Store Entries" : "Log Entries"} ({(searchResults.logs ?? []).length})
                     </CardTitle>
                     <div className="flex items-center gap-2">
                     <Button

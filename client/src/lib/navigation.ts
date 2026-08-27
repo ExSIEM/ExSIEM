@@ -212,14 +212,17 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["hunt", "workbench", "notebook", "pivot", "investigate", "query builder"],
       },
       {
-        icon: Terminal, label: "ExQL Explorer", href: "/exql", requires: "analyst",
-        description: "Write ExQL queries directly against the log store",
-        keywords: ["exql", "query", "sql", "search language", "console", "run query", "explorer", "terminal"],
+        icon: FileSearch, label: "Log Search", href: "/log-search", requires: "analyst",
+        // V72 UX revamp: ONE search entry, three explicit modes inside it.
+        // Deterministic filters are the default; "Ask AI" is a labeled choice,
+        // never the silent behavior of a generically named page.
+        description: "Search logs three ways: exact filters (default), ExQL, or ask AI",
+        keywords: ["search", "logs", "events", "find", "grep", "query", "raw", "keyword", "lookup", "filter", "ai search", "natural language"],
       },
       {
-        icon: FileSearch, label: "Log Search", href: "/log-search", requires: "analyst",
-        description: "Search raw logs by keyword, field or natural language",
-        keywords: ["search", "logs", "events", "find", "grep", "query", "raw", "keyword", "lookup"],
+        icon: Terminal, label: "ExQL Explorer", href: "/exql", requires: "analyst",
+        description: "Advanced ExQL console — syntax help, templates, full query power",
+        keywords: ["exql", "query", "sql", "search language", "console", "run query", "explorer", "terminal", "advanced"],
       },
       {
         icon: Bookmark, label: "Saved Searches", href: "/saved-searches", requires: "analyst",

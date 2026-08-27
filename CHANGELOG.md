@@ -3,6 +3,61 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1147.0] - 2026-08-27
+
+### Search stopped pretending to be one thing
+
+"Log Search" was AI-only under a generic name. Every search on that page — an
+exact IP, a username, a plain keyword — went to a model for interpretation,
+even with a provider unconfigured, in which case it silently degraded to
+keyword matching. Deterministic search existed the whole time, but it lived in
+a separately named ExQL Explorer, priced in DSL literacy. And the honesty the
+server had already learned — `fallback: true`, `reliability:
+"unverified-zero"`, the generated query itself — arrived in the JSON and
+stopped there. The owner's verdict after the V72 validation: "quite confusing
+and inaccurate." Both words were earned.
+
+The page is now one search surface with three explicit modes:
+
+- **Filters (default).** Source IP, text, user, level, time range —
+  allowlisted fields compiled client-side into deterministic ExQL. The form
+  spells out the canonical values (a device's `"warning"` is stored as
+  `warn` — the exact mismatch behind V72's zero-result confusion). No model
+  is involved, and the UI says so.
+- **ExQL.** The exact query language, inline, with a pointer to the full
+  Explorer console for syntax help and templates.
+- **Ask AI.** Still there, now labeled as what it is: interpreted.
+
+Every result answers "how did this run":
+
+- Deterministic runs carry an exact-search receipt naming the verbatim query
+  executed — no model involved.
+- AI runs show the generated ExQL, labeled as the model's interpretation,
+  with a one-click **Edit as ExQL** that loads it into the exact mode for
+  refinement instead of re-rolling the dice on rephrasing.
+- Natural language degrading to keyword fallback (no AI provider reachable)
+  is announced in a banner, never silent.
+
+And the V72 `unverified-zero` state — an aggregate that reported zero while
+raw evidence matched — now renders as loudly as an error: a destructive
+banner saying plainly that the zero is a query fault, not an absence of
+activity, with the contradicting evidence rows surfaced in the results table
+under the header "Matching Evidence (query itself matched 0)", never
+presented as the query's own result, and an edit-as-ExQL escape hatch on the
+banner itself.
+
+Navigation now says what each entry is. Log Search: "Search logs three ways:
+exact filters (default), ExQL, or ask AI." ExQL Explorer: "Advanced ExQL
+console — syntax help, templates, full query power." One points at the other
+instead of posing as an unrelated sibling.
+
+Gate: `tests/search-ux-modes.test.ts` — 26 assertions pinning the default
+mode, the three tabs, the canonical-value copy, all four provenance banners,
+the evidence-row surfacing, and the navigation wording; three red-proofs
+(default flipped to AI, banner removed, evidence rows dropped) each shown to
+fail before restoration. Verified by typecheck, production client build, and
+the source-contract gate — not by a live browser session.
+
 ## [2.1146.0] - 2026-08-27
 
 ### The AI rule cluster had grown two generations of itself
