@@ -3,6 +3,91 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1145.0] - 2026-08-27
+
+### Added
+- **`parseWildFireJson`** — Palo Alto WildFire sandbox verdicts, gated on WildFire's own shape and a full SHA-256, publishing the digest as an indicator.
+- **`parseVelociraptorFlowJson`** — Velociraptor DFIR flow results, gated on the `C.<hex>` client id and an artifact name.
+
+### Fixed
+- **Claroty's JSON gate no longer claims other vendors' alerts.** `alert_id` + `asset_type` matched an Orca cloud finding and rendered it as an OT event at `info`. `claroty_version` and `network_id` are Claroty's own; the generic pair is no longer enough.
+- **Orca CNAPP reads `risk_level`.** Its own severity field was in no chain, so every finding defaulted to `info`.
+- **Orca CNAPP keeps `type_string` and the top-level `asset_name`** — the finding class and the resource it is about.
+
+### Changed
+- 4 realistic records added to the parser corpus. Identities proven against a real record 774 → 777; README parser count 3,882 → 3,884.
+
+## [2.1144.0] - 2026-08-27
+
+### The V72 external validation, answered
+
+V72 confirmed the V71 repairs live (GPT-compatible model test with
+`max_completion_tokens`, the non-aggregate AI-search fallback visibly
+explaining a mismatch and surfacing 27 evidence-store matches, the disabled-
+playbook 409, the offense-seeded playbook executing end-to-end) and narrowed
+to ONE confirmed defect — a High.
+
+### Fixed — V72-AI-001: AI-generated aggregate ExQL false negative
+
+Eight seeded SSH failed-password events from `198.51.100.44`; the natural-
+language request "show failed SSH logins from 198.51.100.44" produced
+`auth last 24h | where src:198.51.100.44 AND (action=fail OR message contains
+"Failed password" OR proto=ssh OR port:22) | count by user,dst | …` — and
+answered HTTP 200, `totalCount: 0`, "No results found", LOW-RISK analysis,
+while plain source-IP search returned 27 rows. Three repairs:
+
+- **The colon shortcut now parses inside `where`.** `parseWhereClause` had no
+  rule for `field:value` leaves: `src:198.51.100.44` and `port:22` parsed to
+  null and were SILENTLY DROPPED by the AND/OR assembly. Dropping an AND leaf
+  WIDENS a filter — rows the analyst excluded come back — and here it
+  stripped the source-IP constraint out of the aggregate. Colon leaves now
+  compile with the same alias map as everywhere else (`src` → `sourceIp`;
+  numeric/IP-shaped values compare exact, text matches contains). Verified
+  live: the exact V72 faulty aggregate, replayed verbatim against the seeded
+  fixture, now returns a positive count.
+
+- **The zero-result consistency contract is presentation-independent.**
+  `performAiLogSearch` ran its evidence-store probe only for non-aggregate,
+  non-timechart results, so a `count by` zero bypassed the fallback entirely.
+  The probe now runs for every zero. Non-aggregate behavior is unchanged
+  (fallback rows served, marked). An aggregate zero with matching raw
+  evidence keeps its (shape-incompatible) aggregate result but attaches the
+  evidence (`aggregateFallbackEvidence`), carries a loud warning ("this is a
+  query fault, not an absence of activity"), reports a machine-readable
+  `reliability: "unverified-zero"` (alongside `"direct"` / `"fallback"`), and
+  the "No results found" / low-risk narrative is REPLACED with a qualified
+  statement — no risk conclusion is ever synthesized from a zero the evidence
+  contradicts.
+
+- **The generator preserves explicit indicators.** `generateExQL` now refuses
+  a structurally-valid translation that dropped an explicit IP/hash/CVE
+  literal from the analyst's request — the caller's heuristic fallback builds
+  the documented canonical pivot (`ip:` / `hash:` / `cve:`) for exactly those,
+  so an explicit indicator always reaches an executable predicate.
+
+### Gate
+
+`tests/v72-ai-search-consistency.test.ts` — 11 assertions, wired into CI's
+DB-backed job (fail-closed via `tests/_require-live-db.ts`). The live half
+seeds the V72 fixture and replays the exact faulty aggregate: manual control
+8/8, `where src:<ip>` 8/8, `where src:<ip> AND port:22` 8/8, a non-matching
+colon leaf excludes (the filter is real, not decorative), and the faulty
+aggregate returns a positive count. Three red-proofs — deleting the colon
+leaf, restoring the aggregate exclusion on the probe, and disabling indicator
+preservation — each turned the suite red before restoration.
+
+### Verified
+
+`tsc` clean. Against the sandbox PostgreSQL: `v72-ai-search-consistency`
+11/11, all 23 `exql-*` gates pass (the where-parser change regressed none),
+`v69-ai-soar-fixes` 33/33, `v70-ai-soar-fixes` 19/19, `v71-fixes` 42/42.
+`readme-claims-match-source` and `first-run-docs-coverage` green on the cut.
+Not exercised here: a live model relay round-trip (the V72 aggregate was
+replayed verbatim rather than re-generated); the V72 report's UI-layer
+rendering of the new `reliability` / `aggregateFallbackEvidence` fields is
+surfaced through the existing warnings channel and should be confirmed
+visually in the next validation.
+
 ## [2.1143.0] - 2026-08-27
 
 ### Added

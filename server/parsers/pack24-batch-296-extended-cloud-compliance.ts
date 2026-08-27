@@ -759,13 +759,36 @@ export function parseOrcaCNAPPJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
       source: "Orca CNAPP",
-      level: mapSeverity(obj.severity || obj.level || obj.priority || "info"),
+      // `risk_level` is ORCA'S OWN severity field — critical / high / medium /
+      // informational — and it was not in this chain at all, so every Orca
+      // finding fell to the `"info"` default. A `critical` "Publicly
+      // accessible database" on a production RDS instance rendered
+      // informational, below every alerting threshold, on a product whose
+      // whole job is ranking cloud exposure.
+      level: mapSeverity(obj.risk_level || obj.severity || obj.level || obj.priority || "info"),
       category: "cloud-security",
-      message: obj.message || obj.alert_type || obj.description || "",
+      // `type_string` is the finding CLASS. Without it the message was
+      // whatever prose `description` happened to hold, and a record with
+      // neither rendered empty.
+      message: [obj.type_string || obj.alert_type || "",
+                obj.message || obj.description || "",
+                obj.asset_name || obj.asset?.asset_name ? `asset=${obj.asset_name ?? obj.asset.asset_name}` : "",
+                obj.cloud_provider ? `cloud=${obj.cloud_provider}` : "",
+                obj.risk_level ? `risk=${obj.risk_level}` : ""].filter(Boolean).join(" — "),
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.asset?.public_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host || obj.asset?.asset_name,
+      // Orca puts the asset name at the TOP level; only the nested spelling
+      // was read, so the resource a finding is about had no host column.
+      hostname: obj.hostname || obj.host || obj.asset_name || obj.asset?.asset_name,
+      fields: {
+        ...(obj.alert_id ? { detectionId: String(obj.alert_id).slice(0, 64) } : {}),
+        ...(obj.type_string ? { findingType: String(obj.type_string).slice(0, 128) } : {}),
+        ...(obj.risk_level ? { vendorSeverity: String(obj.risk_level).slice(0, 16) } : {}),
+        ...(obj.cloud_account_id ? { accountId: String(obj.cloud_account_id).slice(0, 64) } : {}),
+        ...(obj.asset_unique_id ? { targetObject: String(obj.asset_unique_id).slice(0, 256) } : {}),
+        ...(obj.state?.status ? { outcome: String(obj.state.status).slice(0, 32) } : {}),
+      },
       rawLine: line,
       parserUsed: "parseOrcaCNAPPJson",
     };

@@ -1,0 +1,18 @@
+[
+  {
+    "label": "orca-cnapp-public-rds-critical",
+    "line": "{\"asset_name\":\"prod-db-01\",\"asset_type\":\"vm\",\"alert_id\":\"orca-991\",\"type_string\":\"Publicly accessible database\",\"risk_level\":\"critical\",\"state\":{\"status\":\"open\",\"created_at\":\"2026-08-27T10:03:00Z\"},\"cloud_provider\":\"aws\",\"cloud_account_id\":\"123456789012\",\"asset_unique_id\":\"arn:aws:rds:us-east-1:123456789012:db:prod-db-01\",\"description\":\"RDS instance is reachable from 0.0.0.0/0\"}"
+  },
+  {
+    "label": "wildfire-verdict-malware-emotet",
+    "line": "{\"type\":\"wildfire\",\"verdict\":\"malware\",\"sha256\":\"9f2c4a1b8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170605f4e3\",\"filename\":\"invoice_08272026.exe\",\"file_type\":\"PE\",\"submit_time\":\"2026-08-27T10:01:00Z\",\"src_ip\":\"10.4.9.7\",\"dst_ip\":\"203.0.113.9\",\"user\":\"corp\\\\jdoe\",\"app\":\"web-browsing\",\"severity\":\"high\",\"malware_family\":\"Emotet\"}"
+  },
+  {
+    "label": "wildfire-verdict-benign",
+    "line": "{\"type\":\"wildfire\",\"verdict\":\"benign\",\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"filename\":\"report.pdf\",\"file_type\":\"PDF\",\"submit_time\":\"2026-08-27T10:01:30Z\",\"src_ip\":\"10.4.9.8\",\"user\":\"corp\\\\asmith\",\"app\":\"web-browsing\"}"
+  },
+  {
+    "label": "velociraptor-lsass-detection-artifact",
+    "line": "{\"Timestamp\":\"2026-08-27T10:00:00Z\",\"ClientId\":\"C.1234abcd5678ef90\",\"Flow\":{\"artifact\":\"Windows.Detection.Lsass\",\"state\":\"FINISHED\"},\"Fqdn\":\"FIN-WS-07.corp.local\",\"Hostname\":\"FIN-WS-07\",\"OSPath\":\"C:\\\\Users\\\\Public\\\\dump.dmp\",\"ProcessName\":\"rundll32.exe\",\"Pid\":4444,\"User\":\"CORP\\\\jdoe\",\"EventMessage\":\"LSASS memory dump artifact collected\"}"
+  }
+]

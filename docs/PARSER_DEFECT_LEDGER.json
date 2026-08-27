@@ -1810,6 +1810,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "claroty-json-gate-claimed-orca-cloud-findings-on-two-generic-keys",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "orca-cnapp-never-read-risk-level-every-finding-defaulted-to-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "orca-cnapp-dropped-type-string-and-top-level-asset-name",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "wildfire-sandbox-verdicts-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "velociraptor-flow-results-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

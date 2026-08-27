@@ -1709,7 +1709,19 @@ export function parseNozomiNetworksJson(obj: any): NormalizedLog | null {
 }
 
 export function parseClarotyPlatformJson(obj: any): NormalizedLog | null {
-  if (!obj?.claroty_version && !obj?.alert_id && !obj?.network_id) return null;
+  // `alert_id` + `asset_type` is not a Claroty record — it is two of the most
+  // generic keys in security tooling, and accepting them claimed other
+  // vendors' alerts outright. An Orca cloud-security finding ("Publicly
+  // accessible database", risk critical, on an AWS RDS instance) matched here
+  // and was rendered `Claroty: alert=orca-991 asset_type=vm` at `info` under
+  // category `ot-security`: a critical cloud exposure filed as a plant-floor
+  // event, on the wrong product, below every threshold. An unparsed record is
+  // visibly unparsed; one wearing another vendor's name is a confident wrong
+  // answer.
+  //
+  // `claroty_version` and `network_id` are Claroty's own; the generic pair is
+  // no longer sufficient on its own.
+  if (!obj?.claroty_version && !obj?.network_id) return null;
   if (!obj?.asset_type && !obj?.policy_id) return null;
   const alertId = obj.alert_id;
   const assetType = obj.asset_type;
