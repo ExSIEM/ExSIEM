@@ -3,6 +3,104 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1162.0] - 2026-08-27
+
+### Half the shipped SOAR library's configuration was read by nothing
+
+The 52 out-of-box playbooks are authored in a vocabulary the execution engine
+never agreed to. Counted from source: **584 of the 1,256 config keys they write
+reached no executor at all.** Two failure shapes, and the second is worse than
+the first.
+
+**The step cannot run.** Every one of the **49 shipped `api_call` steps**
+addresses its target as `endpoint`; the executor read `url`/`target`. All 49
+failed with *"No URL specified for API call"* — and 27 of the 52 playbooks carry
+at least one. Verified by executing the whole library against a seeded install
+before touching anything: 25 such failures in a single pass.
+
+**The step runs and quietly does something else.** `query_logs.timeRange`
+(**69 steps**) was applied to no query, so a step authored "the last 2h" counted
+all of retained history and handed that number to the `condition` step branching
+on it — no error, a different answer than the author wrote. `collect_evidence`
+went one worse and *reported* a `windowHours` in its evidence bundle while
+filtering on nothing. `create_ticket` authored `assignTo` (39 steps) and `tags`
+(27) onto columns that exist — `offenses.assigned_to`, `offenses.tags` — and
+wrote neither, so every SOAR-raised ticket landed unassigned and unlabelled and
+the queue filters an operator uses to find them returned none.
+
+This is the same authoring-alias-vs-read drift already reconciled one executor at
+a time for `block_ip`, `create_ticket`, `send_notification` and `run_script`.
+Doing it centrally is what makes it checkable.
+
+- **`api_call` endpoints are honest now.** A relative endpoint resolves against
+  `SOAR_INTEGRATION_BASE_URL` (new, documented). Unset, the step fails naming the
+  endpoint it wanted and the variable to set — not the old
+  *"private/loopback addresses blocked"*, which was both wrong and unactionable:
+  nothing about `/api/waf/geo-block` is private, it simply has no host. `payload`
+  and `params` are honored too, so an authored query string is actually sent. The
+  SSRF guard is untouched and still runs on the resolved URL.
+- **Windows are applied where they were claimed.** `query_logs` and
+  `collect_evidence` parse the library's `"2h"`/`"30d"`/`"permanent"` forms and
+  pass a real `startDate`; `collect_evidence` only states a window when it used one.
+- **Tickets carry their owner and labels.** `assigned_to` is a foreign key to
+  `users.id`, so a team label like `appsec-team` can never be stored there —
+  writing it straight through violated the constraint, and because
+  `findOrCreateOffenseByTitle` swallows errors and returns null, `create_ticket`
+  reported a **constraint violation as a rate-cap trip**. The label now resolves
+  against real users and only then sets the column; an unresolved one becomes an
+  `owner:` tag so the intent still reaches the queue. The helper hands callers the
+  real failure reason, so that message is accurate now.
+- **Two crashes fixed on the way.** `run_script` did `(config.args || []).map`
+  while the library authors `args`/`parameters` as an **object** — `.map is not a
+  function`, previously masked because those steps died earlier on the
+  `script`/`scriptName` mismatch. `disable_user` consulted only
+  `triggerData.user`, a key no hydration path writes, so every shipped
+  disable_user step failed to resolve a target.
+- **Unenforceable intent is reported, not dropped.** A `duration` lease on a
+  block, `ttlDays` on a watchlist row, `waitFor: acknowledgment` — no effector in
+  this product can carry those out (the agent action protocol takes verb, target
+  and reason; `ioc_entries` has no expiry column). They are declared in
+  `ADVISORY_CONFIG_KEYS` and echoed in the step result under
+  `declaredNotEnforced`, so the run log names the authored intent that went
+  unenforced instead of leaving an operator to assume a block expires on its own.
+
+**Measured, same probe, before and after.** Executing all 52 playbooks against a
+seeded install: **5 completed cleanly → 10**, **29 completed with errors → 23**
+(17 are approval-gated and never run unattended, by design). Every remaining
+failed step is now an honest infrastructure statement — *no live agent covers
+8.8.8.8*, *script "clear-dns-cache" not found* — rather than a vocabulary
+mismatch. Those agent-coverage refusals are the containment guard working: it
+declines to report a block it did not make.
+
+**The gate.** `tests/soar-config-vocabulary.test.ts` parses the shipped library
+and the engine from source and fails on any `(actionType, key)` the library
+authors that is not read, aliased, or declared advisory — plus the reverse checks
+(no alias pointing at a key nothing reads; no key both read and declared
+unenforceable). Shown red three ways: removing the `endpoint → url` alias,
+authoring one new unread key into a playbook, and unwiring the `query_logs`
+window each turn it red; restored, 35/35.
+
+Also here, found by widening a neighbouring gate: README's feature list still
+claimed **"400+ playbooks"** against the actual 52 — nearly 8×, in the flattering
+direction — because the existing claims gate checks the headline and one body
+phrasing, and this bullet phrases it differently. The sweep now covers every
+`N playbooks` claim in the live prose (release-history blockquotes excluded on
+purpose: 2.1089.0's entry quotes the wrong number precisely to report correcting
+it, and rewriting history to satisfy a present-tense check would invert what the
+gate is for). Red-proven by putting the inflated claim back.
+
+**Verified here:** the full library executed end-to-end against live PostgreSQL
+before and after; `api_call` proven against a real HTTP endpoint with the base URL
+configured (both `params` reaching the wire); ticket owner resolution proven both
+ways (resolves to a user id, falls back to an `owner:` tag); all **27** existing
+SOAR suites green, plus the offense/stitch/storm suites. **Not exercised here:**
+containment against real agents or EDR connectors — the probe host has none, which
+is exactly why those steps refuse rather than claim success — and no real IdP, WAF
+or mail gateway was called; `SOAR_INTEGRATION_BASE_URL` was verified against a
+local echo server. `tests/blade-offense-find-or-create-race.test.ts` fails in this
+sandbox on a teardown foreign-key violation from probe-run leftovers; it fails
+identically on the unmodified tree, so it is not attributable to this change.
+
 ## [2.1161.0] - 2026-08-27
 
 ### Fixed

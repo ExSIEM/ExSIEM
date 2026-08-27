@@ -127,6 +127,23 @@ async function main(): Promise<void> {
       ["Endpoint Agent Rules", agent, /·\s*([\d,]+) Endpoint Agent Rules/],
       ["SOAR Playbooks", seededPlaybooks, /·\s*([\d,]+) SOAR Playbooks/],
     ];
+    // The headline is not the only place a count is stated. A feature bullet read
+    // "16 action types, 400+ playbooks" against an actual 52 — nearly 8x, in the
+    // flattering direction — and survived the headline check above purely because
+    // it phrases the claim differently. Sweep every "<n>[+] playbooks" claim in
+    // the LIVE prose so a count cannot drift again by being written a new way.
+    //
+    // Release-history blockquotes are excluded deliberately: they are a record of
+    // what a past release said (2.1089.0's entry quotes the wrong "400+" in order
+    // to report correcting it), they are written by tools/release-notes.mjs, and
+    // rewriting history to satisfy a present-tense check would be the opposite of
+    // the honesty this gate exists for.
+    const livePose = readme.split("\n").filter((l) => !l.trimStart().startsWith(">")).join("\n");
+    for (const m of livePose.matchAll(/(\d[\d,]*)\+?\s+(?:out-of-box\s+)?playbooks/gi)) {
+      const stated = Number(m[1].replace(/,/g, ""));
+      ok(stated === seededPlaybooks,
+        `README claim "${m[0].trim()}" matches the ${seededPlaybooks} playbooks the seeder ships`);
+    }
     for (const [label, actual, re] of claims) {
       const m = re.exec(readme);
       const stated = m ? Number(m[1].replace(/,/g, "")) : NaN;

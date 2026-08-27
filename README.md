@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1161.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,420 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1162.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,420 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -70,7 +70,12 @@ in priority order — the endpoint agent's own host firewall (HMAC-signed action
 queue), then EDR/identity write-back (CrowdStrike network-contain, Defender
 isolate, SentinelOne disconnect, Entra disable, Okta suspend), then the perimeter
 firewall (PAN-OS, FortiGate, OPNsense/pfSense). When nothing can enforce an action
-it **fails loudly** rather than recording a phantom containment.
+it **fails loudly** rather than recording a phantom containment. The 52 out-of-box
+playbooks address *your* IdP, WAF and mail gateway by relative path, so point
+`SOAR_INTEGRATION_BASE_URL` at the host serving that API before enabling them —
+until you do, those steps fail naming the endpoint they wanted instead of
+reporting a containment that never happened
+([configuration reference](docs/CONFIGURATION.md#soar-integration-endpoints)).
 
 **Interop & assurance:** OCSF 1.1 export with real per-class mappings
 (Authentication 3002, Network 4001, HTTP 4002, DNS 4003, Process 1007, …, not a
@@ -138,7 +143,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1161.0)** — **The record whose whole meaning reached no column.** An auditd PATH record now names the file its rule fired on, and reading a credential or trust store is raised above routine audit chatter. A Kubernetes RBAC denial now carries the principal, the verdict and what it tried to reach. An Aqua finding now names its CVE, image and package, so the XZ backdoor reaches the container-vulnerability rule written for it.
+> **Latest (2.1162.0):** **half the shipped SOAR library's configuration was read by nothing.** 584 of the 1,256 config keys the 52 out-of-box playbooks author reached no executor — including the endpoint on **all 49 `api_call` steps** (every one failed "No URL specified"; 27 playbooks carry one) and the `timeRange` on **69 `query_logs` steps** (every shipped query silently scanned all of history and handed the inflated count to the condition branching on it). Measured on a seeded install: 5 of 52 playbooks completed cleanly, 29 finished with failed steps. Now 10 complete cleanly, 23 with errors, and **every remaining failure is an honest infrastructure statement** — no agent covers the target, a script is not installed — rather than a vocabulary mismatch. `tests/soar-config-vocabulary.test.ts` reads both sides from source and fails on any key the library authors that nothing reads, aliases, or declares unenforceable.
+
+> **2.1161.0** — **The record whose whole meaning reached no column.** An auditd PATH record now names the file its rule fired on, and reading a credential or trust store is raised above routine audit chatter. A Kubernetes RBAC denial now carries the principal, the verdict and what it tried to reach. An Aqua finding now names its CVE, image and package, so the XZ backdoor reaches the container-vulnerability rule written for it.
 
 > **2.1160.0** — **addresses that were in the record and in no column.** Swept every realistic corpus record for a public address in the raw line with no address column set. Thirteen hits — and three were *correct*: a CIS control number (`1.1.1.1`), a Rails version (`7.1.3.4`) and an installer version are IP-shaped and are not addresses, and promoting one would put a fictional connection in front of an analyst. Those are now pinned as correct behaviour. The rest were real. A **Centrify PrivilegeElevation** carrying `session_id: "s-9001"` matched the AWS SSM gate's `^s-[0-9a-f]` heuristic and was filed as `AWS SSM: session target=? initiator=? status=?` — an elevation for `mallory` on prod-app-01 with the user, the system and the source address all dropped, under a product the customer may not run; a Centrify parser exists and matches the record exactly, it was simply losing the race. That gate has now been tightened three times for this same class — SailPoint, Exabeam, and now Centrify — so it also declines outright when a foreign product marker is present: a positive AWS signal should not outvote one. **Defender for IoT** dropped both ends of the OT flow on an "Unauthorized PLC programming attempt". **ExtraHop** participants are not always `object_type: "ipaddr"` — a `device` participant's `object_value` *is* the address, and an SMB brute force named both ends that way and carried neither. **Splunk ES** never read `src`/`dest`, its own CIM field names, so the one notable whose purpose is naming a source arrived with no address. **WALLIX Bastion** never read `source=`, which on a bastion is the difference between a session from the office and one from the internet. And underneath: **Proofpoint Security Awareness gated on `phish`**, which matches TAP's own `phishScore=` field — so a real malware block was filed as a phishing-*simulation* training event. Firings 705 → 705, two rules moving, each checked: one true positive gained, one false positive removed.
 
@@ -6698,7 +6705,7 @@ is honest — and the docs say so in the same words.
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
 - **XSIAM-Style Intelligence** — alert stitching, SmartScore risk prioritization, agentic AI investigation
-- **SOAR Built-In** — 16 action types, 400+ playbooks, variable interpolation, real async execution engine with per-step retry and on-failure branching
+- **SOAR Built-In** — 16 action types, 52 out-of-box playbooks, variable interpolation, real async execution engine with per-step retry and on-failure branching
 - **Real-Time Live Streaming** — SSE-based terminal log viewer with sub-100ms latency; no polling
 - **Alert Auto-Enrichment** — Every alert automatically gets GeoIP, IOC match, MITRE technique, and dynamic threat score — zero analyst configuration needed
 - **Sigma Rule Compatible** — Import any SigmaHQ community rule (5,000+ available) in seconds
