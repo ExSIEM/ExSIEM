@@ -1814,7 +1814,15 @@ export function parseSentinelOneDeepVizSyslog(line: string): NormalizedLog | nul
     source: "sentinelone-deep-visibility",
     level: "info",
     category: "endpoint",
-    message: `SentinelOne Deep Visibility: ${evtType ?? "event"} process=${process ?? "?"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
+    // A TRUNCATED HASH IS NOT A HASH — 16 characters and an ellipsis match no
+    // IOC list and no rule, and indicators are extracted from the rendered
+    // text, so the digest never became one. The `?` fillers went with it: they
+    // read as stated unknowns for fields the record does not carry.
+    message: [`SentinelOne Deep Visibility: ${evtType ?? "event"}`,
+              process ? `process=${process}` : "",
+              srcIp ? `src=${srcIp}` : "",
+              dstIp ? `dst=${dstIp}` : "",
+              sha256 ? `sha256=${sha256}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     rawLine: line,
