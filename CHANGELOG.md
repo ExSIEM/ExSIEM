@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1160.0] - 2026-08-27
+
+### Fixed
+- **The AWS SSM gate no longer claims a Centrify privilege elevation.** `^s-[0-9a-f]` on a session id is not an AWS marker; the gate now requires an AWS-shaped signal and declines when a foreign product marker is present.
+- **Centrify reads `system_name`** — the host a privilege was elevated on.
+- **Defender for IoT reads `sourceDevice` and `destDevice`.**
+- **ExtraHop reads `device` participants' addresses,** while still refusing to promote a hostname.
+- **Splunk ES reads `src` and `dest`,** Splunk's own CIM field names.
+- **WALLIX Bastion reads the session `source=` address.**
+- **Proofpoint Security Awareness no longer claims real TAP malware blocks.** Its `phish` keyword matched TAP's `phishScore=` field.
+- **Proofpoint TAP keeps `threatType` alongside `classification`** — what the message was and how it arrived are different facts.
+
 ## [2.1159.0] - 2026-08-27
 
 ### Two layers, stacked
