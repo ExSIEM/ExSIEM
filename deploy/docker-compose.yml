@@ -19,6 +19,14 @@ services:
     environment:
       - DATABASE_URL=postgresql://exsiem:${DB_PASSWORD:?set DB_PASSWORD in .env}@postgres:5432/exsiem_db
     command: ["node", "tools/db-push.cjs", "--force"]
+    # Every service that talks to postgres must JOIN its network. This was the
+    # only service without a networks: entry, so Compose put it on the implicit
+    # default network where the name `postgres` does not resolve — the migrate
+    # container died on getaddrinfo EAI_AGAIN the first time the documented
+    # stack was ever brought up in CI, and the app (which depends on migrate
+    # completing) never started.
+    networks:
+      - exsiem-network
 
   # Main application service
   exsiem:

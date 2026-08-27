@@ -104,6 +104,19 @@ export async function buildLedger() {
   const { BENIGN_TEMPLATES } = await import("../tests/fixtures/benign-corpus.ts");
 
   if (!/^(1|true|yes)$/i.test(process.env.BENCH_NO_RESEED ?? "")) {
+    // The bench tenant must EXIST before seeding: seedOutOfBoxRules seeds
+    // per-tenant and returns "No tenants found" as a benign no-op when the
+    // tenants table is empty. In CI's db-simulation job, forty-odd DB tests run
+    // before this ledger and clean up their tenants — the first real execution
+    // of the workflow hit exactly that window and measured a 0-rule library
+    // against a 1,403-rule baseline. Upserting the row makes the ledger
+    // hermetic instead of dependent on which test ran before it.
+    const { db } = await import("../server/db.ts");
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`
+      INSERT INTO tenants (id, name, contact_email)
+      VALUES (${TENANT}, ${TENANT}, ${"bench@" + TENANT + ".invalid"})
+      ON CONFLICT (id) DO NOTHING`);
     const { seedOutOfBoxRules } = await import("../server/outOfBoxRules.ts");
     const { seedCloudDetectionRules } = await import("../server/cloudDetectionRules.ts");
     await seedOutOfBoxRules();

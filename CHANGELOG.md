@@ -3,6 +3,77 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1152.0] - 2026-08-27
+
+### CI round two: four red jobs, two of them real product defects
+
+2.1151.0's own CI run — the second real execution in the workflow's life —
+cut the red jobs from 8 to 4. Every one of the first round's fixes held
+(security-gate, packaging-root, clickhouse-schema, shell-scripts all green,
+smoke passing). The remaining four went deeper, and two of them are product
+defects no local run had ever been fast enough, or containerized enough, to
+expose.
+
+**The ReDoS execution budget was machine-relative.** The empirical gate that
+keeps the historical ~22-second pattern class out of the ingest hot path
+works by *measuring*: run the candidate regex against an adversarial battery,
+reject it if it exceeds 25 ms of CPU. On GitHub's runners — faster
+single-core than anything this had run on — the pre-fix catastrophic pattern
+finished the entire 512-char battery **under** the budget and was accepted;
+the gate's own pin (`the execution budget REJECTS the pre-fix pattern`)
+caught it. The probe battery now extends through 1024 to 2048 characters.
+The catastrophic class is polynomial — roughly 8× cost per doubling, and the
+pre-fix pattern measures 2.8 *seconds* at 2048 locally — while legitimate
+patterns are linear and stay ~0 ms, so the separation now clears any
+realistic hardware. 2048 also better reflects the log lines ingest actually
+sees.
+
+Raising the battery immediately exposed one shipped rule riding the edge:
+the pack01 DNS-tunneling rule's `[a-zA-Z0-9+/=-]{30,}\.` alternative is
+quadratic on class-fill input (44 ms alone at 2048 — every start position
+greedily eats to end-of-input, then backtracks hunting the dot). Bounded to
+`{30,200}`: detection-equivalent, because any ≥30-character run ending at a
+dot contains a ≤200-character suffix window ending at that same dot (and DNS
+FQDNs cap at 253 characters), but the scan is now linear. The rule ledger
+confirms no verification regression — PROVEN count unchanged at 649.
+
+**The documented Compose stack could not come up.** `deploy/docker-compose.yml`'s
+`migrate` service was the only service without a `networks:` entry. Compose
+therefore put it on the implicit per-project default network, where the
+service name `postgres` does not resolve — `getaddrinfo EAI_AGAIN postgres`,
+migrate exits 1, and the app container (which `depends_on` migrate
+completing) never starts. One `networks: [exsiem-network]` entry fixes it.
+This had never been seen because the stack had never been brought up
+anywhere the repo could observe — the same never-executed blind spot as the
+Dockerfile's phantom COPY last release.
+
+**Environment fixes:**
+
+- `tests/first-run-journey.mjs` and `tests/page-walk.mjs` hard-coded
+  `executablePath: /opt/pw-browsers/chromium` — the preinstalled browser
+  path of the sandbox they were written in, which exists on no CI runner
+  (the job even installs Chromium correctly, then the hard-coded path
+  ignored it). Both now use that path only where it exists and otherwise
+  fall back to Playwright's own browser resolution.
+- The rule-verification ledger upserts its bench tenant before seeding.
+  `seedOutOfBoxRules` treats an empty tenants table as a benign no-op
+  ("rules will be seeded when first tenant is created"), and in CI's
+  db-simulation job forty-odd database tests run — and clean up their
+  tenants — before the ledger. The first execution hit exactly that window
+  and measured a 0-rule library against a 1,403-rule baseline. The upsert
+  makes the ledger hermetic instead of dependent on which test ran before
+  it.
+
+**Verified locally:** `tsc` clean; the full redos gate family
+(execution-budget 17/17 including the machine-relative pin, cpu-time,
+gc-misattribution, terminates, shipped-rules, rule-test-redos);
+rule-verification 7/7 against live sandbox PostgreSQL with the bounded rule;
+agent-telemetry-rules (compiles the shipped library) green; compose YAML
+parses; `node --check` on both journey scripts. **Not exercised here:**
+Docker Compose bring-up and Playwright-on-a-runner — no Docker in this
+environment and no GitHub runner locally; this release's own
+`container-install-smoke` and `http-integration` jobs are the proof.
+
 ## [2.1151.0] - 2026-08-27
 
 ### The first CI run in the workflow's life, and what it found

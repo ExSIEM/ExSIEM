@@ -27,12 +27,21 @@
  * Usage: node tests/first-run-journey.mjs http://127.0.0.1:5210
  */
 import { chromium } from 'playwright-core';
+import { existsSync } from 'node:fs';
 const BASE = process.argv[2] || 'http://127.0.0.1:5210';
 const EMAIL = 'firstuser@local.test', PASS = 'FirstUser1234!';
 let pass=0, fail=0; const fails=[];
 const ok=(c,m)=>{ if(c){pass++;console.log('  ✓ '+m);} else {fail++;fails.push(m);console.log('  ✗ FAIL: '+m);} };
 
-const b = await chromium.launch({ executablePath:'/opt/pw-browsers/chromium', args:['--no-sandbox'] });
+// The sandbox path is used only where it exists (Claude's remote environment
+// preinstalls Chromium there); anywhere else — GitHub runners included — fall
+// back to Playwright's own resolution of the browser `npx playwright install`
+// provides. Hard-coding the sandbox path was exactly why this test could not
+// launch on CI's first-ever real execution.
+const SANDBOX_CHROMIUM = '/opt/pw-browsers/chromium';
+const launchOpts = { args: ['--no-sandbox'] };
+if (existsSync(SANDBOX_CHROMIUM)) launchOpts.executablePath = SANDBOX_CHROMIUM;
+const b = await chromium.launch(launchOpts);
 const ctx = await b.newContext();
 await ctx.addInitScript(()=>{ try{const n=(parseInt(sessionStorage.getItem('__l')||'0',10)||0)+1;sessionStorage.setItem('__l',String(n));}catch(e){} });
 const p = await ctx.newPage();

@@ -1276,7 +1276,14 @@ async function refreshCorrelationRules(): Promise<void> {
 // Cost: this runs at RULE-COMPILE time (refreshRules, every RULES_REFRESH_INTERVAL =
 // 120 s), never per event, and each distinct pattern is measured once and cached — so
 // steady-state refreshes pay only map lookups.
-export const REDOS_PROBE_LEN = 512;
+// 2048, not 512: the budget rejects by MEASURING, so it is machine-relative —
+// the first CI execution on GitHub's runners finished the ~22 s-class pattern's
+// whole 512-char battery under the 25 ms budget and ACCEPTED it. The
+// catastrophic class is polynomial (cost multiplies ~8× per doubling of input)
+// while legitimate patterns are linear (~0 ms at every length), so probing to
+// 2048 widens the gap past any realistic hardware — and real syslog lines run
+// to 8 KB, so the longer probe also better reflects what ingest actually sees.
+export const REDOS_PROBE_LEN = 2048;
 export const REDOS_PROBE_BUDGET_MS = Math.max(
   1, Number(process.env.CORRELATION_REGEX_BUDGET_MS) || 25,
 );
@@ -1307,7 +1314,7 @@ const REDOS_PROBE_FILLS: Array<(n: number) => string> = [
 // rather than by the 512-char run. Benign patterns measure ~0 ms at every length,
 // and the added lengths form a geometric series (<50% more work) on a path that
 // runs at rule-compile time and is cached per pattern.
-const REDOS_PROBE_LENGTHS: number[] = [16, 24, 32, 48, 64, 128, 256, REDOS_PROBE_LEN];
+const REDOS_PROBE_LENGTHS: number[] = [16, 24, 32, 48, 64, 128, 256, 512, 1024, REDOS_PROBE_LEN];
 const REDOS_PROBE_INPUTS: string[] = REDOS_PROBE_LENGTHS.flatMap((n) =>
   REDOS_PROBE_FILLS.map((f) => f(n)),
 );
