@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1143.0] - 2026-08-27
+
+### Added
+- **`parseWindowsSecurityAuditJson`** — a JSON path for the Windows security events that had none: AMSI/Defender detection (1116/1117), AppLocker (8003/8004/8006/8007), NTLM credential validation (4776), special privileges assigned (4672), object access (4663), audit-policy change (4719), security-group membership (4728/4732/4756) and WFP connection blocks (5152/5157). Wired after the existing Windows JSON parsers; 4624/4625/4688/4768/4769/4103/4104/4698 keep their owners.
+
+### Fixed
+- **AppLocker and WFP events name their behaviour.** `WIN_EVENT_MAP` carries neither, so they rendered "Windows event 8004" under a generic category. 8004/8007 are enforcement and render a block; 8003/8006 are audit-only, where the binary ran, and do not.
+- **A 4728 no longer reports the member as the group's own name.** The member is `MemberName`; the group, the member and the admin who made the change are three different principals.
+- **PowerShell 4104 reads the channel's own `UserId` casing** instead of rendering `user=?` with an empty user column.
+
+### Changed
+- 9 realistic Windows records added to the parser corpus. Identities proven against a real record 773 → 774; README parser count 3,881 → 3,882.
+
 ## [2.1142.0] - 2026-08-27
 
 ### Correction: last release named the wrong mechanism
