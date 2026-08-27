@@ -141,7 +141,14 @@ while (queue.length) {
 
   const why = [crashed && 'ERROR SCREEN', empty && 'EMPTY', looped && `RELOADED ${info.loads}×`,
                errs.length && `JS:${errs[0]}`, server5xx.length && `5xx:${server5xx[0]}`].filter(Boolean).join(' | ');
-  const transientOnly = bad && !crashed && !empty && !looped && server5xx.length === 0 &&
+  // A failed navigation leaves `info` at its defaults, so the route ALSO reads
+  // as EMPTY — that emptiness is bookkeeping fallout of the failure, not an
+  // observed page state, and must not disqualify the retry (on CI it did, and
+  // 24 transient stalls were recorded as permanent without a single retry).
+  // An emptiness OBSERVED on a page that actually navigated still disqualifies.
+  const navFailed = errs.some((e) => e.startsWith('NAV: ') || e.startsWith('WEDGED'));
+  const transientOnly = bad && !crashed && !looped && server5xx.length === 0 &&
+    navFailed && (!empty || info.text.length === 0) &&
     errs.every((e) => e.startsWith('NAV: ') || e.startsWith('WEDGED'));
   if (bad && transientOnly && attempt === 1) {
     console.log(`  ↻ ${route.padEnd(26)} transient (${why}) — will retry once at end of walk`);
