@@ -3,6 +3,67 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1146.0] - 2026-08-27
+
+### The AI rule cluster had grown two generations of itself
+
+The library carried two generations of AI detection. The second is good: gated
+to the `ai-platform` source, mapped to MITRE ATLAS and the OWASP LLM Top 10, and
+reading what an AI gateway actually writes down — an operation, a token count, an
+HTTP status, the prompt text. Two of those rules are PROVEN and both count real
+events.
+
+The first generation was nine rules built out of `.*` chains. Every one asked a
+log line to announce its own conclusion — `ai .* model .* theft`, `LLM .* API .*
+excessive .* request`, `shadow .* AI .* model .* deploy` — and every one was
+UNTESTED, which is the verification ledger saying no scenario has ever made one
+fire. They were not weaker versions of the second generation. They were
+descriptions of it.
+
+Eight retire into rules built for the job. The ninth had one branch with real
+telemetry behind it and nothing else in the library covering it, so it was
+renamed to what it detects — **AI Model Weight or Artifact Exfiltration** — and
+rewritten around that branch.
+
+Six more duplicates elsewhere: paste sites, IPv6 tunnelling, ML training-data
+poisoning, satellite ground stations, a mass-assignment pair one suffix apart,
+and the safety-instrumented-system group — three rules across three packs for
+TRITON, the malware that reprogrammed a Triconex safety controller. Three alerts
+for that event is three chances to argue about which one is real while the
+process runs unprotected.
+
+Every retired rule's vocabulary was audited into a survivor before its block was
+deleted; four rules that were already PROVEN gained a token their duplicate knew
+first.
+
+### Two corrections, recorded where they happened
+
+- The first draft of the weight-exfiltration rule matched **any** fetch of a
+  `.safetensors` file. That is an alert on every data scientist doing their job —
+  a download is not an exfiltration. It now reads direction: an upload, a PUT to
+  a bucket outside the account, or a transfer a control already called
+  unapproved. The benign decoy that caught it is in the corpus and stays there.
+- The mass-assignment duplicate was missed by the name-collision pre-flight
+  because the pre-flight was run against a name that does not exist, so it
+  reported no neighbour. Two rules then fired on the same request body. It was
+  found by running the rewrite through the real pipeline — the check that does
+  not depend on guessing how the neighbour is spelled.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| Detection efficacy | 929 scenarios | **963 / 963 detected** (floor 636) |
+| False-positive rate | 0.00% | **0.00%** against 13 new decoys |
+| Alert multiplicity | 1.44 mean / 775 covered | **1.44 mean / 885 covered** |
+| Rules PROVEN | 632 | **642** |
+| Rules UNTESTED | 792 | **768** (critical 110 → 109, high 499 → 482) |
+| Prose-chain conditions | 775 | **753** |
+| Shipped rules | 1,447 | **1,433** |
+
+The prose-chain ratchet was lowered to 753 and shown to fail at 752 before being
+restored, so it is still a gate rather than decoration.
+
 ## [2.1145.0] - 2026-08-27
 
 ### Added
