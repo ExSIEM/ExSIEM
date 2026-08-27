@@ -3008,7 +3008,26 @@ export function parseTerrascan(obj: any): NormalizedLog | null {
     source: "terrascan",
     level: highCount > 0 ? "error" : "warn",
     category: "cloud_security",
-    message: `Terrascan: ${violations.length} violations (${highCount} high/critical)${ruleId ? ` — top: ${ruleId}` : ""}${description ? `: ${description.slice(0, 80)}` : ""}${resource ? ` in ${resource}` : ""}`,
+    // Only the TOP violation reached the message, so every other finding in
+    // the same scan was invisible. On the corpus record the dropped one is
+    // `unrestrictedIngressAccess` — SSH open from 0.0.0.0/0 on the bastion —
+    // which is the more exploitable of the two, and it was silently below the
+    // fold because its severity happened to sort second. A scan reports a SET
+    // of findings; publishing one of them and a count of the rest means the
+    // others cannot be matched, assigned or counted.
+    //
+    // `file` and `line` come with them: an IaC finding without its location is
+    // a problem nobody can go and fix.
+    message: [`Terrascan: ${violations.length} violations (${highCount} high/critical)`,
+              ...violations.slice(0, 5).map((v: any) => {
+                const id = String(v?.rule_id ?? v?.ruleId ?? "");
+                const desc = String(v?.description ?? v?.message?.text ?? "").slice(0, 100);
+                const res = String(v?.resource_name ?? v?.resource ?? "");
+                const sev = String(v?.severity ?? v?.level ?? "");
+                const loc = v?.file ? `${v.file}${v.line ? `:${v.line}` : ""}` : "";
+                return [id ? `[${sev || "?"}] ${id}` : "", desc ? `: ${desc}` : "",
+                        res ? ` in ${res}` : "", loc ? ` (${loc})` : ""].filter(Boolean).join("");
+              })].filter(Boolean).join(" "),
     // The violated resource is the only thing you can remediate, and it was
     // message-only. NOTE: no IP is set even though a Terrascan finding often
     // quotes a CIDR ("ingress from 0.0.0.0/0") — that is policy text, not an
@@ -3016,6 +3035,17 @@ export function parseTerrascan(obj: any): NormalizedLog | null {
     // connection in front of an analyst. Stump Industries, LLC
     action: "violation",
     application: resource || undefined,
+    fields: {
+      violationCount: violations.length,
+      highCount,
+      ...(ruleId ? { findingType: ruleId.slice(0, 64) } : {}),
+      ...(resource ? { targetObject: resource.slice(0, 128) } : {}),
+      ...(topViolation?.severity ? { vendorSeverity: String(topViolation.severity).slice(0, 16) } : {}),
+      ...(topViolation?.file
+        ? { filePath: `${topViolation.file}${topViolation.line ? `:${topViolation.line}` : ""}`.slice(0, 200) } : {}),
+      ...(obj?.results?.scan_summary?.iac_type
+        ? { iacType: String(obj.results.scan_summary.iac_type).slice(0, 32) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "terrascan-json",
   };
@@ -3332,12 +3362,34 @@ export function parseChefInSpecJson(obj: any): NormalizedLog | null {
     level: failedCount === 0 ? "info"
       : /critical|high/i.test(String(topFailed?.tags?.severity ?? "")) ? "error" : "warn",
     category: "compliance",
-    message: `InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}${topFailed ? `; top failure: ${topFailed.id ?? topFailed.title}` : ""}`,
+    // `topFailed.id ?? topFailed.title` published the control ID — "cis-5.2.2"
+    // — and only fell back to the title if the ID were missing, which it never
+    // is. A bare benchmark number says nothing about what failed: "Ensure
+    // permissions on SSH private host key files are configured" is the
+    // finding, and it is what an operator searches for and what a rule keyed
+    // on a control's subject can match. The ID stays, with the title beside
+    // it, and the other failures are named rather than counted — a benchmark
+    // run reports dozens and only one of them was ever visible.
+    message: [`InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}`,
+              ...controls.filter((c: any) => ctlStatus(c) === "failed").slice(0, 4).map((c: any) => {
+                const id = c?.id ? String(c.id) : "";
+                const title = c?.title ? String(c.title).slice(0, 120) : "";
+                const sev = c?.tags?.severity ? String(c.tags.severity) : "";
+                return [id ? `[${sev || "?"}] ${id}` : "", title ? `: ${title}` : ""].filter(Boolean).join("");
+              })].filter(Boolean).join(" "),
     // Compliance drift is only actionable per profile and per outcome, and
     // neither was a field. No IP: the CIS control text quotes example addresses,
     // which are documentation, not observations. Stump Industries, LLC
     action: failedCount > 0 ? "failed" : "passed",
     application: profileName || undefined,
+    fields: {
+      failedCount, passedCount, totalControls,
+      ...(topFailed?.id ? { findingType: String(topFailed.id).slice(0, 64) } : {}),
+      ...(topFailed?.tags?.severity ? { vendorSeverity: String(topFailed.tags.severity).slice(0, 16) } : {}),
+      ...(profileName ? { policyName: String(profileName).slice(0, 128) } : {}),
+      ...(obj?.platform?.name
+        ? { platform: `${obj.platform.name}${obj.platform.release ? ` ${obj.platform.release}` : ""}`.slice(0, 64) } : {}),
+    },
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "chef-inspec-json",

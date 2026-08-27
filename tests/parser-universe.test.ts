@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 269;    // may only grow
+  const FIXED_FLOOR = 273;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7923,6 +7923,90 @@ const covered = new Set<string>();
   // kube-score is a static analyser: it grades a manifest and admits nothing.
   ok(!ks?.action,
     `3ct: a static analyser renders no admission verdict (got ${ks?.action})`);
+}
+
+// ── 3cu. A scan reports a SET of findings, not its first one ───────────────
+{
+  const byName = new Map((OUT_OF_BOX_RULES as any[]).map((r: any) => [r?.name, r]));
+  const firesOn = (ruleName: string, message: string): boolean | string => {
+    const rule = byName.get(ruleName);
+    if (!rule) return `rule "${ruleName}" is not in the library`;
+    const conds = (rule.conditions ?? []).filter(
+      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
+    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+    for (const c of conds) {
+      const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
+      let re: RegExp;
+      try { re = new RegExp(body, c.value.startsWith("(?i)") ? "i" : ""); }
+      catch (e: any) { return `bad regex: ${e?.message}`; }
+      if (!re.test(message)) return false;
+    }
+    return true;
+  };
+
+  // Terrascan published only its TOP violation and a count of the rest, so
+  // every other finding in the same scan was invisible. Here the dropped one
+  // is `unrestrictedIngressAccess` — SSH open from 0.0.0.0/0 on the bastion —
+  // the more exploitable of the two, below the fold because its severity
+  // happened to sort second.
+  const ts: any = parseLogLine(JSON.stringify({ results: { violations: [
+      { rule_name: "s3EnforceUserACL", description: "S3 bucket Access is Public Read ACL",
+        rule_id: "AC_AWS_0001", severity: "HIGH", category: "S3",
+        resource_name: "customer_exports", resource_type: "aws_s3_bucket",
+        file: "storage/s3.tf", line: 12 },
+      { rule_name: "unrestrictedIngressAccess",
+        description: "Ensure security group does not allow ingress from 0.0.0.0/0 to port 22",
+        rule_id: "AC_AWS_0227", severity: "MEDIUM", category: "Infrastructure Security",
+        resource_name: "bastion_sg", resource_type: "aws_security_group",
+        file: "network/sg.tf", line: 44 }],
+    scan_summary: { iac_type: "terraform", violated_policies: 2, high: 1, medium: 1 } } }));
+  ok(ts?.parserUsed === "terrascan-json",
+    `3cu: the scan routes to the Terrascan parser (got ${ts?.parserUsed})`);
+  ok(/AC_AWS_0001/.test(String(ts?.message)) && /AC_AWS_0227/.test(String(ts?.message)),
+    `3cu: every violation is named, not just the first (got ${ts?.message})`);
+  ok(/ingress from 0\.0\.0\.0\/0 to port 22/.test(String(ts?.message)),
+    `3cu: the second finding's substance survives (got ${ts?.message})`);
+  ok(/storage\/s3\.tf:12/.test(String(ts?.message)) && /network\/sg\.tf:44/.test(String(ts?.message)),
+    `3cu: an IaC finding without its location is one nobody can go and fix (got ${ts?.message})`);
+  ok(firesOn("Security Group Rule Allows All Traffic", String(ts?.message)) === true,
+    `3cu: the rule for the dropped finding now matches it (msg=${ts?.message})`);
+  ok(ts?.fields?.violationCount === 2 && ts?.fields?.filePath === "storage/s3.tf:12"
+     && ts?.fields?.iacType === "terraform",
+    `3cu: counts, location and IaC type are columns (got ${JSON.stringify(ts?.fields)})`);
+
+  // InSpec published the control ID and only fell back to the title if the ID
+  // were missing, which it never is. "cis-5.2.2" says nothing about what
+  // failed; the title is the finding.
+  const inspec: any = parseLogLine(JSON.stringify({ platform: { name: "ubuntu", release: "22.04" },
+    profiles: [{ name: "cis-ubuntu2204-level1-server",
+      title: "CIS Ubuntu Linux 22.04 LTS Benchmark Level 1 - Server",
+      controls: [
+        { id: "cis-1.1.1.1", title: "Ensure cramfs kernel module is not available",
+          tags: { severity: "medium" },
+          results: [{ status: "passed", code_desc: "Kernel Module cramfs is not loaded" }] },
+        { id: "cis-5.2.2",
+          title: "Ensure permissions on SSH private host key files are configured",
+          tags: { severity: "high" },
+          results: [{ status: "failed", code_desc: "File /etc/ssh/ssh_host_rsa_key mode" }] }] }],
+    statistics: { duration: 1.2 } }));
+  ok(inspec?.parserUsed === "chef-inspec-json",
+    `3cu: the benchmark run routes to the InSpec parser (got ${inspec?.parserUsed})`);
+  ok(/cis-5\.2\.2/.test(String(inspec?.message))
+     && /Ensure permissions on SSH private host key files/.test(String(inspec?.message)),
+    `3cu: the control ID AND what it means (got ${inspec?.message})`);
+  ok(inspec?.level === "error",
+    `3cu: a high-severity control failure is not a warning (got ${inspec?.level})`);
+  ok(inspec?.fields?.failedCount === 1 && inspec?.fields?.findingType === "cis-5.2.2"
+     && inspec?.fields?.platform === "ubuntu 22.04",
+    `3cu: outcome, control and platform are columns (got ${JSON.stringify(inspec?.fields)})`);
+  // A clean run must stay clean and must not list failures it does not have.
+  const clean: any = parseLogLine(JSON.stringify({ platform: { name: "ubuntu", release: "22.04" },
+    profiles: [{ name: "cis-ubuntu2204-level1-server", controls: [
+      { id: "cis-1.1.1.1", title: "Ensure cramfs kernel module is not available",
+        tags: { severity: "medium" },
+        results: [{ status: "passed", code_desc: "not loaded" }] }] }] }));
+  ok(clean?.level === "info" && !/\[.*\] cis-/.test(String(clean?.message)),
+    `3cu: a passing run lists no failures (got ${clean?.level}/${clean?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
