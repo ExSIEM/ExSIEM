@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1164.0] - 2026-08-27
+
+### Fixed
+
+Measured first: 1412 of the 1440 shipped rule conditions match on `message`, and none read the typed `fields`. A fact a parser files only in a column is invisible to every shipped detection. Five parsers were choosing between two facts with a fallback chain — and real records send both, so the first always won and the second was unreachable.
+
+- **A Defender alert titled "Suspicious PowerShell command line" showed no command line.** The message was `Title || (…command line…)`, so the alerts API record — carrying `powershell.exe -nop -w hidden -enc SQBFAFgA` — reduced to its title. *Encoded PowerShell Execution*, a critical rule matching on `-enc`, was dark against the one alert named after it. Defender XDR had the same defect through a different API, with the command line in `evidence[].processCommandLine`.
+- **Proofpoint TAP reported the delivery vector instead of the verdict.** `threatType` and `classification` are two different facts; the chain read only the first. On a record with `threatType=url` and `classification=phish` the message said "url", the word *phish* appeared nowhere, and a confirmed active phishing threat — one Proofpoint had already quarantined into a folder named Phish — was filed at `warn`. Both are now carried, and the level follows the classification.
+- **A Proofpoint TAP phishing link reached no indicator list.** The IOC sweep walked `threatsInfoMap[]` and `messageParts[]` only, so on the per-message shape, where `threatUrl` sits at the top level, the malicious link was in the record and in no indicator field. It is the pivot for "who else was sent this".
+- **An A10 Thunder mitigation dropped its own verdict.** The message was `msg= || <the detailed form>`, and every real TPS line carries `msg=`, so the detailed form was unreachable: a record naming the attack class, the destination port and `action=drop` reduced to the four words "SYN flood detected".
+- **Signal Sciences dropped the signals it guards on.** `sigsci_tags` appears in the parser's own guard and then in none of its output. Those tags are the detection: a request tagged `SQLI,BACKDOOR`, answered 406 by the agent, from a `sqlmap` client, was recorded at `info` alongside routine traffic.
+
 ## [2.1163.0] - 2026-08-27
 
 ### One control, three dialects
