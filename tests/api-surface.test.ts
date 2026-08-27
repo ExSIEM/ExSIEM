@@ -184,6 +184,43 @@ for (const [from, to] of aliases) {
   ok(isRouted(to), `alias ${from} -> ${to} points at a registered handler (a dangling alias hides the cause one indirection deeper)`);
 }
 
+// ── 1b. No registered route is silently shadowed by an alias rewrite ────────
+// The converse failure of a dangling alias: a REAL endpoint registered under
+// an aliased prefix. The rewriter runs before every handler, so the endpoint
+// is unreachable — the request is rewritten onto the alias target, matches
+// nothing there, and 404s. This shipped live: /api/ai/models/install (and its
+// job-progress sibling) were added 2026-08-11 under the /api/ai/models →
+// /api/ai-models alias from 2026-05-30, so every "install this model" button
+// in the console 404'd from the day the feature merged. The rewriter's own
+// carve-out guards (ioc/enrich, alerts/bulk, dashboards/{distinct,top}) are
+// the established fix shape; this section makes forgetting one a red gate.
+//
+// Scope: literal first segments only. A param route (/api/alerts/:id) under an
+// alias source may be intentionally served by the alias target's router;
+// a literal sub-path (…/install, …/bulk) is a specific feature endpoint that
+// the rewrite silently disconnects.
+{
+  const routeRegs = [...routesSrc.matchAll(/app\.(get|post|put|patch|delete)\(\s*"(\/api\/[^"]+)"/g)]
+    .map((m) => [m[1], m[2]] as [string, string]);
+  const loopStart = routesSrc.indexOf("for (const [from, to] of PREFIX_ALIASES)");
+  const loopBody = routesSrc.slice(loopStart, routesSrc.indexOf("next();", loopStart));
+  ok(loopStart > 0 && loopBody.length > 100, "rewrite loop located for shadow analysis");
+  let shadowChecked = 0;
+  for (const [from] of aliases) {
+    for (const [method, path] of routeRegs) {
+      if (path === from || !path.startsWith(from + "/")) continue;
+      const firstSeg = path.slice(from.length + 1).split("/")[0];
+      if (firstSeg.startsWith(":")) continue;
+      shadowChecked++;
+      const guarded = loopBody.includes(`from === "${from}"`) &&
+        new RegExp(`from === "${from.replace(/\//g, "\\/")}"[\\s\\S]{0,400}?${firstSeg}`).test(loopBody);
+      ok(guarded,
+        `${method.toUpperCase()} ${path} is registered under aliased prefix ${from} — the rewriter needs a carve-out guard or this endpoint 404s`);
+    }
+  }
+  ok(shadowChecked >= 8, `shadow analysis exercised real cases (${shadowChecked} routes under aliased prefixes)`);
+}
+
 // ── 2. Canonical paths, pinned by name ──────────────────────────────────────
 // Left column is what a generic checklist guesses. Right column is what this
 // product actually serves. A 404 on the left is correct behaviour, not a defect.

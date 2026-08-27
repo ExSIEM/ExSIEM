@@ -2670,6 +2670,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             && (path.startsWith("/api/ioc/enrich") || path === "/api/ioc/enrichment-stats")) {
           break;
         }
+        // The model installer is a REAL sub-path of the aliased prefix:
+        // POST /api/ai/models/install and GET /api/ai/models/install/:id are
+        // registered in this file. Rewriting them to /api/ai-models/install*
+        // matched nothing there, so every "install this model" button in the
+        // console 404'd from the day the installer shipped (the alias predates
+        // the feature by ten weeks — the rewrite silently disconnected it).
+        if (from === "/api/ai/models" && path.startsWith("/api/ai/models/install")) {
+          break;
+        }
         // /api/correlation-rules/:id/backtest and /:id/stats are
         // registered on the canonical /api/correlation-rules handler,
         // NOT mirrored under /api/siem/correlation-rules. Skip the
