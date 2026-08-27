@@ -2825,7 +2825,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // config.target (block_ip/isolate_host were reconciled to read it; api_call/run_script
   // were not, so UI-authored steps failed on arrival). Both executors must fall back to
   // config.target.
-  ok(/const url = config\.url \|\| config\.target;/.test(se) &&
+  // Pinned to the FALLBACK, not to the variable it is assigned to. The first
+  // form of this assertion was /const url = config\.url \|\| config\.target;/,
+  // and it went red the moment somebody renamed that local to `authored` — with
+  // the behaviour completely intact. An invariant that fails on a rename is not
+  // protecting the behaviour, it is holding a copy of the source, which is the
+  // failure mode this file warns about elsewhere.
+  ok(/config\.url \|\| config\.target/.test(se) &&
      /config\.scriptName \|\| config\.target/.test(se),
     "soarEngine.ts: api_call and run_script must fall back to config.target (the editor's field) so UI-authored steps run");
 }
