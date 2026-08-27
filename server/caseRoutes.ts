@@ -78,7 +78,11 @@ export const caseActivities = pgTable("case_activities", {
     // on the timeline cannot be forged by hand.
     // "ai_summary" rows are written ONLY by the AI-summary endpoint (the
     // analyst-facing POST /:id/activities rejects it, same as "playbook_run").
-    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary"],
+    // "info_request" rows are written ONLY by the info-request endpoints, so an
+    // "asked the manager" entry on the timeline always corresponds to a real row
+    // in case_info_requests (the analyst-facing POST /:id/activities rejects it,
+    // same as "playbook_run" and "ai_summary").
+    enum: ["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note", "playbook_run", "ai_summary", "info_request"],
   }).notNull(),
   content: text("content"),
   oldValue: text("old_value"),
@@ -106,6 +110,48 @@ export const caseEvidence = pgTable("case_evidence", {
 }, (table) => [
   index("idx_case_evidence_case").on(table.caseId),
 ]);
+
+/**
+ * Requests for information sent OUTSIDE the SOC.
+ *
+ * The commonest question in a real investigation is one the SOC cannot answer
+ * from telemetry: "this account signed in from Japan — is that expected?" Only
+ * the user's manager, HR, or the user knows. Before this table there was nowhere
+ * in the product to ask it: an analyst left the tool for email or Slack, and the
+ * answer — the single fact the disposition turns on — came back somewhere the
+ * case never saw. The case then closed with its reasoning off the record.
+ *
+ * A request is deliberately NOT a delivery guarantee. `deliveredVia` records how
+ * it actually left the building (a configured notification channel) or stays
+ * null when nothing could carry it, and `deliveryDetail` says which — the same
+ * contract the SOAR notification executor holds, for the same reason: an analyst
+ * must never believe a question was asked when it was not.
+ */
+export const caseInfoRequests = pgTable("case_info_requests", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  caseId: varchar("case_id").references(() => cases.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  // Who is being asked, in their own words — a name/email/team, not a user id:
+  // the recipient is by definition outside the SOC and usually has no account here.
+  recipient: text("recipient").notNull(),
+  recipientRole: text("recipient_role"),          // "manager", "hr", "the user", "asset owner"
+  // What the case is asking ABOUT (an account, a host, an IP) — free text so it
+  // can name an entity this product does not model.
+  subject: text("subject"),
+  question: text("question").notNull(),
+  status: text("status", { enum: ["pending", "answered", "declined", "cancelled"] }).notNull().default("pending"),
+  answer: text("answer"),
+  answeredAt: timestamp("answered_at"),
+  answeredBy: varchar("answered_by").references(() => users.id),
+  deliveredVia: text("delivered_via"),            // null = nothing carried it
+  deliveryDetail: text("delivery_detail"),
+  requestedBy: varchar("requested_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_case_info_requests_case").on(table.caseId),
+  index("idx_case_info_requests_status").on(table.status),
+]);
+
 
 // Evidence file attachments — mirrors the offense-side note_attachments
 // pattern (object storage holds the bytes, this table the metadata). Each
@@ -351,6 +397,27 @@ export function registerCaseRoutes(app: any) {
           created_at TIMESTAMP DEFAULT NOW()
         )
       `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS case_info_requests (
+          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+          case_id VARCHAR NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+          tenant_id VARCHAR,
+          recipient TEXT NOT NULL,
+          recipient_role TEXT,
+          subject TEXT,
+          question TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          answer TEXT,
+          answered_at TIMESTAMP,
+          answered_by VARCHAR,
+          delivered_via TEXT,
+          delivery_detail TEXT,
+          requested_by VARCHAR,
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_case ON case_info_requests(case_id)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_status ON case_info_requests(status)`);
       // CREATE TABLE IF NOT EXISTS silently no-ops when the table already
       // exists with the WRONG shape, and this module is the only migration the
       // case tables have (they are not in drizzle-kit's push set). Observed in
@@ -1243,6 +1310,124 @@ export function registerCaseRoutes(app: any) {
     } catch (error: any) {
       caseLog.error(`POST /api/cases/:id/restore failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to restore case" });
+    }
+  });
+
+  // ── Requests for information sent OUTSIDE the SOC ─────────────────────────
+  // The question a disposition most often turns on ("is this user meant to be in
+  // Japan?") cannot be answered from telemetry. These endpoints keep the asking,
+  // and the answer, ON the case instead of in someone's inbox.
+
+  app.get("/api/cases/:id/info-requests", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const c = await getCaseWithAccessCheck(req, res, req.params.id);
+      if (!c) return;
+      const rows = await db.select().from(caseInfoRequests)
+        .where(and(eq(caseInfoRequests.caseId, req.params.id), eq(caseInfoRequests.tenantId, c.tenantId)))
+        .orderBy(desc(caseInfoRequests.createdAt));
+      res.json(rows);
+    } catch (error: any) {
+      caseLog.error(`GET /api/cases/:id/info-requests failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to load information requests" });
+    }
+  });
+
+  app.post("/api/cases/:id/info-requests", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const userId: string = req.user?.claims?.sub ?? req.user?.id;
+      const { id } = req.params;
+      const recipient = typeof req.body?.recipient === "string" ? req.body.recipient.trim() : "";
+      const question = typeof req.body?.question === "string" ? req.body.question.trim() : "";
+      const recipientRole = typeof req.body?.recipientRole === "string" ? req.body.recipientRole.trim().slice(0, 80) : null;
+      const subject = typeof req.body?.subject === "string" ? req.body.subject.trim().slice(0, 200) : null;
+      if (!recipient) return res.status(400).json({ error: "recipient is required" });
+      if (!question) return res.status(400).json({ error: "question is required" });
+      if (question.length > 4000) return res.status(400).json({ error: "question is too long (max 4000 characters)" });
+
+      // The case must exist and be reachable by this caller before anything is
+      // sent. getCaseWithAccessCheck is the shared rule every other case route
+      // uses (tenant match, or superadmin) and it 404s for us.
+      const kase = await getCaseWithAccessCheck(req, res, id);
+      if (!kase) return;
+      const tenantId: string = kase.tenantId;
+
+      // Attempt delivery through whatever the tenant has configured. Whether it
+      // actually left the building is RECORDED, never assumed: an unanswered
+      // request an analyst believes was sent is worse than one they know was not.
+      let deliveredVia: string | null = null;
+      let deliveryDetail = "No notification integration is configured for this tenant — the request is recorded on the case, but nothing carried it. Send it yourself and record the answer here.";
+      try {
+        const { sendNotificationToAllIntegrations } = await import("./integrationService");
+        const results = await sendNotificationToAllIntegrations(tenantId, {
+          title: `Security question about ${subject || "an account"} — case ${String(kase.title ?? id).slice(0, 80)}`,
+          message: `${question}\n\nAsked of: ${recipient}${recipientRole ? ` (${recipientRole})` : ""}\nReply to the SOC; the analyst will record your answer on the case.`,
+          severity: (kase.severity as any) || "medium",
+          source: "ExSIEM case management",
+          timestamp: new Date().toISOString(),
+        } as any);
+        const ok = (results ?? []).filter((r: any) => r?.success);
+        if (ok.length > 0) {
+          deliveredVia = ok.map((r: any) => r.provider ?? "integration").join(", ");
+          deliveryDetail = `Sent through ${deliveredVia}.`;
+        } else if ((results ?? []).length > 0) {
+          deliveryDetail = `Delivery attempted but every configured integration refused it: ${(results ?? []).map((r: any) => r?.error ?? r?.provider ?? "unknown").join("; ")}`;
+        }
+      } catch (e: any) {
+        deliveryDetail = `Delivery could not be attempted: ${e?.message ?? String(e)}. The request is recorded on the case.`;
+      }
+
+      const [row] = await db.insert(caseInfoRequests).values({
+        id: randomUUID(), caseId: id, tenantId,
+        recipient, recipientRole, subject, question,
+        status: "pending", deliveredVia, deliveryDetail, requestedBy: userId ?? null,
+        createdAt: new Date(),
+      }).returning();
+
+      await logActivity(id, tenantId, "info_request",
+        `Asked ${recipient}${recipientRole ? ` (${recipientRole})` : ""}: ${question.slice(0, 200)}${question.length > 200 ? "…" : ""}`,
+        userId, undefined, deliveredVia ?? "not delivered");
+      res.json(row);
+    } catch (error: any) {
+      caseLog.error(`POST /api/cases/:id/info-requests failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to create information request" });
+    }
+  });
+
+  app.post("/api/cases/:id/info-requests/:requestId/answer", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const userId: string = req.user?.claims?.sub ?? req.user?.id;
+      const { id, requestId } = req.params;
+      const answer = typeof req.body?.answer === "string" ? req.body.answer.trim() : "";
+      const status = req.body?.status === "declined" ? "declined" : req.body?.status === "cancelled" ? "cancelled" : "answered";
+      if (status === "answered" && !answer) return res.status(400).json({ error: "answer is required" });
+      if (answer.length > 4000) return res.status(400).json({ error: "answer is too long (max 4000 characters)" });
+
+      const kase = await getCaseWithAccessCheck(req, res, id);
+      if (!kase) return;
+      const tenantId: string = kase.tenantId;
+
+      // Scope the update by case AND tenant, and only from `pending`, so an answer
+      // cannot be recorded twice or written onto another tenant's request.
+      const [row] = await db.update(caseInfoRequests)
+        .set({ status: status as any, answer: answer || null, answeredAt: new Date(), answeredBy: userId ?? null })
+        .where(and(
+          eq(caseInfoRequests.id, requestId),
+          eq(caseInfoRequests.caseId, id),
+          eq(caseInfoRequests.tenantId, tenantId),
+          eq(caseInfoRequests.status, "pending"),
+        ))
+        .returning();
+      if (!row) return res.status(404).json({ error: "Request not found, or it is no longer pending" });
+
+      await logActivity(id, tenantId, "info_request",
+        status === "answered"
+          ? `${row.recipient} answered: ${answer.slice(0, 200)}${answer.length > 200 ? "…" : ""}`
+          : `Information request to ${row.recipient} marked ${status}`,
+        userId, "pending", status);
+      res.json(row);
+    } catch (error: any) {
+      caseLog.error(`POST /api/cases/:id/info-requests/:requestId/answer failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to record the answer" });
     }
   });
 

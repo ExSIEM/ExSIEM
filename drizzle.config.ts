@@ -37,6 +37,8 @@ const BOOT_CREATED_TABLES = [
   "breach_assessments",
   "breach_likelihood_scores",
   "case_activities",
+  // Boot-created by server/caseRoutes.ts alongside its sibling case tables.
+  "case_info_requests",
   "case_deletions",
   "case_attachments",
   "case_evidence",
