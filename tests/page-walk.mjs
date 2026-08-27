@@ -62,7 +62,7 @@ const ctx = await b.newContext();
 await ctx.addInitScript(() => {
   try { const n = (parseInt(sessionStorage.getItem('__pl') || '0', 10) || 0) + 1; sessionStorage.setItem('__pl', String(n)); } catch (e) { }
 });
-const p = await ctx.newPage();
+let p = await ctx.newPage();
 
 // Log in once; the session cookie carries through every route.
 const login = await p.request.post(BASE + '/api/auth/login', { data: { email: EMAIL, password: PASS } });
@@ -79,6 +79,15 @@ for (const route of ROUTES) {
   const onRes = r => { if (r.status() >= 500) server5xx.push(r.status() + ' ' + new URL(r.url()).pathname); };
   p.on('pageerror', onErr); p.on('response', onRes);
   let info = { kids: 0, text: '', loads: '1', crashed: false };
+  // Hard per-route watchdog OUTSIDE Playwright's own timeouts: goto has one,
+  // but p.evaluate does not, and a route whose page wedges the renderer (or a
+  // navigation stuck beyond goto's deadline) hangs every later call. On CI the
+  // first such route froze the walk for 52 minutes with zero output until the
+  // job timeout killed it. The watchdog fails the ROUTE and the walk recreates
+  // the page so one bad route can never take the other ninety down with it.
+  let wedged = false;
+  const watchdog = new Promise((resolve) => setTimeout(() => { wedged = true; resolve('WEDGED'); }, 75000));
+  const visit = (async () => {
   try {
     // Reset the per-route load counter BEFORE navigating. The script that
     // increments it is registered ONCE, on the context — registering it per
@@ -107,7 +116,14 @@ for (const route of ROUTES) {
       crashed: !!document.querySelector('[data-testid="error-boundary"]'),
     }));
   } catch (e) { errs.push('NAV: ' + e.message.slice(0, 100)); }
+  })();
+  await Promise.race([visit, watchdog]);
   p.off('pageerror', onErr); p.off('response', onRes);
+  if (wedged) {
+    errs.push('WEDGED: route did not settle within 75s — page recreated');
+    try { await p.close({ runBeforeUnload: false }); } catch (e) { }
+    p = await ctx.newPage();
+  }
 
   const crashed = !!info.crashed;
   const empty = info.kids === 0 || info.text.length < 25;
