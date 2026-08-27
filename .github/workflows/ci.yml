@@ -16,6 +16,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# server/auth.ts refuses to load without a SESSION_SECRET of ≥16 chars — by
+# design, so a production boot can never fall back to a guessable default. Any
+# test that transitively imports it (smoke, detection-e2e, the DB simulations)
+# inherits that requirement, which surfaced the first time this workflow ever
+# executed on a real runner. A CI-only value satisfies the boot check; nothing
+# here signs anything an attacker could replay outside the runner.
+env:
+  SESSION_SECRET: ci-only-0123456789abcdef0123456789abcdef
+
 jobs:
   # ── Security gate: fast static invariant checks + injection/ReDoS suites ────
   # Runs first and blocks the build. Each check here encodes an invariant that a
@@ -100,6 +109,12 @@ jobs:
       - name: First-run claims match what was actually verified
         run: npx tsx tests/first-run-claims.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
+        # Step-level dummy, deliberately NOT job-level: db-gates-fail-closed
+        # reads a job-level DATABASE_URL as "this job carries a live database"
+        # and holds every test in it to the requireLiveDb contract. This suite
+        # only needs server/db.ts to be importable; it never touches a pool.
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/security-regression.test.ts
       # Both are DB-free source gates for the same class: a screen reporting
       # state that was true a moment ago, or that was never written at all.
@@ -108,6 +123,11 @@ jobs:
       - name: B57 remediation (onboarding persists, narrative terminates, source test is visible, Ollama tested natively)
         run: npx tsx tests/b57-remediation.test.ts
       - name: Tenant workspace predicate (a selection binds every role; no tenant fails closed)
+        # Import-only dummy (see the security-regression step note): this suite
+        # exercises the pure tenantPredicate, never a live pool, but importing
+        # the module graph requires server/db.ts to construct.
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/tenant-workspace-predicate.test.ts
       # Process-local state read on a worker that never does the work. The
       # cluster splits `[api]` workers (HTTP) from `[ingest]` workers (sockets),
@@ -405,10 +425,13 @@ jobs:
         run: npx tsx tests/agent-safe-file-read.test.ts
       - name: AI investigator capabilities & provenance (per-action grants, signed audit of every side-effecting attempt)
         run: npx tsx tests/ai-agent-capability-provenance.test.ts
-      - name: AI investigator containment (revoke a run, a principal, or the agent type; fail-closed while unreadable)
-        run: npx tsx tests/ai-agent-revocation.test.ts
       - name: AI agent identity system (four bound layers, Ed25519 instance keys, attestation, policy, six-stage gateway; honest about not being runtime attestation)
         run: npx tsx tests/ai-agent-identity-system.test.ts
+        env:
+          # Import-only dummy: server/db.ts must construct for the module graph
+          # to load; this suite never touches a live pool (see db-gates-fail-closed
+          # for why this is step-level, not job-level).
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: ClickHouse guardrails (LIKE escaping, index/predicate expression parity, read cost limits, spool dual-write, DDL parity with the bootstrap SQL)
         run: npx tsx tests/clickhouse-guardrails.test.ts
       - name: API surface (alias table resolves to real handlers; canonical paths pinned so a checklist's 404 is self-diagnosing)
@@ -421,8 +444,6 @@ jobs:
         run: npx tsx tests/agent-installer-artifacts.test.ts
       - name: Installed agent starts (agent built from the shipping manifest registers with a mock manager — the gate that proves a customer's agent runs)
         run: npx tsx tests/agent-installed-startup.test.ts
-      - name: AI agent identity against a REAL database (instance ids cannot be rebound, readers are tenant-scoped, a refused re-attestation does not extend the registration)
-        run: npx tsx tests/ai-agent-identity-db.test.ts
       - name: Agent never reported (an agent enrolled and never started is as visible as one that stopped)
         run: npx tsx tests/agent-never-reported.test.ts
       - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)
@@ -435,6 +456,11 @@ jobs:
         run: npx tsx tests/ai-content-dlp.test.ts
       - name: Compliance API poller (cursor safety on partial failure, at-least-once dedupe, N+1 cap reported, conversation content never persisted)
         run: npx tsx tests/compliance-api-poller.test.ts
+        env:
+          # Import-only dummy: server/db.ts must construct for the module graph
+          # to load; this suite never touches a live pool (see db-gates-fail-closed
+          # for why this is step-level, not job-level).
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
         run: npx tsx tests/agent-whodata.test.ts
       - name: Agent process-exec telemetry & lineage (auditd/proc-poll/4688/sysmon/ps)
@@ -533,12 +559,27 @@ jobs:
         run: npx tsx tests/agent-ktelemetry.test.ts
       - name: Agent telemetry reaches a rule (rootkit/tamper/kernel signals fire; near misses do not; regexes survive the ReDoS shape gate)
         run: npx tsx tests/agent-telemetry-rules.test.ts
+        env:
+          # Import-only dummy: server/db.ts must construct for the module graph
+          # to load; this suite never touches a live pool (see db-gates-fail-closed
+          # for why this is step-level, not job-level).
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: Agent event loss is reported, not just counted (all four drop paths emit; recovery carries the total; a rule reacts)
         run: npx tsx tests/agent-event-loss-reported.test.ts
       - name: A missing tenant fails closed (tenantPredicate throws rather than silently unscoping a query)
+        # Import-only dummy (see the security-regression step note): this suite
+        # exercises the pure tenantPredicate, never a live pool, but importing
+        # the module graph requires server/db.ts to construct.
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/tenant-workspace-predicate.test.ts
       - name: A containment that did not take is loud (agent grades its own outcome; a rule fires; success stays quiet)
         run: npx tsx tests/containment-failure-is-loud.test.ts
+        env:
+          # Import-only dummy: server/db.ts must construct for the module graph
+          # to load; this suite never touches a live pool (see db-gates-fail-closed
+          # for why this is step-level, not job-level).
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: An expired response action alerts (sweep returns rows, severity follows the verb, one alert per action)
         run: npx tsx tests/expired-action-alerts.test.ts
       - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
@@ -684,17 +725,22 @@ jobs:
       # /api/ai-analyst was found outside the rule.
       - name: API-key AI read scope (read:logs and use:ai cannot read AI configuration; every mounted /api/ai* route is covered)
         run: npx tsx tests/api-key-ai-read-scope.test.ts
+        env:
+          # Import-only dummy: server/db.ts must construct for the module graph
+          # to load; this suite never touches a live pool (see db-gates-fail-closed
+          # for why this is step-level, not job-level).
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       # Two more namespaces that took keyAllowsReadToPath's lenient default: the
       # endpoint-agent fleet (per-host OS/version, heartbeat liveness, and which
       # hosts are NOT mTLS-pinned) and the executive security brief, which is both
       # a telemetry summary and a model invocation.
       - name: API-key agent-fleet and security-brief read scope
         run: npx tsx tests/api-key-agent-fleet-scope.test.ts
-      # An unreadable role table used to restore the built-in admin set — which
-      # carries backups:* and agents:* that NEITHER seeder grants, so a database
-      # blip widened an admin on a stock install, and cached it for 30s.
-      - name: RBAC fails closed (a role-table outage denies, and is never cached)
-        run: npx tsx tests/rbac-fails-closed.test.ts
+        env:
+          # Import-only dummy: server/db.ts must construct for the module graph
+          # to load; this suite never touches a live pool (see db-gates-fail-closed
+          # for why this is step-level, not job-level).
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       # A board PDF that printed "manageable" / "0h MTTR, reflecting the team's
       # operational efficiency" from an all-zeros fallback after a telemetry
       # failure, and two AI callsites that reached the platform key directly.
@@ -722,6 +768,11 @@ jobs:
         run: npx tsx tests/offense-storm-breaker.test.ts
       - name: V69 AI/SOAR fixes (offense AI summary never fabricates a benign verdict from a parse gap; SOAR query_logs grammar executable by generator AND engine; model health test requires nonempty assistant content)
         run: npx tsx tests/v69-ai-soar-fixes.test.ts
+        env:
+          # Import-only dummy: server/db.ts must construct for the module graph
+          # to load; this suite never touches a live pool (see db-gates-fail-closed
+          # for why this is step-level, not job-level).
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: V70 AI/SOAR fixes (offense trigger hydration + tag_entity normalization + blocking dry-run; GPT-5 dialect in model test; one task registry; disabled playbooks refused before execution rows exist)
         run: npx tsx tests/v70-ai-soar-fixes.test.ts
       - name: BLADE noise valves (baseline warm-up mints only critical; per-cycle offense cap; alerts and reuse never gated; unknown estate age never suppresses)
@@ -977,6 +1028,22 @@ jobs:
         run: npx tsx tests/full-install-simulation.ts
       - name: Cold-start DDL race (concurrent lazy-init of /api/backups + /api/community/stats tables — no boot 500)
         run: npx tsx tests/cold-start-ddl-race.test.ts
+      # An unreadable role table used to restore the built-in admin set — which
+      # carries backups:* and agents:* that NEITHER seeder grants, so a database
+      # blip widened an admin on a stock install, and cached it for 30s. Lives
+      # in THIS job because its ordinary-path assertions resolve a viewer's
+      # permissions through a REAL role-table lookup (no row → builtin set);
+      # with only an unreachable dummy DATABASE_URL every query is a rejection
+      # and the resolver can only answer "unavailable" — proven the first time
+      # the workflow executed on a real runner.
+      - name: RBAC fails closed (a role-table outage denies, and is never cached)
+        run: npx tsx tests/rbac-fails-closed.test.ts
+      # Moved here with rbac-fails-closed: both exercise identity/revocation
+      # against real rows, which the typecheck job has no database to provide.
+      - name: AI agent identity against a REAL database (instance ids cannot be rebound, readers are tenant-scoped, a refused re-attestation does not extend the registration)
+        run: npx tsx tests/ai-agent-identity-db.test.ts
+      - name: AI investigator containment (revoke a run, a principal, or the agent type; fail-closed while unreadable)
+        run: npx tsx tests/ai-agent-revocation.test.ts
       - name: Auth replay guard is fleet-wide (TOTP/SAML single-use survives a cold worker cache; one winner under concurrency)
         run: npx tsx tests/auth-replay-guard-shared.test.ts
       - name: Artifact retention honours legal hold + auto-delete opt-in (forensic evidence is never purged for a held or opted-out tenant; purge drains; artifact_count refresh is scoped)
@@ -1411,6 +1478,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: npm ci
       - name: Confirm this lane is actually privileged (or the test proves nothing)
+        # The node:22 container's default step shell is dash, which has no
+        # `set -o pipefail` — the step died on the set line the first time the
+        # workflow ever executed. Ask for bash explicitly.
+        shell: bash
         run: |
           set -euo pipefail
           [ "$(id -u)" = "0" ] || { echo "not root — this lane exists to be root"; exit 1; }
@@ -1837,10 +1908,13 @@ jobs:
             --user exsiem --password ci_test_pw --database exsiem \
             -q "SHOW TABLES" | sort | tr '\n' ' ')
           echo "tables: $tables"
-          for t in security_logs eps_counters eps_counters_mv source_hourly source_hourly_mv threat_hourly threat_hourly_mv; do
+          # threat_hourly_mv is deliberately absent: 001_init.sql documents that the MV
+          # could only ever hold garbage (AI enrichment lands via mutations, which do
+          # not fire MVs) and initSchema() drops it on upgraded installs.
+          for t in security_logs eps_counters eps_counters_mv source_hourly source_hourly_mv threat_hourly; do
             echo "$tables" | grep -qw "$t" || { echo "::error::missing table/view: $t"; exit 1; }
           done
-          echo "All 7 ClickHouse objects present"
+          echo "All 6 ClickHouse objects present"
 
   # ── Browser crash + perf sweep (manual: workflow_dispatch) ─────────────────
   # Heavy headless-Chromium sweep of every route for white-screen render

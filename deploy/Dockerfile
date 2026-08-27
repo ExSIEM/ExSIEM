@@ -43,8 +43,10 @@ RUN npm ci --only=production --ignore-scripts && \
     npm install drizzle-kit --save-optional 2>/dev/null || true && \
     npm cache clean --force
 
+# The client bundle lives INSIDE dist/ (vite outDir is dist/public, which the
+# server serves in production) — there is no client/dist, and copying one made
+# the build fail the first time this Dockerfile was ever built in CI.
 COPY --from=builder --chown=exsiem:exsiem /app/dist ./dist
-COPY --from=builder --chown=exsiem:exsiem /app/client/dist ./client/dist
 COPY --chown=exsiem:exsiem drizzle.config.ts shared/ migrations/ scripts/ VERSION .env.example ./
 # deploy/entrypoint.sh prefers tools/db-push.cjs and only falls back to an
 # opportunistic `npm install drizzle-kit` whose failure is swallowed at image

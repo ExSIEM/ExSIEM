@@ -3,6 +3,82 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1151.0] - 2026-08-27
+
+### The first CI run in the workflow's life, and what it found
+
+GitHub Actions had been billing-blocked for as long as this workflow has
+existed. Every "run" died in five seconds waiting for a runner that was never
+assigned, so the 18-job matrix — the suite every release banner points at —
+had never once executed on GitHub. The owner unblocked Actions billing today,
+the matrix ran for real, and 8 of 18 jobs went red: four environment gaps in
+the never-exercised workflow, and four genuine defects the jobs caught
+exactly as designed.
+
+**Environment gaps** (the workflow assumed things no runner provides):
+
+- `server/auth.ts` refuses to load without a `SESSION_SECRET` of ≥16
+  characters — by design, so production can never boot onto a guessable
+  default. Every suite that transitively imports it inherited the
+  requirement. A CI-only value is now set workflow-wide.
+- Suites that import `server/db` for the module graph but never touch a pool
+  (`security-regression`, `tenant-workspace-predicate`, the agent/API-key
+  scope suites, `v69-ai-soar-fixes`, and friends) get a **step-level**
+  import-only `DATABASE_URL`. Step-level deliberately: `db-gates-fail-closed`
+  reads a *job-level* `DATABASE_URL` as "this job carries a live database"
+  and holds every test in it to the `requireLiveDb` contract.
+- Three tests turned out to genuinely need real rows: `rbac-fails-closed`
+  (its ordinary-path assertions resolve a viewer through a real role-table
+  lookup — with an unreachable dummy every query is a rejection and the
+  resolver can only answer `unavailable`), `ai-agent-identity-db`, and
+  `ai-agent-revocation`. All three moved into the PostgreSQL-bearing
+  `db-simulation` job, verified green against a live sandbox PostgreSQL.
+- The `packaging-root` privilege probe ran `set -euo pipefail` under the
+  node:22 container's default `sh` (dash), which has no `pipefail`. The step
+  now asks for `bash`.
+- The ClickHouse verify list demanded `threat_hourly_mv` — a view
+  `001_init.sql` documents as deliberately absent (AI enrichment lands via
+  mutations, which never fire materialized views, so the view could only
+  ever hold garbage; `initSchema()` drops it on upgraded installs). The list
+  now expects the six objects the SQL actually creates.
+
+**Genuine defects the first run caught:**
+
+- `deploy/Dockerfile` copied `/app/client/dist` — a directory no build step
+  creates (vite's `outDir` is `dist/public`, which the `/app/dist` copy
+  already ships and the production server serves). The image had **never
+  been buildable**; the phantom COPY is gone and
+  `tests/container-artifact-completeness.test.ts` now pins that no COPY
+  references `client/dist` (red-proof shown by restoring the line).
+- `install.sh` carried backticks inside the *unquoted* PostgreSQL-tuning
+  heredoc. An unquoted heredoc performs command substitution, so those
+  "comment" backticks were live shell at install time — ShellCheck flagged
+  it as a parse error (SC1036), and it was also a real runtime hazard. The
+  comments now use quotes; ShellCheck at severity=error is clean on both
+  install.sh and uninstall.sh.
+- Two **raw NUL bytes** had slipped into `client/src/pages/live-logs.tsx`
+  in the 2.1150.0 buffer-filter change (an editor escape that should have
+  been the six-character `\u0000` sequence became the byte itself). A NUL
+  turns the file binary and drops it out of every ripgrep-backed scan — the
+  `security-regression` gate exists for precisely this and caught it on its
+  first real execution. The bytes are now the escape sequence; the rendered
+  separator is identical.
+- One assertion in `tests/search-fallback-result-mode.test.ts` still pinned
+  the pre-V72 literal `servesFallback: true`. V72 made the flag
+  presentation-dependent (`!isAggregatePresentation`: a row presentation
+  replaces `result.rows`, an aggregate presentation only attaches evidence
+  because its zero really is on screen). The assertion now pins the
+  presentation-dependent call.
+
+**Verified:** all 56 security-gate suites and the ~350-test typecheck-job
+list re-run locally with the new environment (the only failures being the
+three tests that need a live DB — then re-run green against sandbox
+PostgreSQL); smoke passes end to end; `tsc` clean; production client build
+succeeds; ShellCheck clean. **Not exercised here:** the Docker image build
+(no Docker in this environment) — `container-install-smoke` on this
+release's own CI run is the proof, and this is the first release where that
+sentence means something.
+
 ## [2.1150.0] - 2026-08-27
 
 ### The live tail was frozen by its own service worker
