@@ -3,6 +3,56 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1169.0] - 2026-08-27
+
+### The one route that survived the retry was the one that proved the point
+
+2.1168.0's waiter did most of the job: the page-walk went from **87 OK / 6 broken**
+to **92 OK / 1 broken**. The survivor is worth reading carefully, because it says
+what the remaining failure is *not*.
+
+```
+21:52:40  ✓ /entity-profiling      1.2s
+21:52:41  ✓ /executive-dashboard   1.2s
+21:52:42  ✓ /federated-search      1.3s
+21:52:44  ✓ /fleet-dashboard       1.2s
+21:52:45  ✓ /soc-metrics           1.2s   ← server demonstrably healthy
+21:53:30  ✗ /sso-config            NAV timeout 45s
+```
+
+Five retries in a row loaded in 1.2 s each. No `⏸ waited` line appears anywhere
+in the log, which means the waiter found `/api/health` answering inside 2 s
+before **every** retry, `/sso-config` included. And measured directly here, that
+page is not slow: the document serves in 0.12 s, its two API calls in 4 ms and
+3 ms, and a real Chromium navigates to it in **39–45 ms across repeated visits
+with zero page errors**.
+
+So the retry was spent on a server that had just been checked and just served
+five pages — and a stall opened underneath it. The stalls in that run arrived
+every ~60–75 s, which fits exactly. A pre-flight health check cannot close that
+race; it can only be outlasted.
+
+Retries now get a materially larger budget than first attempts — **120 s to
+navigate and a 150 s watchdog**, against 45 s / 75 s — so a two-minute CPU stall
+on a shared runner is survived rather than reported as a broken page. A genuinely
+broken page still fails both attempts, and every non-navigation failure (crash,
+JS error, 5xx, empty render, reload loop) is still never retried at all.
+
+**Verified here:** the walk still passes **93/94** with the wider budget costing
+nothing on a healthy server. Then the runner was simulated with `SIGSTOP`/
+`SIGCONT` freezes of **70 seconds** — longer than the old 45 s retry window,
+shorter than the new one — and **every NAV/WEDGED failure recovered on retry**.
+Two routes still broke there on `RELOADED 2×`: not navigation timeouts, correctly
+not retried, and an artifact of freezing a process mid-response, which a CPU
+stall does not do.
+
+**Stated plainly:** this is the third round of making one browser walk survive a
+starved runner, and it is a test-harness change, not a product fix. The evidence
+that it is the right call is that the product side has been measured three
+separate ways — 93/94 locally with zero blocking events over 2 s, `/sso-config`
+serving in 39–45 ms, and its APIs in single-digit milliseconds — and none of it
+supports a defect in the pages being walked.
+
 ## [2.1168.0] - 2026-08-27
 
 ### A retry that lands inside the next stall is not a retry
