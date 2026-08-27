@@ -12995,7 +12995,15 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/offenses/:offenseId/ai-summary", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { offenseId } = req.params;
-      const { summaryType = "remediation", aiModel = "gpt-5" } = req.body;
+      // V73-AI-002: `aiModel` used to be destructured here (default "gpt-5")
+      // and echoed into the response and BOTH audit records — so a successful
+      // summary produced by the tenant's real active model reported whatever
+      // string the caller sent, or "gpt-5" by default. Model provenance in a
+      // compliance-relevant audit trail must be server-resolved, never
+      // caller-controlled: the request field is now accepted-and-ignored, and
+      // every record below carries `resolvedModel` (built after activeModel
+      // selection) or the explicit template identity.
+      const { summaryType = "remediation" } = req.body;
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
       
@@ -13037,6 +13045,16 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
       const aiModels = await storage.getAiModels(tenantId);
       const activeModel = aiModels.find((m: any) => m.isEnabled);
       const cacheModelKey = activeModel?.name ?? "template";
+      // The single execution-provenance identity (V73-AI-002): resolved once
+      // from the model that will actually be invoked, frozen, and used in the
+      // response and audit records. Never derived from req.body.
+      const resolvedModel = activeModel
+        ? {
+            id: (activeModel as any).id,
+            runtimeName: activeModel.name,
+            displayName: (activeModel as any).displayName ?? activeModel.name,
+          }
+        : null;
 
       // Check cache first
       const startTime = Date.now();
@@ -13050,12 +13068,14 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
 
       if (cachedResponse) {
         // Security audit for cache hit
-        auditLog(SecurityEvents.AI_SEARCH_QUERY, { 
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, {
           offenseId,
           query: "offense_ai_summary",
           cacheHit: true,
-          aiModel,
-          tenantId 
+          // The cache is keyed on cacheModelKey (the resolved model's name, or
+          // "template"), so this identity matches what generated the entry.
+          model: cacheModelKey,
+          tenantId
         }, req);
 
         return res.json({
@@ -13063,6 +13083,8 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
           cached: true,
           cacheHitCount: cachedResponse.hitCount,
           generatedAt: cachedResponse.createdAt,
+          generatedBy: resolvedModel ? "model" : "template",
+          model: resolvedModel,
         });
       }
 
@@ -13146,6 +13168,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
                 confidence: 0.9,
                 tokensUsed: content.length,
                 estimatedCost: 0.002,
+                modelInvoked: true,
+                generatedBy: "model",
               };
             } else if (prose.length > 0) {
               aiResponse = {
@@ -13153,6 +13177,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
                 confidence: 0.75,
                 tokensUsed: prose.length,
                 estimatedCost: 0.002,
+                modelInvoked: true,
+                generatedBy: "model",
               };
             } else {
               // Model returned an empty completion — indeterminate, not benign.
@@ -13185,13 +13211,18 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       );
 
       // Security audit for AI summary generation
-      auditLog(SecurityEvents.AI_SEARCH_QUERY, { 
+      // Execution provenance (V73-AI-002): a model summary is attributed to
+      // the server-resolved model; a template summary to the template branch —
+      // never to a request field.
+      const generatedBy = aiResponse.generatedBy === "model" ? "model" : "template";
+      auditLog(SecurityEvents.AI_SEARCH_QUERY, {
         offenseId,
         query: "offense_ai_summary",
-        aiModel,
+        model: generatedBy === "model" ? resolvedModel!.runtimeName : "template",
+        generatedBy,
         responseTime,
         tokensUsed: aiResponse.tokensUsed,
-        tenantId 
+        tenantId
       }, req);
 
       res.json({
@@ -13201,7 +13232,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         tokensUsed: aiResponse.tokensUsed,
         estimatedCost: aiResponse.estimatedCost,
         responseTime,
-        aiModel: aiModel,
+        modelInvoked: aiResponse.modelInvoked === true,
+        generatedBy,
+        model: generatedBy === "model" ? resolvedModel : null,
+        // Deprecated compatibility field. Server-resolved — any aiModel value
+        // in the request body is ignored and never echoed back.
+        aiModel: generatedBy === "model" ? resolvedModel!.runtimeName : "template",
       });
 
     } catch (error: any) {

@@ -37,6 +37,7 @@ import { requireScope } from "../apiKeyService";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
 import { parseNlSearchIntent, NL_SEARCH_SYSTEM_PROMPT } from "../lib/nlSearchIntent";
+import { executeNlIntentSearch, type NlSearchOutcome } from "../nlSearchExecutor";
 import { getBudgetStatus, setMonthlyBudget } from "../aiTokenBudget";
 import {
   logIngestionSources,
@@ -4701,6 +4702,9 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     let normalizedFilters: Record<string, unknown> | null = null;
     let aiInterpretation: string | null = null;
     let modelInvoked = false;
+    // Set when the AI intent path executed (V73-AI-001) — carries the direct
+    // result plus any zero-result relaxation fallback and its warnings.
+    let aiOutcome: NlSearchOutcome | null = null;
     const looksNatural = tokens.length === 0 && query.trim().split(/\s+/).length >= 3;
     if (looksNatural) {
       try {
@@ -4716,17 +4720,14 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
         const parsed = parseNlSearchIntent(resp?.content ?? "");
         if (parsed.intent) {
           const it = parsed.intent;
-          if (it.sourceIp) conditions.push(eq(securityLogs.sourceIp, it.sourceIp));
-          if (it.destinationIp) conditions.push(eq(securityLogs.destinationIp, it.destinationIp));
-          if (it.source) conditions.push(ilike(securityLogs.source, `%${it.source}%`));
-          if (it.level) conditions.push(eq(securityLogs.level, it.level));
-          if (it.category) conditions.push(ilike(securityLogs.category, `%${it.category}%`));
-          if (it.user) conditions.push(ilike(securityLogs.user, `%${it.user}%`));
-          if (it.lastHours) conditions.push(sql`${securityLogs.timestamp} >= NOW() - (${it.lastHours} * INTERVAL '1 hour')`);
-          if (it.freeText) {
-            const term = "%" + it.freeText + "%";
-            conditions.push(sql`(${securityLogs.message} ILIKE ${term} OR ${securityLogs.source} ILIKE ${term} OR ${securityLogs.category} ILIKE ${term})`);
-          }
+          // V73-AI-001: intent execution moved to nlSearchExecutor, which
+          // carries facet provenance — the model's inferred source/category
+          // guesses are applied to the direct query but, on a zero result,
+          // relaxed one at a time and any rows they were hiding returned as a
+          // MARKED fallback. Building all facets into one flat `conditions`
+          // array here is what let category="authentication" silently erase
+          // known evidence stored under transport category "ingested".
+          aiOutcome = await executeNlIntentSearch(tenantId, it, maxResults || 100);
           searchMode = "ai";
           freeText = ""; // conditions came from the validated intent, not the raw sentence
           const { interpretation, ...filters } = it;
@@ -4788,19 +4789,25 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
       );
     }
     
-    const whereClause = conditions.length > 1 ? and(...conditions) : conditions[0];
-    
-    // Execute search
-    const logs = await db.select().from(securityLogs)
-      .where(whereClause)
-      .orderBy(desc(securityLogs.timestamp))
-      .limit(maxResults || 100);
-    
-    // Count total matches
-    const [countResult] = await db.select({ count: sql<number>`count(*)::int` })
-      .from(securityLogs)
-      .where(whereClause);
-    
+    // AI mode already executed (with provenance-aware relaxation) in
+    // executeNlIntentSearch; every other mode runs the flat condition set.
+    let logs: any[];
+    let totalCount: number;
+    if (aiOutcome) {
+      logs = aiOutcome.rows;
+      totalCount = aiOutcome.total;
+    } else {
+      const whereClause = conditions.length > 1 ? and(...conditions) : conditions[0];
+      logs = await db.select().from(securityLogs)
+        .where(whereClause)
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(maxResults || 100);
+      const [countResult] = await db.select({ count: sql<number>`count(*)::int` })
+        .from(securityLogs)
+        .where(whereClause);
+      totalCount = countResult?.count || logs.length;
+    }
+
     const searchTimeMs = Date.now() - t0;
     
     // Derive suggested filters from result set
@@ -4828,7 +4835,22 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
       ...(normalizedFilters ? { normalizedFilters } : {}),
       ...(aiInterpretation ? { interpretation: aiInterpretation } : {}),
       results: logs,
-      total: countResult?.count || logs.length,
+      total: totalCount,
+      // V73-AI-001 outcome contract: `results`/`total` are ALWAYS the direct
+      // interpreted query. When that query found nothing because of a
+      // model-inferred facet, queryRewrite names the relaxed field(s) and
+      // fallbackRows carries the evidence the facet was hiding — explicitly
+      // marked, never merged into the direct result. `warnings` also
+      // distinguishes a reviewed empty result from a raw model-shaped zero.
+      ...(aiOutcome ? {
+        directResultCount: aiOutcome.total,
+        ...(aiOutcome.queryRewrite ? {
+          queryRewrite: aiOutcome.queryRewrite,
+          fallbackRows: aiOutcome.fallbackRows,
+          fallbackCount: aiOutcome.queryRewrite.fallbackCount,
+        } : {}),
+        ...(aiOutcome.warnings.length ? { warnings: aiOutcome.warnings } : {}),
+      } : {}),
       // This handler runs a plain SQL ILIKE/equality search — there is no model
       // call anywhere in it. It used to return the aggregates below under an
       // `aiAnalysis` key alongside a `relevanceScore` of literally
