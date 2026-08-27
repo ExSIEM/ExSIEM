@@ -730,6 +730,8 @@ jobs:
         run: npx tsx tests/v71-fixes.test.ts
       - name: Search UX modes (one unified page, exact Filters default; ExQL and AI explicit choices; every result carries its provenance banner; V72 unverified-zero loud with evidence rows; honest navigation)
         run: npx tsx tests/search-ux-modes.test.ts
+      - name: Live-stream fixes (service worker never intercepts SSE — the silent frozen-LIVE-pane bug; filters narrow the displayed buffer client-side; Enter applies immediately; empty-match state is explicit)
+        run: npx tsx tests/live-stream-fixes.test.ts
       - name: 'API-key strict write-floor (opt-in: unmapped writes require manage:*; default coarse floor preserved; mapped paths unchanged)'
         run: npx tsx tests/api-key-strict-write-floor.test.ts
       - name: 'Deception SPA reserved roots (fail-closed: honeypots can''t shadow any SPA client route; built-in decoy paths stay registerable)'

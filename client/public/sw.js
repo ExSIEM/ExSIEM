@@ -80,6 +80,25 @@ self.addEventListener("fetch", (event) => {
   // Skip non-GET and cross-origin
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
 
+  // Live streams (SSE) must NEVER be answered through respondWith. The browser
+  // may terminate an idle service worker at any time — and when it does, a
+  // stream being relayed through the worker dies SILENTLY: the page's
+  // EventSource fires no error, never auto-reconnects, and the live pane sits
+  // frozen under a green LIVE badge until a hard refresh (which bypasses the
+  // SW — exactly why Ctrl+Shift+R "fixed" it). Returning without respondWith
+  // hands the request to the network stack, which owns the connection for the
+  // tab's lifetime. EventSource always sends `Accept: text/event-stream`, so
+  // the header test covers every current and future SSE endpoint; the explicit
+  // paths are belt-and-suspenders should anything strip the header.
+  if (
+    (request.headers.get("accept") || "").includes("text/event-stream") ||
+    url.pathname === "/api/logs/live" ||
+    url.pathname.startsWith("/api/stream/") ||
+    url.pathname === "/api/system/update/stream"
+  ) {
+    return;
+  }
+
   // API calls → network-first with background sync fallback
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(networkFirstWithSync(request));

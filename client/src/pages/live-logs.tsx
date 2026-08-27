@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, memo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -336,6 +336,45 @@ export default function LiveLogs() {
 
   const handleToggleRow = useCallback((id: string | null) => setExpandedId(id), []);
 
+  // The displayed buffer is re-filtered CLIENT-side with the same predicate the
+  // server applies to the stream. The server filter only gates FUTURE events —
+  // rows already in the buffer stayed put, so typing an IP into Search looked
+  // like it "did nothing" until enough new matching events happened to arrive.
+  // searchFilter/excludeFilter are used raw (not debounced): the view narrows
+  // on the first keystroke, while the debounced copies still drive the stream
+  // reconnect. Level filtering mirrors the server's null-set semantics: with
+  // all chips active no level predicate applies, so an entry with an unknown
+  // level is still shown.
+  const visibleLogs = useMemo(() => {
+    const levelFilterActive = activeLevels.length !== ALL_LEVELS.length;
+    const q = searchFilter.trim().toLowerCase();
+    const excludeTerms = excludeFilter.toLowerCase().split(",").map((t) => t.trim()).filter(Boolean);
+    const typeFilter = sourceTypeFilter === "all" ? null : sourceTypeFilter.toLowerCase();
+    return logs.filter((l) => {
+      if (levelFilterActive && !activeLevels.includes(l.level === "warning" ? "warn" : l.level)) return false;
+      if (categoryFilter !== "all" && l.category !== categoryFilter) return false;
+      if (typeFilter && (l.sourceType ?? "").toLowerCase() !== typeFilter) return false;
+      if (minScore > 0 && (l.score ?? 0) < minScore) return false;
+      if (q &&
+          !l.message?.toLowerCase().includes(q) &&
+          !l.source?.toLowerCase().includes(q) &&
+          !l.sourceIp?.toLowerCase().includes(q)) return false;
+      if (excludeTerms.length) {
+        const hay = `${l.message ?? ""} ${l.source ?? ""} ${l.sourceIp ?? ""}`.toLowerCase();
+        for (const t of excludeTerms) if (hay.includes(t)) return false;
+      }
+      return true;
+    });
+  }, [logs, activeLevels, categoryFilter, sourceTypeFilter, minScore, searchFilter, excludeFilter]);
+
+  // Enter skips the 400ms debounce and reconnects the stream with the typed
+  // filter NOW — the debounce exists to stop per-keystroke reconnects, not to
+  // make an explicit Enter feel ignored.
+  const applyFiltersNow = useCallback(() => {
+    setDebouncedSearch(searchFilter);
+    setDebouncedExclude(excludeFilter);
+  }, [searchFilter, excludeFilter]);
+
   const toggleLevel = (level: string) => {
     setActiveLevels((prev) => {
       const has = prev.includes(level);
@@ -463,7 +502,7 @@ export default function LiveLogs() {
                 <div>
                   <div className="text-xs text-muted-foreground">Critical (score 8+)</div>
                   <div className="text-lg font-bold text-red-500">{stats.critical.toLocaleString()}</div>
-                  <div className="text-[10px] text-muted-foreground">{logs.length.toLocaleString()} displayed</div>
+                  <div className="text-[10px] text-muted-foreground">{visibleLogs.length.toLocaleString()} of {logs.length.toLocaleString()} buffered shown</div>
                 </div>
               </div>
             </CardContent>
@@ -571,6 +610,7 @@ export default function LiveLogs() {
                 placeholder="Search message, source, or IP…"
                 value={searchFilter}
                 onChange={e => setSearchFilter(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") applyFiltersNow(); }}
                 className="h-8 w-56"
                 data-testid="input-live-search"
               />
@@ -578,6 +618,7 @@ export default function LiveLogs() {
                 placeholder="Exclude terms (comma-separated)…"
                 value={excludeFilter}
                 onChange={e => setExcludeFilter(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") applyFiltersNow(); }}
                 className="h-8 w-56"
                 data-testid="input-live-exclude"
               />
@@ -626,9 +667,17 @@ export default function LiveLogs() {
                   <span>Waiting for log events...</span>
                   {!isConnected && <span className="text-red-400 text-xs">Not connected — check server</span>}
                 </div>
+              ) : visibleLogs.length === 0 ? (
+                // Buffered events exist but none match — say so, instead of a pane
+                // that looks identical to a dead stream.
+                <div className="flex flex-col items-center justify-center h-40 text-muted-foreground gap-2" data-testid="no-matching-buffered">
+                  <Filter className="h-8 w-8" />
+                  <span>None of the {logs.length.toLocaleString()} buffered events match the current filters.</span>
+                  <span className="text-xs">New matching events will appear here as they stream in.</span>
+                </div>
               ) : (
                 <div>
-                  {logs.map((log) => (
+                  {visibleLogs.map((log) => (
                     <LogRow
                       key={log.id}
                       log={log}
