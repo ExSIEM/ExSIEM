@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1161.0] - 2026-08-27
+
+### Fixed
+
+- **auditd PATH records named no file.** `type=PATH … name="/etc/shadow"` parsed to `level=info` with no fields at all, so the record whose only purpose is "someone touched the password database" was indistinguishable from routine audit chatter and no rule or search could reach the path. The name now lands in `targetObject`/`filePath`, and an explicit list of credential and trust stores raises the level to `warn`.
+- **Kubernetes RBAC denials carried no principal, verdict or target.** `User "system:serviceaccount:payments:default" cannot watch resource "secrets" … is forbidden` produced no user, no action and no target object — a service account refused the secret store read as an ordinary container log line. It now populates the user, `action=deny`, and the resource, verb, namespace and outcome, all read from the API server's own phrasing.
+- **Aqua findings named no CVE, image or package.** A runtime finding's message was the description alone, so CVE-2024-3094 (the XZ backdoor) in `liblzma5@5.6.0-0.2` on `docker.io/library/nginx:1.25` read as prose about upstream tarballs. A finding that names no identifier cannot be deduplicated against the next scan or matched by a rule keyed on one; this one was dark to *Container SBOM Vulnerability Exceeds Threshold*, which asks for exactly a CVE id and a critical or high severity.
+
 ## [2.1160.0] - 2026-08-27
 
 ### Fixed
