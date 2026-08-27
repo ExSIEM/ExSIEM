@@ -3,6 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1154.0] - 2026-08-27
+
+### CI round four: the browser journey went green, and the last three blockers get their fix
+
+The 2.1153.0 run carried a milestone: **the first-run journey — a real
+Chromium walking virgin install → INITIAL SETUP → first admin → dashboard —
+passed on a GitHub runner for the first time.** The production-mode boot fix
+was the missing piece. What remained:
+
+- **The http-integration job cancelled itself.** After the journey passed,
+  the 92-route page-walk ran 13+ minutes on the 1-core runner and hit the
+  job's `timeout-minutes: 20` — a budget set when the job had never executed
+  and nobody knew its real cost. A fifty-step job with two full browser
+  walks and several production-server boots gets 60 minutes now
+  (db-simulation gets 40 for the same reason). Timeouts stay as hang
+  backstops, not guesses dressed as facts.
+- **The tiering EACCES moved to the next test.** Round three scoped
+  `COLD_STORAGE_PATH`/`FROZEN_STORAGE_PATH` to the one step that had failed
+  — and `orphan-logs-and-tiering-sweep-coverage` promptly failed on the same
+  `mkdir /var/lib/exsiem` in the next run. The variables are **job-level**
+  on db-simulation now, covering every present and future tiering cycle in
+  that job. Verified locally: orphan-tiering 8/8 and retention 19/19 against
+  live sandbox PostgreSQL under exactly that environment.
+- **The ClickHouse healthcheck was probing wrong, not waiting wrong.**
+  Round three widened the window to ~210 seconds; ClickHouse still showed
+  "unhealthy" — while the clickhouse-schema job, with the same image and the
+  same mounted configs on the same runner class, saw `/ping` answer from the
+  host well inside that time. The probe itself was the failure. The compose
+  healthcheck now runs `clickhouse-client -q 'SELECT 1'` — a binary
+  guaranteed present in the image, authenticating as the built-in `default`
+  user that users.xml deliberately keeps passwordless and loopback-only —
+  with the wget spider kept as a fallback.
+
+**Verified here:** ci.yml and docker-compose.yml parse; both tiering gates
+green on live sandbox PostgreSQL with the job-level variables. **Not
+exercisable here:** the page-walk's full duration and the in-container
+ClickHouse probe — this release's own CI run is the test. Trajectory:
+8 red → 4 → 3 → 2 (plus one timeout), every prior fix holding.
+
 ## [2.1153.0] - 2026-08-27
 
 ### CI round three: the last three red jobs, each one past its old blocker

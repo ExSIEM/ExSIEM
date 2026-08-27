@@ -997,8 +997,17 @@ jobs:
   # single test step ran. The runner image ships postgres; no registry needed.
   db-simulation:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Room for the full fifty-step suite now that it actually executes end to
+    # end (rule ledger + tiering cycles included); still a hang backstop.
+    timeout-minutes: 40
     env:
+      # The tiering engine's default cold/frozen roots are /var/lib/exsiem/*,
+      # which install.sh creates for the service user — a CI runner user cannot
+      # (EACCES). Job-level, not per-step: EVERY test here that runs a tiering
+      # cycle needs writable roots, and the second first-execution round proved
+      # a step-scoped fix just moves the failure to the next tiering test.
+      COLD_STORAGE_PATH: ${{ runner.temp }}/exsiem-cold
+      FROZEN_STORAGE_PATH: ${{ runner.temp }}/exsiem-frozen
       DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_ci
     steps:
       - uses: actions/checkout@v4
@@ -1093,12 +1102,6 @@ jobs:
       # did: raw_payload survival is checked by writing a row and tiering it,
       # and the sweep-coverage gate counts what a capped sweep actually saw.
       - name: Raw log retention and search routing (raw payload survives warm->cold; field queries are not sent to the NL translator)
-        # The engine's default cold/frozen roots are /var/lib/exsiem/*, which
-        # install.sh creates for the service user — the runner user cannot
-        # (EACCES on the first real execution). Point both at the workspace.
-        env:
-          COLD_STORAGE_PATH: ${{ runner.temp }}/exsiem-cold
-          FROZEN_STORAGE_PATH: ${{ runner.temp }}/exsiem-frozen
         run: npx tsx tests/raw-log-retention-and-search-routing.test.ts
       - name: Orphan logs and tiering sweep coverage (a capped sweep reports truncation; orphans are never adopted into an arbitrary tenant)
         run: npx tsx tests/orphan-logs-and-tiering-sweep-coverage.test.ts
@@ -1224,7 +1227,11 @@ jobs:
   # also gates that the client + server bundles actually build.
   http-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 60, not 20: the first execution that ever got this far showed the
+    # 92-route page-walk alone needs ~13 minutes on a 1-core runner, and the
+    # job carries fifty-plus steps including two full browser walks and several
+    # production-server boots. 20 minutes cancelled it mid-walk.
+    timeout-minutes: 60
     env:
       DATABASE_URL: postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it
     steps:
