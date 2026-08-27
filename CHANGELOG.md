@@ -3,6 +3,82 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1149.0] - 2026-08-27
+
+### Four rules for one lineage
+
+A document application spawning a shell is the single most reliable signal that a
+macro or an exploited reader just ran attacker code. The library had four rules
+for it — three built from `.*` chains, all four UNTESTED. They now collapse into
+one critical alert that reads process lineage the way Sysmon and every EDR
+actually write it down, in **both** directions.
+
+That last part is not decoration. Sysmon renders `Image` before `ParentImage`, so
+the first draft — which only read parent-then-child — missed the native format of
+the log it was written for. It was caught by running it.
+
+### Six pairs, and one rename
+
+Six more pairs where one name was UNTESTED prose and the other was already proven
+on the real artifact: pass-the-ticket, NTLM relay, Active Directory replication,
+terminated accounts, and Group Policy logon scripts.
+
+`Child Process Spawned from Unusual Parent` was renamed to **Web or Application
+Server Spawned a Shell**. The old name described a *shape*, and a rule named for
+a shape is one nobody can triage — unusual to whom, compared with what? Its
+document half moved to the critical rule above. What remains is a web or
+application server spawning a command interpreter, which is web-shell
+**execution**: the library had five rules for a web shell reaching disk and none
+for one running.
+
+### Three rules that could never have fired
+
+- **LOLBAS Binary Chain with Network Access** had two conditions, the second
+  asking for `network .* connection .* C2` on the *same event* as the first. A
+  process-creation record does not carry a C2 verdict, so the pair could never
+  both be true. It is now one condition matching the URL on the command line —
+  which is what turns a signed Microsoft binary into a downloader.
+- **Recursive Directory Encryption Pattern** counts 200 distinct file paths per
+  process, so its condition has to be true of *one* ordinary file write or the
+  counter never leaves zero. It described the conclusion the counter reaches.
+- **Web or Application Server Spawned a Shell** had `\b` immediately before
+  `/bin/sh`. A word boundary between a space and a slash is not a boundary, so
+  that branch could not match anything, ever.
+
+### Five defects the benches caught
+
+Each is recorded in the source where it happened.
+
+- Two rules fired on two domain controllers replicating normally. `DRSUAPI .*
+  replica` matched the interface name, and that interface is what domain
+  controllers use all day.
+- The kernel-callback rule matched `PsSetCreateProcessNotifyRoutine` on sight —
+  which is exactly what a healthy EDR logs when it **registers** its callback at
+  boot. Registration and removal are opposite events sharing a vocabulary.
+- `curl` was in the LOLBAS binary list. It ships with Windows now, but a signed
+  Microsoft binary is only a LOLBin when using it for HTTP is *surprising*. The
+  false-positive bench caught it on continuous integration posting a build result
+  to a Slack webhook.
+- `curl` and `wget` were in the web-server rule's child list, and `curl` is a
+  User-Agent on a large share of the web requests nginx logs. `nginx … curl`
+  matched an ordinary upload.
+- The document rule read parent-then-child only, as above.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| Detection efficacy | 963 scenarios | **987 / 987 detected** (floor 636) |
+| False-positive rate | 0.00% | **0.00%** — reached 0.33% on the curl drafts |
+| Alert multiplicity | 1.48 mean / 775 covered | **1.48 mean / 907 covered** |
+| Rules PROVEN | 642 | **649** |
+| Rules UNTESTED | 768 | **754** (critical 109 → 100, high 482 → 477) |
+| Prose-chain conditions | 753 | **740** |
+| Shipped rules | 1,433 | **1,426** |
+
+The prose-chain ratchet was lowered to 740 and shown to fail at 739 before being
+restored, so it is still a gate rather than decoration.
+
 ## [2.1148.0] - 2026-08-27
 
 ### Fixed
