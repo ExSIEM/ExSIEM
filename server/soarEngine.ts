@@ -282,13 +282,148 @@ export function evaluateConditionExpr(condition: string, context: Record<string,
   }
 }
 
+// ── Authored-vocabulary reconciliation ───────────────────────────────────────
+// The shipped playbook library (server/outOfBoxPlaybooks.ts), the visual builder
+// and the AI generator all author step configuration in a vocabulary the
+// executors below did not read. Measured against a seeded install: 584 of the
+// library's 1,256 config keys were read by nothing at all, and the effect ranged
+// from "the step cannot run" to "the step runs and quietly does something else":
+//
+//   • api_call authored its address as `endpoint` (ALL 49 shipped api_call
+//     steps) while the executor read `url`/`target` — so every shipped API step
+//     died on "No URL specified for API call". 27 of 52 playbooks carry one.
+//   • query_logs authored its window as `timeRange: "2h"` (69 steps) — never
+//     applied, so every shipped query scanned all of history and handed an
+//     inflated matchCount to the condition branching on it. No error; just a
+//     different answer than the author wrote.
+//   • collect_evidence went further and REPORTED `windowHours` in its output
+//     while filtering on nothing.
+//   • create_ticket authored `assignTo`/`tags` (39/27 steps) onto columns that
+//     exist — offenses.assigned_to, offenses.tags — and wrote neither.
+//
+// This is the same authoring-alias-vs-read drift already reconciled one executor
+// at a time for block_ip (`target`/`field`/`source`/`ipList`), create_ticket
+// (`body`/`priority`), send_notification (`channel`/`subject`/`urgency`) and
+// run_script (`target`). Doing it centrally makes the contract checkable, which
+// is what tests/soar-config-vocabulary.test.ts now enforces: every key the
+// shipped library authors must be read, aliased, or DECLARED advisory here.
+
+/**
+ * Pure renames — authored key → the key the executor reads. Applied only when
+ * the canonical key is absent, so an explicitly-authored canonical value always
+ * wins and no existing playbook changes meaning.
+ */
+export const CONFIG_KEY_ALIASES: Record<string, Record<string, string>> = {
+  api_call: { endpoint: "url", payload: "body" },
+  query_logs: { maxResults: "limit" },
+  run_script: { script: "scriptName", targetHost: "target", parameters: "args", timeout: "timeoutSeconds" },
+  create_ticket: { assignTeam: "assignTo" },
+};
+
+/**
+ * Keys the library authors as INTENT that no effector in this product can carry
+ * out. They are not dropped: normalizeActionConfig collects them and the step
+ * result echoes them under `declaredNotEnforced`, so the run log an operator
+ * reads names exactly which authored intent went unenforced rather than leaving
+ * them to assume a time-boxed block expired or an acknowledgement gate held.
+ *
+ * Moving a key OUT of this map (by implementing it) is the intended direction of
+ * travel; adding one is a statement that the product cannot do it yet.
+ */
+export const ADVISORY_CONFIG_KEYS: Record<string, string[]> = {
+  // No effector accepts a lease/TTL: dispatchContainment's agent action protocol
+  // carries verb+target+reason only, so a block is held until it is lifted.
+  block_ip: ["duration", "direction", "scope", "blockLists", "addToWatchlist", "addToThreatFeed",
+    "emergency", "comment", "protocol", "threat_intel_score", "preserve_ot_to_ot"],
+  // ioc_entries has no expiry column, so a TTL cannot be honoured on a watchlist row.
+  add_to_watchlist: ["ttlDays", "reason"],
+  // Isolation mode/allowances are the agent's own policy, not parameters it takes.
+  isolate_host: ["mode", "isolationMode", "preserveForensics", "allowManagementTraffic",
+    "keepManagementAccess", "allowedConnections", "allowSOCAccess", "preserveLogging",
+    "notifyOwner", "escalateToCIRTeam", "emergency", "hosts"],
+  // `waitFor: "acknowledgment"` asks for a human gate the wait action does not
+  // implement (requiresApproval on the playbook is the real gate).
+  wait: ["waitFor"],
+  query_logs: ["groupBy", "fields", "aggregate", "aggregations", "topN", "sortBy", "filter",
+    "excludeHosts", "anomalyDetection", "includeHeaders", "includeTypes", "includeAuthEvents",
+    "enrichGeoip", "includeNetflow"],
+  // The enrichment executor runs ONE lookup — the local ioc_entries table — so
+  // the authored lookup TYPE ("ip_reputation", "file_hash") selects nothing.
+  enrichment: ["lookupType", "enrichmentType", "fields", "sources", "multiField", "indicators", "target", "ip", "sandbox",
+    "source", "classify", "analysis_type", "identity", "provider", "checks", "domain",
+    "urls", "registry"],
+  create_ticket: ["dueInHours", "ticketSystem", "escalate", "escalationLevel", "confidential", "restricted",
+    "includeUserList", "attachments", "forensicsRequired", "notifyManagement"],
+  send_notification: ["includeArtifacts", "includeMetrics", "includeAnomalies", "includeTopAlerts",
+    "requiresReadReceipt", "includeResourceList", "confidential", "includeAffectedUsers",
+    "includeForensics", "formal", "includeIocs", "additionalChannels"],
+  collect_evidence: ["evidenceType", "includeHosts"],
+  disable_user: ["notifyUser", "notifyManager", "permanent", "lockDurationHours"],
+  run_script: ["targets", "invalidateSessions", "runAsAdmin"],
+  api_call: ["checkIntegrity", "fields"],
+  rate_limit: ["reason"],
+};
+
+/**
+ * Parse an authored duration into milliseconds. The library writes "2h", "30d",
+ * "72h", a bare number (seconds), and "permanent". Returns null for anything
+ * open-ended or unparseable — callers treat null as "no window".
+ */
+export function parseAuthoredDuration(raw: any): number | null {
+  if (raw == null) return null;
+  if (typeof raw === "number") return isFinite(raw) && raw > 0 ? raw * 1000 : null;
+  const s = String(raw).trim().toLowerCase();
+  if (!s || s === "permanent" || s === "indefinite" || s === "forever") return null;
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)$/);
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  const u = m[2];
+  const mult = u.startsWith("s") ? 1_000
+    : u.startsWith("mi") || u === "m" ? 60_000
+    : u.startsWith("h") ? 3_600_000
+    : u.startsWith("d") ? 86_400_000
+    : u.startsWith("w") ? 604_800_000
+    : 0;
+  return mult ? Math.round(n * mult) : null;
+}
+
+/** A Date `ms` milliseconds before now, or null when there is no window. */
+export function windowStart(ms: number | null): Date | null {
+  return ms == null ? null : new Date(Date.now() - ms);
+}
+
+/**
+ * Apply the alias map and collect the advisory keys this step actually carries.
+ * Returns the config the executors see plus the advisory list to echo in output.
+ */
+export function normalizeActionConfig(
+  actionType: string,
+  config: Record<string, any>,
+): { config: Record<string, any>; declaredNotEnforced: string[] } {
+  const aliases = CONFIG_KEY_ALIASES[actionType] || {};
+  const out: Record<string, any> = { ...config };
+  for (const [authored, canonical] of Object.entries(aliases)) {
+    // Only fill an ABSENT canonical key — never override what the author set
+    // explicitly, and never treat an empty string / null as a value.
+    const has = out[canonical] !== undefined && out[canonical] !== null && out[canonical] !== "";
+    if (!has && out[authored] !== undefined && out[authored] !== null && out[authored] !== "") {
+      out[canonical] = out[authored];
+    }
+  }
+  const advisory = (ADVISORY_CONFIG_KEYS[actionType] || []).filter((k) => k in config);
+  return { config: out, declaredNotEnforced: advisory };
+}
+
 // ── Step Executors ───────────────────────────────────────────────────────────
 
 async function executeStep(step: any, context: Record<string, any>, signal?: AbortSignal): Promise<StepResult> {
   const t0 = Date.now();
   // Decrypt the step's at-rest secrets BEFORE interpolation so every action
   // handler receives plaintext credentials (apiToken/webhookUrl/auth headers).
-  const config = resolveConfig(decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>), context);
+  const resolved = resolveConfig(decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>), context);
+  // Reconcile the vocabulary the playbook was AUTHORED in with the keys the
+  // executors read, and collect the authored intent nothing here can enforce.
+  const { config, declaredNotEnforced } = normalizeActionConfig(step.actionType, resolved);
 
   try {
     let output: any;
@@ -427,6 +562,33 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           if (!config.channelType && !config.channel) config.channelType = (match as any).type;
           if (!config.webhookUrl && (chCfg.webhookUrl || chCfg.url)) config.webhookUrl = chCfg.webhookUrl || chCfg.url;
         }
+        // `target` ("#security-ops"), `recipients` and `additionalRecipients` name
+        // WHO the page is for — 39 shipped steps carry one and the executor read
+        // none of them, so a notice authored for #incident-response went out to
+        // whatever integrations happened to be configured with nothing in it
+        // saying who was meant to act. Resolve `target` against the tenant's
+        // configured channels when it names one (routing it properly), and either
+        // way carry the intended audience in the delivered payload. This resolution
+        // is deliberately NON-fatal, unlike the explicit `channelName` gate above:
+        // `target` is an audience label the pack writes for every step, not an
+        // operator pointing at one configured destination.
+        const flatten = (v: any): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v])
+          .map((x) => String(x).trim())
+          .filter((x) => x && !x.startsWith("{{") && !x.startsWith("$"));
+        const intendedRecipients = Array.from(new Set([
+          ...flatten(config.target), ...flatten(config.recipients), ...flatten(config.additionalRecipients),
+        ]));
+        if (config.target && !config.channelName && !config.channelId && !config.webhookUrl && context.tenantId) {
+          const wantedTarget = String(config.target).trim().toLowerCase().replace(/^#/, "");
+          const chans = await storage.getNotificationChannels(context.tenantId).catch(() => []);
+          const hit = chans.find((c: any) => c.isEnabled !== false
+            && String(c.name ?? "").trim().toLowerCase().replace(/^#/, "") === wantedTarget);
+          if (hit) {
+            const hCfg = (hit as any).config || {};
+            if (!config.channelType && !config.channel) config.channelType = (hit as any).type;
+            if (!config.webhookUrl && (hCfg.webhookUrl || hCfg.url)) config.webhookUrl = hCfg.webhookUrl || hCfg.url;
+          }
+        }
         // The builder / out-of-box pack author the transport as `channel` (e.g.
         // channel: "slack"); accept it as an alias for `channelType` so the intended
         // Slack/Discord/Teams routing below can select the right helper once a URL is
@@ -498,6 +660,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           message: config.message || templateBody || context.triggerData?.description || context.triggerData?.message || `Playbook "${context.playbookName}" triggered.`,
           source: config.source || context.triggerData?.source || `SOAR: ${context.playbookName}`,
           severity: config.severity || urgencySeverity || context.triggerData?.severity || "high",
+          ...(intendedRecipients.length ? { recipients: intendedRecipients } : {}),
           timestamp: new Date().toISOString(),
         };
 
@@ -590,6 +753,39 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           // ACTION (not silently) so the suppression lands in the run log
           // where the playbook's author will look.
           const ticketTitle = stripUnresolved(rawTitle);
+          const ticketDiag: { error?: string } = {};
+          // `assignTo` (39 shipped steps, plus `assignTeam`) and `tags` (27) name
+          // an owner and labels for the ticket this step raises. offenses carries
+          // assigned_to and tags columns, and both were written by nothing — so
+          // every SOAR-raised ticket landed unassigned and unlabelled, and the
+          // queue filters an operator uses to find "my team's automation tickets"
+          // returned none of them. Drop unresolved {{tokens}} rather than
+          // persisting them as a literal owner/label.
+          // offenses.assigned_to is a FOREIGN KEY to users.id, and the library
+          // assigns to team labels ("appsec-team", "cloud_security_team") that are
+          // not user ids — writing one straight through violates the constraint,
+          // and because findOrCreateOffenseByTitle swallows the error and returns
+          // null, the analyst saw "rate cap reached" for a constraint violation.
+          // Resolve the label to a real user (id, email, or display name) and only
+          // then set the column; an unresolved label becomes an `owner:` tag, which
+          // is free-form jsonb, so the intended owner still reaches the queue
+          // filters instead of being dropped.
+          const rawAssignee = config.assignTo;
+          const wantedOwner = typeof rawAssignee === "string" && rawAssignee.trim() && !rawAssignee.startsWith("{{")
+            ? rawAssignee.trim() : null;
+          let assignee: string | null = null;
+          if (wantedOwner) {
+            const found: any = await db.execute(sql`
+              SELECT id FROM users
+              WHERE id = ${wantedOwner} OR lower(email) = ${wantedOwner.toLowerCase()}
+                 OR lower(coalesce(first_name,'') || ' ' || coalesce(last_name,'')) = ${wantedOwner.toLowerCase()}
+              LIMIT 1`).catch(() => ({ rows: [] }));
+            assignee = (found?.rows ?? [])[0]?.id ?? null;
+          }
+          const ticketTags = (Array.isArray(config.tags) ? config.tags : typeof config.tags === "string" ? [config.tags] : [])
+            .map((t: any) => String(t).trim())
+            .filter((t: string) => t && !t.startsWith("{{"));
+          if (wantedOwner && !assignee) ticketTags.push(`owner:${wantedOwner}`);
           const ticket = await findOrCreateOffenseByTitle(context.tenantId, ticketTitle, {
             tenantId: context.tenantId,
             title: ticketTitle,
@@ -598,12 +794,22 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             status: "open",
             source: "soar_playbook",
             category: config.category || "other",
+            ...(assignee ? { assignedTo: assignee } : {}),
+            ...(ticketTags.length ? { tags: ticketTags } : {}),
             lastUpdated: new Date(),
-          }, { breakerSource: "soar_playbook" });
+          }, { breakerSource: "soar_playbook", diagnostics: ticketDiag });
           if (!ticket) {
-            throw new Error("create_ticket suppressed: per-tenant automated offense rate cap reached (OFFENSE_RATE_MAX_PER_MIN)");
+            // Report the reason the helper actually hit, not the assumed one.
+            throw new Error(ticketDiag.error
+              ? `create_ticket failed to persist the ticket: ${ticketDiag.error}`
+              : "create_ticket suppressed: per-tenant automated offense rate cap reached (OFFENSE_RATE_MAX_PER_MIN)");
           }
-          output = { offenseId: ticket.id, title: ticketTitle, reusedExisting: !ticket.created };
+          output = {
+            offenseId: ticket.id, title: ticketTitle, reusedExisting: !ticket.created,
+            ...(assignee ? { assignedTo: assignee } : {}),
+            ...(ticketTags.length ? { tags: ticketTags } : {}),
+            ...(wantedOwner && !assignee ? { ownerUnresolved: wantedOwner } : {}),
+          };
         }
         break;
       }
@@ -613,8 +819,44 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // "Target IP" field, already reconciled); accept it as a fallback so UI-authored
         // api_call steps aren't dead on arrival. A template/invalid value is rejected by
         // isAllowedSoarUrl below.
-        const url = config.url || config.target;
-        if (!url) throw new Error("No URL specified for API call");
+        const authored = config.url || config.target;
+        if (!authored) throw new Error("No URL specified for API call");
+        // The shipped library addresses integrations by RELATIVE path —
+        // "/api/identity/disable-account", "/api/waf/geo-block" — because those
+        // name the operator's own IdP / WAF / mail gateway, not anything this
+        // product serves. A relative path is not a URL, so every one of them used
+        // to fail on the SSRF pre-flight with "not allowed (private/loopback
+        // addresses blocked)", which is both wrong and unactionable: nothing about
+        // the address was private, it simply had no host. Resolve it against the
+        // operator's configured integration base, and when none is configured say
+        // exactly that and exactly what to set.
+        let url = String(authored);
+        if (url.startsWith("/")) {
+          const base = (process.env.SOAR_INTEGRATION_BASE_URL || "").trim();
+          if (!base) {
+            throw new Error(
+              `api_call endpoint "${url}" is a relative path naming an integration this install has not been pointed at. ` +
+              `Set SOAR_INTEGRATION_BASE_URL to the host that serves your integration API, or give this step an absolute https:// URL.`
+            );
+          }
+          try { url = new URL(url, base.endsWith("/") ? base : base + "/").toString(); }
+          catch { throw new Error(`SOAR_INTEGRATION_BASE_URL is not a valid base URL: "${base}"`); }
+        }
+        // `params` is the authored query string (5 shipped steps) — it was read by
+        // nothing, so a GET authored as "open+investigating offenses only" fetched
+        // the unfiltered collection.
+        if (config.params && typeof config.params === "object" && !Array.isArray(config.params)) {
+          try {
+            const u = new URL(url);
+            for (const [k, v] of Object.entries(config.params)) {
+              if (v === undefined || v === null) continue;
+              const sv = String(v);
+              if (sv.startsWith("{{")) continue; // unresolved token: omit, never send literally
+              u.searchParams.set(String(k), sv);
+            }
+            url = u.toString();
+          } catch { /* non-absolute at this point is impossible; leave url as-is */ }
+        }
         if (!(await isAllowedSoarUrl(url))) throw new Error("API call URL is not allowed (private/loopback addresses blocked)");
         const method = (config.method || "GET").toUpperCase();
         // Sanitize header names/values to prevent header injection
@@ -645,6 +887,12 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       case "query_logs": {
         const searchTerm = String(config.query || context.triggerData?.sourceIp || "");
         const limit = Math.min(typeof config.limit === "number" ? config.limit : 50, 200);
+        // `timeRange` is on 69 of the library's query_logs steps and was applied to
+        // nothing, so a step authored "errors in the last 2h" counted the whole
+        // retained history — and the condition step reading its matchCount branched
+        // on that inflated number. storage.getSecurityLogsPaginated has taken
+        // startDate since long before these playbooks were written.
+        const since = windowStart(parseAuthoredDuration(config.timeRange));
         // V69-SOAR-001: this action used to hand the WHOLE query string to the
         // store as one substring. The AI generator (and anyone copying the
         // field/Boolean style every other search surface uses) writes
@@ -661,8 +909,13 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             tenantId: context.tenantId,
             search: searchTerm,
             limit,
+            ...(since ? { startDate: since } : {}),
           });
-          output = { matchCount: logs.total, logs: logs.logs.slice(0, 10) };
+          output = {
+            matchCount: logs.total,
+            logs: logs.logs.slice(0, 10),
+            ...(since ? { window: config.timeRange, since: since.toISOString() } : {}),
+          };
           context.queryResults = logs.logs;
         } else {
           const seen = new Map<string, any>();
@@ -672,6 +925,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
               tenantId: context.tenantId,
               search: seed,
               limit: 200,
+              ...(since ? { startDate: since } : {}),
             });
             candidatesScanned += page.logs.length;
             for (const l of page.logs) if (!seen.has(l.id)) seen.set(l.id, l);
@@ -681,6 +935,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             matchCount: matched.length,
             logs: matched.slice(0, 10),
             candidatesScanned,
+            ...(since ? { window: config.timeRange, since: since.toISOString() } : {}),
             // Execution-time tripwire from the V69 report: zero matches while
             // the seeds DID surface candidate evidence means the expression —
             // not the estate — filtered everything out. Say so in the output
@@ -882,7 +1137,22 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // through — argument/flag injection (e.g. a value "--output=/etc/cron.d/x"
         // parsed as a flag by the target script). Reject leading-dash args and
         // prepend `--` so a conforming script treats everything after as operands.
-        const args = (config.args || []).map((a: any) => String(a));
+        // `args` is authored as an OBJECT by the shipped library ({namespace, pod,
+        // force}) and by `parameters` on the forensics/scan playbooks — never as the
+        // array this line assumed, so `.map is not a function` crashed the step the
+        // moment anything got far enough to reach it. Flatten an object to
+        // `key=value` operands (never `--key`, which the injection guard below
+        // rejects by design); an array still passes through untouched.
+        const rawArgs = config.args;
+        const args: string[] = Array.isArray(rawArgs)
+          ? rawArgs.map((a: any) => String(a))
+          : rawArgs && typeof rawArgs === "object"
+            ? Object.entries(rawArgs)
+                .filter(([, v]) => v !== undefined && v !== null && !String(v).startsWith("{{"))
+                .map(([k, v]) => `${k}=${String(v)}`)
+            : rawArgs === undefined || rawArgs === null || rawArgs === ""
+              ? []
+              : [String(rawArgs)];
         if (args.some((a: string) => a.startsWith("-"))) {
           throw new Error("run_script arguments may not start with '-' (argument-injection guard)");
         }
@@ -915,8 +1185,19 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "disable_user": {
-        const username = resolvedTarget(config.username) || context.triggerData?.user;
-        if (!username) throw new Error("No username specified for disable_user");
+        // The library authors disable_user with no `username` at all — the account
+        // is the one on the triggering entity. Only `triggerData.user` was
+        // consulted, and no hydration path writes that key, so every shipped
+        // disable_user step failed with "No username specified" no matter what the
+        // trigger carried. Accept the field names the entity/inputData actually use.
+        const username = resolvedTarget(config.username)
+          || resolvedTarget(config.user)
+          || context.triggerData?.username
+          || context.triggerData?.user
+          || context.triggerData?.userName
+          || context.triggerData?.userId
+          || context.triggerData?.account;
+        if (!username) throw new Error("No username specified for disable_user (and the trigger carried no username/user/userName/userId/account)");
         if (config.apiUrl) {
           if (!(await isAllowedSoarUrl(config.apiUrl))) throw new Error("disable_user API URL is not allowed");
           // safeFetchJson: connect-time SSRF guard (closes DNS-rebinding) +
@@ -1031,17 +1312,29 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       case "collect_evidence": {
         const target = resolvedTarget(config.target) || context.triggerData?.sourceIp || context.triggerData?.hostname;
         if (!target) throw new Error("No target specified for collect_evidence");
+        // This step REPORTED a windowHours in its output while filtering on
+        // nothing — the most misleading shape available, because the evidence
+        // bundle then claims a 24h scope over rows of any age. Accept the
+        // library's authored `timeRange` ("2h", "30d", "72h") and the editor's
+        // numeric `windowHours`, and actually apply whichever is present.
+        const evidenceWindowMs = parseAuthoredDuration(config.timeRange)
+          ?? (Number(config.windowHours) > 0 ? Number(config.windowHours) * 3_600_000 : null);
+        const evidenceSince = windowStart(evidenceWindowMs);
         const evidenceLogs = await storage.getSecurityLogsPaginated({
           tenantId: context.tenantId,
           search: target,
           limit: Math.min(typeof config.limit === "number" ? config.limit : 100, 500),
+          ...(evidenceSince ? { startDate: evidenceSince } : {}),
         });
         const evidence = {
           target,
           logCount: evidenceLogs.total,
           recentLogs: evidenceLogs.logs.slice(0, 20),
           collectedAt: new Date().toISOString(),
-          windowHours: config.windowHours || 24,
+          // Only state a window when one was actually applied.
+          ...(evidenceSince
+            ? { windowHours: Math.round(evidenceWindowMs! / 3_600_000), since: evidenceSince.toISOString() }
+            : { windowHours: null, window: "all retained history (no timeRange/windowHours authored)" }),
         };
         context.evidence = evidence;
         output = { action: "evidence_collected", target, logCount: evidence.logCount };
@@ -1176,7 +1469,13 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       stepId: step.id,
       stepName: step.name,
       status: "success",
-      output,
+      // Authored intent this product has no effector for is REPORTED, never
+      // silently dropped: an operator reading the run log sees that the
+      // "duration: 24h" they wrote on a block did not create a lease, rather
+      // than assuming the block expires on its own.
+      output: declaredNotEnforced.length
+        ? { ...(output && typeof output === "object" ? output : { result: output }), declaredNotEnforced }
+        : output,
       durationMs: Date.now() - t0,
     };
   } catch (err: any) {

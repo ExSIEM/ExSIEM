@@ -890,13 +890,35 @@ export function parseKlog(line: string): NormalizedLog | null {
   ));
   if (!Number.isFinite(ts.getTime())) ts = new Date();
   const ipFromMsg = extractIPs(msg)[0];
+  // The API server's RBAC denials arrive through klog, and every column they
+  // need was empty: `User "system:serviceaccount:payments:default" cannot watch
+  // resource "secrets" in API group "" at the cluster scope … is forbidden`
+  // produced no user, no verdict and no target, so a service account being
+  // refused the secret store read as an ordinary container log line. These are
+  // read from klog's own fixed phrasing, not inferred from free text.
+  const rbacUser = msg.match(/\bUser\s+"([^"]{1,200})"/)?.[1]
+    ?? msg.match(/\bserviceaccount:([\w.-]+:[\w.-]+)/)?.[1];
+  const rbacVerb = msg.match(/\bcannot\s+(\w+)\s+resource\b/)?.[1];
+  const rbacResource = msg.match(/\bcannot\s+\w+\s+resource\s+"([^"]{1,120})"/)?.[1];
+  const rbacNamespace = msg.match(/\bin\s+the\s+namespace\s+"([^"]{1,120})"/)?.[1];
+  const forbidden = /\bis\s+forbidden\b|\bcannot\s+\w+\s+resource\b|\bUnauthorized\b/.test(msg);
   return {
     timestamp: ts,
     source: file.replace(/\.go$/, ""),
-    level,
-    category: "container",
+    level: forbidden && level === "info" ? "warn" : level,
+    category: forbidden ? "authorization" : "container",
     message: msg.substring(0, 500),
+    user: safeUser(rbacUser),
     sourceIp: safeIp(ipFromMsg),
+    // `forbidden` is the API server's own word for the decision it made — this
+    // is a reported verdict, not one this parser infers.
+    action: forbidden ? "deny" : undefined,
+    fields: (rbacUser || rbacResource || forbidden) ? {
+      ...(rbacResource ? { targetObject: rbacResource.slice(0, 120) } : {}),
+      ...(rbacVerb ? { operation: rbacVerb.slice(0, 32) } : {}),
+      ...(rbacNamespace ? { namespace: rbacNamespace.slice(0, 120) } : {}),
+      ...(forbidden ? { outcome: "failure" } : {}),
+    } : undefined,
     rawLine: line,
     parserUsed: "klog",
   };

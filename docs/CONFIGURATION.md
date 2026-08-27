@@ -320,6 +320,30 @@ person in the UI are never capped.
 
 Suppressed creations are counted on `/metrics` as
 `exsiem_offenses_rate_limited_total` and logged (once per tenant per minute).
+
+### SOAR integration endpoints
+
+The out-of-box playbook library addresses the systems it acts on by **relative
+path** — `/api/identity/disable-account`, `/api/waf/geo-block`,
+`/api/email-gateway/quarantine`. Those name *your* IdP, WAF and mail gateway, not
+anything ExSIEM serves, so a playbook's `api_call` step has to be told where that
+API lives before it can run. 27 of the 52 shipped playbooks carry at least one.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SOAR_INTEGRATION_BASE_URL` | *(unset)* | Base URL a SOAR `api_call` step's relative endpoint is resolved against (e.g. `https://soar-gw.internal.example`). While unset, any step with a relative endpoint fails with the endpoint it wanted and this variable's name — it is never reported as success. A step whose endpoint is already an absolute `https://` URL ignores this setting entirely. |
+| `SOAR_SCRIPTS_DIR` | `/opt/exsiem/scripts` | Directory holding the pre-approved `run_script` scripts. A step runs `<name>.sh` from here; nothing outside this directory is executable, and names are restricted to `[a-zA-Z0-9_-]`. |
+
+The SSRF guard applies to the resolved URL exactly as it does to any other
+outbound SOAR request: private, loopback and cloud-metadata addresses are refused
+unless `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true` is set deliberately, and the
+check is re-run at connect time so a DNS rebind cannot slip past it.
+
+Configuration a playbook step declares that **no effector in this product can
+carry out** — a `duration` lease on a firewall block, a `ttlDays` on a watchlist
+row, `waitFor: acknowledgment` — is not silently dropped: the step result lists it
+under `declaredNotEnforced`, so the run log names the authored intent that went
+unenforced instead of leaving an operator to assume a block expires on its own.
 Nothing is lost that matters: the alerts and logs behind a suppressed offense
 are already persisted, and the next qualifying event after the window rolls
 re-opens an offense.

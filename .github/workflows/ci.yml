@@ -102,6 +102,10 @@ jobs:
       # README/DEPLOYMENT/.env.example.
       - name: Performance-mode settings are documented
         run: npx tsx tests/perf-mode-docs-coverage.test.ts
+      # v73 external validation (V73-AI-002): offense-summary provenance
+      # echoed a caller-controlled model label into response + audit records.
+      - name: AI summary provenance is server-resolved
+        run: npx tsx tests/v73-ai-summary-provenance.test.ts
       # The product asserting something it has not verified: a wizard certifying
       # production readiness, an investigation report that looks model-written
       # when no model answered, an ingestion probe reporting green on a platform
@@ -624,6 +628,8 @@ jobs:
         run: npx tsx tests/soar-wait.test.ts
       - name: SOAR condition DSL handles interpolated literal LHS + real falsy values (no dead trueAction branch)
         run: npx tsx tests/soar-condition-expr.test.ts
+      - name: 'SOAR authored-vocabulary contract — every config key the shipped playbook library writes is read, aliased, or declared unenforceable (584 of 1,256 were read by nothing: all 49 api_call endpoints, every query_logs timeRange)'
+        run: npx tsx tests/soar-config-vocabulary.test.ts
       - name: SOAR auto-trigger cooldown/concurrency apply even without an entity id (no throttle bypass)
         run: npx tsx tests/soar-trigger-cooldown.test.ts
       - name: SOAR enrichment IOC lookup escapes LIKE metacharacters (no attacker '%' match-all pattern injection)
@@ -1094,6 +1100,8 @@ jobs:
         run: npx tsx tests/offense-stitch-and-evidence.test.ts
       - name: Fresh-boot detection gate (v14 F-001 — not-ready until correlation rules loaded)
         run: npx tsx tests/fresh-boot-detection.test.ts
+      - name: AI search relaxes inferred facets instead of hiding evidence (v73 AI-001 — a model-invented category ANDed known rows out of the result, returned as an unqualified zero)
+        run: npx tsx tests/v73-ai-search-relaxation.test.ts
       # This gate lived in typecheck-and-tests, where no DATABASE_URL exists and
       # it silently skipped on every run — 25 rules landed without scenarios and
       # nothing said so. It needs the seeded pack, so it runs here, after the
