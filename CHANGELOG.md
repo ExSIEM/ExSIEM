@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1140.0] - 2026-08-27
+
+### Fixed
+- **Terrascan names every violation in a scan,** not just the highest-severity one. The rest were reduced to a count and could not be matched or assigned.
+- **Terrascan keeps the `file` and `line` of each finding** — the location an engineer needs to fix it.
+- **Chef InSpec publishes the control title, not only its ID.** `cis-5.2.2` says nothing about what failed; the title is the finding.
+- **Chef InSpec names each failing control** in a benchmark run rather than only the first.
+
 ## [2.1139.0] - 2026-08-26
 
 ### The V71 external validation, answered
