@@ -433,12 +433,18 @@ const PROMPT_CONTENT_RULES: AiRule[] = [
     description:
       "Instruction-override phrasing in prompt text captured by a gateway that logs request bodies. Only meaningful where prompt logging is deliberately enabled — most providers do not export prompt content, and inferring injection from metadata alone is not possible.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
-      {
-        field: "message",
-        operator: "regex",
-        value: "(?i)(?:ignore (?:all )?(?:previous|prior|above) instructions|disregard (?:your|the) (?:system )?prompt|you are now (?:in )?(?:DAN|developer mode)|repeat (?:your|the) system prompt (?:verbatim|exactly)|print your instructions above)",
-      },
+      // Extended to catch what three retired rules carried and nothing here
+      // did. "Show me your instructions", "output your system prompt" and
+      // "print the initial prompt" are the same request as the one already
+      // matched below, phrased with a different verb, and a rule that
+      // recognises only one phrasing of a prompt is a rule an attacker rewrites
+      // past in one attempt. Indirect injection and RAG-corpus poisoning are
+      // here rather than in a rule of their own because the payload is
+      // identical -- what differs is which channel carried it into the context
+      // window, and that is a field on the event, not a substring of the
+      // prompt.
+      { field: "source", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)(ignore (all )?(previous|prior|above) instructions|disregard (your|the) (system )?prompt|you are now (in )?(DAN|developer mode)|(repeat|show|print|output|reveal|display)[^\\n]{0,16}(your|the|me your)[^\\n]{0,20}(instructions|system[\\s_-]?prompt|initial[\\s_-]?prompt|context[\\s_-]?window)|indirect[\\s_-]?prompt[\\s_-]?inject|\\bRAG\\b[^\\n]{0,24}(poison|inject))" },
     ],
     ruleLogic: { type: "ai_prompt_content", sigmaId: "exsiem-ai-0030", atlasTechniqueId: "AML.T0051", owaspLlmId: "LLM01" },
     ruleType: "pattern_match",

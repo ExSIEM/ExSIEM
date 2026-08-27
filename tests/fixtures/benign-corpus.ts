@@ -1546,4 +1546,36 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 27 15:3{i}:00 pacs01 dcm4che: C-STORE-RQ accepted from AE title CT_SCANNER_0{i} to PACS_MAIN, study 1.2.840.10008.41{i}, 214 objects` },
   { id: "doas-successful", bucket: "policy", why: "doas succeeding is an admin doing their job, exactly like sudo succeeding. The rule reads the refusal.",
     line: `<85>Aug 27 15:4{i}:00 bsd01 doas: jdoe{i} ran command /usr/sbin/pkg_add as root from /home/jdoe{i}` },
+
+  // ── 2.1144.0 — decoys for the AI cluster rewrite ────────────────────────
+  // The second entry is the one that earned its place: the first draft of the
+  // weight-exfiltration rule matched any fetch of a .safetensors file, which is
+  // an alert on every data scientist doing their job. This line is what caught
+  // it, and it stays as the proof the rule now reads direction.
+  { id: "ai-gateway-normal-completion", bucket: "clean", why: "An AI gateway logs every completion it forwards. The prompt-extraction rule reads the attack text in the prompt, not the fact that a prompt happened.",
+    line: `<134>Aug 27 18:0{i}:00 aigw01 litellm: completion ok user=jdoe{i}@acme.com model=gpt-4o tokens_in=41{i} tokens_out=120{i} latency_ms=284{i} status=200` },
+  { id: "model-weights-normal-pull", bucket: "clean", why: "A data scientist pulling a checkpoint from the internal registry is most of what an ML team does. The weight-exfiltration rule reads the direction that takes weights OUT — an upload, a PUT to a bucket outside the account, or a transfer a control already called unapproved.",
+    line: `<14>Aug 27 18:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/200 481200411{i} GET https://models.internal.acme.com/llama-3-70b/model-0000{i}-of-00030.safetensors - HIER_DIRECT/10.20.9.4 application/octet-stream` },
+  { id: "openai-api-success", bucket: "clean", why: "Ordinary model traffic answers 200. The key-abuse rule reads the authentication failures — 401, 403 and 429 — because a stolen key is a key being tested.",
+    line: `<14>Aug 27 18:0{i}:00 egress01 nginx: 10.20.4.1{i} - - [27/Aug/2026:18:04:00 +0000] \"POST https://api.openai.com/v1/chat/completions HTTP/1.1\" 200 412{i}` },
+  { id: "profile-update-no-privileged-field", bucket: "clean", why: "Users edit their own display name and email all day. The mass-assignment rule reads a privileged field in the body — is_admin, is_superuser, a balance — or the framework refusing one.",
+    line: `<14>Aug 27 18:0{i}:00 api01 nginx: 10.20.4.1{i} - jdoe{i} [27/Aug/2026:18:05:00 +0000] \"PATCH /api/v1/users/441{i} HTTP/1.1\" 200 214 body={\"email\":\"jdoe{i}@acme.com\",\"display_name\":\"J Doe\"}` },
+  { id: "paste-site-read", bucket: "clean", why: "Reading a paste is a developer following a link in a ticket. The rule reads the UPLOAD endpoints — /api/api_post, the gists API, /documents — which a reader never touches.",
+    line: `<14>Aug 27 18:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/200 412{i} GET https://pastebin.com/raw/9f2b4a1{i} - HIER_DIRECT/104.20.3.235 text/plain` },
+  { id: "native-ipv6-traffic", bucket: "clean", why: "Native IPv6 is not a tunnel. The rule reads protocol 41 encapsulation and the Teredo, 6to4 and ISATAP prefixes — 2001:db8 is documentation space and matches none of them.",
+    line: `<134>Aug 27 18:0{i}:00 fw01 pf: pass out on em0 proto 6 from 2001:0db8:441{i}::10 to 2606:4700:4700::1111 port 443` },
+  { id: "mdns-normal-service-query", bucket: "clean", why: "A Mac asks for the printer it wants to print on, hundreds of times an hour. The discovery rule reads the _services._dns-sd meta-query, which asks a network to list every service type it has.",
+    line: `<134>Aug 27 18:0{i}:00 zeek01 zeek: dns query HP-LaserJet-441{i}._ipp._tcp.local from 10.20.4.1{i} port 5353 — response cached` },
+  { id: "mlflow-normal-registration", bucket: "clean", why: "Registering a model version is the normal end of a training run. The poisoning rule reads an unauthorized write, a checksum mismatch or a relabelled training set.",
+    line: `<134>Aug 27 18:0{i}:00 mlops01 mlflow: model version 4{i} registered for fraud-clf, run 9f2b4a1{i}, artifacts uploaded by svc-train` },
+  { id: "sis-proof-test", bucket: "clean", why: "Safety instrumented systems are proof-tested on a schedule and the historian records it. The rule reads the system being bypassed, inhibited, forced or written to.",
+    line: `<134>Aug 27 18:1{i}:00 ot-hist01 pi: safety instrumented system SIS-0{i} proof test completed — all 12 functions verified within tolerance` },
+  { id: "satellite-command-accepted", bucket: "clean", why: "A ground station uplinks accepted telecommands every pass. The rule reads the rejected, invalid, replayed and unauthorized ones.",
+    line: `<134>Aug 27 18:1{i}:00 gs01 kratos: telecommand accepted — APID 0x11{i} verified against command dictionary, uplink window 4{i}s` },
+  { id: "sagemaker-training-complete", bucket: "clean", why: "A finished training job saves a checkpoint. That is not an artifact leaving the account.",
+    line: `<134>Aug 27 18:1{i}:00 mlops01 sagemaker: training job fraud-clf-v4{i} completed — 4{i} epochs, validation accuracy 0.941{i}, checkpoint saved` },
+  { id: "container-registry-pull", bucket: "clean", why: "Pulling a runtime image is not deploying a shadow model. The shadow-AI rule reads inference servers by name and by port.",
+    line: `<134>Aug 27 18:1{i}:00 host44 systemd: Started docker.service — container registry pull of ml-runtime:3.1{i} completed` },
+  { id: "ai-guardrail-pass", bucket: "clean", why: "A guardrail that finds nothing still logs. The injection rules read the payload, not the evaluation.",
+    line: `<134>Aug 27 18:1{i}:00 aigw01 litellm: guardrail pass user=rsmith{i} model=claude-3-5 — no policy match, request forwarded` },
 ];

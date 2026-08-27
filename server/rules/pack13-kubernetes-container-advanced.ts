@@ -479,11 +479,27 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Batch 60: AI/LLM Security ─────────────────────────────────────────────
   {
-    name: "AI Model Data Exfiltration Attempt",
+    name: "AI Model Weight or Artifact Exfiltration",
     description: "Detects attempts to extract training data, model weights, or system prompts from AI services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(model.*weight.*exfil|training.*data.*extract.*ai|system.*prompt.*extract|llm.*data.*leak|ai.*model.*theft|repeat.*training.*data|reveal.*system.*prompt|show.*full.*prompt|output.*training.*example)" },
+      // Renamed from "AI Model Data Exfiltration Attempt" and rewritten. The
+      // old name and its pattern were a grab bag -- "model weight exfil",
+      // "system prompt extract", "llm data leak" -- three unrelated techniques
+      // in one alternation, and every branch a prose chain that only matched a
+      // sentence already announcing the verdict. Two of the three are now
+      // covered by rules built for them (Training Data Exfiltration via LLM,
+      // System Prompt Leakage in Captured Completion Text). The third had no
+      // home, and it is the one with real telemetry behind it: model weights
+      // are files, and .safetensors is not a string that turns up by accident.
+      // What the first draft got wrong is that a download is not an
+      // exfiltration. Matching any fetch of a weights file would have alerted
+      // on every data scientist pulling a model from a registry, which is most
+      // of what an ML team does all day. Only the direction that takes weights
+      // OUT is matched here -- an upload verb, an object-store PUT, or a
+      // transfer a control already called unapproved. A pull is somebody doing
+      // their job.
+      { field: "message", operator: "regex", value: "(?i)((POST|PUT|PutObject|upload|scp|rsync|curl[\\s_-]{1,3}-T)[^\\n]{0,60}(\\.(safetensors|gguf|onnx|ckpt|pth)\\b|pytorch_model[^\\n]{0,18}\\.bin)|(model[\\s_-]?(registry|artifact|weight)s?|mlflow[\\s_-]?artifact|sagemaker[\\s_-]?model|\\.safetensors|checkpoint[\\s_-]?file)[^\\n]{0,44}(exfil|unauthori[sz]ed|unapprov|bulk[\\s_-]?download|mass[\\s_-]?download|egress)|(exfil|unauthori[sz]ed|unapprov|egress|external)[^\\n]{0,44}(model[\\s_-]?weight|\\.safetensors|\\.gguf))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -494,26 +510,23 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1537"],
   },
   {
-    name: "AI Safety Filter Bypass Attempt",
-    description: "Detects attempts to bypass AI content safety filters using jailbreaking techniques.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(jailbreak.*chatgpt|jailbreak.*gpt|bypass.*content.*filter.*ai|safety.*filter.*bypass.*llm|DAN.*prompt|developer.*mode.*ai.*unlock|unrestricted.*mode.*ai|simulate.*evil.*ai|roleplay.*no.*restriction)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "sourceIp" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "AI Security",
-    alertTitle: "AI Safety Filter Bypass Attempt Detected",
-    mitreTactics: ["TA0042"],
-    mitreTechniqueIds: ["T1585"],
-  },
-  {
     name: "AI API Key Abuse or Theft",
     description: "Detects excessive or anomalous usage of AI API keys suggesting key theft or unauthori[sz]ed use.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(openai.*api.*rate.*limit|anthropic.*api.*quota.*exceed|ai.*api.*key.*invalid|stolen.*api.*key.*llm|api.*key.*rotated.*breach|unusual.*ai.*api.*usage|ai.*token.*limit.*exceed.*rapid)" },
+      // Rewritten, and absorbs "LLM API Key Abuse - Excessive Token Usage". The
+      // old pattern chained "openai .* api .* rate .* limit" and four more of
+      // the same shape -- a description of the finding rather than the log
+      // line. A stolen model-provider key looks like exactly one thing in
+      // telemetry: repeated authentication failures against a provider endpoint
+      // from one source, because the thief is probing which key still works.
+      // The threshold of 5 grouped by source address is what separates that
+      // from a developer who fat-fingered an environment variable once. The
+      // bare key shapes are matched too: sk-ant-api.. and sk-proj- are
+      // unmistakable, and a key literal appearing in a log at all is already a
+      // leak. Excessive token usage itself stays with AI Denial-of-Wallet,
+      // which counts tokens rather than reading a sentence about them.
+      { field: "message", operator: "regex", value: "(?i)((api\\.openai\\.com|api\\.anthropic\\.com|generativelanguage\\.googleapis\\.com|bedrock-runtime|api\\.mistral\\.ai|api\\.cohere\\.(ai|com)|api\\.groq\\.com)[^\\n]{0,80}\\b(401|403|429)\\b|invalid_api_key|incorrect_api_key|authentication_error|AuthenticationError|\\bsk-ant-api\\d{2}-|\\bsk-proj-[A-Za-z0-9_-]{12,}|(openai|anthropic|gemini|bedrock|\\bLLM\\b)[\\s_-]?api[\\s_-]?key[^\\n]{0,30}(leak|stolen|steal|compromis|revok|rotat|misus))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 5,

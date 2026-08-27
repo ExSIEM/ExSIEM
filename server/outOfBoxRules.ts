@@ -136,6 +136,56 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1144.0 ─────────────────────────────────────────────────────────────
+  // The AI cluster, which had quietly grown two generations of itself.
+  //
+  // The second generation is good: source-gated to ai-platform, mapped to MITRE
+  // ATLAS and the OWASP LLM Top 10, and matching what an AI gateway actually
+  // writes down -- an operation, a token count, an HTTP status, the prompt text.
+  // Model Extraction — Sustained High-Volume Querying and AI Denial-of-Wallet
+  // are both PROVEN and both count real events.
+  //
+  // The first generation was nine prose chains. Every one of them asked a log
+  // line to announce its own conclusion -- "ai .* model .* theft", "LLM .* API
+  // .* excessive .* request", "shadow .* AI .* model .* deploy" -- and every one
+  // of them was UNTESTED, which is the ledger saying no scenario has ever made
+  // one fire. They were not weaker versions of the second generation. They were
+  // descriptions of it.
+  //
+  // Eight retire into rules built for the job. The ninth had one branch with
+  // real telemetry behind it and nothing else in the library covering it, so it
+  // was renamed to what it detects and rewritten around that branch: model
+  // weights are files, they leave over HTTP or object storage, and .safetensors
+  // is not a string that turns up by accident.
+  "AI Model Data Extraction Attempt": "Training Data Exfiltration via LLM",
+  "AI Model Data Exfiltration Attempt": "AI Model Weight or Artifact Exfiltration",
+  "Model Inversion Attack Attempt": "Adversarial Example Attack Against ML Classifier",
+  "Adversarial Input Attack on ML Model": "Adversarial Example Attack Against ML Classifier",
+  "AI Model Inference API Abuse": "Model Extraction — Sustained High-Volume Querying",
+  "Model Extraction Attack on AI API": "Model Extraction — Sustained High-Volume Querying",
+  "LLM API Key Abuse - Excessive Token Usage": "AI Denial-of-Wallet — Token Consumption Spike",
+  "AI Safety Filter Bypass Attempt": "LLM Prompt Injection Attack",
+  "Adversarial AI Prompt Injection in Business Application": "LLM Prompt Injection Attack",
+  //
+  // Five more from the same sweep, each a second name for a technique the
+  // library already detected once. The safety-instrumented-system pair is the
+  // one worth naming: three rules across three packs for TRITON, which is the
+  // malware that reprogrammed a Triconex safety controller at a petrochemical
+  // plant. Three alerts for that event is three chances to argue about which
+  // one is real while the process runs unprotected.
+  "Data Exfiltration via Paste Site": "Paste Site Data Upload",
+  // Found by running the rewrite through the pipeline, not by the name audit --
+  // the pre-flight was run against "Mass Assignment Exploitation", which does
+  // not exist, so it reported no neighbour and the rewrite went ahead. Two rules
+  // then fired on the same request body, one suffix apart. The PROVEN one keeps
+  // the name and takes the two things its twin knew: the framework's own
+  // rejection line, and form-encoded bodies.
+  "Mass Assignment Vulnerability Exploited": "Mass Assignment Vulnerability Exploitation",
+  "Safety Instrumented System (SIS) Attack": "Safety Instrumented System Bypass",
+  "Satellite Ground Station Unauthorized Access": "Satellite Ground Station Unauthorized Command",
+  "IPv6 Tunneling for IPv4 Bypass": "IPv6 Tunneling over IPv4",
+  "ML Model Poisoning Attack": "ML Model Training Data Poisoning",
+
   // ── 2.1142.0 ─────────────────────────────────────────────────────────────
   // Eighteen retirements, the largest single sweep in this sequence, and every
   // one of them a rule the library already had under another name. Four

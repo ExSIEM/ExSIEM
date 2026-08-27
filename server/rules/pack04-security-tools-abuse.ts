@@ -888,13 +888,21 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects mass assignment attacks where attackers inject unauthorized fields into API requests to escalate privileges.",
     ruleType: "pattern_match",
     conditions: [
-      // The attack is a request body carrying a field the client was never
-      // meant to set, so the rule reads the field and the value together.
-      // is_admin true is the textbook case; role, accountType and permissions
-      // are the ones that actually turn up. Requiring the write verb keeps a
-      // GET whose response merely CONTAINS those keys from reading as an
-      // attempt to set them.
-      { field: "message", operator: "regex", value: "(?i)((?:POST|PUT|PATCH)[^\\n]{0,200}[\"'](?:is_?admin|is_?superuser|is_?staff|role|roles|userRole|accountType|permissions|isVerified|email_?verified)[\"']\\s{0,3}:\\s{0,3}[\"']?(?:true|admin|superuser|root|owner)\\b|[\"'](?:is_?admin|is_?superuser|is_?staff)[\"']\\s{0,3}:\\s{0,3}true|mass[\\s_-]?assignment)" },
+      // Absorbs "Mass Assignment Vulnerability Exploited", which was the same
+      // rule under a name one suffix away. This one was already PROVEN and
+      // keeps the harder half of the work -- a privileged field quoted in a
+      // JSON body after a write verb. What it did not have is the other side of
+      // the same event: the framework announcing that it just refused the
+      // field. Rails prints "Unpermitted parameters", and that line names the
+      // attack more plainly than the request body does -- it is the only
+      // framework-rejection phrasing folded in, because the shape gate's
+      // 500-character cap left room for one and that is the one that actually
+      // reaches a log. The form-encoded prefixes are folded in for the same
+      // reason -- not every API takes JSON, and role=admin in a query string is
+      // the identical attack. Balance and credit join the field list because
+      // mass assignment against a price or a balance is the version that costs
+      // money rather than privilege.
+      { field: "message", operator: "regex", value: "(?i)((?:POST|PUT|PATCH)[^\\n]{0,200}[\"'](?:is_?admin|is_?superuser|is_?staff|role|roles|userRole|accountType|permissions|isVerified|email_?verified|balance|credit)[\"']\\s{0,3}:\\s{0,3}[\"']?(?:true|admin|superuser|root|owner)\\b|[\"'](?:is_?admin|is_?superuser|is_?staff)[\"']\\s{0,3}:\\s{0,3}true|[&?,](?:is_?admin|is_?superuser|is_?staff|account_?type|user_?level)=(?:true|1|admin|owner)\\b|mass[\\s_-]?assignment|(?:unpermitted|forbidden|unexpected)[\\s_-]?(?:parameter|attribute|field)s?\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1556,7 +1564,14 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects mDNS poisoning attacks used to intercept local network traffic and capture credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mDNS.*poison|Bonjour.*spoof|avahi.*attack|mdns.*hijack|Responder.*mDNS|mDNS.*fake.*response)" },
+      // Rewritten. Kept separate from "Multicast DNS (mDNS) Abuse for
+      // Discovery" on purpose: answering a query with a lie and asking a lot of
+      // questions are different acts with different responses, and folding them
+      // would have cost the severity difference. The old chain wanted "mDNS .*
+      // poison" in one line. Match the tools instead -- Responder and Inveigh
+      // are the two things that do this, they name themselves in their own
+      // output, and neither has a benign use on a corporate network.
+      { field: "message", operator: "regex", value: "(?i)((mdns|bonjour|zeroconf|avahi|llmnr|nbt-ns)[^\\n]{0,40}(poison|spoof|hijack|forged?[\\s_-]?(response|reply|answer)|rogue[\\s_-]?(response|responder)|cache[\\s_-]?poison)|(poison|spoof|forged)[^\\n]{0,30}(mdns|bonjour|_tcp\\.local|_udp\\.local)|\\bResponder\\.py\\b|\\bResponder\\b[^\\n]{0,30}(mdns|llmnr|nbt-ns|poison)|\\bInveigh\\b|\\b5353\\b[^\\n]{0,40}(spoof|poison|forged|rogue))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

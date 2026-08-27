@@ -826,36 +826,6 @@ export const RULES_PACK05: SeedRule[] = [
   },
 
   // ── AI/ML Model Security ───────────────────────────────────────────────────
-  {
-    name: "ML Model Poisoning Attack",
-    description: "Detects attempts to inject poisoned training data into ML pipelines to backdoor or manipulate model behavior.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(training.*data.*poison|ML.*dataset.*tamper|model.*backdoor.*inject|adversarial.*training.*data|ML.*pipeline.*data.*inject.*malicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "ML Model Training Data Poisoning Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1195"],
-  },
-  {
-    name: "Model Inversion Attack Attempt",
-    description: "Detects systematic API queries designed to reconstruct training data from ML model responses (model inversion/membership inference).",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(model.*inference.*bulk.*query|ML.*API.*systematic.*probe|membership.*inference.*attack|model.*inversion.*query|shadow.*model.*attack)" },
-    ],
-    ruleLogic: { threshold: 100, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "ML Model Inversion Attack Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1592"],
-  },
 
   // ── Targeted Phishing Variants ────────────────────────────────────────────
   {
@@ -1029,21 +999,6 @@ export const RULES_PACK05: SeedRule[] = [
     alertTitle: "Corporate Data Uploaded to External AI Service",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567"],
-  },
-  {
-    name: "Adversarial AI Prompt Injection in Business Application",
-    description: "Detects prompt injection attacks embedded in data processed by AI-powered business applications (email summarizers, code reviewers).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(prompt.*injection.*business.*app|indirect.*prompt.*inject|AI.*pipeline.*inject|email.*summarizer.*inject|RAG.*poison.*injection|document.*ai.*inject.*command)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Indirect Prompt Injection in AI Business Application",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
   },
 
   // ── Container & Kubernetes Security ──────────────────────────────────────

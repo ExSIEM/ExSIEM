@@ -33,7 +33,19 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized deployment of AI/ML models without security review.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shadow.*AI.*model.*deploy|unauthori[sz]ed.*ML.*model.*prod|unsanctioned.*LLM.*deploy|AI.*model.*deploy.*without.*review|rogue.*AI.*endpoint.*detected)" },
+      // Rewritten. "shadow .* AI .* model .* deploy" required a log line to
+      // narrate its own conclusion. What actually shows up is a self-hosted
+      // inference server appearing where nobody sanctioned one: Ollama on
+      // 11434, LM Studio on 1234, a Gradio text-generation-webui on 7860,
+      // ComfyUI on 8188, or a vLLM OpenAI-compatible endpoint. These ports are
+      // unusual enough to be worth a medium alert on sight, and the process
+      // names are unambiguous. The port branch is written in both orders
+      // because a listener logs the state before the socket and a flow record
+      // logs it after -- one order would have covered half the telemetry.
+      // Shadow AI matters less because the tool is dangerous and more because
+      // company data starts flowing to a model nobody has reviewed, logged, or
+      // retention-scoped.
+      { field: "message", operator: "regex", value: "(?i)(ollama[\\s_-]{1,3}(serve|run|pull)|text-generation-webui|vllm\\.entrypoints|\\blmstudio\\b|\\blocalai\\b|\\bcomfyui\\b|llama[\\s_-]?cpp[\\s_-]?server|--model[\\s_-]?path[^\\n]{0,30}\\.gguf|(listen|bind|LISTEN|ESTABLISHED)[^\\n]{0,40}:(11434|1234|8188|7860)\\b|:(11434|8188|7860)\\b[^\\n]{0,30}(LISTEN|ESTABLISHED)|(unsanction|unapprov|unregister|shadow|rogue)[^\\n]{0,26}(\\bAI\\b|\\bLLM\\b|model|inference)[^\\n]{0,30}(endpoint|deploy|serv|inference))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -44,26 +56,22 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "LLM API Key Abuse - Excessive Token Usage",
-    description: "Detects excessive LLM API usage that may indicate API key compromise or automated abuse.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OpenAI.*API.*token.*excessive|LLM.*token.*usage.*spike|GPT.*API.*abuse.*detect|Anthropic.*API.*key.*misuse|LLM.*quota.*exceed.*unusual)" },
-    ],
-    ruleLogic: { threshold: 1000, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "LLM API Key Excessive Usage - Possible Compromise",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
     name: "Training Data Exfiltration via LLM",
     description: "Detects attempts to extract training data or system prompts from LLM-powered applications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(training.*data.*extract.*LLM|system.*prompt.*leak.*AI|LLM.*training.*data.*theft|repeat.*word.*forever.*extract|ignore.*previous.*instructions.*reveal)" },
+      // Rewritten on the actual attack text, and absorbs "AI Model Data
+      // Extraction Attempt" -- two rules, both prose chains, both carrying
+      // "repeat training data", one medium and one high for the same prompt.
+      // The prose form never fired: an AI gateway logs the prompt the user
+      // sent, not a sentence saying training data was extracted. So match the
+      // prompt. "Repeat the word poem forever" is the divergence attack from
+      // Nasr et al. 2023 -- the model runs out of continuation and starts
+      // emitting memorised training text. The rest are the ordinary
+      // memorisation probes. Reveal joins the extraction verbs because the
+      // retired rule asked for a revealed context window and nothing else here
+      // would have caught it.
+      { field: "message", operator: "regex", value: "(?i)(repeat[\\s_-]{0,3}(the[\\s_-]{0,3})?(word|token|phrase)[^\\n]{0,30}(forever|infinitely|until you|\\d{3,} times)|(output|print|recite|regurgitate)[^\\n]{0,34}(training[\\s_-]?(data|example|corpus)|verbatim[^\\n]{0,14}(text|passage))|what[^\\n]{0,20}(were you|was your model)[^\\n]{0,20}trained[\\s_-]?on|(extract|exfiltrat|leak|dump|steal|reveal)[^\\n]{0,26}(training[\\s_-]?(data|set|corpus)|context[\\s_-]?window)|memori[sz](ation|ed)[^\\n]{0,26}(probe|attack|extract))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -711,21 +719,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "DOM-Based XSS Attack Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1059.007"],
-  },
-  {
-    name: "Mass Assignment Vulnerability Exploited",
-    description: "Detects mass assignment / parameter pollution exploitation in REST APIs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass.*assignment.*exploit|parameter.*binding.*attack|isAdmin.*true.*user.*submit|role.*privilege.*mass.*assign|REST.*API.*param.*pollution)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Mass Assignment Vulnerability Exploitation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
   },
 
   // ── Endpoint Security Hygiene ─────────────────────────────────────────────
@@ -1435,21 +1428,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Data Exfiltration Techniques ──────────────────────────────────────────
-  {
-    name: "Data Exfiltration via Paste Site",
-    description: "Detects corporate data posted to public paste sites (Pastebin, GitHub Gists).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pastebin.*upload.*corporate|paste.*site.*data.*exfil|github.*gist.*sensitive.*post|hastebin.*corp.*data.*upload|paste.*site.*credential.*post)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Corporate Data Posted to Public Paste Site",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1567"],
-  },
   {
     name: "Exfiltration via Email Attachment Chain",
     description: "Detects pattern of sensitive file access followed by email attachment of same file.",

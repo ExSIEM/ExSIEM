@@ -999,21 +999,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Satellite & Space Systems ─────────────────────────────────────────────
-  {
-    name: "Satellite Ground Station Unauthorized Access",
-    description: "Detects unauthorized access to satellite ground station control systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(satellite.*ground.*station.*unauth|LEO.*satellite.*command.*unauth|Starlink.*ground.*station.*attack|satellite.*telemetry.*tamper|SATCOM.*unauth.*control)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Satellite Ground Station Unauthorized Access",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0879"],
-  },
 
   // ── Enterprise Communication Security ────────────────────────────────────
   {
@@ -1209,36 +1194,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Adversarial Machine Learning ──────────────────────────────────────────
-  {
-    name: "Model Extraction Attack on AI API",
-    description: "Detects model extraction attacks querying AI APIs to reconstruct the model.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AI.*API.*model.*extract|ML.*model.*clone.*API.*query|systematic.*AI.*API.*probe|model.*extraction.*attack|machine.*learning.*model.*steal.*API)" },
-    ],
-    ruleLogic: { threshold: 500, groupBy: "src_ip" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "AI Model Extraction Attack via API Probing",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
-    name: "Adversarial Input Attack on ML Model",
-    description: "Detects adversarial inputs crafted to fool machine learning classification models.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(adversarial.*input.*ML.*detect|adversarial.*example.*attack|perturbation.*bypass.*ML|adversarial.*image.*misclassify|ML.*evasion.*attack.*input)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Adversarial Input Attack on ML Classifier",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562"],
-  },
   {
     name: "Federated Learning Gradient Poisoning",
     description: "Detects gradient poisoning attacks targeting federated learning model training.",

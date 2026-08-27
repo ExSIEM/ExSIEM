@@ -493,7 +493,15 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects uploads to pastebin-style sites (Pastebin, Ghostbin, Hastebin, GitHub Gist) that may be used for data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pastebin\\.com.*POST|ghostbin\\.com.*POST|hastebin\\.com.*POST|gist\\.github\\.com.*POST.*large|dpaste.*upload|privatebin.*large)" },
+      // Rewritten, and absorbs "Data Exfiltration via Paste Site" -- two rules
+      // for one technique, both prose. The old survivor asked for a host and
+      // the string POST somewhere in the same line, which a proxy log only
+      // sometimes puts in that order. Match the upload endpoints instead:
+      // pastebin.com/api/api_post, the gists API, hastebin /documents, rentry
+      // /api/new. Reading a paste never touches those paths, so the method is
+      // implied by the URL and the direction of the transfer is no longer a
+      // guess.
+      { field: "message", operator: "regex", value: "(?i)(pastebin\\.com/api/api_post|api\\.github\\.com/gists\\b|hastebin\\.com/documents|paste\\.ee/api|dpaste\\.(com|org)/api|privatebin[^\\n]{0,24}/\\?paste|rentry\\.co/api/new|controlc\\.com/api|ghostbin\\.[a-z]{2,4}/paste|\\b0x0\\.st\\b|\\btermbin\\.com\\b|paste\\.rs/[A-Za-z0-9])" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 15,
@@ -1820,7 +1828,16 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects IPv6-in-IPv4 tunneling (Teredo, 6to4, ISATAP) which can bypass IPv4-only security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Teredo.*tunnel|6to4.*encapsul|ISATAP.*tunnel|IPv6.*over.*IPv4.*bypass|protocol.*41.*tunnel|ipv6.*tunnel.*firewall.*bypass)" },
+      // Rewritten, and absorbs "IPv6 Tunneling for IPv4 Bypass" -- same
+      // technique, same pack family, both chains. Neither matched anything a
+      // firewall or flow record emits. What those emit is a protocol number and
+      // an address, so match those: IP protocol 41 is the 6in4 encapsulation
+      // every one of these tunnels rides on, UDP 3544 and the 2001:0::/32
+      // prefix are Teredo, 2002::/16 is 6to4, and ::5efe: is ISATAP. Tunnel
+      // brokers are matched by name and by phrase, since the retired rule
+      // looked for the phrase. The point of the rule is that an IPv6 tunnel
+      // carries traffic straight past an IPv4-only egress policy.
+      { field: "message", operator: "regex", value: "(?i)(\\bproto(col)?[\\s_=-]{1,3}41\\b|ipv6[\\s_-]?in[\\s_-]?ipv4|\\b6in4\\b|\\b6to4\\b|\\bteredo\\b|\\bisatap\\b|\\b(dst|dest|destination)[\\s_=-]{0,3}port[\\s_=-]{1,3}3544\\b|\\b3544/udp\\b|\\b2001:0{1,4}:[0-9a-f]|\\b2002:[0-9a-f]{1,4}:[0-9a-f]{1,4}::|::(ffff:)?5efe:|tunnel[\\s_-]?broker|\\bgogo6\\b|\\bfreenet6\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

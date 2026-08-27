@@ -72,7 +72,16 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects attempts to poison machine learning training data to manipulate model behavior.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(training.*data.*poison|ML.*model.*data.*tamper|dataset.*poisoning.*inject|machine.*learning.*training.*tamper|AI.*model.*backdoor.*inject|training.*set.*manipulate.*anomaly)" },
+      // Rewritten, and absorbs "ML Model Poisoning Attack" -- two rules whose
+      // patterns shared the branch "training .* data .* poison" verbatim and
+      // differed in nothing that mattered. The rewrite keeps the vocabulary but
+      // drops the unbounded bridges, adds a backdoored model to the poison
+      // targets because the retired rule looked for one, and adds the half that
+      // was missing entirely: poisoning is done by writing to a dataset or
+      // feature store, so an unauthorised write or a checksum mismatch in
+      // MLflow, Weights & Biases, DVC or a SageMaker feature store is the
+      // event, well before anyone has the word poison to describe it.
+      { field: "message", operator: "regex", value: "(?i)((training[\\s_-]?(data|set|corpus)|dataset|labels?)[^\\n]{0,44}(poison|tamper|backdoor|mislabel|label[\\s_-]?flip|adversarial[\\s_-]?inject|unauthori[sz]ed[\\s_-]?(modif|write|overwrit))|(poison|backdoor)[^\\n]{0,30}(training[\\s_-]?(data|set)|dataset|corpus|classifier|model)|(mlflow|wandb|weights[\\s_-]?(and|&)[\\s_-]?biases|\\bdvc\\b|feature[\\s_-]?store)[^\\n]{0,48}(unauthori[sz]ed|tamper|checksum[\\s_-]?mismatch|hash[\\s_-]?mismatch|overwritten)|data[\\s_-]?poisoning)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -87,11 +96,14 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects adversarial input attacks designed to fool ML classifiers, including security controls that use ML.",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch needed "attack", "bypass", "fool" or "evade". The observables
-      // are the named methods (FGSM, PGD, Carlini-Wagner, DeepFool), the
-      // perturbation itself, model extraction/inversion, and the confidence
-      // collapse that accompanies them.
-      { field: "message", operator: "regex", value: "(?i)(adversarial[\\s_-]{0,3}(example|input|sample|perturbation|patch|noise)|(fast[\\s_-]?gradient|\\bFGSM\\b|\\bPGD\\b|carlini[\\s_-]?wagner|\\bdeepfool|\\bC&W\\b)[^\\n]{0,30}(\\battack|\\bperturb|\\bcraft)|model[\\s_-]?(evasion|extraction|inversion|stealing)|(\\bconfidence|\\bsoftmax|\\blogit)[^\\n]{0,30}(\\bdrop|\\bcollaps|\\bflip)[^\\n]{0,30}(\\bperturb|adversarial)|query[\\s_-]?budget[^\\n]{0,30}(\\bexhaust|\\bexceed)[^\\n]{0,30}(\\bmodel|\\bclassifier))" },
+      // Extended while absorbing "Model Inversion Attack Attempt" and
+      // "Adversarial Input Attack on ML Model". Model inversion and evasion
+      // were already here; membership inference and shadow-model training were
+      // not, and they are the two named academic attacks that a defender is
+      // most likely to see written out in a research-flavoured alert. Cloning
+      // joins the model-verb list for the same reason -- steal, extract and
+      // clone are three words for taking the same thing.
+      { field: "message", operator: "regex", value: "(?i)(adversarial[\\s_-]{0,3}(example|input|sample|perturbation|patch|noise)|(fast[\\s_-]?gradient|\\bFGSM\\b|\\bPGD\\b|carlini[\\s_-]?wagner|\\bdeepfool|\\bC&W\\b)[^\\n]{0,30}(\\battack|\\bperturb|\\bcraft)|model[\\s_-]?(evasion|extraction|inversion|stealing|clon)|membership[\\s_-]?inference|shadow[\\s_-]?model[^\\n]{0,20}(attack|train)|(\\bconfidence|\\bsoftmax|\\blogit)[^\\n]{0,30}(\\bdrop|\\bcollaps|\\bflip)[^\\n]{0,30}(\\bperturb|adversarial))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -102,29 +114,18 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1562"],
   },
   {
-    name: "AI Model Inference API Abuse",
-    description: "Detects abuse of AI/ML model inference APIs through excessive requests, model extraction, or prompt injection.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AI.*inference.*API.*abuse|LLM.*API.*excessive.*request|model.*extraction.*attack|prompt.*injection.*API|AI.*API.*rate.*limit.*exceed|LLM.*jailbreak.*attempt|GPT.*API.*abuse)" },
-    ],
-    ruleLogic: { threshold: 1000, groupBy: "src_ip" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Abuse",
-    alertTitle: "AI/ML Inference API Abuse Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1596"],
-  },
-  {
     name: "LLM Prompt Injection Attack",
     description: "Detects prompt injection attacks against LLM-based applications that could bypass security controls or exfiltrate data.",
     ruleType: "pattern_match",
     conditions: [
-      // Survivor of the pair. A prompt that merely mentions the word
-      // 'instructions' — 'write installation instructions for the VPN client' —
-      // is not an injection; the override phrasing is.
-      { field: "message", operator: "regex", value: "(?i)(prompt[\\s_-]?injection|jailbreak[^\\n]{0,20}(\\bprompt|\\bllm|\\bmodel)|(\\bignore|\\bdisregard|\\bforget)[^\\n]{0,40}(\\bprevious|\\bprior|\\babove|\\ball)[^\\n]{0,20}(instruction|\\bprompt|\\bcontext|\\brule)|(\\boverride|\\bbypass)[^\\n]{0,30}(system[\\s_-]?prompt|safety[\\s_-]?guideline|\\bguardrail|content[\\s_-]?polic)|system[\\s_-]?prompt[^\\n]{0,20}(\\bleak|\\bextract|\\breveal|\\boverride|\\bhijack)|\\bDAN\\b[^\\n]{0,20}mode|do anything now)" },
+      // Extended while absorbing "AI Safety Filter Bypass Attempt" and
+      // "Adversarial AI Prompt Injection in Business Application". Two gaps
+      // came out of that: the jailbreak branch demanded the words prompt, llm
+      // or model nearby, so the commonest phrasing of all -- jailbreak followed
+      // by a product name -- fell straight through; and the bypass branch knew
+      // guardrail and content policy but not the two terms the vendors actually
+      // print in a refusal, safety filter and content filter.
+      { field: "message", operator: "regex", value: "(?i)(prompt[\\s_-]?injection|jailbreak[^\\n]{0,20}(\\bprompt|\\bllm|\\bmodel|\\bgpt|\\bclaude|\\bgemini|\\bcopilot|\\bai\\b)|(\\bignore|\\bdisregard|\\bforget)[^\\n]{0,40}(\\bprevious|\\bprior|\\babove|\\ball)[^\\n]{0,20}(instruction|\\bprompt|\\bcontext|\\brule)|(\\boverride|\\bbypass)[^\\n]{0,30}(system[\\s_-]?prompt|(safety|content)[\\s_-]?(guideline|filter|polic)|\\bguardrail)|system[\\s_-]?prompt[^\\n]{0,20}(\\bleak|\\bextract|\\breveal|\\boverride|\\bhijack)|\\bDAN\\b[^\\n]{0,20}mode|do anything now)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -477,7 +478,14 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects abuse of mDNS/Bonjour for network host discovery in environments where it should be disabled.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mDNS.*discovery.*scan|bonjour.*recon|mdns.*host.*enum|_services.*_dns-sd.*UDP.*5353|mDNS.*lateral.*discovery|avahi.*daemon.*recon)" },
+      // Rewritten. This one counts -- threshold 10 grouped by source -- so the
+      // condition has to match a single ordinary event or the counter never
+      // advances, and the old chain matched no event at all. It deliberately
+      // does NOT match every mDNS query: a Mac emits hundreds an hour and the
+      // rule would be noise. The meta-query _services._dns-sd._udp.local is the
+      // discriminator, because it asks a network to enumerate every service
+      // type it offers and normal clients ask for the one service they want.
+      { field: "message", operator: "regex", value: "(?i)(_services\\._dns-sd\\._udp\\.local|(mdns|bonjour|zeroconf|avahi)[^\\n]{0,36}(enumerat|reconnaissance|\\brecon\\b|host[\\s_-]?discovery|service[\\s_-]?scan|sweep)|(nmap|zmap|masscan|bettercap|netdiscover)[^\\n]{0,40}(mdns|dns-sd|5353)|dns-sd[\\s_-]{1,3}-B[\\s_-]{1,3}_services)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "src_ip" },
     timeWindowMinutes: 10,

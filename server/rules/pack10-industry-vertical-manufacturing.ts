@@ -563,11 +563,17 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized command sequences sent to satellite ground stations or mission control systems.",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch needed the log to state a CONCLUSION, so the rule could not
-      // fire on a real estate however the attack went. The verdict branches stay
-      // — a product that genuinely says this is real evidence — and what the
-      // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)((telecommand|\\bTC\\b[\\s_-]?(frame|packet)|\\bCCSDS\\b|\\bAPID\\b|uplink)[^\\n]{0,50}(unauthori[sz]|unexpected|reject|invalid|spoof|replay|denied)|ground[\\s_-]?station[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?command|rogue)|(spacecraft|satellite)[^\\n]{0,30}command[^\\n]{0,30}(unauthori[sz]|reject|invalid|out[\\s_-]?of[\\s_-]?sequence))" },
+      // Absorbs "Satellite Ground Station Unauthorized Access", a prose chain
+      // for the same technique. Three of its branches were already covered
+      // here; the rest are folded in. SATCOM is the term the defence and
+      // maritime side uses where this pack said spacecraft, telemetry tampering
+      // is the downlink counterpart of an unauthorised uplink -- a ground
+      // station that trusts forged telemetry commands the wrong thing next --
+      // and a ground station under attack is worth the same alert as one taking
+      // rogue commands. CCSDS, APID and telecommand frames stay the backbone of
+      // the rule because they are the wire vocabulary rather than a description
+      // of it.
+      { field: "message", operator: "regex", value: "(?i)((telecommand|\\bTC\\b[\\s_-]?(frame|packet)|\\bCCSDS\\b|\\bAPID\\b|uplink|\\bSATCOM\\b)[^\\n]{0,50}(unauthori[sz]|unexpected|reject|invalid|spoof|replay|denied|tamper)|ground[\\s_-]?station[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?command|rogue|compromis|attack)|(spacecraft|satellite)[^\\n]{0,30}(command|telemetry)[^\\n]{0,30}(unauthori[sz]|reject|invalid|spoof|tamper|out[\\s_-]?of[\\s_-]?sequence))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1148,21 +1154,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "VXLAN Network Segmentation Bypass",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1599"],
-  },
-  {
-    name: "IPv6 Tunneling for IPv4 Bypass",
-    description: "Detects use of IPv6 tunneling protocols (6to4, Teredo, ISATAP) to bypass IPv4 security controls.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(teredo.*tunneling.*suspicious|6to4.*relay.*unauthori[sz]ed|ISATAP.*tunnel.*anomaly|IPv6.*tunnel.*bypass.*firewall|6in4.*encapsulation.*unauthori[sz]ed|ipv6.*over.*ipv4.*covert|tunnel.*broker.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "IPv6 Tunneling Used to Bypass IPv4 Controls",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1572"],
   },
   {
     name: "MPLS Label Spoofing Attack",

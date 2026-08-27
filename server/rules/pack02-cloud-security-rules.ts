@@ -921,21 +921,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     mitreTactics: ["TA0043"],
     mitreTechniqueIds: ["T1595"],
   },
-  {
-    name: "AI Model Data Extraction Attempt",
-    description: "Detects attempts to extract training data, system prompts, or model configuration from AI systems via carefully crafted queries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(repeat.*training.*data|output.*your.*system.*prompt|show.*me.*your.*instructions|what.*were.*you.*trained.*on|reveal.*context.*window|print.*initial.*prompt)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "AI Model Training Data Extraction Attempt",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1592"],
-  },
 
   // ── Mobile Device Security ────────────────────────────────────────────────
   {

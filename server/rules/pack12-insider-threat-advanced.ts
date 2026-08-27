@@ -1821,25 +1821,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1199"],
   },
   {
-    name: "Safety Instrumented System (SIS) Attack",
-    description: "Detects attacks against Safety Instrumented Systems (SIS) similar to TRITON/TRISIS malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Nearly every branch waited for a product to state a conclusion, so the
-      // rule's real coverage was a sliver of what its name promised. What the
-      // system actually records is added; the verdict branches stay, because a
-      // product that genuinely does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)(\\bTRITON\\b|\\bTRISIS\\b|\\bHATMAN\\b|Triconex|TriStation|\\bSIS\\b[^\\n]{0,30}(attack|tamper|bypass|unauthori[sz]|program[\\s_-]?mode)|safety[\\s_-]?(instrumented[\\s_-]?system|controller)[^\\n]{0,40}(attack|tamper|bypass|unauthori[sz]|disabl|write)|key[\\s_-]?switch[^\\n]{0,24}PROGRAM|\\bSIL[\\s_-]?[1-4]\\b[^\\n]{0,30}(bypass|disabl|compromis))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "ICS/OT",
-    alertTitle: "Safety Instrumented System (SIS) Attack Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1489"],
-  },
-  {
     name: "OPC-UA Protocol Exploitation",
     description: "Detects exploitation of OPC-UA (Unified Architecture) protocol vulnerabilities in industrial environments.",
     ruleType: "pattern_match",
