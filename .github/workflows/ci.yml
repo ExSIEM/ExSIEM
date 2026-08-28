@@ -1155,6 +1155,8 @@ jobs:
         run: npx tsx tests/v75-search-integrity.test.ts
       - name: AI investigation is grounded in the OFFENSE's evidence (v74 AI-001 — a tenant-wide 24h sample reported an 8-event brute force as one failed attempt)
         run: npx tsx tests/v74-offense-investigation-evidence.test.ts
+      - name: 'ExQL refusal contract (v76 SEARCH-001 — an unsupported IOC field is a typed refusal, never a silent zero)'
+        run: npx tsx tests/v76-exql-refusal-contract.test.ts
       # Stands up a real HTTP listener as a tenant notification connector and runs
       # the engine against it: the restricted playbook must deliver NOTHING, and
       # the identical unrestricted one MUST deliver — the positive control is what
@@ -1385,6 +1387,24 @@ jobs:
           set -e
           kill "$SRV" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 pagewalk-server.log; fi
+          exit "$RC"
+      # V76-SEARCH-001 against a REAL server: the acceptance criteria are all
+      # HTTP-level ("returns 400 with EXQL_UNSUPPORTED_FIELD"), and the defect
+      # was precisely that an internally-detected refusal never became one. The
+      # engine half of this gate also runs in the DB job; this step is the half
+      # that can only be proved by asking the route.
+      - name: 'A refused ExQL query is a 400, not a no-match (v76 SEARCH-001, over HTTP)'
+        run: |
+          set -e
+          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5211 node dist/index.js > v76-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5211/api/health && break; sleep 2; done
+          set +e
+          npx tsx tests/v76-exql-refusal-contract.test.ts http://127.0.0.1:5211 firstuser@local.test 'FirstUser1234!'
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -40 v76-server.log; fi
           exit "$RC"
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
