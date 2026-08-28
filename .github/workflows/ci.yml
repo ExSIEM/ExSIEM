@@ -198,6 +198,14 @@ jobs:
         run: npx tsx tests/v74-soar-execution-policy.test.ts
       - name: A commit on main gets a verdict (concurrency never cancels a main run mid-flight)
         run: npx tsx tests/ci-main-runs-are-not-cancelled.test.ts
+      - name: Free threat-feed catalogue (coherent entries, no key-requiring feed auto-seeded, no unearned verification claim)
+        run: npx tsx tests/threat-feed-catalogue.test.ts
+      # The parser that keeps a feed's provenance honest. Every text feed used to
+      # go through the abuse.ch CSV parser, which stamps source "abusech",
+      # confidence 80 and threat level "high" on everything it reads — so adding
+      # a dozen publishers through it would have filed all of them under abuse.ch.
+      - name: Plain-list feed parser (publisher attribution, per-feed confidence, comment conventions)
+        run: npx tsx tests/threat-feed-plaintext-parser.test.ts
       - name: System Health tells verified from unproven from not-configured (no "all systems healthy" without evidence)
         run: npx tsx tests/health-status-truthfulness.test.ts
       # This gate already existed and already caught maintenance_check_state being

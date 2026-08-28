@@ -3,6 +3,91 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1177.0] - 2026-08-28
+
+### Two feeds became sixteen, and the parser stopped lying about who said so
+
+The install shipped **two** threat-intel feeds, both from abuse.ch, both seeded
+silently. For a platform whose premise is matching observed traffic against
+known-bad indicators, that is one publisher's worth of coverage and an operator
+left to find, format and register everything else by hand.
+
+`server/threatFeedCatalogue.ts` is now the list an analyst would otherwise
+assemble: **16 free public feeds**, of which **8 are seeded on a fresh install
+across 5 independent publishers** — botnet C2 (abuse.ch Feodo, SSL Blacklist),
+malware distribution (URLhaus), attacker reputation (Blocklist.de, CINS Army,
+Emerging Threats) and OSINT (DigitalSide IPs and domains). Catalogued and one
+click away: ThreatFox, Spamhaus DROP, FireHOL Level 1, OpenPhish, Phishing Army,
+DigitalSide URLs, Botvrij, and the Tor exit list.
+
+#### The part that made it more than a list of URLs
+
+Every text feed went through `parseAbuseCHCSV`, which hardcodes
+`source: "abusech"`, `tags: ["abuse.ch", …]`, `confidence: 80` and
+`threatLevel: "high"`. Correct for the two feeds it was written for. Push
+Blocklist.de or Spamhaus through it and every indicator arrives filed under
+**abuse.ch's name** with a confidence nobody assessed — so an analyst filtering
+by source, or weighing what an alert is worth, reads a fabricated provenance. In
+a SIEM the provenance *is* the evidence, so adding feeds without fixing that
+would have been worse than adding none.
+
+`parsePlainList` carries the publisher's real attribution, and the catalogue
+gives each feed its **own** confidence: 90 for a curated C2 list, 60 for a
+high-volume list of hosts that touched a honeypot, 95 for Spamhaus DROP, and 40
+for the Tor exit nodes — which are tagged `context`, not `malware`, at threat
+level `low`, because Tor use is not an attack and scoring it like C2
+infrastructure manufactures incidents out of privacy-conscious users. A feed the
+catalogue does not recognise is attributed to itself at a modest 50; it never
+inherits a catalogued publisher's name or score.
+
+Two things the licence field decides rather than a footnote: a feed whose terms
+restrict commercial use (Spamhaus DROP, OpenPhish community, Phishing Army) is
+catalogued but **never seeded**, and neither is one that needs an account key —
+seeding it would poll, fail authentication, and leave a red feed in every new
+tenant nobody asked for.
+
+Also fixed while adding abuse.ch feeds: `feedAuthHeaders` sent an abuse.ch key as
+`Authorization: Bearer`. abuse.ch authenticates with its own `Auth-Key` header,
+so an operator could paste a valid key and still watch the feed fail, with
+nothing saying the key was never presented.
+
+`GET /api/threat-intel/catalogue` browses it; `POST
+/api/threat-intel/catalogue/:key/enable` enables one by its stable key. The URL
+and format come from the catalogue and never from the request body, so the
+endpoint cannot register an arbitrary URL under a trusted publisher's name.
+
+#### Both gates caught a defect in this change before CI could
+
+`tests/threat-feed-plaintext-parser.test.ts` (36) found that stripping `//` as a
+comment delimiter **cut every URL at its scheme** — `https://host/path` became
+`https:`, which classifies as nothing, inherited the feed's fallback type, and
+would have been ingested as a column of bogus "IP" indicators. URL feeds are most
+of the point of a malware-distribution list. Comments are now stripped only where
+one can start: at line-start, or after whitespace — so `#` fragments and `;` path
+parameters survive too.
+
+`tests/threat-feed-catalogue.test.ts` (27) failed on its first run because its own
+licence matcher read CINS's "free for **commercial and non-commercial** use" as a
+restriction. The test was wrong, not the catalogue: a licence check that cannot
+tell a grant from a limit would push genuinely free feeds out of the seeded set.
+
+Shown red, five ways: routing plaintext back through the abuse.ch parser fails 6
+assertions (reporting `source: "abusech"` and `confidence: 80` by name); the naive
+comment split fails 4; auto-seeding a key-requiring feed fails 1; claiming an
+unearned `verified: true` fails 1; and inflating the README's feed count or its
+seeded count each fail the claims gate, now extended to recompute both from the
+catalogue the way it already does for parsers, rules and playbooks.
+
+**Verified here:** all three gates green with every red-proof; 121 gates that read
+any file this change touches, all green; `tsc` clean. **Not exercisable here — and
+this matters:** not one feed URL was fetched. This environment's egress proxy
+answers 403 to CONNECT for every one of these hosts, so the catalogue's URLs,
+formats and licences are recorded from publisher documentation, not from a
+response. Every entry carries `verified: false` to say so and a gate enforces
+that no entry claims otherwise. A feed's real reachability is established by its
+first poll, which marks the feed `error` with the HTTP status rather than
+reporting a successful poll of nothing.
+
 ## [2.1176.0] - 2026-08-28
 
 ### The matrix stopped answering, and nothing failed to say so

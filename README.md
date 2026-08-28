@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1176.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1177.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -64,6 +64,20 @@ Lumberjack v2** · **server-side file tailing** · 18 EDR/SaaS pull integrations
 (S3 + CloudWatch Logs) · **Azure Event Hub** (via its Kafka endpoint) — and OTLP /
 HEC / webhook / CEF / LEEF **egress**, so it can run in shadow mode beside your
 current SIEM.
+
+**Threat intelligence you don't have to assemble:** 16 free public feeds ship as a
+catalogue — botnet C2 (abuse.ch Feodo, SSLBL), malware distribution (URLhaus,
+ThreatFox), attacker reputation (Blocklist.de, CINS, Emerging Threats), hijacked
+networks (Spamhaus DROP, FireHOL), phishing (OpenPhish, Phishing Army) and OSINT
+(DigitalSide, Botvrij) — with eight enabled on a fresh install across five
+independent publishers. Each entry records its publisher, licence, indicator kind
+and its **own** confidence, so an alert says who vouched for the indicator and how
+much that is worth; a curated C2 list and a high-volume scanner list are not the
+same evidence and no longer score the same. Feeds whose licence restricts
+commercial use, or that need a free account key, are catalogued but never enabled
+for you. Browse them at `GET /api/threat-intel/catalogue`, enable one with
+`POST /api/threat-intel/catalogue/:key/enable`
+([guide](docs/THREAT_INTELLIGENCE_GUIDE.md#free-feed-catalogue)).
 
 **Response that actually responds:** SOAR containment dispatches to real effectors
 in priority order — the endpoint agent's own host firewall (HMAC-signed action
@@ -152,7 +166,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1176.0):** Main had stopped answering. `cancel-in-progress: true` applied to every ref, and with several sessions releasing minutes apart each push killed the run still in flight — five consecutive runs after 2.1170.0 completed as `cancelled`, carrying two sessions' defect fixes and a rules change, without a single job ever failing. Cancelling a superseded run is right on a branch nobody has merged; on main every commit is already in, and its run is the only chance to learn whether it works. Pushes to main now queue; every other ref still cancels its own superseded run.
+> **Latest (2.1177.0):** Two threat-intel feeds became sixteen. A catalogue of free public sources — botnet C2, malware distribution, attacker reputation, hijacked networks, phishing, OSINT — with eight enabled on a fresh install across five independent publishers instead of one. Each records its publisher, licence, indicator kind and its **own** confidence, because a curated C2 list and a high-volume scanner list are not the same evidence. That required a parser: every text feed previously went through the abuse.ch CSV reader, which stamps `source: "abusech"`, confidence 80 and threat level "high" on everything it reads — so adding a dozen publishers through it would have filed all of them under abuse.ch's name with a score nobody assessed.
+
+> **2.1176.0**: Main had stopped answering. `cancel-in-progress: true` applied to every ref, and with several sessions releasing minutes apart each push killed the run still in flight — five consecutive runs after 2.1170.0 completed as `cancelled`, carrying two sessions' defect fixes and a rules change, without a single job ever failing. Cancelling a superseded run is right on a branch nobody has merged; on main every commit is already in, and its run is the only chance to learn whether it works. Pushes to main now queue; every other ref still cancels its own superseded run.
 
 > **2.1175.0** — **Text a parser damaged, rather than left thin.** A CloudTrail record now names the AWS service that emitted the call, so an account leaving an organisation is finally visible to the rule written for it. A PowerShell script block no longer claims it was truncated when it wasn't — and is no longer cut at 100 characters when it is. Windows Defender's syslog form now populates the same columns its JSON form always did.
 

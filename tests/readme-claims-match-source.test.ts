@@ -265,6 +265,32 @@ async function main(): Promise<void> {
       `no headline count is written as "N+"  [${headline.slice(headline.indexOf("|") + 1).trim().slice(0, 90)}…]`);
   }
 
+  console.log("\n=== the threat-feed catalogue counts are the catalogue's own ===");
+  {
+    // Same failure mode as "400+ playbooks" against an actual 52: a feed count
+    // is easy to write once and never revisit, and it drifts upward. Recompute
+    // it from the catalogue rather than trusting the sentence.
+    const cat = await import("../server/threatFeedCatalogue");
+    const total = cat.FEED_CATALOGUE.length;
+    const seeded = cat.defaultCatalogueFeeds().length;
+    const publishers = new Set(cat.defaultCatalogueFeeds().map((f: any) => f.publisher)).size;
+
+    for (const m of readme.matchAll(/(\d[\d,]*)\+?\s+free public feeds/gi)) {
+      ok(Number(m[1].replace(/,/g, "")) === total,
+        `README claim "${m[0].trim()}" matches the ${total} feeds the catalogue ships`);
+    }
+    for (const m of readme.matchAll(/with\s+(\w+)\s+enabled on a fresh install/gi)) {
+      const words: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+      const claimed = words[m[1].toLowerCase()] ?? Number(m[1]);
+      ok(claimed === seeded, `README claim "${m[0].trim()}" matches the ${seeded} feeds actually seeded`);
+    }
+    for (const m of readme.matchAll(/across\s+(\w+)\s+independent publishers/gi)) {
+      const words: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 };
+      const claimed = words[m[1].toLowerCase()] ?? Number(m[1]);
+      ok(claimed === publishers, `README claim "${m[0].trim()}" matches the ${publishers} distinct seeded publishers`);
+    }
+  }
+
   console.log("\n=== the version surfaces agree, so the front door names this build ===");
   {
     const version = read("VERSION").trim();
