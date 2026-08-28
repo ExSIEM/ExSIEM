@@ -608,7 +608,23 @@ export function parseADFS(line: string): NormalizedLog | null {
     source: "adfs",
     level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: line.replace(/^.*(ADFS|AD\s*FS)\s*/i, "").substring(0, 300),
+    // `line.replace(/^.*(ADFS|AD\s*FS)\s*/i, "")` — `^.*` is GREEDY, so it ran to
+    // the LAST "adfs" on the line, which on a real record is inside the hostname
+    // `adfs-01.corp.example`. Every message began mid-hostname: "-01.corp.example
+    // Token Validation Failed …". And the replace DELETES the matched token, so
+    // the literal string "ADFS" — including `Microsoft-Windows-ADFS`, the event
+    // provider — was cut out of the text. The shipped rule for this product,
+    // "ADFS Authentication Failure", matches on `ADFS.*token.*fail` and
+    // `Microsoft-Windows-ADFS.*fail`: the parser was removing the exact token the
+    // only rule written for it keys on. 300 chars then cut the record before its
+    // own reason ("Error: ID4063 … incorrect username or password").
+    //
+    // Strip the RFC-3164 header — which is what this was reaching for — and keep
+    // the event.
+    message: line
+      .replace(/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+/, "")
+      .trim()
+      .substring(0, 600),
     sourceIp: safeIp(kv.clientIP || kv.ipAddress || extractIPs(line)[0]),
     action: isFailure ? "deny" : "allow",
     user: safeUser(kv.upn || kv.user || kv.username

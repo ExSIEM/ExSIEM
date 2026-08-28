@@ -4326,6 +4326,20 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
     // through to "info", so a Medium EDR alert was tagged identically to a routine info log
     // (under-triage). Map the enum explicitly, like the sibling SentinelOne path.
     const dsev = String(obj.Severity ?? "").toLowerCase();
+    // The alerts API nests the artefacts under `Evidence[]` — capital E, a
+    // different spelling and a different shape from the advanced-hunting columns
+    // read below. The alert "Suspicious credential dumping via LSASS access"
+    // carries Evidence[{fileName:"procdump64.exe"}], and the message was the
+    // title alone. "LSASS Process Memory Accessed" (critical) needs BOTH `lsass`
+    // and a dumping indicator — its alternation lists `\bprocdump` — so the rule
+    // had one half of its evidence in the title and the other half in a nested
+    // array no rule can read.
+    const defEvidence: any[] = Array.isArray(obj.Evidence) ? obj.Evidence
+      : Array.isArray(obj.evidence) ? obj.evidence : [];
+    const defEvFile = defEvidence.find((e: any) => typeof e?.fileName === "string"
+      && e.fileName.trim())?.fileName;
+    const defEvCmd = defEvidence.find((e: any) => typeof e?.processCommandLine === "string"
+      && e.processCommandLine.trim())?.processCommandLine;
     const defenderLevel: "error" | "warn" | "info" | "debug" =
         dsev === "high" ? "error"
       : dsev === "medium" ? "warn"
@@ -4351,8 +4365,8 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
       // named after it. Compose, do not choose.
       message: [obj.Title || obj.Description || obj.AlertName || obj.ActionType || "",
                 obj.Title || obj.Description || obj.AlertName ? (obj.ActionType ?? "") : "",
-                obj.FileName || obj.InitiatingProcessFileName || "",
-                obj.ProcessCommandLine || obj.InitiatingProcessCommandLine || "",
+                obj.FileName || obj.InitiatingProcessFileName || defEvFile || "",
+                obj.ProcessCommandLine || obj.InitiatingProcessCommandLine || defEvCmd || "",
                 obj.InitiatingProcessFileName && obj.FileName ? `parent=${obj.InitiatingProcessFileName}` : "",
                 obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : "",
                ].filter(Boolean).join(" ").trim()

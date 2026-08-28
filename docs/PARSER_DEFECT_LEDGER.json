@@ -1990,6 +1990,30 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "adfs-greedy-replace-deleted-the-product-name-its-own-rule-matches",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "defender-alerts-api-evidence-array-never-reached-the-message",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "tenable-ot-read-event-not-event-type-so-the-fallback-always-won",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "barracuda-cloudgen-block-never-said-what-it-blocked",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

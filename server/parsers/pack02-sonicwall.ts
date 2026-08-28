@@ -3878,7 +3878,22 @@ export function parseBarracudaNGFW(line: string): NormalizedLog | null {
     source: "barracuda-ngfw",
     level: /block|deny|drop|alert/i.test(action) ? "warn" : "info",
     category: /IPS|intrusion/i.test(kv.Type || "") ? "ids" : "firewall",
-    message: `${kv.Type || kv.type || "TRAFFIC"} ${action} ${kv.Application || kv.Service || kv.dstService || ""} src=${srcIp} dst=${dstIp}`,
+    // The destination PORT, the protocol and the rule that made the decision
+    // were parsed into `kv`, filed into typed columns, and left out of the
+    // message — and 1412 of the 1440 shipped rule conditions match on `message`.
+    // A firewall block reading "FWD Blocked  src=193.169.255.34 dst=10.70.1.15"
+    // does not say what was blocked or by which rule: 1433 (SQL Server) from a
+    // hostile source was indistinguishable in the searchable text from any other
+    // deny. The empty gap between "Blocked" and "src=" is the absent service.
+    message: [kv.Type || kv.type || "TRAFFIC",
+              action,
+              kv.Application || kv.Service || kv.dstService || "",
+              srcIp ? `src=${srcIp}` : "",
+              dstIp ? `dst=${dstIp}` : "",
+              dstPort ? `dport=${dstPort}` : "",
+              kv.Protocol || kv.proto ? `proto=${kv.Protocol || kv.proto}` : "",
+              kv.rule || kv.Rule ? `rule=${kv.rule || kv.Rule}` : "",
+             ].filter(Boolean).join(" ").slice(0, 500),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
