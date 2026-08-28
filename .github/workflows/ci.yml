@@ -808,6 +808,8 @@ jobs:
         run: npx tsx tests/network-baseline-robust.test.ts
       - name: Deception cross-tenant path collision (a custom decoy path taken by another tenant is refused 409; built-in shared paths exempt; create + patch)
         run: npx tsx tests/deception-path-collision.test.ts
+      - name: Deception DDL has one source (ensureDeceptionTables is the only honeypots/deception_events CREATE; no test keeps a copy that can drift)
+        run: npx tsx tests/deception-ddl-single-source.test.ts
       - name: Active-response blast-radius breaker (default-off per-tenant cap on destructive actions; reversals exempt; counter tenant/type/window-scoped)
         run: npx tsx tests/active-response-breaker.test.ts
       - name: Offense storm breaker (per-tenant cluster-wide cap on automated offense creation; every automated creator gated before its NEW-offense insert; AI-batch find-or-reuse dedup)
