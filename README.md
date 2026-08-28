@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1177.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1178.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -166,7 +166,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1177.0):** Two threat-intel feeds became sixteen. A catalogue of free public sources — botnet C2, malware distribution, attacker reputation, hijacked networks, phishing, OSINT — with eight enabled on a fresh install across five independent publishers instead of one. Each records its publisher, licence, indicator kind and its **own** confidence, because a curated C2 list and a high-volume scanner list are not the same evidence. That required a parser: every text feed previously went through the abuse.ch CSV reader, which stamps `source: "abusech"`, confidence 80 and threat level "high" on everything it reads — so adding a dozen publishers through it would have filed all of them under abuse.ch's name with a score nobody assessed.
+> **Latest (2.1178.0):** A refused query is not a no-match. `iocs tag:NO-SUCH | head 50` came back HTTP 200 with `totalCount: 0`, no error and no warnings — the executor had correctly rejected a field the IOC source cannot filter on, and `performAiLogSearch` never checked `result.success`, so the refusal arrived as a search with a summary and a risk verdict attached. For a threat hunter those readings are opposites: "0 results" means the indicator is not there and you stop; "your predicate was invalid" means fix it and look again. Refusals now propagate to the 400 contract the route already used for an unknown pipe command, carrying the rejected field and the ones the source accepts.
+
+> **2.1177.0**: Two threat-intel feeds became sixteen. A catalogue of free public sources — botnet C2, malware distribution, attacker reputation, hijacked networks, phishing, OSINT — with eight enabled on a fresh install across five independent publishers instead of one. Each records its publisher, licence, indicator kind and its **own** confidence, because a curated C2 list and a high-volume scanner list are not the same evidence. That required a parser: every text feed previously went through the abuse.ch CSV reader, which stamps `source: "abusech"`, confidence 80 and threat level "high" on everything it reads — so adding a dozen publishers through it would have filed all of them under abuse.ch's name with a score nobody assessed.
 
 > **2.1176.0**: Main had stopped answering. `cancel-in-progress: true` applied to every ref, and with several sessions releasing minutes apart each push killed the run still in flight — five consecutive runs after 2.1170.0 completed as `cancelled`, carrying two sessions' defect fixes and a rules change, without a single job ever failing. Cancelling a superseded run is right on a branch nobody has merged; on main every commit is already in, and its run is the only chance to learn whether it works. Pushes to main now queue; every other ref still cancels its own superseded run.
 

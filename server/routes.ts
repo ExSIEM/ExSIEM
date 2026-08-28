@@ -889,6 +889,24 @@ function describeModelTestFailure(error: any, model: any): string {
 // AI Log Search Implementation — powered by ExQL
 // Translates natural language → ExQL → executes against real DB
 // Works with or without LLM configured
+/**
+ * A query the ExQL executor refused. Carries the engine's structured detail so
+ * the route can answer with a machine-readable client error rather than a 500
+ * or, worse, a successful-looking empty result. See the throw site in
+ * performAiLogSearch for why this is an exception and not a return value.
+ */
+class ExQLExecutionFailure extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+    readonly exqlSource?: string,
+    readonly supportedFields?: string[],
+  ) {
+    super(message);
+    this.name = "ExQLExecutionFailure";
+  }
+}
+
 async function performAiLogSearch(query: string, filters: {
   timeRange?: string;
   startDate?: string;
@@ -963,6 +981,31 @@ async function performAiLogSearch(query: string, filters: {
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
   const result = await executeExQL(exqlQuery, tenantId ?? null);
+
+  // Step 2·0: a REFUSED query is not a no-match (V76-SEARCH-001).
+  //
+  // executeExQL catches every throw and returns { success: false, error }. Every
+  // step below — the zero-result consistency probe, the summary, the risk
+  // classification, the learned-query write — was reached without checking that
+  // flag, so `iocs tag:NO-SUCH | head 50` came back HTTP 200 with totalCount 0,
+  // no error and no warnings. The executor had correctly identified the field as
+  // unsupported and said so in a log line nobody reads.
+  //
+  // The two readings are opposites for a threat hunter: "0 results" means the
+  // indicator is not there and they stop; "your predicate was invalid" means fix
+  // it and look again. The same route already answers `| frobnicate` with a 400,
+  // so this is not a new contract — it is the existing one applied to
+  // execution-time validation as well as parse-time.
+  //
+  // Thrown rather than returned so it cannot be mistaken for a result on the way
+  // out, and so the sweep path's per-tenant catch records it as an error instead
+  // of a clean zero.
+  if (!result.success) {
+    throw new ExQLExecutionFailure(
+      result.error || "The query could not be executed.",
+      result.errorCode, result.errorSource, result.supportedFields,
+    );
+  }
 
   // Step 2a: Ingest-to-search consistency contract (B50-UI-002). A zero-result
   // answer over a tenant whose relational evidence store DOES contain matching
@@ -10552,6 +10595,20 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(searchResult);
     } catch (error: any) {
+      // A refused query is the ANALYST's error, not a server fault, and it gets
+      // the same client-error contract the route already uses for an unknown
+      // pipe command. Deliberately carries no aiSummary and no risk
+      // classification: there was no search to summarise, and a risk verdict on
+      // a query that never ran is exactly the false reassurance V76-SEARCH-001
+      // is about.
+      if (error instanceof ExQLExecutionFailure) {
+        return res.status(400).json({
+          error: error.message,
+          ...(error.code ? { code: error.code } : {}),
+          ...(error.exqlSource ? { source: error.exqlSource } : {}),
+          ...(error.supportedFields ? { supportedFields: error.supportedFields } : {}),
+        });
+      }
       routeLog.error(`AI log search error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to perform AI log search" });
     }

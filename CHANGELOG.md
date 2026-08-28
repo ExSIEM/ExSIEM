@@ -3,6 +3,72 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1178.0] - 2026-08-28
+
+### V76-SEARCH-001 — the executor refused, and the analyst was told "no results"
+
+The v76 external validation submitted this direct ExQL to `POST /api/logs/ai-search`:
+
+    iocs tag:V76-NO-SUCH-TAG | head 50
+
+and got back **HTTP 200, `totalCount: 0`, no `error`, no `warnings`** — plus a
+summary and a risk classification.
+
+Nothing had gone wrong in the engine. The parser resolves `tag:` to `category`,
+which IOC entries do not carry, and the `iocs` source correctly refuses a field
+it cannot filter on — that refusal is what keeps v74's defect fixed, where an
+unsupported predicate was silently dropped and the whole 15,748-row IOC corpus
+came back looking like a match. The engine threw, `executeExQL` turned the throw
+into `{ success: false, error }`, and then `performAiLogSearch` never looked at
+the flag. Every step downstream — the zero-result consistency probe, the
+summary, the risk verdict, the active-learning write — ran on a query that had
+never executed.
+
+For a threat hunter the two readings are opposites. *No results* means the
+indicator is not there, and they stop looking. *Your predicate was invalid* means
+fix it and look again. The route already answered `logs last 24h | frobnicate`
+with a 400, so the contract existed — it simply had not been extended from
+parse-time validation to execution-time validation.
+
+`performAiLogSearch` now throws on `!result.success` before any of that, and the
+route maps it to the same 400, carrying real structure rather than prose:
+
+```json
+{ "error": "Unsupported field \"tag\"/\"category\" for the iocs source. …",
+  "code": "EXQL_UNSUPPORTED_FIELD", "source": "iocs",
+  "supportedFields": ["value","type","severity","source","isActive","confidence"] }
+```
+
+The engine's IOC branch throws a typed `ExQLUnsupportedFieldError` so that detail
+survives the catch as data, and `ExQLResult` carries `errorCode`, `errorSource`
+and `supportedFields` alongside `error`. It is thrown rather than returned so it
+cannot be mistaken for a result on the way out, and so the superadmin sweep
+path's per-tenant catch records it as an error instead of a clean zero.
+
+Four things deliberately did **not** change: a valid IOC query that genuinely
+matches nothing still returns a qualified 200 zero — swapping one lie for another
+would be no fix; an unknown `where` field keeps its graceful empty-plus-warning
+behaviour, which the v76 report explicitly asked be preserved; `frobnicate` keeps
+its existing 400 shape; and the IOC allowlist itself is untouched.
+
+`tests/v76-exql-refusal-contract.test.ts` pins both layers, because the defect
+needed both to be wrong. The engine half (17 assertions, DB-backed) checks the
+typed refusal and that valid zero-results still succeed. The HTTP half runs
+against a **real booted server** — the v76 acceptance criteria are all HTTP-level,
+and the defect was precisely that an internally-detected refusal never became
+one; without a server those checks skip *loudly* rather than passing silently.
+31/31 with a live server here.
+
+Shown red both ways: restoring the missing `result.success` check and rebuilding
+turns the live run to **7 failures** — HTTP 200, no code, no source, and a result
+payload with a summary, exactly reproducing the v76 observation; making the
+engine throw an untyped `Error` costs the 3 machine-readable assertions.
+
+**Verified here:** 31/31 against a booted production build; both red-proofs;
+`tsc` clean; 160 gates that read any file this change touches were run, and the
+three that fail do so **identically on unmodified main** — they are not caused by
+this change and are reported separately, not quietly repaired.
+
 ## [2.1177.0] - 2026-08-28
 
 ### Two feeds became sixteen, and the parser stopped lying about who said so

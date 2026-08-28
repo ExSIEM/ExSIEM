@@ -131,6 +131,30 @@ function safeRegex(pattern: string, flags = ""): RegExp | null {
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
+/**
+ * A query the executor understood well enough to REFUSE (V76-SEARCH-001).
+ *
+ * The IOC source rejects a field it cannot filter on, which is right — the
+ * alternative is the v74 defect where an unsupported predicate was dropped and
+ * the whole 15,748-row corpus came back looking like a match. But a refusal has
+ * to reach the analyst. `executeExQL` catches every throw and returns
+ * `{ success: false, error }`, and a caller that does not check `success` turns
+ * a rejected query into "0 results" — which reads as *the indicator does not
+ * exist* rather than *your predicate was invalid*. A threat hunter stops
+ * hunting on the first and fixes their query on the second.
+ *
+ * Carrying the source and its supported fields as DATA (not prose inside a
+ * message) is what lets the route answer with a machine-readable 400 the UI can
+ * act on.
+ */
+export class ExQLUnsupportedFieldError extends Error {
+  readonly code = "EXQL_UNSUPPORTED_FIELD";
+  constructor(message: string, readonly exqlSource: string, readonly supportedFields: string[]) {
+    super(message);
+    this.name = "ExQLUnsupportedFieldError";
+  }
+}
+
 export interface ExQLResult {
   success: boolean;
   query: string;
@@ -143,6 +167,14 @@ export interface ExQLResult {
   timechart?: { buckets: Array<{ _bucket: string | null; count: number; [key: string]: any }> };
   format?: "table" | "json" | "csv";
   error?: string;
+  /**
+   * Set alongside `error` when the failure is a typed refusal rather than an
+   * unexpected fault, so a caller can map it to a client error with real detail
+   * instead of pattern-matching the message.
+   */
+  errorCode?: string;
+  errorSource?: string;
+  supportedFields?: string[];
   /**
    * Non-fatal validation warnings — e.g. an unknown pipe command or an
    * unrecognized field in a `where` clause that ExQL ignored (it degrades
@@ -5020,9 +5052,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // IOC entries do not carry — name the shortcut so the analyst
             // recognizes what they typed.
             const typedAs = f.field === "category" ? `"tag"/"category"` : `"${f.field}"`;
-            throw new Error(
-              `Unsupported field ${typedAs} for the iocs source. Supported fields: ` +
-              `value, type, severity, source, isActive, confidence.`);
+            const supported = ["value", "type", "severity", "source", "isActive", "confidence"];
+            throw new ExQLUnsupportedFieldError(
+              `Unsupported field ${typedAs} for the iocs source. Supported fields: ${supported.join(", ")}.`,
+              "iocs", supported);
           }
         }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
@@ -5352,6 +5385,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       success: false, query, rows: [], totalCount: 0,
       executionMs: Date.now() - t0, columns: [],
       error: err instanceof Error ? err.message : String(err),
+      // A typed refusal keeps its detail so the caller can answer with a
+      // machine-readable client error rather than re-parsing the message.
+      ...(err instanceof ExQLUnsupportedFieldError
+        ? { errorCode: err.code, errorSource: err.exqlSource, supportedFields: err.supportedFields }
+        : {}),
     };
   }
 }
