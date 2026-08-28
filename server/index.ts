@@ -386,6 +386,11 @@ async function startServer(): Promise<void> {
   db.execute(sql.raw("ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_y INTEGER"))
     .catch((e: any) => startLog.warn(`soar_playbook_steps position_y column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Custom playbook icons (data-URL, validated/size-capped at the routes).
+  // V74-AI-002: the author's execution boundary, re-read by the engine before
+  // every step. A playbook created before this column existed has NULL, i.e.
+  // unrestricted — which is exactly its behaviour up to now, so no back-fill.
+  db.execute(sql.raw("ALTER TABLE soar_playbooks ADD COLUMN IF NOT EXISTS execution_policy JSONB"))
+    .catch((e: any) => startLog.warn(`soar_playbooks execution_policy column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE soar_playbooks ADD COLUMN IF NOT EXISTS icon TEXT"))
     .catch((e: any) => startLog.warn(`soar_playbooks icon column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Case ↔ SOAR linkage: which investigation case a run acted on, resolved at

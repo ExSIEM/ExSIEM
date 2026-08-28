@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1170.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1171.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -77,6 +77,15 @@ until you do, those steps fail naming the endpoint they wanted instead of
 reporting a containment that never happened
 ([configuration reference](docs/CONFIGURATION.md#soar-integration-endpoints)).
 
+**AI playbooks obey the boundary you set:** ask the generator for something
+local-only — "do not contact external systems", "no containment", "read-only" —
+and that becomes an enforced policy, not a sentence in a prompt. Steps that would
+reach outside are removed from the draft and named in the response, and the
+boundary is re-checked from the saved playbook on every run, so approval (which
+governs *when* a playbook executes) is never mistaken for a control over *what*
+it can reach. Set `SOAR_AI_DEFAULT_POLICY=restrictive` if you want requests that
+say nothing at all to be deny-by-default too.
+
 **Interop & assurance:** OCSF 1.1 export with real per-class mappings
 (Authentication 3002, Network 4001, HTTP 4002, DNS 4003, Process 1007, …, not a
 catch-all) · ECS normalization on every ingest path · compliance reporting for
@@ -143,7 +152,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1170.0):** The page-walk stops reporting the app's own recovery as the bug it exists to catch. `lazyWithReload` reloads a page exactly once, deliberately, when a chunk import stalls — the walker saw only "loaded twice" and called it a reload loop. It now reads the flag the app writes and tells the two apart, with the reload-loop detector shown to still fail on three, four and nine loads. Its verdict logic is a pure module with a gate; and when a route stalls, the walk now measures `/api/health` from outside the browser instead of guessing at the cause.
+> **Latest (2.1171.0):** Both v74 external-validation findings, fixed and gated. An AI offense investigation was built from `securityLogs WHERE tenantId = ? AND timestamp >= now() - 24h` and labelled "RELATED LOG EVENTS" — nothing in that query mentioned the offense, so an eight-event brute force whose evidence was three days old came back as "only a single failed attempt". It now reads the offense's own linked evidence, reports which evidence it used, and flags a narrative that contradicts it. And "do not contact external systems" is now an enforced policy rather than a sentence in a prompt: forbidden steps are stripped from the draft and refused again at execution — proven by a real HTTP listener that receives one request from an unrestricted playbook and none from a restricted one.
+
+> **2.1170.0**: The page-walk stops reporting the app's own recovery as the bug it exists to catch. `lazyWithReload` reloads a page exactly once, deliberately, when a chunk import stalls — the walker saw only "loaded twice" and called it a reload loop. It now reads the flag the app writes and tells the two apart, with the reload-loop detector shown to still fail on three, four and nine loads. Its verdict logic is a pure module with a gate; and when a route stalls, the walk now measures `/api/health` from outside the browser instead of guessing at the cause.
 
 > **2.1169.0**: the retry waiter narrowed the page-walk from **6 broken to 1** — and the one that remained proved it was not a page defect. `/sso-config` retried at 21:52:45, immediately after five other retries had each loaded in **1.2s** and after `/api/health` answered inside 2s, then timed out at 45s; the same page loads in **39–45ms locally with zero page errors**. A stall opened underneath the retry *after* the health check passed — a race a pre-flight check cannot close, only outlast. A retry now gets **120s** to navigate (150s watchdog) against the first attempt's 45s/75s. Proven by freezing the server for 70s bursts mid-walk: every navigation stall recovered.
 

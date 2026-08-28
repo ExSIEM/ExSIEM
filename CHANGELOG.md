@@ -3,6 +3,116 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1171.0] - 2026-08-28
+
+### The two v74 findings: an investigation that read the wrong rows, and a safety instruction nothing enforced
+
+Both reproduce at source. Both are fixed, gated, and each gate was shown to fail
+against the reintroduced defect.
+
+#### V74-AI-001 — the investigation was never looking at the offense
+
+`POST /api/offenses/:id/investigate` built its prompt from
+
+    securityLogs WHERE tenantId = ? AND timestamp >= now() - 24h ORDER BY ts DESC LIMIT 20
+
+and headed it **"RELATED LOG EVENTS (last 24h)"**. Nothing in that query mentions
+the offense. It is the tenant's most recent traffic, related to the offense only
+by coincidence — and when the offense's evidence is older than a day it returns
+somebody else's events, or none.
+
+v74 investigated a high-severity *Brute Force — 5 Failed Logins in 5 Minutes*
+carrying `logCount: 8`. The eight linked SSH failures sat outside the 24-hour
+window, so the model saw none of them; it was separately told **`Alert Count: 1`**,
+because the route passed `iocCount` (one IP) under that label. It reported a
+single failed attempt and leaned toward false positive. Nothing malfunctioned —
+every number the analyst read was wrong, and the platform held the right ones the
+whole time.
+
+One correction to the report: `securityLogs` has no `offenseId` column. The
+relation is the `log_offense_mapping` table that `server/offenseEvidence.ts`
+writes and that `offense.log_count` is derived from — so `logCount: 8` *means*
+eight mapping rows existed. `server/offenseInvestigationEvidence.ts` now selects
+evidence in a fixed order of decreasing certainty, and always reports which one
+it used:
+
+- **linked** — rows joined through `log_offense_mapping`, via the existing
+  tenant-guarded `storage.getLogsByOffense`, with no time window at all.
+- **entity_fallback** — no mapping rows: a query over the offense's *own*
+  artifacts (IPs, users) bounded by the offense's *own* `first_seen…last_updated`
+  ±60m. Never the wall clock.
+- **insufficient** — neither produced anything. Said plainly, so the model
+  reasons about an absence instead of inventing a presence.
+
+The prompt now states its own scope ("8 event(s) belong to this offense; 8
+included"), names `Linked Event Count` and `IOC Count` separately, and the
+response carries `evidenceMode`, `eventCount`, `iocCount`, `sampledEventCount`,
+`evidenceWindow` and `evidenceSelector` — in the template branch too, and in the
+audit record as counts and field names only. A narrative that contradicts its
+evidence ("only one failed attempt" against eight) is **flagged, never
+rewritten**: the analyst sees the model's words and the contradiction.
+
+`tests/v74-offense-investigation-evidence.test.ts`, 34 assertions on a live
+database, is the report's own acceptance matrix. Reintroducing the tenant-wide
+24-hour query turns 11 red — including *"the event count is EIGHT — got 0"* and
+*"recent tenant traffic is NEVER substituted for the offense's evidence"*.
+
+#### V74-AI-002 — the safety instruction was advice to a model
+
+The v74 request said, in the description itself: *"Do not contact external
+systems or take containment actions."* The saved draft contained
+`send_notification`, `channel: "email"`, carrying the offense title, source IP
+and case context. Correctly stored disabled and dry-run clean — but a
+`send_notification` with no explicit `webhookUrl` is routed by the engine to
+**every configured tenant notification integration**, so enabling a playbook the
+analyst had asked to be local-only could push incident detail to email, chat and
+paging.
+
+The instruction reached the model as prose and nothing downstream read it again.
+`server/soarExecutionSurface.ts` is now the enforcement point: every action the
+generator can emit and every action the engine can execute is classified as
+`local`, `external_notification`, `external_integration` or `containment`, with
+unknown actions failing **closed**. A typed `executionPolicy` field on the
+generate route is authoritative; constraints in the description are still read
+and can only tighten it. Forbidden steps are removed at validation with a
+`policyAdjustments` report, every surviving step is labelled with its surface,
+the policy is persisted on the playbook, and the engine re-reads it before every
+step — so approval, which governs *when* a playbook runs, is never mistaken for
+a control over *what* it may reach. A refused step is recorded, not dropped.
+
+Deriving a policy from text is clause-scoped, not adjacency-matched, because the
+v74 sentence is one negation covering two surfaces six words apart behind an
+"or" — a first draft honoured half of the one sentence this defect is about, and
+the gate caught it. A refusal stops at a contrast, so *"do not block the IP, but
+notify the SOC"* refuses containment and leaves the notification alone.
+
+`tests/v74-soar-execution-policy.test.ts` (78 assertions) puts the exact v74
+model output through the real validator; `tests/v74-soar-policy-execution.test.ts`
+(14, live database) stands up an **actual HTTP listener** as a tenant connector
+and runs the engine at it. The unrestricted playbook delivers one request
+carrying the incident content; the restricted one delivers **zero**, including
+down the approved-resume path and after a policy is added to an existing
+playbook. The positive control is the point: "zero requests" cannot fail if
+delivery never worked, and it is what lets the negative assertion mean anything.
+
+Two of these gates could not fail on first writing — one asserted the engine's
+behaviour with a regex on `soarEngine.ts` and stayed green while the gate was
+disabled with `if (false && …)`, the other tested the helper instead of the
+wiring. Both were rebuilt and re-proved.
+
+`SOAR_AI_DEFAULT_POLICY` (default `permissive`) decides only what an unrestricted
+request may author; `restrictive` makes those deny-by-default. The report
+suggests deny-by-default outright — that is offered, not imposed, because
+silently stripping the notification step out of every response playbook the
+product has ever generated is a different surprise from the one being fixed. An
+**explicit** refusal is enforced either way.
+
+**Verified here:** both gates green with all six red-proofs; 12 SOAR suites,
+`deploy-migration-lifecycle`, `v71-fixes`, `v73-ai-summary-provenance`,
+`api-surface`, and both docs gates green; `tsc` clean. **Not exercisable here:**
+a live model provider — the investigation's narrative path is pinned by the
+evidence contract and the contradiction guard, not by a real completion.
+
 ## [2.1170.0] - 2026-08-27
 
 ### The walker was calling the app's recovery a defect, and measuring nothing

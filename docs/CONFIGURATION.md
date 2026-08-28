@@ -333,6 +333,15 @@ API lives before it can run. 27 of the 52 shipped playbooks carry at least one.
 |---|---|---|
 | `SOAR_INTEGRATION_BASE_URL` | *(unset)* | Base URL a SOAR `api_call` step's relative endpoint is resolved against (e.g. `https://soar-gw.internal.example`). While unset, any step with a relative endpoint fails with the endpoint it wanted and this variable's name — it is never reported as success. A step whose endpoint is already an absolute `https://` URL ignores this setting entirely. |
 | `SOAR_SCRIPTS_DIR` | `/opt/exsiem/scripts` | Directory holding the pre-approved `run_script` scripts. A step runs `<name>.sh` from here; nothing outside this directory is executable, and names are restricted to `[a-zA-Z0-9_-]`. |
+| `SOAR_AI_DEFAULT_POLICY` | `permissive` | What an AI playbook-generation request that states **no** constraint is allowed to author. `permissive` (default) lets a generated draft notify, call external APIs and contain, as it always has. `restrictive` makes every request deny-by-default — a caller must opt in per request with the `executionPolicy` field. This setting only decides the **absence** of an instruction: a request that explicitly says "local only", "do not notify" or "no containment" is enforced either way, and enforcement is re-applied from the persisted policy on every execution. |
+
+An AI-generated playbook records the boundary its author asked for, and the
+engine re-reads it before every step: approval controls **when** a playbook runs,
+never **what** it may reach, so a draft saved as local-only cannot become an
+external delivery path through a later step edit, a direct API write, or a
+notification integration configured after the fact. A step refused this way is
+recorded in the execution log with the surface it wanted and why it was withheld
+— never silently dropped.
 
 The SSRF guard applies to the resolved URL exactly as it does to any other
 outbound SOAR request: private, loopback and cloud-metadata addresses are refused

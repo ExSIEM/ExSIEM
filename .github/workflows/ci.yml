@@ -179,6 +179,8 @@ jobs:
       # one-shot self-heal reported as the reload loop the walker exists to catch.
       - name: Page-walk verdicts (stall vs self-heal vs the reload loop it must still catch)
         run: npx tsx tests/page-walk-classification.test.ts
+      - name: 'AI SOAR authoring policy: an explicit "no external systems" is enforced, not passed to the model as prose (v74 AI-002)'
+        run: npx tsx tests/v74-soar-execution-policy.test.ts
       - name: System Health tells verified from unproven from not-configured (no "all systems healthy" without evidence)
         run: npx tsx tests/health-status-truthfulness.test.ts
       # This gate already existed and already caught maintenance_check_state being
@@ -1113,6 +1115,14 @@ jobs:
         run: npx tsx tests/fresh-boot-detection.test.ts
       - name: AI search relaxes inferred facets instead of hiding evidence (v73 AI-001 — a model-invented category ANDed known rows out of the result, returned as an unqualified zero)
         run: npx tsx tests/v73-ai-search-relaxation.test.ts
+      - name: AI investigation is grounded in the OFFENSE's evidence (v74 AI-001 — a tenant-wide 24h sample reported an 8-event brute force as one failed attempt)
+        run: npx tsx tests/v74-offense-investigation-evidence.test.ts
+      # Stands up a real HTTP listener as a tenant notification connector and runs
+      # the engine against it: the restricted playbook must deliver NOTHING, and
+      # the identical unrestricted one MUST deliver — the positive control is what
+      # makes "zero requests" able to fail at all.
+      - name: A policy-restricted playbook sends nothing to a configured endpoint (v74 AI-002, end to end)
+        run: npx tsx tests/v74-soar-policy-execution.test.ts
       # This gate lived in typecheck-and-tests, where no DATABASE_URL exists and
       # it silently skipped on every run — 25 rules landed without scenarios and
       # nothing said so. It needs the seeded pack, so it runs here, after the
