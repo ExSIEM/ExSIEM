@@ -2014,6 +2014,42 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "cloudtrail-eventsource-never-reached-the-message",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "powershell-4104-empty-path-left-a-gap-not-the-fallback",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "powershell-4104-claimed-truncation-that-never-happened",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "powershell-4104-script-block-cut-at-100-chars",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "defender-syslog-shape-extracted-none-of-what-the-json-shape-did",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kubernetes-secret-rule-counted-aws-secretsmanager-calls",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

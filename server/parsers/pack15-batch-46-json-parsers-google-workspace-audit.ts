@@ -963,7 +963,24 @@ export function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
     source: computer ?? "powershell",
     level: isSuspicious ? "error" : eidStr === "4104" ? "warn" : "info",
     category: "endpoint",
-    message: `PowerShell [EID ${eidStr}]${isSuspicious ? " [SUSPICIOUS]" : ""}${isEncoded ? " [ENCODED]" : ""}: ${path ?? "script block"}${user ? ` user=${user}` : ""}${scriptText ? " script=" + scriptText.slice(0, 100) + "..." : ""}`,
+    // Three defects in one template.
+    //
+    // `${path ?? "script block"}` — the PowerShell/Operational channel sends
+    // `"Path": ""` for an interactive script block, and `??` falls back only on
+    // null/undefined, never on an empty string. So the fallback was unreachable
+    // on the shape that needs it and every 4104 rendered a gap: "[SUSPICIOUS]:
+    // user=CORP\amcguire".
+    //
+    // `+ "..."` was appended UNCONDITIONALLY, whether or not anything was cut.
+    // A 74-character script block was reported as `…stage2.ps1')...`, telling a
+    // responder there is more to find when there is not, and handing them a
+    // command string that is not what ran.
+    //
+    // …and 100 characters is well inside a real loader one-liner. `message` is
+    // what 1412 of the 1440 shipped rule conditions match on, so every token
+    // past character 100 of a script block was unsearchable. 500 is the cap this
+    // repo already uses for a command line, which is the same kind of artefact.
+    message: `PowerShell [EID ${eidStr}]${isSuspicious ? " [SUSPICIOUS]" : ""}${isEncoded ? " [ENCODED]" : ""}: ${path || "script block"}${user ? ` user=${user}` : ""}${scriptText ? " script=" + scriptText.slice(0, 500) + (scriptText.length > 500 ? "…" : "") : ""}`,
     user: safeUser(user),
     hostname: computer,
     // A downloader's stage-2 host is the whole point of catching a 4104. When

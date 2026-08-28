@@ -1443,7 +1443,14 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects bulk listing or reading of Kubernetes secrets which may expose credentials, API keys, and certificates.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bget|\\blist|\\bwatch).*secrets|kubectl.*get.*secret|secrets.*enumerat)" },
+      // `secrets` unanchored also matches `secretsmanager`, so this Kubernetes
+      // rule was counting AWS Secrets Manager `GetSecretValue` calls into its
+      // per-user threshold: five of those from one IAM principal would raise
+      // "Kubernetes Secret Enumeration" on an estate with no Kubernetes at all.
+      // A word boundary keeps every real form — `list secrets/`, `get
+      // secrets/admin-token`, `*v1.Secret: secrets is forbidden` — and excludes
+      // `secretsmanager.amazonaws.com`, where the next character is a letter.
+      { field: "message", operator: "regex", value: "(?i)((\\bget|\\blist|\\bwatch).*\\bsecrets\\b|kubectl.*get.*\\bsecrets?\\b|\\bsecrets\\b.*enumerat)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 5,

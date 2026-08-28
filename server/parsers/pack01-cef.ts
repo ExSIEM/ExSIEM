@@ -1896,6 +1896,24 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   putWin("channel", line.match(/<Channel>([^<]{1,128})<\/Channel>/i)?.[1]
     ?? line.match(/\b(?:Channel|Log\s?Name)\s*[=:]\s*["']?([^\s"',;]{1,128})/i)?.[1]
     ?? (providerChannel ? `${providerChannel[1]}/${providerChannel[2]}` : undefined), 128);
+  // Defender writes its findings in the TEXT form as
+  // `Threat Name: X  Severity: Y  Action: Z  Path: P`. The JSON shape of the
+  // very same event (EventID 1116) gets threatName / vendorSeverity /
+  // processName columns; the syslog shape got provider and channel and nothing
+  // else. The malware FAMILY — the pivot for "where else did Wacatac land" — is
+  // in the text either way, so no rule was dark; what breaks is a filter on
+  // threatName, which returns the JSON-shipped hosts and silently omits the
+  // syslog-shipped ones. A partial answer that looks complete.
+  //
+  // Scoped to Defender's own channel: `Action:`, `Path:` and `Severity:` are
+  // far too generic to read off an arbitrary Windows event.
+  if (/Windows Defender/i.test(`${winFields.provider ?? ""} ${winFields.channel ?? ""}`)) {
+    putWin("threatName", line.match(/\bThreat\s+Name:\s*(\S{1,128})/i)?.[1], 128);
+    putWin("vendorSeverity", line.match(/\bSeverity:\s*(\S{1,32})/i)?.[1], 32);
+    putWin("outcome", line.match(/\bAction:\s*(\S{1,32})/i)?.[1], 32);
+    putWin("filePath", line.match(/\bPath:\s*(\S{1,400})/i)?.[1], 400);
+    putWin("detectionSource", line.match(/\bDetection\s+Source:\s*(\S{1,64})/i)?.[1], 64);
+  }
   putWin("targetUser", dataOrKv("TargetUserName"), 128);
   putWin("subjectUser", dataOrKv("SubjectUserName"), 128);
   putWin("domain", dataOrKv("TargetDomainName") ?? dataOrKv("SubjectDomainName"), 128);
@@ -3667,7 +3685,21 @@ export function parseCloudTrail(obj: any): NormalizedLog | null {
     category: isSecurity ? "authentication" : "cloud",
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailResourceMarker(obj)}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
+    // `eventSource` — the AWS service that emitted the call — reached `source`
+    // and `application` but never the message, and rules match on `message`. It
+    // is how `organizations.amazonaws.com` (org-level tampering) is told from
+    // `iam.amazonaws.com`, and "AWS Organizations SCP Removed" requires exactly
+    // `LeaveOrganization … organizations.amazonaws`: the rule was dark against a
+    // record naming both facts. The API name alone does not carry the service.
+    //
+    // The separator was also unconditional, so a non-error event left a trailing
+    // space ("LeaveOrganization by arn:…:user/jmalik ") or a gap before the next
+    // marker — the visible hole where the FAILED clause would have gone.
+    message: [`${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"}`,
+              obj.eventSource ? `service=${obj.eventSource}` : "",
+              isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : "",
+             ].filter(Boolean).join(" ")
+      + `${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailResourceMarker(obj)}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
     // Alibaba ActionTrail is CloudTrail-shaped and lands here, but it spells the
     // field `sourceIpAddress` (lowercase p). Reading only AWS's casing dropped the
     // caller IP from the entire Alibaba stream — including RAM CreateAccessKey
