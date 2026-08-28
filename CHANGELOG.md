@@ -3,6 +3,97 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1174.0] - 2026-08-28
+
+### Ten rules where one belongs
+
+The library had one rule per malware family. Six were `.*` chains and UNTESTED —
+Emotet, Dridex, Ursnif/Gozi, AsyncRAT, TrickBot, PlugX. Four more were PROVEN and
+better built but organised identically, one family each: Emotet/TrickBot Loader
+Behavior, IcedID/BokBot, QakBot/QBot, SocGholish/FakeUpdates.
+
+That shape cannot work. A family rule is obsolete the week a new loader is named,
+and adding one costs a whole rule rather than a token. There is now one rule —
+**Named Malware Family Reported by Endpoint Security** — with a curated list, and
+a family is a five-character edit.
+
+What it reads is a product *naming* a family, which is the one verdict worth
+relaying: a hash conviction says something is bad, a family name says what
+happens next. Most names match bare because nothing else is called that. The ones
+that are ordinary English — Bumblebee, Raccoon, Vidar, Amadey, RedLine, Qbot —
+need a malware word beside them. And its second condition excludes signature
+updates, feed syncs, vendor blogs and awareness training, because that is where
+family names mostly appear: a rule that alerts on its own threat feed is worse
+than no rule.
+
+### Found by running it, not reading it
+
+The second set of four was found only by running the first rewrite through the
+pipeline and watching five rules fire on one Defender line. A name-collision
+audit cannot see that pair — `IcedID/BokBot Banking Malware` and `Emotet Banking
+Trojan Activity` share one filler word. The same check found two more:
+
+- `DLL Side-Loading Attack` was rewritten and then **retired in the same pass**,
+  because `DLL Search Order Hijacking` is PROVEN and already held both halves.
+  Side-loading and search-order hijacking are one technique under two names.
+- An email-thread-hijacking branch was drafted into the family rule and
+  **withdrawn**: `Email Thread Hijacking Attack` already owns it.
+
+### Nothing was lost
+
+The loader behaviours — Word spawning regsvr32, mshta dropping a DLL to Temp —
+are already owned by the document-lineage and LOLBAS rules. Cuba's real artifact,
+the `.cuba` extension and COLDDRAW, went to the ransomware-extension rule; Cuba is
+deliberately **not** in the family list, because it is a country and a bare match
+would fire on every sanctions-screening log in the estate.
+
+`RedLine Stealer Credential Exfiltration` became **Infostealer Credential Archive
+Exfiltration**, narrowed to the branch no family rule can express: browser
+credentials or a wallet collected into an archive and posted to a file-drop or
+chat service. That is what every infostealer does whatever it is called, and the
+destinations are the tell — Telegram, Discord, gofile and anonfiles need no
+account and no infrastructure.
+
+### One unrelated fix
+
+A **critical code-injection rule fired on a phishing email**. `thread hijack` was
+written for thread-*execution* hijacking — suspend a thread, rewrite its context,
+resume it into shellcode — but *email* thread hijacking is a different technique
+with the same two words in it, and it is QakBot's whole delivery method. The
+phrase now needs an injection word beside it; the API-pair branches are untouched.
+
+### Two of my own mistakes
+
+- The consolidated list put `\bqbot\b` back in the **bare** group. A previous
+  session had already qualified it and left a decoy behind saying why — a Slack
+  channel called `#qbot-project` for a bot rollout. The false-positive bench
+  caught the regression at 100 hits in 100.
+- Invariant **712** exists because `emotet` is a substring of
+  `CreateRemoteThread` — Creat-**eRemoteT**-hread — and unanchored it once raised
+  a critical banking-trojan alert on every process injection on every Windows
+  host. It was pinned to the literals `\bemotet\b` and `\btrickbot\b`, and went
+  red on a rewrite that anchors the whole list at once, which is the same
+  property spelled better. It is behavioural now: every shipped condition naming
+  a family is compiled and run against the carrier strings. Its own first draft
+  selected those conditions with an **unanchored** `/emotet|trickbot/` — which
+  picked up every process-injection rule in the library, for exactly the reason
+  the invariant exists. Shown to fail when the anchor is removed from the rule.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| Detection efficacy | 1023 scenarios | **1036 / 1036 detected** (floor 636) |
+| False-positive rate | 0.00% | **0.00%** — reached 0.15% on the bare-qbot draft |
+| Alert multiplicity | 1.47 mean / 775 covered | **1.47 mean / 956 covered** |
+| Rules UNTESTED | 733 | **723** (critical 81 → 74) |
+| Prose-chain conditions | 718 | **707** |
+| Shipped rules | 1,414 | **1,402** |
+| Regression invariants | 3,118 | **3,120** |
+
+PROVEN moved 658 → 656: four PROVEN family rules became one, which is the point
+of the change rather than a regression.
+
 ## [2.1173.0] - 2026-08-28
 
 ### Fixed
