@@ -3,6 +3,50 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1180.0] - 2026-08-28
+
+### A gate that never ran, twice
+
+2.1179.0's run confirmed the three repairs: **`typecheck-and-tests` is green** —
+`security-regression` at 3120/0, `v69-ai-soar-fixes` at 33/0, `agent-decoy` at
+25/0, all on a GitHub runner. That job had been red for five releases.
+
+What that run also showed is that **neither v76 gate executed**.
+
+Both jobs failed at a step *ahead* of mine, and both of those steps end the job:
+
+- `db-simulation` aborted on `deception-agent-decoy-bridge` with
+  `relation "honeypots" does not exist`. The table is created by boot DDL in
+  `server/deceptionEngine.ts` and is **not** in the drizzle schema, so `db:push`
+  never creates it and a DB-backed test that does not boot the server first finds
+  nothing. My engine-half gate was fourteen lines below it.
+- `http-integration` aborted on the page-walk, which ends in `exit "$RC"`. My
+  HTTP-half gate — the one that proves the v76 400 contract against a real
+  server, which is the whole point of it — was eighteen lines below that.
+
+So 2.1178.0 shipped a fix whose CI evidence was a green tick on jobs that never
+reached it. Locally it is 31/31 with both red-proofs; on CI it has never been
+exercised at all, and the run gave no hint of the difference. That is the
+failure mode the whole session keeps circling: **the absence of a signal reads
+identically to a passing one.**
+
+Both gates now run ahead of their blockers. This is not a fix for either
+blocker — it stops one failure from hiding an unrelated one. The page-walk
+stalls are the same measured runner-capacity behaviour (`/api/health 200 in
+4–6ms` at every stall across runs #2523, #2531, #2533 and now #2539); no budget
+is widened, and sharding remains a proposal, not a change.
+
+**Verified here:** `ci.yml` parses and the two steps precede their blockers.
+**Not verified here, and the point of the release:** whether the v76 gates pass
+on a runner — that is what this release's own run finds out.
+
+**Reported, not fixed:** the `honeypots` table belongs to another session's
+endpoint-deception work. The repository already has a gate for exactly this class
+(`deploy-migration-lifecycle`, "every boot-created table is excluded from
+db:push"), so the fix is either declaring the table in the schema or having the
+test ensure it the way the SOAR execution-policy gate ensures its own column.
+That is the other session's call, not a change made here.
+
 ## [2.1179.0] - 2026-08-28
 
 ### Three red gates on main, none of which was about the code they guard

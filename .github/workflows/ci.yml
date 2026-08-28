@@ -1130,6 +1130,14 @@ jobs:
         run: npx tsx tests/attack-chain-dedup-lookup.test.ts
       - name: Script-capable decoy bodies default closed on upgrade (a pre-existing tenant text/html honeypot must not gain script on the shared origin when the sandbox CSP is removed)
         run: npx tsx tests/deception-active-content-migration.test.ts
+      # Placed AHEAD of the decoy-bridge gate deliberately. That gate currently
+      # aborts this job (relation "honeypots" does not exist — the table is
+      # created by boot DDL in deceptionEngine.ts and is not in the drizzle
+      # schema, so db:push never makes it), and everything after it never ran.
+      # A gate that cannot run reports nothing; ordering is not a fix for the
+      # bridge failure, it just stops one failure from hiding an unrelated one.
+      - name: 'ExQL refusal contract (v76 SEARCH-001 — an unsupported IOC field is a typed refusal, never a silent zero)'
+        run: npx tsx tests/v76-exql-refusal-contract.test.ts
       - name: Agent decoy bridge (an endpoint decoy/canary hit auto-registers ONE honeypot, fires a critical alert, and reuses the row on repeat hits)
         run: npx tsx tests/deception-agent-decoy-bridge.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
@@ -1155,8 +1163,6 @@ jobs:
         run: npx tsx tests/v75-search-integrity.test.ts
       - name: AI investigation is grounded in the OFFENSE's evidence (v74 AI-001 — a tenant-wide 24h sample reported an 8-event brute force as one failed attempt)
         run: npx tsx tests/v74-offense-investigation-evidence.test.ts
-      - name: 'ExQL refusal contract (v76 SEARCH-001 — an unsupported IOC field is a typed refusal, never a silent zero)'
-        run: npx tsx tests/v76-exql-refusal-contract.test.ts
       # Stands up a real HTTP listener as a tenant notification connector and runs
       # the engine against it: the restricted playbook must deliver NOTHING, and
       # the identical unrestricted one MUST deliver — the positive control is what
@@ -1375,19 +1381,6 @@ jobs:
           exit "$RC"
         env:
           PORT: "5210"
-      - name: 'Every page renders as a logged-in admin (92 routes walked in a real browser: no crash screen, no empty page, no uncaught JS, no 5xx, no reload loop)'
-        run: |
-          set -e
-          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
-          SRV=$!
-          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
-          set +e
-          node tests/page-walk.mjs http://127.0.0.1:5210
-          RC=$?
-          set -e
-          kill "$SRV" 2>/dev/null || true
-          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 pagewalk-server.log; fi
-          exit "$RC"
       # V76-SEARCH-001 against a REAL server: the acceptance criteria are all
       # HTTP-level ("returns 400 with EXQL_UNSUPPORTED_FIELD"), and the defect
       # was precisely that an internally-detected refusal never became one. The
@@ -1405,6 +1398,19 @@ jobs:
           set -e
           kill "$SRV" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -40 v76-server.log; fi
+          exit "$RC"
+      - name: 'Every page renders as a logged-in admin (92 routes walked in a real browser: no crash screen, no empty page, no uncaught JS, no 5xx, no reload loop)'
+        run: |
+          set -e
+          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
+          set +e
+          node tests/page-walk.mjs http://127.0.0.1:5210
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 pagewalk-server.log; fi
           exit "$RC"
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
