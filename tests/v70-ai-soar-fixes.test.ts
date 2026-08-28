@@ -59,7 +59,13 @@ console.log("\n=== V70-SOAR-001: the generator can no longer target the wrong en
     "validateDraft accepts the seed trigger entity type");
   const norm = /actionType === "tag_entity"[\s\S]{0,900}actionConfig\.entityType = seed/.exec(gen);
   ok(!!norm, "an explicit tag_entity entityType that contradicts the seed is normalized to the seeded trigger entity (with a warning)");
-  ok(/validateDraft\(raw, \(response as any\)\?\.modelUsed, opts\.offense \? "offense" : undefined\)/.test(gen),
+  // Trailing [,)] rather than a hard ")": what this pins is that the SEED TYPE
+  // reaches validation, not that validateDraft takes exactly three arguments.
+  // The hard paren made every later argument a breaking change to an unrelated
+  // gate — 2.1171.0 added an execution-policy argument and turned this red while
+  // the behaviour it guards was untouched. Removing or changing the seed-type
+  // argument still fails it.
+  ok(/validateDraft\(raw, \(response as any\)\?\.modelUsed, opts\.offense \? "offense" : undefined[,)]/.test(gen),
     "the offense-seeded generation path passes its seed type into validation");
 }
 

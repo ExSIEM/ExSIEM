@@ -3,6 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1172.0] - 2026-08-28
+
+### A gate that broke on an argument it was never guarding
+
+2.1171.0's CI run left exactly one job red, and it was not one of the three new
+v74 gates — those passed on their first-ever run, including the one that stands
+up a real HTTP listener. The red was `tests/v70-ai-soar-fixes.test.ts`, on:
+
+    the offense-seeded generation path passes its seed type into validation
+
+pinned as:
+
+    /validateDraft\(raw, \(response as any\)\?\.modelUsed, opts\.offense \? "offense" : undefined\)/
+
+The hard closing parenthesis makes every future argument a breaking change to an
+unrelated gate. 2.1171.0 added an execution-policy argument to that call — the
+seed type still reaches validation exactly as before, and the behaviour the gate
+exists to protect was never touched. The pattern now ends `[,)]`: removing or
+changing the seed-type argument still turns it red, which was verified by doing
+exactly that.
+
+This is the second time in this session a sibling gate has broken on a signature
+rather than on behaviour — the SOAR console rebuild hit the same thing on a
+`.map((playbook, idx) =>` it pinned. The lesson is the same both times: pin the
+thing you mean, and leave room beside it.
+
+The regression sweep that should have caught this before merge is the more
+useful fix. It was a hand-picked list built from `ls tests/ | grep -i soar |
+head -20` — and `head -20` cut the list off two entries above
+`v70-ai-soar-fixes`, so the sweep looked thorough and was not. The affected set
+is now derived rather than guessed: every gate whose source text reads any file
+the change touches (`soarPlaybookGenerator.ts`, `soarEngine.ts`, `routes.ts`,
+`schema.ts`, and the two new modules) — **138 gates, all green**, which is
+complete by construction rather than by recollection.
+
+**Verified here:** the repaired assertion green, and red when the seed-type
+argument is removed; 138 affected gates green; `tsc` clean. 2.1171.0's other
+seventeen jobs were already green, the page-walk among them.
+
 ## [2.1171.0] - 2026-08-28
 
 ### The two v74 findings: an investigation that read the wrong rows, and a safety instruction nothing enforced
