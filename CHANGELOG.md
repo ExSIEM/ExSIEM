@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1175.0] - 2026-08-28
+
+### Fixed
+
+- **CloudTrail never said which AWS service emitted the call.** `eventSource` reached two typed columns and not the message text, which is what detections search. It is how `organizations.amazonaws.com` — org-level tampering — is told apart from ordinary IAM activity, and the rule for a removed service control policy requires both the operation and that service name. It had never matched anything. A missing separator also left a trailing space or an empty gap where the failure clause would have gone.
+- **A PowerShell script block claimed truncation that never happened.** The ellipsis was appended whether or not anything had been cut, so a 78-character command was reported as though more was hidden — and a responder reconstructing it got a string that is not what ran. The real cut, when it happens, was at 100 characters: well inside a normal malicious one-liner, leaving everything past that point unsearchable. It now matches the 500-character limit already used for command lines, and says so only when it truly cut.
+- **An interactive PowerShell event rendered a gap instead of its label.** The channel sends an empty `Path` for a script block typed at a console, and the fallback text was written with an operator that only replaces a missing value, never an empty one — so the fallback was unreachable on exactly the shape that needs it.
+- **Windows Defender's syslog form extracted none of what its JSON form does.** The same detection, shipped as text rather than JSON, recorded no malware family, severity, action taken, or file path. Nothing was undetectable — the words are in the message either way — but filtering by malware family returned the JSON-shipped hosts and silently omitted the rest.
+- **A Kubernetes rule was counting AWS Secrets Manager calls.** "Kubernetes Secret Enumeration" matched the word `secrets` unanchored, which also matches `secretsmanager`, so five `GetSecretValue` calls from one AWS principal could raise a Kubernetes alert on an estate running no Kubernetes at all.
+
 ## [2.1174.0] - 2026-08-28
 
 ### Ten rules where one belongs
