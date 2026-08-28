@@ -185,13 +185,40 @@ export const RULES_PACK06: SeedRule[] = [
 
   // ── Advanced Malware Families ─────────────────────────────────────────────
   {
-    name: "Emotet Banking Trojan Activity",
+    name: "Named Malware Family Reported by Endpoint Security",
     description: "Detects Emotet infection indicators including Word macro delivery and module downloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message",       // Same substring collision: "Emotet.*detected" matched "CreateR-emoteT-hread
-      // detected". Anchored.
-operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.*macro.*powershell.*download|\\bemotet\\b.*epoch.*C2|malware.*\\bemotet\\b.*banking)" },
+      // One rule where the library had TEN. Six were `.*` chains and UNTESTED
+      // -- Emotet, Dridex, Ursnif/Gozi, AsyncRAT, TrickBot, PlugX. Four more
+      // were PROVEN and better built but organised the same way, one per
+      // family: Emotet/TrickBot Loader Behavior, IcedID/BokBot, QakBot/QBot,
+      // SocGholish/FakeUpdates. The second set was found only by running the
+      // first rewrite through the pipeline and watching five rules fire on one
+      // Defender line; a name-collision audit cannot see them, because
+      // "IcedID/BokBot Banking Malware" and "Emotet Banking Trojan Activity"
+      // share one filler word. A rule per family is obsolete the week a new
+      // loader is named and costs a whole rule to add. Here a family is a
+      // token. What it reads is a product NAMING a family, which is the one
+      // verdict worth relaying: a hash conviction says something is bad, a
+      // family name says what happens next. Most names match bare because
+      // nothing else is called that; the ones that are ordinary English --
+      // Bumblebee, Raccoon, Vidar, Amadey, RedLine -- need a malware word
+      // beside them. Qbot joined that group after the false-positive corpus
+      // caught a regression: a previous session had already qualified
+      // \\bqbot\\b and left a decoy behind saying why -- a Slack channel called
+      // #qbot-project for a bot rollout -- and the first draft of this
+      // consolidation put it back in the bare list. Qakbot and Pinkslipbot stay
+      // bare because nothing else is called that. A draft also folded email
+      // thread hijacking in as a technique from the QakBot rule; running it
+      // showed "Email Thread Hijacking Attack" already owns that ground, so the
+      // branch was withdrawn rather than shipped. The second condition is the
+      // guard Known Malware Hash Executed carries, and it is not optional --
+      // every one of these names appears in a signature update and a vendor
+      // blog, and a rule that alerts on its own threat feed is worse than no
+      // rule.
+      { field: "message", operator: "regex", value: "(?i)(\\b(Emotet|TrickBot|Dridex|Ursnif|Gozi|ISFB|Qak[Bb]ot|Pinkslipbot|IcedID|BokBot|PhotoLoader|BazarLoader|BazarBackdoor|PlugX|ShadowPad|AsyncRAT|njRAT|Remcos|AgentTesla|FormBook|Lokibot|SmokeLoader|Gootloader|SocGholish|FakeUpdates|Latrodectus|DarkGate|Pikabot|Lumma|Rhadamanthys|StealC|WarzoneRAT|Ave[\\s_-]?Maria)\\b|(Bumblebee|Raccoon|Vidar|Amadey|RedLine|Qbot)[^\\n]{0,30}(malware|stealer|loader|trojan|\\bC2\\b|payload|detect))" },
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|\\bIOC\\b|signature|ruleset|definition)[^\\n]{0,40}(updat|load|import|sync|refresh|publish)|(updat|load|import|sync)\\w{0,3}[^\\n]{0,30}(indicator|\\bIOC\\b|signature)|(blog|advisory|newsletter|training|awareness)[^\\n]{0,30}(publish|read|shared|complet)|verdict[\\s:=\"]{1,4}(good|benign|clean))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -200,21 +227,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Emotet Banking Trojan Activity Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1566.001"],
-  },
-  {
-    name: "TrickBot Lateral Movement Module",
-    description: "Detects TrickBot worm/lateral movement module activity including SMB spreading.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TrickBot.*worm.*module|trickbot.*nwormDll|trickbot.*lateral.*SMB|TrickBot.*C2.*beacon|trickbot.*networkDll.*lateral)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "TrickBot Lateral Movement Module Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.002"],
   },
   {
     name: "QakBot Initial Access via OneNote",

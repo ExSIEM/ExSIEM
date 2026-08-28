@@ -1042,25 +1042,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
   },
 
   // ── Malware Families & Techniques ─────────────────────────────────────────
-  {
-    name: "Emotet/TrickBot Loader Behavior",
-    description: "Detects behavioral patterns associated with Emotet and TrickBot malware loaders including document macro execution and regsvr32 staging.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message",       // UNANCHORED "emotet" is a substring of "CreateRemoteThread" —
-      // Creat-eRemoteT-hread. So EVERY process-injection event on every Windows
-      // host, the single most common Sysmon detection there is, raised a CRITICAL
-      // naming a specific banking trojan. A malware family name must be anchored.
-operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dll|powershell.*invoke-expression.*base64|\\bemotet\\b|\\btrickbot\\b|\\bbazarloader\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Malware",
-    alertTitle: "Emotet/TrickBot Loader Behavior Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.005"],
-  },
 
   // ── Data Governance & Compliance ──────────────────────────────────────────
   {
@@ -1863,13 +1844,19 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects DLL placement in directories that precede legitimate DLL locations in the search order, enabling code execution hijacking.",
     ruleType: "pattern_match",
     conditions: [
-      // A hijack is a DLL loaded from somewhere it should never live. Every branch
-      // here waited for a product to have already worked that out and said
-      // "hijack". Now it reads the load event itself — one of the DLL names
-      // attackers actually plant, loaded from a user-writable directory. Program
-      // Files is excluded on purpose: applications legitimately ship their own
-      // copies of dbghelp and friends, and accusing them would drown the real one.
-      { field: "message", operator: "regex", value: "(?i)(DLL[^\\n]{0,10}(\\bhijack|\\bsideload|side-load|\\bplanting|\\bpreload)|dll[^\\n]{0,20}search[^\\n]{0,10}order[^\\n]{0,10}(\\bhijack|\\babuse)|phantom[^\\n]{0,10}dll|(Image\\s?[Ll]oad|ImageLoaded)[^\\n]{0,200}\\\\{1,2}(Users|Temp|AppData|Public|Downloads)\\\\{1,2}[^\\n]{0,140}(\\bversion|\\bdbghelp|\\bwininet|\\bsecur32|\\bmsimg32|\\bdwmapi|\\bcryptsp|\\bprofapi|textshaping|\\bwinmm|\\buserenv|\\bdnsapi|\\bedputil|\\burlmon)\\.dll)" },
+      // Absorbs "DLL Side-Loading Attack", which was a prose chain for the same
+      // technique under the other name it goes by. This rule was already PROVEN
+      // and already held both halves -- the phrase in either spelling, and the
+      // observable one: a small Windows library appearing under a user-writable
+      // path where a legitimate binary will find it before System32. That
+      // second branch is the whole rule, because side-loading has no other
+      // signature: the executable is signed, the load is normal, and the only
+      // thing wrong is WHERE the library came from. Two names came across from
+      // the retired rule, wsc.dll and dbgcore.dll, both used for exactly this.
+      // A generic branch matching any DLL loaded from a user path was drafted
+      // and thrown away: Chrome, Teams and every Electron application load
+      // dozens that way, all day.
+      { field: "message", operator: "regex", value: "(?i)(DLL[^\\n]{0,10}(\\bhijack|\\bsideload|side-load|\\bplanting|\\bpreload)|dll[^\\n]{0,20}search[^\\n]{0,10}order[^\\n]{0,10}(\\bhijack|\\babuse)|phantom[^\\n]{0,10}dll|(Image\\s?[Ll]oad|ImageLoaded)[^\\n]{0,200}\\\\{1,2}(Users|Temp|AppData|Public|Downloads)\\\\{1,2}[^\\n]{0,140}(\\bversion|\\bdbghelp|\\bdbgcore|\\bwininet|\\bsecur32|\\bmsimg32|\\bdwmapi|\\bcryptsp|\\bprofapi|textshaping|\\bwinmm|\\buserenv|\\bdnsapi|\\bedputil|\\burlmon|\\bwsc)\\.dll)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

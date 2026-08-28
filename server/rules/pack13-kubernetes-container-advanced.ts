@@ -278,21 +278,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Specialized Malware Families (Extended) ───────────────────────────────────
   {
-    name: "PlugX RAT Activity",
-    description: "Detects PlugX remote access trojan activity commonly used by Chinese APT groups.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PlugX.*RAT|plugx.*malware.*detect|PlugX.*C2.*detect|plugx.*DLL.*load|PlugX.*HTTP.*C2|APT.*PlugX.*Chinese|Poison.*Ivy.*PlugX)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Malware",
-    alertTitle: "PlugX RAT Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
     name: "Turla Snake/Uroburos Rootkit",
     description: "Detects Turla group's Snake/Uroburos rootkit activity used for long-term espionage.",
     ruleType: "pattern_match",
@@ -354,21 +339,6 @@ export const RULES_PACK13: SeedRule[] = [
     outputSeverity: "critical",
     outputCategory: "Ransomware",
     alertTitle: "DarkSide/BlackMatter Ransomware Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
-  {
-    name: "Cuba Ransomware Indicators",
-    description: "Detects Cuba ransomware indicators including the use of Cobalt Strike and COLDDRAW malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Cuba.*ransomware.*detect|COLDDRAW.*malware|\\.cuba.*file.*extension|cuba.*ransomware.*affiliate|cuba.*ransomware.*indicator|cuba.*ransom.*note.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Ransomware",
-    alertTitle: "Cuba Ransomware Activity Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
   },
@@ -1751,13 +1721,17 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects mass file renaming characteristic of ransomware encryption",
     ruleType: "pattern_match",
     conditions: [
-      // Survivor of a pair with "Ransomware Mass File Rename". Union of both: the
-      // generic mass-rename wording and the named family extensions. The threshold
-      // rule "Ransomware File Extension Mass Rename" is deliberately NOT merged
-      // in — it counts renames over a window, which is a different detection from
-      // matching one line, and folding it in would turn alert-on-sight into
-      // alert-after-the-Nth.
-      { field: "message", operator: "regex", value: "(?i)(mass[\\s_-]?file[\\s_-]?(rename|encrypt)|files[\\s_-]?renamed[^\\n]{0,60}\\.(locked|encrypted|crypt\\w{0,8})|\\.(ryuk|conti|lockbit|revil|darkside|hive|locky|wncry|cerber|phobos|makop|akira|basta|royal|rhysida|cactus)\\b[^\\n]{0,40}(extension|encrypt|renam)|(extension|encrypt|renam)\\w{0,4}[^\\n]{0,40}\\.(ryuk|conti|lockbit|revil|darkside|hive|akira|basta)\\b|file[\\s_-]?extension[^\\n]{0,30}chang\\w{0,3}[^\\n]{0,20}bulk)" },
+      // Absorbs the one branch of "Cuba Ransomware Indicators" that was an
+      // artifact rather than a verdict: the .cuba extension itself, plus
+      // COLDDRAW, which is the name of the encryptor that writes it. The rest
+      // of that rule was "cuba .* ransomware .* detect", which is a sentence a
+      // product writes about a finding, and Known Malware Hash Executed and
+      // Named Malware Family Reported by Endpoint Security already read those.
+      // Cuba is deliberately NOT in the bare family list on that rule -- it is
+      // a country, and a bare match on it would fire on every travel-approval
+      // and sanctions-screening log in the estate. Here it is safe because it
+      // is anchored to a file extension.
+      { field: "message", operator: "regex", value: "(?i)(mass[\\s_-]?file[\\s_-]?(rename|encrypt)|files[\\s_-]?renamed[^\\n]{0,60}\\.(locked|encrypted|crypt\\w{0,8})|\\bCOLDDRAW\\b|\\.(ryuk|conti|lockbit|revil|darkside|hive|locky|wncry|cerber|phobos|makop|akira|basta|royal|rhysida|cactus|cuba)\\b[^\\n]{0,40}(extension|encrypt|renam)|(extension|encrypt|renam)\\w{0,4}[^\\n]{0,40}\\.(ryuk|conti|lockbit|revil|darkside|hive|akira|basta|cuba)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

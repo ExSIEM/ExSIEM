@@ -1660,4 +1660,26 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 28 11:1{i}:00 ci01 github: Actions job build-441{i} completed in 21{i}s — secrets masked, 0 warnings` },
   { id: "darkweb-empty-digest", bucket: "clean", why: "A weekly digest saying nothing was found contains every word one saying something was found contains. This decoy is why the rule gained a second, negative condition — and why its first draft was wrong twice over: it excluded a real combo-list finding because the timestamp 11:36:00 put a zero fourteen characters from the word 'recordedfuture'.",
     line: `<134>Aug 28 11:1{i}:00 ti01 spycloud: weekly digest — no new breach records matched acme.com in the last {i} days` },
+
+  // ── 2.1172.0 — decoys for the malware-family consolidation ──────────────
+  // The first four exist to keep one rule honest. A rule that reads family
+  // NAMES will read them in a signature update, a feed sync and a training
+  // course, because that is where family names mostly appear. Its not_regex is
+  // what these prove.
+  { id: "defender-signature-update-bulk", bucket: "clean", why: "A signature update names thousands of families by definition. This is the first of three decoys behind the family rule's second condition: a rule that alerts on its own threat feed is worse than no rule.",
+    line: `<134>Aug 28 15:0{i}:00 wks4{i} defender: security intelligence update completed — definitions 1.421.120{i}.0, 41,20{i} new signatures loaded` },
+  { id: "misp-feed-sync", bucket: "clean", why: "Feed synchronisation imports indicators BY family name — Emotet, QakBot, IcedID all appear in one line, none of them present on the host.",
+    line: `<134>Aug 28 15:0{i}:00 siem01 misp: threat feed sync completed — 4,12{i} indicators imported including Emotet, QakBot and IcedID hashes` },
+  { id: "awareness-training-module", bucket: "clean", why: "Security awareness courses are named after the threats they teach. Passing one is not being infected by one.",
+    line: `<134>Aug 28 15:0{i}:00 lms01 kb4: security awareness training completed by jdoe{i} — module 'Recognising Emotet-style invoice lures' passed` },
+  { id: "defender-scan-clean-verdict", bucket: "clean", why: "A clean verdict is still a verdict, and it still writes a line. The family rule excludes verdict=clean explicitly.",
+    line: `<134>Aug 28 15:0{i}:00 wks4{i} defender: scan completed — 412,00{i} files scanned, verdict clean, no threats detected` },
+  { id: "dll-loaded-from-system32", bucket: "clean", why: "version.dll loaded from System32 is Windows working correctly. The side-loading branch reads the same library from a user-writable path, where a legitimate binary finds it FIRST.",
+    line: `<134>Aug 28 15:0{i}:00 wks4{i} sysmon: EventID=7 ImageLoaded=C:\\Windows\\System32\\version.dll Image=C:\\Program Files\\Adobe\\Acrobat\\AcroRd32.exe` },
+  { id: "electron-app-loads-own-dll", bucket: "clean", why: "Teams, Slack and every Electron application load their own libraries out of AppData all day. This is why no generic 'DLL from a user path' branch was written — only the named Windows libraries that have no business being there.",
+    line: `<134>Aug 28 15:0{i}:00 wks4{i} sysmon: EventID=7 ImageLoaded=C:\\Users\\jdoe\\AppData\\Local\\Microsoft\\Teams\\current\\ffmpeg.dll Image=C:\\Users\\jdoe\\AppData\\Local\\Microsoft\\Teams\\current\\Teams.exe` },
+  { id: "nightly-backup-archive-upload", bucket: "clean", why: "Archiving files and uploading them is what a backup IS. The infostealer rule needs browser credentials or a wallet in the archive, and a file-drop or chat service at the other end.",
+    line: `<134>Aug 28 15:0{i}:00 fs01 backup: 4,12{i} files archived to backup-2026-08-2{i}.zip and uploaded to s3://acme-backups/daily` },
+  { id: "getthreadcontext-self", bucket: "clean", why: "A process reading its own thread context is ordinary. The rule reads the PAIR — suspend, rewrite, resume — which is what injection needs.",
+    line: `<134>Aug 28 15:0{i}:00 wks4{i} edr: process notepad.exe called GetThreadContext on its own thread during startup — benign self-inspection` },
 ];

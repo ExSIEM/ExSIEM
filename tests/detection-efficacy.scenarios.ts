@@ -1410,4 +1410,22 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.001", desc: "Defender signature definitions removed with MpCmdRun", line: "<134>Aug 28 09:41:00 wks41 cmd: MpCmdRun.exe -RemoveDefinitions -All executed by contractor04" },
   { technique: "T1562.002", desc: "Sysmon event-log channel disabled with wevtutil /e:false", line: "<134>Aug 28 09:42:00 wks41 cmd: wevtutil sl Microsoft-Windows-Sysmon/Operational /e:false by contractor04" },
   { technique: "T1562.002", desc: "ETW session stopped with logman", line: "<134>Aug 28 09:43:00 wks41 cmd: logman stop EventLog-Application -ets" },
+
+  // ── 2.1172.0 — the malware-family layer ────────────────────────────────
+  // The library had TEN rules organised one per family. That shape is obsolete
+  // the week a new loader is named. It is one rule with a curated list now, and
+  // adding a family is a token rather than a rule.
+  { technique: "T1204.002", desc: "Defender names Emotet in a quarantined download", line: "<134>Aug 28 14:01:00 wks41 defender: threat detected \u2014 Trojan:Win32/Emotet.PB!MTB in C:\\Users\\jdoe\\AppData\\Roaming\\invoice.exe, action quarantine" },
+  { technique: "T1105", desc: "CrowdStrike names the IcedID loader running under rundll32", line: "<134>Aug 28 14:02:00 wks41 crowdstrike: detection IcedID loader \u2014 process rundll32.exe, tactic Execution, severity high" },
+  { technique: "T1071.001", desc: "Suricata names QakBot command-and-control traffic", line: "<134>Aug 28 14:03:00 fw01 suricata: ET TROJAN Qakbot CnC Activity \u2014 10.20.4.12:51204 -> 45.9.148.99:443" },
+  { technique: "T1219", desc: "SentinelOne names an AsyncRAT client on its default port", line: "<134>Aug 28 14:04:00 wks41 sentinelone: threat AsyncRAT client connecting to 45.9.148.99:6606, mitigation kill" },
+  { technique: "T1189", desc: "Defender names SocGholish in a fake browser update", line: "<134>Aug 28 14:05:00 wks41 defender: Behavior:Win32/SocGholish detected in browser download, action blocked" },
+  { technique: "T1555.003", desc: "EDR names a RedLine stealer payload", line: "<134>Aug 28 14:06:00 wks41 edr: RedLine stealer payload extracted from archive by user contractor04" },
+  { technique: "T1574.001", desc: "A small Windows library loaded from AppData beside a signed reader", line: "<134>Aug 28 14:10:00 wks41 sysmon: EventID=7 ImageLoaded=C:\\Users\\jdoe\\AppData\\Roaming\\Adobe\\version.dll Image=C:\\Users\\jdoe\\AppData\\Roaming\\Adobe\\AcroRd32.exe" },
+  { technique: "T1574.001", desc: "EDR reports a signed binary side-loading an untrusted library", line: "<134>Aug 28 14:11:00 wks41 edr: DLL side-loading detected \u2014 signed binary loaded untrusted library from user-writable path" },
+  { technique: "T1486", desc: "Mass rename gives four thousand files the .cuba extension", line: "<134>Aug 28 14:15:00 fs01 edr: mass file rename by process enc.exe \u2014 4,120 files now carry the .cuba extension" },
+  { technique: "T1486", desc: "Defender names the COLDDRAW encryptor on a file server", line: "<134>Aug 28 14:16:00 fs01 defender: COLDDRAW encryptor detected on host FS01, action quarantine" },
+  { technique: "T1055.012", desc: "Cobalt Strike's msagent named pipe created by rundll32", line: "<134>Aug 28 14:20:00 wks41 sysmon: PipeName: \\msagent_4f2b created by rundll32.exe \u2014 beacon named pipe" },
+  { technique: "T1555.003", desc: "Browser credentials and a wallet archived and posted to a file drop", line: "<134>Aug 28 14:25:00 wks41 edr: browser credentials and crypto wallet files archived to stage.zip and uploaded to gofile.io by asyncclient.exe" },
+  { technique: "T1566.001", desc: "Reply-chain thread hijacking delivers an attachment to 41 recipients", line: "<134>Aug 28 14:26:00 mail01 proofpoint: email thread hijacking campaign \u2014 reply-chain attachment delivered malware to 41 recipients" },
 ];

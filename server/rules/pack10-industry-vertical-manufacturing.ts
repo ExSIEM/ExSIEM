@@ -841,36 +841,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Malware Family-Specific Detection ────────────────────────────────────────
   {
-    name: "Dridex Banking Trojan Activity",
-    description: "Detects network and behavioral indicators associated with Dridex banking trojan infections.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dridex.*C2|dridex.*malware|dridex.*banking.*trojan|TA505.*dridex|dridex.*loader|dridex.*inject.*browser|dridex.*formgrab|dridex.*inject.*IE|dridex.*hook.*wininet)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Malware",
-    alertTitle: "Dridex Banking Trojan Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
-  },
-  {
-    name: "Ursnif/Gozi Banking Malware Detected",
-    description: "Detects behavioral indicators of Ursnif (also known as Gozi, ISFB) banking malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ursnif.*C2|gozi.*malware|ISFB.*banking|ursnif.*inject|ursnif.*formgrab|gozi.*webinject|ursnif.*dll.*inject|gozi.*stealer|ursnif.*hooks.*browser)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Malware",
-    alertTitle: "Ursnif/Gozi Banking Malware Activity",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1056.004"],
-  },
-  {
     name: "Formbook/xLoader Infostealer Activity",
     description: "Detects indicators of Formbook or xLoader infostealer malware conducting credential theft.",
     ruleType: "pattern_match",
@@ -886,15 +856,23 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTechniqueIds: ["T1056.001"],
   },
   {
-    name: "RedLine Stealer Credential Exfiltration",
+    name: "Infostealer Credential Archive Exfiltration",
     description: "Detects RedLine Stealer infostealer activity, commonly used to exfiltrate browser credentials, crypto wallets, and VPN credentials.",
     ruleType: "pattern_match",
     conditions: [
-      // Rewritten on real evidence. An infostealer's whole job is to take browser
-      // credentials, wallets and tokens, archive them, and post the archive to a
-      // panel -- so the detectable shape is the archive going OUT to a channel that
-      // is not a business system, and the family names beside it.
-      { field: "message", operator: "regex", value: "(?i)(\\bRedLine\\b[^\\n]{0,50}(stealer|exfil|\\bc2\\b|\\blog\\b|panel|build)|(stealer|infostealer)[^\\n]{0,40}(RedLine|Raccoon|Vidar|Lumma|Rhadamanthys|StealC)|\\bRedLine\\b[^\\n]{0,40}(credential|browser|wallet|token)|(browser[\\s_-]?(credential|cookie)|wallet)[^\\n]{0,60}(archiv|\\.zip)[^\\n]{0,50}(upload|POST|exfil)[^\\n]{0,40}(telegram|discord|gofile|anonfiles))" },
+      // Renamed and narrowed to the half that is a BEHAVIOUR rather than a
+      // name. Its bare-name branches went to Named Malware Family Reported by
+      // Endpoint Security along with nine other family rules; what stays is the
+      // thing no family rule can express and no other rule in the library
+      // holds: browser credentials, cookies or a wallet being collected into an
+      // archive and posted to a file-drop or a chat service. That sequence is
+      // what every infostealer does regardless of what it is called, and the
+      // destinations are the tell -- Telegram, Discord, gofile and anonfiles
+      // are where stealer logs go because they need no account and no
+      // infrastructure. The family names stay in the qualified branch because
+      // "RedLine stealer" and "Lumma stealer" are how a product labels this
+      // exact event, but the name is no longer sufficient on its own.
+      { field: "message", operator: "regex", value: "(?i)((stealer|infostealer)[^\\n]{0,40}(RedLine|Raccoon|Vidar|Lumma|Rhadamanthys|StealC|Meta|Atomic)|(browser[\\s_-]?(credential|cookie|password)|crypto[\\s_-]?wallet|\\bwallet\\b)[^\\n]{0,60}(archiv|\\.zip|\\.rar|\\.7z)[^\\n]{0,50}(upload|POST|exfil|sent)|(browser[\\s_-]?(credential|cookie|password)|wallet)[^\\n]{0,70}(telegram|discord|gofile|anonfiles|transfer\\.sh)[^\\n]{0,30}(upload|POST|exfil|bot)|stealer[\\s_-]?log[^\\n]{0,40}(upload|exfil|POST|panel))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -935,21 +913,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTechniqueIds: ["T1555.003"],
   },
   {
-    name: "AsyncRAT Remote Access Trojan",
-    description: "Detects AsyncRAT infections providing attackers with full remote control including keylogging, screen capture, and file operations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(asyncrat.*C2|asyncrat.*connect|async.*RAT.*keylog|asyncrat.*port.*6606|asyncrat.*persistence|asyncrat.*screen.*capture|AsyncClient.*malware)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Malware",
-    alertTitle: "AsyncRAT Remote Access Trojan Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1219"],
-  },
-  {
     name: "Agent Tesla Keylogger/Stealer",
     description: "Detects Agent Tesla RAT/stealer activity known for email credential theft, keylogging, and clipboard monitoring.",
     ruleType: "pattern_match",
@@ -978,60 +941,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "Vidar Stealer Activity Detected",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1555.003"],
-  },
-  {
-    name: "IcedID/BokBot Banking Malware",
-    description: "Detects IcedID (BokBot) banking malware used as an initial access broker and for credential theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Survivor of a pair with "IcedID Banking Trojan C2 Communication". Both
-      // needed a verdict word next to the family name; the family names are
-      // unambiguous on their own, and PhotoLoader is the third alias.
-      { field: "message", operator: "regex", value: "(?i)(\\bIcedID\\b|\\bBokBot\\b|\\bPhotoLoader\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Malware",
-    alertTitle: "IcedID/BokBot Banking Malware Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
-  },
-  {
-    name: "QakBot/QBot Malware Activity",
-    description: "Detects QakBot (QBot) malware activity including email thread hijacking delivery and worm propagation.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Rewritten on real evidence. The family names are matched bare because nothing
-      // else is called Qakbot or Pinkslipbot; \bqbot\b is qualified because three
-      // letters and a word are not a fact. The generic LOLBin branch a first draft
-      // carried -- regsvr32 loading a DLL out of AppData -- was dropped: "Living-off-
-      // the-Land Binary (LOLBin) Abuse" owns that, and duplicating it would have put
-      // two alerts on one line for a technique this family does not have to itself.
-      { field: "message", operator: "regex", value: "(?i)(\\bqakbot\\b|\\bpinkslipbot\\b|\\bqbot\\b[^\\n]{0,50}(malware|c2|check-?in|implant|loader|campaign|banking)|(qakbot|qbot)[^\\n]{0,50}(thread[\\s_-]?hijack|lateral|propagat)|email[\\s_-]?thread[\\s_-]?hijack\\w{0,3}[^\\n]{0,50}(malware|attach|payload))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Malware",
-    alertTitle: "QakBot Malware Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
-  },
-  {
-    name: "SocGholish/FakeUpdates Malware Framework",
-    description: "Detects SocGholish (FakeUpdates) drive-by download framework used to deploy ransomware and RATs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(socgholish.*detect|fakeupdates.*malware|socgholish.*drive-by|fake.*browser.*update.*malware|socgholish.*zip.*download|socgholish.*js.*exec|websocket.*socgholish)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Malware",
-    alertTitle: "SocGholish/FakeUpdates Drive-by Malware",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1189"],
   },
   {
     name: "GootLoader JavaScript Malware",

@@ -13031,11 +13031,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Creat-eRemoteT-hread. Every process-injection event on every Windows host,
   // the single most common Sysmon detection there is, raised a CRITICAL naming a
   // specific banking trojan. A family name asserts attribution; it must anchor.
-  // Four backslashes: the SOURCE holds `\\bemotet\\b` inside its own string literal.
-  ok(ob.includes("\\\\bemotet\\\\b") && ob.includes("\\\\btrickbot\\\\b"),
-    "outOfBoxRules: malware-family names are word-anchored, so they cannot match inside CreateRemoteThread");
-  ok(!/\|emotet\|/.test(ob),
-    "…and no bare unanchored family literal remains in an alternation");
+  //
+  // Asserted BEHAVIOURALLY. This was two text checks for the literals
+  // `\\bemotet\\b` and `\\btrickbot\\b`, and they went red when ten per-family
+  // rules were consolidated into one that anchors the whole list at once —
+  // `\b(Emotet|TrickBot|…)\b` — which is the same property spelled better. A
+  // check that fails on a correct rewrite is pinning a spelling, not a
+  // behaviour. Now every shipped condition that names one of these families is
+  // compiled and run against the carrier strings themselves, so no spelling of
+  // the anchor can pass and no absence of one can.
+  {
+    const CARRIERS = ["CreateRemoteThread", "NtCreateRemoteThreadEx", "eRemoteThread"];
+    let checked = 0;
+    // Newlines excluded from the class: without that, an unbalanced quote
+    // anywhere in the file lets one "value" swallow the rest of a line and
+    // JSON.parse throws on the control character it picks up.
+    for (const m of ob.matchAll(/operator: "regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+      const body = (JSON.parse(m[1]) as string).replace(/^\(\?i\)/, "");
+      // The SELECTOR has to anchor too, and its first draft did not — which
+      // picked up every process-injection rule in the library, because the
+      // string "CreateRemoteThread" contains "emotet" (Creat-eRemoteT-hread) and
+      // those rules carry that API name in their own pattern text. The trap this
+      // invariant exists for, one level up, in the check itself.
+      if (!/\bemotet\b|\btrickbot\b/i.test(body)) continue;
+      checked++;
+      const re = new RegExp(body, "i");
+      for (const carrier of CARRIERS) {
+        ok(!re.test(`Sysmon EventID 8 ${carrier} source explorer.exe target lsass.exe`),
+          `outOfBoxRules: a family-name condition must not match inside ${carrier} — it has to anchor`);
+      }
+    }
+    ok(checked > 0,
+      "…and at least one shipped condition still names a malware family, so this check cannot pass vacuously");
+  }
 
   // THIRD rule found firing on remediation, after an S3 rule that fired on making
   // a bucket private and an IAM rule on revoking admin: "ingress" also matched
@@ -17490,7 +17518,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 718;
+  const CEILING = 707;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

@@ -1390,21 +1390,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Threat Actor Malware Tools Extended ─────────────────────────────────────
   {
-    name: "Cobalt Strike Beacon HTTP/S Communication",
-    description: "Detects Cobalt Strike beacon C2 communication patterns over HTTP and HTTPS.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobalt.*strike.*beacon.*HTTP|CS.*beacon.*profile|malleable.*C2.*profile.*detect|cobalt.*strike.*HTTP.*C2|beacon.*pipe.*cs.*artifact|cobalt.*strike.*teamserver)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Cobalt Strike Beacon HTTP C2 Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
-  },
-  {
     name: "Empire PowerShell Post-Exploitation",
     description: "Detects PowerShell Empire post-exploitation framework activity on endpoints.",
     ruleType: "pattern_match",

@@ -136,6 +136,77 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1172.0 ─────────────────────────────────────────────────────────────
+  // The malware-family layer: one rule per family name, and a shape that can
+  // never keep up.
+  //
+  // Emotet, TrickBot, Dridex, Ursnif/Gozi, AsyncRAT, PlugX — six rules, six
+  // `.*` chains, six UNTESTED, covering six names out of the hundreds in
+  // circulation. A family rule is obsolete the week a new loader is named, and
+  // adding one costs a whole rule rather than a token.
+  //
+  // They are now ONE rule with a curated list: "Named Malware Family Reported
+  // by Endpoint Security", which is what the Emotet rule was renamed to.
+  // Adding a family is a five-character edit. What it reads is a product NAMING
+  // a family, which is the one verdict worth relaying — a hash conviction tells
+  // an analyst something is bad, a family name tells them what happens next.
+  "Emotet Banking Trojan Activity": "Named Malware Family Reported by Endpoint Security",
+  "Dridex Banking Trojan Activity": "Named Malware Family Reported by Endpoint Security",
+  "Ursnif/Gozi Banking Malware Detected": "Named Malware Family Reported by Endpoint Security",
+  "AsyncRAT Remote Access Trojan": "Named Malware Family Reported by Endpoint Security",
+  "TrickBot Lateral Movement Module": "Named Malware Family Reported by Endpoint Security",
+  "PlugX RAT Activity": "Named Malware Family Reported by Endpoint Security",
+  //
+  // Four MORE, found only by running the first rewrite through the pipeline and
+  // watching five rules fire on one Defender line. These were the better half of
+  // the family layer — PROVEN, reading names bare rather than through `.*` — but
+  // organised exactly the same way, one rule per family. The name-collision
+  // audit cannot see this set against the set above: "IcedID/BokBot Banking
+  // Malware" and "Emotet Banking Trojan Activity" share one filler word.
+  "Emotet/TrickBot Loader Behavior": "Named Malware Family Reported by Endpoint Security",
+  "IcedID/BokBot Banking Malware": "Named Malware Family Reported by Endpoint Security",
+  "QakBot/QBot Malware Activity": "Named Malware Family Reported by Endpoint Security",
+  "SocGholish/FakeUpdates Malware Framework": "Named Malware Family Reported by Endpoint Security",
+  // Their non-name branches were kept where they belong rather than lost. The
+  // loader behaviours — Word spawning regsvr32, mshta dropping a DLL to Temp,
+  // base64 through Invoke-Expression — are already owned by Suspicious Child
+  // Process of Document Application and the LOLBAS rule, both rewritten in
+  // earlier releases. Email thread hijacking came across as a TECHNIQUE: it is
+  // how QakBot spreads, and it outlives the family name.
+  //
+  // A rename, not a retirement, and for the same reason. "RedLine Stealer
+  // Credential Exfiltration" held one branch no family rule can express and
+  // nothing else in the library holds — browser credentials or a wallet
+  // collected into an archive and posted to a file-drop or chat service, which
+  // is what every infostealer does whatever it is called. It is now
+  // "Infostealer Credential Archive Exfiltration" and its bare-name branches
+  // went to the rule above.
+  "RedLine Stealer Credential Exfiltration": "Infostealer Credential Archive Exfiltration",
+  //
+  // And one more the pipeline caught: "DLL Side-Loading Attack" was rewritten
+  // and then retired in the same pass, because "DLL Search Order Hijacking" is
+  // PROVEN and already held both halves — the phrase in either spelling, and
+  // the observable one, a small Windows library under a user-writable path
+  // where a legitimate binary finds it before System32. Two names came across.
+  // Side-loading and search-order hijacking are the same technique under two
+  // names, which is exactly the kind of pair a name audit cannot see.
+  "DLL Side-Loading Attack": "DLL Search Order Hijacking",
+  // PlugX's other half went to DLL Side-Loading Attack, which was rewritten in
+  // the same pass. Side-loading is how PlugX has been delivered for fifteen
+  // years, and the TECHNIQUE outlives the family name — which is the whole
+  // argument for having fewer family rules and better technique rules.
+  //
+  // Cuba is deliberately NOT in that family list. It is a country, and a bare
+  // match would fire on every travel-approval and sanctions-screening log in
+  // the estate. Its one real artifact — the .cuba extension, and COLDDRAW, the
+  // encryptor that writes it — went to the ransomware-extension rule, where it
+  // is anchored to a file extension and safe.
+  "Cuba Ransomware Indicators": "Ransomware File Extension Mass Change",
+  // And a third Cobalt Strike rule, behind two PROVEN ones that between them
+  // already read the named pipes, the malleable-C2 profile, the watermark and
+  // the default Malleable URIs.
+  "Cobalt Strike Beacon HTTP/S Communication": "Cobalt Strike Beacon Indicator",
+
   // ── 2.1161.0 ─────────────────────────────────────────────────────────────
   // The cloud guardrails, which is where a small business is most exposed and
   // where the library was reading the least.

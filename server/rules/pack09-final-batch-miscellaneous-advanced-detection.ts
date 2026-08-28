@@ -1471,21 +1471,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Sub-technique Deep Dive - T1055 Process Injection ────────────────────
   {
-    name: "DLL Side-Loading Attack",
-    description: "Detects DLL side-loading where a legitimate signed executable loads a malicious DLL.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DLL.*side-load.*detect|legitimate.*exec.*load.*malicious.*DLL|signed.*binary.*side-load|DLL.*search.*order.*hijack.*side-load|side.*loading.*attack.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "DLL Side-Loading Attack Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1574.002"],
-  },
-  {
     name: "Virtualalloc/WriteProcessMemory Injection",
     description: "Detects classic shellcode injection via VirtualAllocEx and WriteProcessMemory API calls.",
     ruleType: "pattern_match",
@@ -1510,12 +1495,17 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects thread context manipulation for code injection (SuspendThread, SetThreadContext).",
     ruleType: "pattern_match",
     conditions: [
-      // Rewritten on real evidence. Thread execution hijacking is three calls in order:
-      // suspend a thread in the target, point its instruction pointer at the payload
-      // with SetThreadContext, resume it. SetThreadContext is the one that matters --
-      // almost nothing legitimate rewrites another thread's registers -- and it is in
-      // the telemetry by name.
-      { field: "message", operator: "regex", value: "(?i)((SuspendThread|NtSuspendThread)[^\\n]{0,90}(SetThreadContext|NtSetContextThread)|(SetThreadContext|NtSetContextThread)[^\\n]{0,90}(ResumeThread|NtResumeThread)|thread[\\s_-]?(execution[\\s_-]?)?hijack|GetThreadContext[^\\n]{0,60}SetThreadContext)" },
+      // One branch qualified after it fired on a phishing email. The bare
+      // phrase `thread hijack` was written for THREAD-EXECUTION hijacking --
+      // suspend a thread, rewrite its context, resume it into shellcode -- but
+      // EMAIL thread hijacking is an entirely different technique with the same
+      // two words in it, and QakBot's whole delivery method is called that. A
+      // critical code-injection alert raised by a reply-chain phishing campaign
+      // is the kind of noise that teaches an analyst to skim the queue. The
+      // phrase now needs an injection word beside it. The API-pair branches are
+      // untouched and are what make this rule PROVEN: SuspendThread followed by
+      // SetThreadContext is not ambiguous about anything.
+      { field: "message", operator: "regex", value: "(?i)((SuspendThread|NtSuspendThread)[^\\n]{0,90}(SetThreadContext|NtSetContextThread)|(SetThreadContext|NtSetContextThread)[^\\n]{0,90}(ResumeThread|NtResumeThread)|thread[\\s_-]?(execution[\\s_-]?)?hijack\\w{0,4}[^\\n]{0,44}(process|inject|shellcode|memory|context|payload)|GetThreadContext[^\\n]{0,60}SetThreadContext)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
