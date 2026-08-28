@@ -12,9 +12,24 @@ on:
 permissions:
   contents: read
 
+# A push to main QUEUES behind the run in flight; a push to any other ref still
+# cancels its own superseded run.
+#
+# `cancel-in-progress: true` everywhere is right for a branch a single author is
+# iterating on — the older run is testing code nobody will merge. It is wrong for
+# main, where every commit is already merged and each one is the only chance to
+# learn whether it works. Several Claude sessions release this repo minutes
+# apart, so every main run was being killed by the next release before it
+# finished: FIVE consecutive runs after 2.1170.0 completed as `cancelled`, and
+# main went from a green matrix to no verdict at all without a single job ever
+# failing. The signal did not degrade — it disappeared, quietly, which is the
+# expensive kind.
+#
+# Queueing costs Actions minutes that cancellation was saving. That is the point:
+# a discarded run saved the minutes AND the answer.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # server/auth.ts refuses to load without a SESSION_SECRET of ≥16 chars — by
 # design, so a production boot can never fall back to a guessable default. Any
@@ -181,6 +196,8 @@ jobs:
         run: npx tsx tests/page-walk-classification.test.ts
       - name: 'AI SOAR authoring policy: an explicit "no external systems" is enforced, not passed to the model as prose (v74 AI-002)'
         run: npx tsx tests/v74-soar-execution-policy.test.ts
+      - name: A commit on main gets a verdict (concurrency never cancels a main run mid-flight)
+        run: npx tsx tests/ci-main-runs-are-not-cancelled.test.ts
       - name: System Health tells verified from unproven from not-configured (no "all systems healthy" without evidence)
         run: npx tsx tests/health-status-truthfulness.test.ts
       # This gate already existed and already caught maintenance_check_state being

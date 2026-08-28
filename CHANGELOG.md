@@ -3,6 +3,53 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1176.0] - 2026-08-28
+
+### The matrix stopped answering, and nothing failed to say so
+
+After 2.1170.0's fully green run, **five consecutive runs on main completed as
+`cancelled`** — 2.1172.0 through 2.1175.0 among them, carrying two sessions'
+external-validation fixes, a parser fix and a rules change. Not one job failed.
+The dashboard was neither red nor green; there was simply no verdict, which is
+the failure mode nothing alerts on.
+
+The cause is one line:
+
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+
+That is the right setting for a branch a single author is iterating on: the
+superseded run is testing code nobody will merge, and killing it saves minutes
+that buy nothing. It is the wrong setting for **main**, where every commit is
+already merged and its run is the only chance to learn whether it works. This
+repository has several Claude sessions releasing minutes apart — three different
+session IDs in a typical week of `git log` — so on main the rule reliably
+destroyed the answer for the commit before last.
+
+`cancel-in-progress` is now `${{ github.ref != 'refs/heads/main' }}`. A push to
+main queues behind the run in flight and every landed commit gets a complete
+matrix; a push to any other ref still cancels its own superseded run. The
+concurrency group stays per-ref, so queueing on main never serializes unrelated
+branches. Queueing costs the Actions minutes cancellation was saving — which is
+the trade being made deliberately: a discarded run saved the minutes *and* the
+answer.
+
+`tests/ci-main-runs-are-not-cancelled.test.ts` (9 assertions) pins both halves,
+because the failure it guards is invisible in a red/green view and there is no
+way to notice it except by going looking. Shown red three ways: the original
+bare `true` fails 3 assertions, a blanket `false` fails 2 (it would queue every
+PR branch as well), and guarding `refs/heads/master` instead of `main` fails 1.
+
+**Verified here:** the gate green with all three red-proofs; `ci.yml` parses. My
+five gates from the last four releases — `v70-ai-soar-fixes` (19),
+`v74-soar-execution-policy` (78), `v74-offense-investigation-evidence` (34),
+`v74-soar-policy-execution` (14) and `page-walk-classification` (35) — were run
+against main at 2.1175.0, i.e. on top of the other sessions' search-reliability,
+parser and rules work, and all pass. **Not exercisable here:** the queueing
+behaviour itself, which only GitHub can demonstrate; this release's own run,
+and the next one to land behind it, are the test.
+
 ## [2.1175.0] - 2026-08-28
 
 ### Fixed
