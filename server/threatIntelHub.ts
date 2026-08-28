@@ -29,6 +29,7 @@ import { isAllowedFetchUrl, encryptField, decryptField, isEncrypted } from "./se
 import { guardedFetch } from "./lib/ssrfGuard";
 import ipaddr from "ipaddr.js";
 import { probe, takeCapped } from "./sweepCoverage";
+import { FEED_CATALOGUE, catalogueFeedByUrl, defaultCatalogueFeeds } from "./threatFeedCatalogue";
 
 // Every canonical textual form of an IP, so an IPv6 IOC matches a log regardless of
 // how the log stored the address — compressed (`2001:db8::1`), expanded
@@ -62,7 +63,7 @@ const log = createChildLogger("threat-intel");
 export interface ThreatFeed {
   id: string;
   name: string;
-  type: "taxii" | "misp" | "csv" | "json" | "abusech" | "otx";
+  type: "taxii" | "misp" | "csv" | "json" | "abusech" | "otx" | "plaintext";
   url: string;
   apiKey?: string;
   isEnabled: boolean;
@@ -218,6 +219,77 @@ function parseAbuseCHCSV(csv: string, feedName: string, iocType: NormalizedIOC["
   return iocs;
 }
 
+// ── Plain-list Parser ────────────────────────────────────────────────────────
+
+/**
+ * One indicator per line — the format most free reputation feeds actually use.
+ *
+ * Before this existed, every text feed was pushed through parseAbuseCHCSV, which
+ * works on the shape but lies about the substance: it stamps every indicator
+ * `source: "abusech"`, tags it `["abuse.ch", …]`, and assigns a flat
+ * confidence of 80 and threat level "high". Registering Blocklist.de or
+ * Spamhaus through it would have filed their indicators under abuse.ch's name —
+ * so an analyst filtering by source, or judging how much an alert is worth,
+ * would be reading a fabricated provenance. For a SIEM that is not cosmetic:
+ * provenance IS the evidence.
+ *
+ * It also handles the comment conventions the CSV parser does not. abuse.ch uses
+ * `#`; Spamhaus DROP writes `1.2.3.0/24 ; SBL123`; FireHOL netsets and several
+ * others use `#` mid-line. A `;` or `//` comment left attached turns a perfectly
+ * good CIDR into a string that classifies as nothing.
+ */
+export function parsePlainList(
+  text: string,
+  attribution: {
+    feedName: string;
+    source: string;
+    indicator: NormalizedIOC["type"];
+    confidence: number;
+    threatLevel: NormalizedIOC["threatLevel"];
+    tags: string[];
+  },
+): NormalizedIOC[] {
+  const iocs: NormalizedIOC[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    // Strip comments in every convention these feeds use — but ONLY where a
+    // comment can actually start: at the beginning of the line, or after
+    // whitespace. Splitting on the bare delimiters destroys the data:
+    // `//` is the scheme separator in every URL a URL feed publishes
+    // (`https://host/path` became `https:`), `#` is a URL fragment, and `;`
+    // appears inside path parameters. This gate caught exactly that — a URL list
+    // parsed as a column of unclassifiable stubs that then inherited the feed's
+    // fallback type and were ingested as bogus "IP" indicators.
+    const line = rawLine
+      .replace(/^\s*(?:#|;|\/\/).*$/, "")      // a whole-line comment
+      .replace(/\s+(?:#|;|\/\/).*$/, "")       // a trailing comment after whitespace
+      .trim();
+    if (!line) continue;
+    const value = line.split(/[\s,]+/)[0]?.trim();
+    if (!value) continue;
+    // A header row ("ip_address", "# url") classifies as nothing and is dropped
+    // by detectIOCType; only fall back to the feed's declared kind for values
+    // that at least look like data.
+    const type = detectIOCType(value) ?? attribution.indicator;
+    const dedupeKey = `${type}|${value}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    iocs.push({
+      type,
+      value,
+      threatLevel: attribution.threatLevel,
+      // The PUBLISHER, not the parser that happened to read it.
+      source: attribution.source,
+      feedName: attribution.feedName,
+      tags: attribution.tags.slice(0, 20),
+      confidence: attribution.confidence,
+    });
+  }
+
+  return iocs;
+}
+
 // ── OTX Pulse Parser ─────────────────────────────────────────────────────────
 
 function parseOTXPulse(pulse: any, feedName: string): NormalizedIOC[] {
@@ -270,6 +342,11 @@ export function feedAuthHeaders(type: ThreatFeed["type"], apiKey?: string): Reco
   if (!apiKey) return h;
   if (type === "otx") h["X-OTX-API-KEY"] = apiKey;
   else if (type === "misp") h["Authorization"] = apiKey;   // MISP takes the raw key
+  // abuse.ch authenticates downloads with its OWN header. Sending the key as a
+  // Bearer token means the request is indistinguishable from an unauthenticated
+  // one: the operator pastes a valid key, the feed still fails, and nothing says
+  // the key was never presented.
+  else if (type === "abusech") h["Auth-Key"] = apiKey;
   else h["Authorization"] = `Bearer ${apiKey}`;
   return h;
 }
@@ -347,6 +424,23 @@ function isPlausibleIndicator(i: NormalizedIOC): boolean {
 export function parseFeedBody(feed: Pick<ThreatFeed, "type" | "url" | "name">, body: string): NormalizedIOC[] {
   const text = String(body || "");
   if (!text.trim()) return [];
+
+  if (feed.type === "plaintext") {
+    // A catalogue entry carries the publisher's own confidence, threat level and
+    // tags. A hand-registered feed the catalogue does not know still parses —
+    // with deliberately modest defaults and its own name as the source, because
+    // inventing a high confidence for a list nobody has assessed is exactly the
+    // fabricated provenance this parser exists to stop.
+    const known = catalogueFeedByUrl(feed.url);
+    return parsePlainList(text, {
+      feedName: feed.name,
+      source: known?.publisher ?? feed.name,
+      indicator: known?.indicator ?? abuseChTypeHint(feed.url),
+      confidence: known?.confidence ?? 50,
+      threatLevel: known?.threatLevel ?? "medium",
+      tags: known?.tags ?? ["custom-feed"],
+    }).filter(isPlausibleIndicator);
+  }
 
   if (feed.type === "abusech" || feed.type === "csv") {
     return parseAbuseCHCSV(text, feed.name, abuseChTypeHint(feed.url), feed.url).filter(isPlausibleIndicator);
@@ -663,24 +757,25 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
 
 // ── Feed Ingestion Orchestrator ──────────────────────────────────────────────
 
-// Default abuse.ch feeds seeded into every new tenant on first access. They're
-// public, well-known, and a sensible starting point for any SIEM install.
-export const DEFAULT_FEEDS: Array<Omit<ThreatFeed, "id" | "iocCount" | "status" | "lastPollAt" | "lastError">> = [
-  {
-    name: "abuse.ch URLhaus",
-    type: "abusech",
-    url: "https://urlhaus.abuse.ch/downloads/csv_recent/",
+// Feeds seeded into every new tenant on first access, taken from the catalogue
+// rather than written out here — one list to keep current, and every seeded feed
+// carries the publisher, confidence and licence the catalogue records.
+//
+// The seeded set is deliberately the no-key, unambiguously-redistributable
+// subset. A feed whose licence distinguishes commercial use (Spamhaus DROP,
+// OpenPhish community) is in the catalogue and one click away, but choosing it
+// is the operator's call to make knowingly — not a default someone inherits.
+export const DEFAULT_FEEDS: Array<Omit<ThreatFeed, "id" | "iocCount" | "status" | "lastPollAt" | "lastError">> =
+  defaultCatalogueFeeds().map((f) => ({
+    name: f.name,
+    type: f.type,
+    url: f.url,
     isEnabled: true,
     pollIntervalMinutes: 60,
-  },
-  {
-    name: "abuse.ch Feodo Tracker",
-    type: "abusech",
-    url: "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt",
-    isEnabled: true,
-    pollIntervalMinutes: 60,
-  },
-];
+  }));
+
+/** The full catalogue, for the UI's "add a free feed" picker. */
+export { FEED_CATALOGUE };
 
 /** Feed API keys are stored encrypted; tolerate legacy plaintext rows on read. */
 function safeDecryptKey(value: string | null | undefined): string | undefined {

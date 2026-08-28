@@ -245,6 +245,100 @@ Authorization: Session
 }
 ```
 
+## Free feed catalogue
+
+ExSIEM ships a catalogue of **16 public threat-intelligence feeds**. Eight are
+enabled automatically on a fresh install, across five independent publishers, so
+a new deployment starts matching traffic against known-bad indicators without
+anyone hunting down a URL.
+
+### What is enabled by default
+
+| Feed | Publisher | Indicators | Confidence |
+|---|---|---|---|
+| Feodo Tracker (botnet C2) | abuse.ch | IP | 90 |
+| SSL Blacklist (botnet C2) | abuse.ch | IP | 90 |
+| URLhaus (malware distribution) | abuse.ch | URL | 85 |
+| Compromised hosts | Proofpoint Emerging Threats | IP | 75 |
+| Threat-Intel IPs | DigitalSide | IP | 75 |
+| Threat-Intel domains | DigitalSide | Domain | 75 |
+| CINS Army List | Sentinel IPS | IP | 70 |
+| Reported attacker IPs | blocklist.de | IP | 60 |
+
+The confidence is **per feed**, not a constant. A curated botnet-C2 list and a
+high-volume list of hosts that touched a honeypot are both useful and are not the
+same evidence; scoring them identically makes the number meaningless. That value
+flows onto every indicator the feed produces and into the alerts it raises.
+
+### What is catalogued but not enabled
+
+Two reasons a feed is opt-in, and both are shown in the catalogue:
+
+- **Licence.** Spamhaus DROP, OpenPhish's community feed and Phishing Army
+  restrict or condition commercial use. They are one click away, but choosing
+  them is a decision to make knowingly rather than inherit.
+- **Signal, not verdict.** The Tor exit-node list is catalogued at confidence 40
+  and threat level `low`, tagged `context` rather than `malware`. Tor use is not
+  an attack; the list is there so "an admin logged in from an anonymiser" is
+  answerable, not so a privacy-conscious user raises an incident.
+
+Also opt-in: ThreatFox, FireHOL Level 1, DigitalSide URLs and Botvrij domains —
+useful, higher-volume, and better enabled deliberately.
+
+### Browsing and enabling
+
+```bash
+# What is available, with publisher, licence, indicator kind and confidence
+curl -s localhost:5000/api/threat-intel/catalogue | jq '.feeds[] | {key, name, licence, confidence}'
+
+# Enable one for this tenant, by its stable key
+curl -s -X POST localhost:5000/api/threat-intel/catalogue/spamhaus-drop/enable
+
+# A feed that needs a publisher account takes its key here
+curl -s -X POST localhost:5000/api/threat-intel/catalogue/abusech-threatfox-recent/enable \
+  -H 'Content-Type: application/json' -d '{"apiKey":"<your-key>"}'
+```
+
+The URL and format always come from the catalogue, never from the request body,
+so this endpoint cannot be used to register an arbitrary URL under a trusted
+publisher's name and confidence.
+
+### abuse.ch and API keys
+
+abuse.ch requires a free **Auth-Key** for its downloads. Paste it into the feed's
+API key field and ExSIEM sends it as abuse.ch's own `Auth-Key` header. Without
+one, the poll fails visibly — the feed goes to `error` with the HTTP status — it
+does not quietly report a successful poll of zero indicators.
+
+### Adding your own list
+
+A one-indicator-per-line list is feed type `plaintext`:
+
+```bash
+curl -s -X POST localhost:5000/api/threat-intel/feeds \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Internal blocklist","type":"plaintext","url":"https://intel.example.com/bad-ips.txt","isEnabled":true}'
+```
+
+The parser strips `#`, `;` and `//` comments — whole-line and trailing — and takes
+the first whitespace- or comma-delimited field, which covers Spamhaus's
+`<cidr> ; SBL123`, FireHOL's netsets and lists with a trailing date column. Each
+line is classified on its own value, so a mixed list of addresses, domains,
+URLs, hashes and networks ingests correctly; the feed's declared kind is only a
+fallback for lines that classify as nothing.
+
+A feed the catalogue does not recognise is attributed to **itself** at a modest
+confidence of 50. It never inherits a catalogued publisher's name or score.
+
+### A note on verification
+
+The catalogue records each feed's URL, format and licence from its publisher's
+documentation. Those URLs were **not** fetched when the catalogue was written —
+the build environment's egress policy refuses these hosts — and every entry
+carries `verified: false` to say so, which a CI gate enforces. A feed's real
+reachability is established by its first poll, which reports an error rather
+than a silent zero.
+
 ## IOC Management
 
 ### IOC Data Model

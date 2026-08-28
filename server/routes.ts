@@ -15005,7 +15005,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!name || !type || !url) {
         return res.status(400).json({ message: "name, type (or format), and url are required" });
       }
-      const ALLOWED_TYPES = new Set(["taxii", "misp", "csv", "json", "abusech", "otx"]);
+      const ALLOWED_TYPES = new Set(["taxii", "misp", "csv", "json", "abusech", "otx", "plaintext"]);
       if (!ALLOWED_TYPES.has(type)) {
         return res.status(400).json({ message: `Unsupported feed type: ${type}` });
       }
@@ -15024,6 +15024,66 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error adding threat-intel feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to add feed" });
+    }
+  });
+
+  // The free-feed catalogue. Read-only and tenant-independent: it is a list of
+  // public sources, not tenant data. An operator should not have to go and find
+  // a reputation feed's URL, guess its format, and invent a confidence for it.
+  app.get("/api/threat-intel/catalogue", apiLimiter, isAuthenticated, async (_req: any, res) => {
+    try {
+      const { FEED_CATALOGUE } = await import("./threatFeedCatalogue");
+      res.json({
+        feeds: FEED_CATALOGUE,
+        // Said in the payload, not only in a code comment: none of these URLs
+        // was fetched from the build environment (its egress policy refuses
+        // these hosts), so the UI can show what is documented rather than
+        // implying a health check nobody ran.
+        verificationNote: "Catalogue entries are recorded from publisher documentation and were not fetched during the build. A feed's real reachability is established by its first poll, which reports an error rather than a silent zero.",
+      });
+    } catch (error: any) {
+      routeLog.error(`Error listing threat-intel catalogue: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list feed catalogue" });
+    }
+  });
+
+  // Enable one catalogue feed for this tenant by its stable key. The URL, type
+  // and poll interval come from the catalogue, never from the request body: a
+  // caller cannot use this endpoint to register an arbitrary URL under a
+  // trusted publisher's name and confidence.
+  app.post("/api/threat-intel/catalogue/:key/enable", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { catalogueFeed } = await import("./threatFeedCatalogue");
+      const entry = catalogueFeed(String(req.params.key));
+      if (!entry) return res.status(404).json({ message: "Unknown catalogue feed" });
+
+      const apiKey = req.body?.apiKey ? String(req.body.apiKey).slice(0, 500) : undefined;
+      if (entry.requiresKey && !apiKey) {
+        return res.status(400).json({
+          message: `${entry.name} requires an API key from ${entry.publisher}. Add one and retry.`,
+          requiresKey: true,
+        });
+      }
+
+      const feed = await tiAddFeed((req as any).tenantId, {
+        name: entry.name,
+        type: entry.type,
+        url: entry.url,
+        apiKey,
+        isEnabled: true,
+        pollIntervalMinutes: 60,
+      });
+      res.status(201).json({
+        ...feed,
+        apiKey: feed.apiKey ? "***hidden***" : undefined,
+        publisher: entry.publisher,
+        licence: entry.licence,
+        confidence: entry.confidence,
+        notes: entry.notes,
+      });
+    } catch (error: any) {
+      routeLog.error(`Error enabling catalogue feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to enable feed" });
     }
   });
 
