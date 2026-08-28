@@ -1723,8 +1723,24 @@ export function parseTenableOTJson(obj: any): NormalizedLog | null {
     source: "tenable-ot",
     level: sevMap[String(severity ?? "").toLowerCase()] ?? "info",
     category: "ot_security",
-    message: `Tenable.ot: ${obj.event ?? "Vulnerability"}${asset ? ` asset=${asset}` : ""}${cve ? ` ${cve}` : ""}${vendor ? ` vendor=${vendor}` : ""}${model ? ` model=${model}` : ""}${protocol ? ` proto=${protocol}` : ""}`,
+    // Tenable.ot names the event `event_type`; only `event` was read, so the
+    // literal fallback "Vulnerability" ALWAYS won and the vendor's own words
+    // were discarded. On the corpus record that turned
+    // event_type="Unauthorized Configuration Change" — someone reprogramming a
+    // Siemens S7-1500 at Purdue level 2 — into "Tenable.ot: Vulnerability", a
+    // different and far less urgent event. The parser also guards on
+    // purdue_level / controller / firmware_version three lines up and then emits
+    // none of them: the OT facts that make an OT record worth having.
+    message: `Tenable.ot: ${obj.event_type ?? obj.event ?? "Vulnerability"}${asset ? ` asset=${asset}` : ""}${cve ? ` ${cve}` : ""}${vendor ? ` vendor=${vendor}` : ""}${model ? ` model=${model}` : ""}${protocol ? ` proto=${protocol}` : ""}${obj.controller ? ` controller=${obj.controller}` : ""}${obj.firmware_version ? ` firmware=${obj.firmware_version}` : ""}${obj.purdue_level !== undefined ? ` purdue=${obj.purdue_level}` : ""}`,
     sourceIp: safeIp(ip || undefined),
+    fields: {
+      ...(obj.event_type ? { findingType: String(obj.event_type).slice(0, 96) } : {}),
+      ...(asset ? { targetObject: String(asset).slice(0, 128) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+      ...(obj.firmware_version ? { firmwareVersion: String(obj.firmware_version).slice(0, 64) } : {}),
+      ...(obj.purdue_level !== undefined ? { purdueLevel: String(obj.purdue_level).slice(0, 8) } : {}),
+      ...(obj.controller ? { deviceModel: String(obj.controller).slice(0, 96) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTenableOTJson",
   };

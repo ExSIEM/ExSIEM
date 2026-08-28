@@ -3,6 +3,54 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1173.0] - 2026-08-28
+
+### Fixed
+
+- **The ADFS parser deleted the product name from its own messages.** It built the message by stripping everything up to "ADFS" — with a greedy match, so it ran to the *last* occurrence, which on a real record is inside the hostname `adfs-01.corp.example`. Every message began mid-hostname, and the token "ADFS" was cut out of the text along with it. The one shipped rule for the product matches on `ADFS.*token.*fail`; it fired zero times across the whole sample corpus. The message also stopped at 300 characters, before the record's own reason — and "incorrect username or password" is a different event from an expired or malformed token.
+- **A Defender alert named the tool only in an array no rule can read.** The alerts API nests artefacts under `Evidence[]`, a different spelling and shape from the advanced-hunting columns the parser read. "Suspicious credential dumping via LSASS access" carried `procdump64.exe` in that array and showed the title alone, so the critical rule for LSASS access — which needs both `lsass` and a dumping indicator — had one half of its evidence in the title and the other half out of reach.
+- **A Tenable.ot event was reported as the parser's fallback guess.** The record names its event in `event_type`; only `event` was read, so the literal string "Vulnerability" always won. An unauthorised reprogramming of a Siemens S7-1500 controller was filed as a vulnerability listing. The parser also required `purdue_level`, `controller` or `firmware_version` to claim the record and then emitted none of them.
+- **A Barracuda CloudGen block never said what it blocked.** The destination port, the protocol and the matching rule were all parsed and filed into typed columns, and left out of the message text that detections actually search. A block on port 1433 from a hostile source read the same as any other deny.
+
+## [2.1172.0] - 2026-08-28
+
+### A gate that broke on an argument it was never guarding
+
+2.1171.0's CI run left exactly one job red, and it was not one of the three new
+v74 gates — those passed on their first-ever run, including the one that stands
+up a real HTTP listener. The red was `tests/v70-ai-soar-fixes.test.ts`, on:
+
+    the offense-seeded generation path passes its seed type into validation
+
+pinned as:
+
+    /validateDraft\(raw, \(response as any\)\?\.modelUsed, opts\.offense \? "offense" : undefined\)/
+
+The hard closing parenthesis makes every future argument a breaking change to an
+unrelated gate. 2.1171.0 added an execution-policy argument to that call — the
+seed type still reaches validation exactly as before, and the behaviour the gate
+exists to protect was never touched. The pattern now ends `[,)]`: removing or
+changing the seed-type argument still turns it red, which was verified by doing
+exactly that.
+
+This is the second time in this session a sibling gate has broken on a signature
+rather than on behaviour — the SOAR console rebuild hit the same thing on a
+`.map((playbook, idx) =>` it pinned. The lesson is the same both times: pin the
+thing you mean, and leave room beside it.
+
+The regression sweep that should have caught this before merge is the more
+useful fix. It was a hand-picked list built from `ls tests/ | grep -i soar |
+head -20` — and `head -20` cut the list off two entries above
+`v70-ai-soar-fixes`, so the sweep looked thorough and was not. The affected set
+is now derived rather than guessed: every gate whose source text reads any file
+the change touches (`soarPlaybookGenerator.ts`, `soarEngine.ts`, `routes.ts`,
+`schema.ts`, and the two new modules) — **138 gates, all green**, which is
+complete by construction rather than by recollection.
+
+**Verified here:** the repaired assertion green, and red when the seed-type
+argument is removed; 138 affected gates green; `tsc` clean. 2.1171.0's other
+seventeen jobs were already green, the page-walk among them.
+
 ## [2.1171.0] - 2026-08-28
 
 ### The two v74 findings: an investigation that read the wrong rows, and a safety instruction nothing enforced

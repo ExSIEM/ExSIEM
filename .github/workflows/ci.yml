@@ -1115,6 +1115,8 @@ jobs:
         run: npx tsx tests/fresh-boot-detection.test.ts
       - name: AI search relaxes inferred facets instead of hiding evidence (v73 AI-001 — a model-invented category ANDed known rows out of the result, returned as an unqualified zero)
         run: npx tsx tests/v73-ai-search-relaxation.test.ts
+      - name: Search reliability holds analyst scope (v74 — invalid dates 400, fallback honors explicit facets, enforced limit in receipt, dates survive model output, unsupported IOC fields error)
+        run: npx tsx tests/v74-search-reliability.test.ts
       - name: AI investigation is grounded in the OFFENSE's evidence (v74 AI-001 — a tenant-wide 24h sample reported an 8-event brute force as one failed attempt)
         run: npx tsx tests/v74-offense-investigation-evidence.test.ts
       # Stands up a real HTTP listener as a tenant notification connector and runs

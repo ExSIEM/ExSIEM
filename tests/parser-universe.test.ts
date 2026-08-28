@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 308;    // may only grow
+  const FIXED_FLOOR = 312;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -8607,6 +8607,98 @@ const covered = new Set<string>();
     agentResponseCode: 200, timestamp: "2026-08-03T10:00:01Z" }));
   ok(sigsciOk?.level === "info",
     `3da: a clean request stays informational (got ${sigsciOk?.level})`);
+}
+
+// ── 3db. The parser that deleted the product name, and three more like it ────
+//
+// Same sweep, further down the list: rules matching the RAW line but not the
+// parsed message.
+{
+  // ADFS built its message as `line.replace(/^.*(ADFS|AD\s*FS)\s*/i, "")`.
+  // `^.*` is GREEDY, so it ran to the LAST "adfs" on the line — which on a real
+  // record is inside the hostname `adfs-01.corp.example`. Every message began
+  // mid-hostname, and because `replace` DELETES what it matched, the literal
+  // token "ADFS" was cut out of the retained text along with it.
+  //
+  // The only shipped rule for this product, "ADFS Authentication Failure",
+  // matches on `ADFS.*token.*fail` and `Microsoft-Windows-ADFS.*fail`. It fired
+  // ZERO times across the whole corpus, because the parser was deleting the
+  // exact token the rule keys on.
+  const adfs: any = parseLogLine(
+    "Aug  8 14:22:31 adfs-01.corp.example MSWinEventLog\t1\tSecurity\t411\t"
+    + "Fri Aug 08 14:22:31 2026\t411\tMicrosoft-Windows-ADFS\tN/A\tN/A\tError\t"
+    + "adfs-01.corp.example\tToken Validation Failed\t\tActivity ID: 9f3c1b2d-8e7a-4c0e "
+    + "Token of type 'http://schemas.microsoft.com/ws/2006/05/identitymodel/tokens/UserName' "
+    + "validation failed. Caller: CORP\\amcguire Client IP: 203.0.113.99 "
+    + "Error: ID4063 LogonUser failed: incorrect username or password");
+  ok(adfs?.parserUsed === "adfs", `3db: the record still routes to adfs (got ${adfs?.parserUsed})`);
+  ok(/Microsoft-Windows-ADFS/.test(String(adfs?.message)),
+    `3db: the message keeps the product name its own rule matches on (got ${adfs?.message})`);
+  ok(!String(adfs?.message).startsWith("-01."),
+    `3db: the message does not begin mid-hostname (got ${String(adfs?.message).slice(0, 40)})`);
+  // 300 chars cut the record before its own reason. The reason is the finding:
+  // a bad password is a different event from an expired or malformed token.
+  ok(/incorrect username or password/.test(String(adfs?.message)),
+    `3db: …and reaches the failure reason (got ${String(adfs?.message).slice(-60)})`);
+
+  // Defender alerts API nests artefacts under `Evidence[]` — capital E, a
+  // different spelling and shape from the advanced-hunting columns. The alert
+  // "Suspicious credential dumping via LSASS access" carries
+  // Evidence[{fileName:"procdump64.exe"}] and the message was the title alone.
+  // "LSASS Process Memory Accessed" (critical) needs BOTH `lsass` and a dumping
+  // indicator — its alternation lists `\bprocdump` — so the rule had one half of
+  // its evidence in the title and the other half in an array no rule can read.
+  const lsass: any = parseLogLine(JSON.stringify({
+    AlertId: "da-991", Title: "Suspicious credential dumping via LSASS access",
+    Category: "CredentialAccess", Severity: "High", Status: "New",
+    DetectionSource: "WindowsDefenderAtp", ComputerDnsName: "WKS-22.acme.local",
+    Evidence: [{ entityType: "Process", fileName: "procdump64.exe",
+      sha256: "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12" }],
+    RelatedUser: { userName: "jdoe", domainName: "CORP" } }));
+  ok(/procdump64\.exe/.test(String(lsass?.message)),
+    `3db: the Evidence[] artefact reaches the message (got ${lsass?.message})`);
+  ok(/LSASS/i.test(String(lsass?.message)),
+    `3db: …without losing the title (got ${lsass?.message})`);
+
+  // Tenable.ot names the event `event_type`; only `event` was read, so the
+  // literal fallback "Vulnerability" ALWAYS won. An unauthorised reprogramming
+  // of a Siemens S7-1500 at Purdue level 2 was reported as a vulnerability
+  // listing — a different, and far less urgent, event. The parser also guards on
+  // purdue_level / controller / firmware_version and then emitted none of them.
+  const ot: any = parseLogLine(JSON.stringify({
+    asset: "PLC-LINE3-S71500", ip: "10.20.30.41", vendor: "Siemens",
+    protocol: "S7Comm", cve: "CVE-2023-38380", severity: "high",
+    firmware_version: "V2.9.2", purdue_level: 2,
+    event_type: "Unauthorized Configuration Change", controller: "CPU 1516-3 PN/DP" }));
+  ok(/Unauthorized Configuration Change/.test(String(ot?.message)),
+    `3db: Tenable.ot reports the vendor's own event type (got ${ot?.message})`);
+  ok(!/Tenable\.ot: Vulnerability/.test(String(ot?.message)),
+    `3db: …not the parser's fallback guess (got ${ot?.message})`);
+  ok(ot?.fields?.findingType === "Unauthorized Configuration Change"
+     && ot?.fields?.firmwareVersion === "V2.9.2" && ot?.fields?.purdueLevel === "2",
+    `3db: the OT facts it guards on become columns (got ${JSON.stringify(ot?.fields)})`);
+  // A record with no event_type keeps the old fallback rather than going blank.
+  const otPlain: any = parseLogLine(JSON.stringify({
+    asset: "PLC-2", ip: "10.20.30.42", vendor: "Siemens", protocol: "S7Comm",
+    cve: "CVE-2023-1111", severity: "medium", purdue_level: 2 }));
+  ok(/Vulnerability/.test(String(otPlain?.message)),
+    `3db: a record with no event type still says what it is (got ${otPlain?.message})`);
+
+  // Barracuda CloudGen parsed the destination port, protocol and matching rule
+  // into typed columns and left all three out of the message. A block reading
+  // "FWD Blocked  src=… dst=…" does not say WHAT was blocked: 1433 from a
+  // hostile source was indistinguishable in searchable text from any other deny.
+  const bar: any = parseLogLine(
+    "Jul  2 10:17:01 barracuda-fw box_Firewall_Activity: Warn FW BLOC: type=FWD "
+    + "proto=TCP srcIF=eth0 srcIP=193.169.255.34 srcPort=40012 dstIP=10.70.1.15 "
+    + "dstPort=1433 dstIF=eth1 rule=BLOCKALL info=Blocked reason=GlobalRule "
+    + "srcNAT=193.169.255.34 count=1");
+  ok(/dport=1433/.test(String(bar?.message)) && /proto=TCP/i.test(String(bar?.message)),
+    `3db: the firewall says what it blocked (got ${bar?.message})`);
+  ok(/rule=BLOCKALL/.test(String(bar?.message)),
+    `3db: …and which rule decided (got ${bar?.message})`);
+  ok(!/ {2,}/.test(String(bar?.message)),
+    `3db: an absent service leaves no gap in the text (got ${JSON.stringify(bar?.message)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

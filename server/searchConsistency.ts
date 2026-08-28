@@ -185,13 +185,41 @@ export async function zeroResultConsistencyCheck(opts: {
    * was describing a result that had been replaced.
    */
   servesFallback?: boolean;
+  /**
+   * FOCUSED-SEARCH-002 (v74 external validation): explicit analyst-selected
+   * facets — the Source/Category dropdowns, a level filter, an explicit date
+   * window — are AUTHORITATIVE and must survive into the fallback probe. The
+   * probe used to run tenant + inferred keywords + parsed window only, so a
+   * search the analyst constrained to source "windows-security" fell back to
+   * 17 mixed-source rows, 12 of which violated the selected facet, and those
+   * rows REPLACED the direct result on screen. Every field here is bound
+   * parametrically into the probe SQL; `start`/`end` also override the window
+   * parsed from the executed query text.
+   */
+  effectiveFilters?: {
+    source?: string;
+    category?: string;
+    level?: string;
+    start?: Date;
+    end?: Date;
+  };
 }): Promise<ConsistencyCheckResult | null> {
   const tenantId = opts.tenantId;
   if (!tenantId) return null;
 
   const terms = extractHighValueTerms(opts.originalQuery);
   const windowMs = probeWindowMs(opts.exqlQuery);
-  const since = new Date(Date.now() - windowMs);
+  const eff = opts.effectiveFilters ?? {};
+  const since = eff.start ?? new Date(Date.now() - windowMs);
+  const until = eff.end ?? null;
+  // Facet conditions shared by the row probe and the overflow count — the
+  // fallback may only ever NARROW within what the analyst explicitly chose.
+  const facetConds: any[] = [];
+  if (eff.source) facetConds.push(sql`source ILIKE ${"%" + eff.source.replace(/[%_\\]/g, (c) => "\\" + c) + "%"}`);
+  if (eff.category) facetConds.push(sql`category ILIKE ${"%" + eff.category.replace(/[%_\\]/g, (c) => "\\" + c) + "%"}`);
+  if (eff.level) facetConds.push(sql`level = ${eff.level}`);
+  if (until) facetConds.push(sql`timestamp <= ${until}`);
+  const facetExpr = facetConds.length ? sql.join([sql``, ...facetConds], sql` AND `) : sql``;
 
   try {
     const db = await getDb();
@@ -216,7 +244,7 @@ export async function zeroResultConsistencyCheck(opts: {
         SELECT id, timestamp, level, source, category, message, source_ip AS "sourceIp",
                destination_ip AS "destinationIp", "user", action, threat_score AS "threatScore", tenant_id AS "tenantId"
         FROM security_logs
-        WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND (${orExpr})
+        WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND (${orExpr})${facetExpr}
         ORDER BY timestamp DESC
         LIMIT ${FALLBACK_ROW_CAP}
       `);
@@ -224,7 +252,7 @@ export async function zeroResultConsistencyCheck(opts: {
       if (fallbackRows.length >= FALLBACK_ROW_CAP) {
         const cntRes: any = await db.execute(sql`
           SELECT count(*)::int AS c FROM security_logs
-          WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND (${orExpr})
+          WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND (${orExpr})${facetExpr}
         `);
         fallbackTotal = Number((cntRes?.rows?.[0] ?? cntRes?.[0])?.c ?? fallbackRows.length);
       } else {
@@ -276,6 +304,17 @@ export async function zeroResultConsistencyCheck(opts: {
         `${pendingCount} accepted event(s) for this tenant are still queued for indexing (ingest queue/staging) and are not yet ` +
         `searchable. Retry shortly; a zero result now does not mean the events are absent.`,
       );
+    }
+    // Scope receipt: when explicit facets constrained the probe, say so — the
+    // analyst must be able to see that the fallback honored their selection.
+    if (fallbackTotal > 0 && facetConds.length > 0) {
+      const enforced = [
+        eff.source ? `source~"${eff.source}"` : null,
+        eff.category ? `category~"${eff.category}"` : null,
+        eff.level ? `level=${eff.level}` : null,
+        eff.start || eff.end ? "the selected date window" : null,
+      ].filter(Boolean).join(", ");
+      warnings.push(`Fallback evidence was constrained to your explicit filters (${enforced}).`);
     }
 
     return { terms, fallbackRows, fallbackTotal, pendingCount, tenantEventsInWindow, latestEventAt, warnings, fallbackReason };

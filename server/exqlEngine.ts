@@ -4984,6 +4984,26 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // ── IOCs ──────────────────────────────────────────────────────────────
       case "iocs": {
         const conditions: any[] = tenantId ? [eq(iocEntries.tenantId, tenantId)] : [];
+        // FOCUSED-SEARCH-007 (v74 external validation): a filter this executor
+        // cannot compile must be a structured error, never silently dropped.
+        // `iocs tag:NO-SUCH-TAG | head 50` used to fall through every branch
+        // below, execute with the tenant condition alone, and hand the analyst
+        // the ENTIRE tenant IOC corpus (15,748 rows in the reproduction) with
+        // a low-risk summary — a hunt for a missing indicator reads as
+        // "everything matched". The allowlist mirrors exactly the branches in
+        // the loop below; extending IOC filtering means adding to both.
+        const IOC_FIELDS = new Set(["message", "value", "type", "severity", "threatLevel", "source", "isActive", "confidence"]);
+        for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
+          if (!IOC_FIELDS.has(f.field)) {
+            // The parser's tag:/cat: shortcuts resolve to `category`, which
+            // IOC entries do not carry — name the shortcut so the analyst
+            // recognizes what they typed.
+            const typedAs = f.field === "category" ? `"tag"/"category"` : `"${f.field}"`;
+            throw new Error(
+              `Unsupported field ${typedAs} for the iocs source. Supported fields: ` +
+              `value, type, severity, source, isActive, confidence.`);
+          }
+        }
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "value") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
           else if (f.field === "type")   conditions.push(eq(iocEntries.type, f.value as any));
