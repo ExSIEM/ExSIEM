@@ -3,6 +3,71 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1179.0] - 2026-08-28
+
+### Three red gates on main, none of which was about the code they guard
+
+No complete CI run had happened since the commits that introduced these, so main
+sat red on three gates while two sessions built on top of it.
+
+#### A literal NUL byte in a test file
+
+`tests/agent-decoy.test.ts` asserts that `stripControl` neutralises control
+characters — and wrote its input as **raw bytes**: NUL, BEL and DEL embedded
+directly in the source. The intent is right; the encoding makes the file binary,
+so it drops out of every ripgrep-backed scan, including the security-regression
+sweep that is supposed to read it. A file that cannot be searched cannot be
+audited.
+
+They are now the two-character escape sequences, so the file is plain ASCII and
+the runtime string is byte-for-byte identical. The test still passes 25/25, and
+the gate goes red again the moment a raw byte returns.
+
+#### Endpoint deception shipped unreachable
+
+The agent's `REMOTE_CONFIG_KEYS` gained `enableDecoy`, `decoyPorts`, `decoyFiles`
+and `decoyMaxEventsPerMin`. `updateAgentConfigSchema` is `.strict()`, and it
+never learned them — so every attempt to arm or tune a decoy through the config
+API was **rejected as an unknown key**. The listeners and canary files were
+built, wired and tested; an operator simply could not turn them on remotely.
+
+The two specs stay free-form bounded strings on purpose. `exsiem-decoy.js` is the
+authority on their content: it parses `port=persona` pairs and comma-separated
+paths defensively, skips anything malformed, refuses to squat 22/3389/5514, and
+caps at 16 listeners and 32 canaries. Re-encoding those rules in the schema would
+create a second parser to keep in sync — and the stricter of two parsers wins
+silently, which is how a working config starts getting rejected. Verified
+directly: the real config parses, an out-of-range rate is refused, and `.strict()`
+still rejects an unknown key.
+
+#### A gate that failed on size rather than behaviour
+
+`tests/v69-ai-soar-fixes.test.ts` pins that `testAiModel` checks for an empty
+completion *before* returning "Model endpoint is responding correctly" — the v69
+defect where a model that answered with nothing was reported healthy. It did that
+by slicing a fixed **12,000 characters** from the function. `testAiModel` grew to
+**14,294**, and the string it looks for now sits at 12,006 — six characters past
+the window. The ordering was still correct; the gate simply could not see it.
+
+It now brace-matches the real function body. The obvious alternative — raise the
+number — only resets the timer until the next person hits it. Confirmed the gate
+still catches a genuine break: removing the emptiness check turns it red, so
+widening the window did not neuter it.
+
+**Verified here:** each of the three shown red against its reintroduced defect,
+then green; `security-regression` 3120/0 (was 3118/2); `v69-ai-soar-fixes` 33/0;
+`agent-decoy` 25/0; `tsc` clean; 158 gates that read any file this change touches
+were run and 156 pass.
+
+**Still red, and NOT addressed here:** `audit-seal-live-wiring` fails one
+assertion — the background sealer's checkpoint verifies 409 over a non-empty
+chain. It fails **identically on unmodified main**, so it predates this change,
+and it is not one of the three above. Clearing the local audit chain did not
+resolve it, so the residue theory is wrong and no cause is claimed. The most
+recent complete CI run (#2533) passed this gate on a fresh database, so it may be
+environment-dependent — that is a hypothesis, not a finding. It is reported
+rather than quietly patched.
+
 ## [2.1178.0] - 2026-08-28
 
 ### V76-SEARCH-001 — the executor refused, and the analyst was told "no results"

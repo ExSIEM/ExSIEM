@@ -2248,6 +2248,22 @@ export const updateAgentConfigSchema = z.object({
   // a merged list of known-bad domains (exact/suffix match, highest signal).
   enableDnsMonitor: z.boolean().optional(),
   dnsMonPollSecs: z.number().int().min(15).max(604800).optional(),
+  // Endpoint deception: decoy listeners + canary files. OFF BY DEFAULT — opt-in
+  // per agent. These are in the agent's REMOTE_CONFIG_KEYS, and this schema is
+  // .strict(): a key missing here is REJECTED, so an operator could not remotely
+  // arm or tune the decoys at all — the feature shipped unreachable through the
+  // config API. Same failure the OTLP keys above carry a note about.
+  //
+  // The two specs stay free-form bounded strings because the AGENT is the
+  // authority on their content: exsiem-decoy.js parses "port=persona" and
+  // comma-separated paths defensively, skips anything invalid, refuses to squat
+  // 22/3389/5514, and caps at 16 listeners and 32 canaries. Re-encoding those
+  // rules here would be a second parser to keep in sync, and the stricter of two
+  // parsers silently wins.
+  enableDecoy: z.boolean().optional(),
+  decoyPorts: z.string().max(512).optional(),
+  decoyFiles: z.string().max(4096).optional(),
+  decoyMaxEventsPerMin: z.number().int().min(1).max(10000).optional(),
   dnsQueryLogPath: z.string().max(512).optional().nullable(),
   dnsBlocklist: z.array(z.string().max(253)).max(10000).optional(),
   // Cryptominer / resource-hijacking monitoring (MITRE T1496). OFF BY DEFAULT —

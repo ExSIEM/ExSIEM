@@ -142,7 +142,23 @@ console.log("\n=== V69-AI-002: the health check requires content, with a budget 
 {
   const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
   const start = routes.indexOf("async function testAiModel");
-  const body = routes.slice(start, start + 12000);
+  // The FUNCTION, not a fixed byte count. This used to slice 12,000 characters;
+  // testAiModel grew to 14,294 and the string pinned below landed 6 characters
+  // past the end of the window, so the gate went red while the ordering it
+  // guards was still correct. A window that the code can outgrow makes a gate
+  // fail on size rather than on behaviour — and the next person's instinct is to
+  // widen the number, which just resets the timer.
+  const body = ((): string => {
+    if (start < 0) return "";
+    const open = routes.indexOf("{", start);
+    if (open < 0) return "";
+    let depth = 0;
+    for (let i = open; i < routes.length; i++) {
+      if (routes[i] === "{") depth++;
+      else if (routes[i] === "}" && --depth === 0) return routes.slice(start, i + 1);
+    }
+    return routes.slice(start);
+  })();
   ok(start >= 0 && /extractAssistantText\(data\)/.test(body),
     "testAiModel normalizes the provider response through the strict extractor");
   const gate = body.indexOf("extractAssistantText(data)");
