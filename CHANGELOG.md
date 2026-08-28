@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1173.0] - 2026-08-28
+
+### Fixed
+
+- **The ADFS parser deleted the product name from its own messages.** It built the message by stripping everything up to "ADFS" — with a greedy match, so it ran to the *last* occurrence, which on a real record is inside the hostname `adfs-01.corp.example`. Every message began mid-hostname, and the token "ADFS" was cut out of the text along with it. The one shipped rule for the product matches on `ADFS.*token.*fail`; it fired zero times across the whole sample corpus. The message also stopped at 300 characters, before the record's own reason — and "incorrect username or password" is a different event from an expired or malformed token.
+- **A Defender alert named the tool only in an array no rule can read.** The alerts API nests artefacts under `Evidence[]`, a different spelling and shape from the advanced-hunting columns the parser read. "Suspicious credential dumping via LSASS access" carried `procdump64.exe` in that array and showed the title alone, so the critical rule for LSASS access — which needs both `lsass` and a dumping indicator — had one half of its evidence in the title and the other half out of reach.
+- **A Tenable.ot event was reported as the parser's fallback guess.** The record names its event in `event_type`; only `event` was read, so the literal string "Vulnerability" always won. An unauthorised reprogramming of a Siemens S7-1500 controller was filed as a vulnerability listing. The parser also required `purdue_level`, `controller` or `firmware_version` to claim the record and then emitted none of them.
+- **A Barracuda CloudGen block never said what it blocked.** The destination port, the protocol and the matching rule were all parsed and filed into typed columns, and left out of the message text that detections actually search. A block on port 1433 from a hostile source read the same as any other deny.
+
 ## [2.1172.0] - 2026-08-28
 
 ### A gate that broke on an argument it was never guarding

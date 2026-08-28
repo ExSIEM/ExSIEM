@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1172.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1173.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,414 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -152,7 +152,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1172.0):** A gate that pinned `validateDraft(raw, modelUsed, seedType)` down to its closing parenthesis went red when 2.1171.0 added a fourth argument — the behaviour it guards was untouched. What it means to pin is that the *seed type* reaches validation, not that the function takes exactly three arguments, so it now accepts a following `,` or `)`. Removing the seed type still fails it. The regression sweep that missed this was a truncated file listing; the affected set is now derived from the source files a change actually touches — 138 gates, all green.
+> **Latest (2.1173.0)** — **The parser that deleted the product name.** The ADFS parser was cutting the string "ADFS" out of its own messages, so the one rule written for the product never matched anything. A Defender alert now names the tool its evidence points to; a Tenable.ot record reports the vendor's own event type instead of a fallback guess; a Barracuda block now says what it blocked.
+
+> **2.1172.0**: A gate that pinned `validateDraft(raw, modelUsed, seedType)` down to its closing parenthesis went red when 2.1171.0 added a fourth argument — the behaviour it guards was untouched. What it means to pin is that the *seed type* reaches validation, not that the function takes exactly three arguments, so it now accepts a following `,` or `)`. Removing the seed type still fails it. The regression sweep that missed this was a truncated file listing; the affected set is now derived from the source files a change actually touches — 138 gates, all green.
 
 > **2.1171.0**: Both v74 external-validation findings, fixed and gated. An AI offense investigation was built from `securityLogs WHERE tenantId = ? AND timestamp >= now() - 24h` and labelled "RELATED LOG EVENTS" — nothing in that query mentioned the offense, so an eight-event brute force whose evidence was three days old came back as "only a single failed attempt". It now reads the offense's own linked evidence, reports which evidence it used, and flags a narrative that contradicts it. And "do not contact external systems" is now an enforced policy rather than a sentence in a prompt: forbidden steps are stripped from the draft and refused again at execution — proven by a real HTTP listener that receives one request from an unrestricted playbook and none from a restricted one.
 
