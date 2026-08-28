@@ -930,6 +930,31 @@ async function performAiLogSearch(query: string, filters: {
   if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(exqlQuery)) _prefix.push(`source:${_src}`);
   if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
 
+  // FOCUSED-SEARCH-006 (v74 external validation): the analyst's explicit
+  // custom date window is authoritative over model output. The heuristic
+  // translator has always appended `after`/`before` from the request's
+  // validated dates, but a SUCCESSFUL generateExQL() result was executed
+  // unchanged — the model's habitual `last 24h` silently replaced a valid
+  // July investigation window and the zero came back labeled a true
+  // no-match at low risk. When the request carries validated explicit dates
+  // and the generated query doesn't already bound the same way, strip any
+  // model-emitted relative/named time token and append the canonical bounds.
+  const _hasExplicitDates = !!(filters.startDate || filters.endDate);
+  if (aiGenerated && _hasExplicitDates && !/\b(after|before)\s/i.test(exqlQuery)) {
+    exqlQuery = exqlQuery
+      .replace(/\blast\s+\d+\s*\w+\b/gi, "")
+      .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
+      .replace(/\s{2,}/g, " ").trim();
+    const _bounds: string[] = [];
+    if (filters.startDate) _bounds.push(`after ${filters.startDate}`);
+    if (filters.endDate) _bounds.push(`before ${filters.endDate}`);
+    // Bounds are base filters — they must precede any `| pipe`.
+    const pipeIdx = exqlQuery.indexOf("|");
+    exqlQuery = pipeIdx >= 0
+      ? `${exqlQuery.slice(0, pipeIdx).trim()} ${_bounds.join(" ")} ${exqlQuery.slice(pipeIdx)}`.trim()
+      : `${exqlQuery} ${_bounds.join(" ")}`.trim();
+  }
+
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
   const result = await executeExQL(exqlQuery, tenantId ?? null);
 
@@ -962,7 +987,18 @@ async function performAiLogSearch(query: string, filters: {
     // servesFallback (non-aggregate only): this surface REPLACES the rows and
     // the count below, so the warning must describe the ExQL's zero, not "the
     // search"'s.
-    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: !isAggregatePresentation });
+    const probe = await zeroResultConsistencyCheck({
+      originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: !isAggregatePresentation,
+      // FOCUSED-SEARCH-002: the analyst's explicit selections are authoritative
+      // in the fallback too — the probe must never widen past them.
+      effectiveFilters: {
+        ...(_src && _src !== "all" && _src !== "any" ? { source: _src } : {}),
+        ...(_cat && _cat !== "all" && _cat !== "any" ? { category: _cat } : {}),
+        ...(filters.logLevel && filters.logLevel !== "all" ? { level: filters.logLevel } : {}),
+        ...(filters.startDate ? { start: new Date(filters.startDate) } : {}),
+        ...(filters.endDate ? { end: new Date(filters.endDate) } : {}),
+      },
+    });
     if (probe) {
       consistencyWarnings = probe.warnings;
       if (probe.fallbackTotal > 0 && !isAggregatePresentation) {
@@ -7790,12 +7826,26 @@ Be specific, actionable, and concise. Use security terminology.`;
         storageTier,
       } = req.query;
 
-      // Calculate date range based on timeRange parameter
+      // Calculate date range based on timeRange parameter.
+      //
+      // FOCUSED-SEARCH-001 (v74 external validation): an unparsable startDate
+      // used to flow through as new Date("not-a-date") — an Invalid Date the
+      // storage layer then silently DROPS to protect the SQL, leaving the
+      // query with no lower bound at all. A malformed explicit date therefore
+      // returned records from far outside the advertised window, with no
+      // error or warning, silently widening a bounded incident review.
+      // Explicit date parameters are now validated at the route boundary:
+      // unparsable values and end-before-start are a 400, never a fallback.
       let queryStartDate: Date | undefined;
       let queryEndDate: Date | undefined = new Date();
-      
+      let windowSource: "explicit" | "timeRange" = "timeRange";
+
       if (startDate) {
         queryStartDate = new Date(startDate as string);
+        if (isNaN(queryStartDate.getTime())) {
+          return res.status(400).json({ message: "startDate must be a valid ISO-8601 timestamp" });
+        }
+        windowSource = "explicit";
       } else if (timeRange) {
         const now = new Date();
         switch (timeRange) {
@@ -7809,15 +7859,28 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       if (endDate) {
         queryEndDate = new Date(endDate as string);
+        if (isNaN(queryEndDate.getTime())) {
+          return res.status(400).json({ message: "endDate must be a valid ISO-8601 timestamp" });
+        }
+        windowSource = "explicit";
+      }
+      if (queryStartDate && queryEndDate && queryEndDate.getTime() <= queryStartDate.getTime()) {
+        return res.status(400).json({ message: "endDate must be after startDate" });
       }
 
-      // Query real logs from database with pagination
+      // FOCUSED-SEARCH-005: the response used to echo the caller's raw limit
+      // (e.g. 999999) while storage enforced the 500 cap and computed
+      // totalPages from it — mutually contradictory pagination metadata that
+      // makes clients skip or re-fetch rows. Compute the effective limit ONCE
+      // and use it for storage and the response alike.
       const parsedPage = parseInt(page as string);
       const parsedLimit = parseInt(limit as string);
+      const requestedLimit = (!isNaN(parsedLimit) && parsedLimit > 0) ? parsedLimit : 50;
+      const effectiveLimit = Math.min(requestedLimit, 500);
       const result = await storage.getSecurityLogsPaginated({
         tenantId,
         page: (!isNaN(parsedPage) && parsedPage > 0) ? Math.min(parsedPage, 100000) : 1,
-        limit: Math.min(!isNaN(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50, 500),
+        limit: effectiveLimit,
         level: level as string,
         search: search as string,
         startDate: queryStartDate,
@@ -7849,7 +7912,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         total: result.total,
         page: result.page,
         totalPages: result.totalPages,
-        limit: parseInt(limit as string) || 50
+        // The ENFORCED page size — matches what storage used for totalPages.
+        limit: effectiveLimit,
+        ...(requestedLimit > effectiveLimit ? { requestedLimit, limitCapped: true } : {}),
+        // The canonical window this search actually ran with, and whether it
+        // came from explicit dates or the named timeRange.
+        effectiveWindow: {
+          start: queryStartDate?.toISOString() ?? null,
+          end: queryEndDate?.toISOString() ?? null,
+          source: windowSource,
+        },
       });
     } catch (error: any) {
       routeLog.error(`GET /api/logs/management failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

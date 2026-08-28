@@ -74,7 +74,10 @@ async function main(): Promise<void> {
     // evidence (aggregateFallbackEvidence) because the count/timechart itself
     // still displays its zero. servesFallback is therefore the negation of
     // isAggregatePresentation, not a constant.
-    ok(/zeroResultConsistencyCheck\(\{ originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: !isAggregatePresentation \}\)/.test(routes),
+    // Formatting-tolerant since the v74 remediation made the call multi-line
+    // (it now also threads effectiveFilters); the invariant pinned here is
+    // unchanged: servesFallback is the negation of isAggregatePresentation.
+    ok(/zeroResultConsistencyCheck\(\{[\s\S]{0,400}?servesFallback: !isAggregatePresentation/.test(routes),
       "AI Log Search — which replaces result.rows and result.totalCount when the presentation is rows — passes it presentation-dependently");
     ok(/result\.rows = probe\.fallbackRows;[\s\S]{0,80}result\.totalCount = probe\.fallbackTotal;/.test(routes),
       "…control: that replacement is exactly why the old sentence contradicted the screen");
