@@ -1146,6 +1146,13 @@ jobs:
         run: npx tsx tests/v73-ai-search-relaxation.test.ts
       - name: Search reliability holds analyst scope (v74 — invalid dates 400, fallback honors explicit facets, enforced limit in receipt, dates survive model output, unsupported IOC fields error)
         run: npx tsx tests/v74-search-reliability.test.ts
+      # v75 external validation: a display projection erased the evidence the
+      # risk narrative was computed from (error rows reported low/INFO), the AI
+      # search route turned invalid/reversed date bounds into "no bound", and a
+      # model saved with the UI's own advertised /v1/chat/completions passed Test
+      # but 404'd on every inference.
+      - name: Search integrity — projection keeps its analysis basis, bounds fail closed, one endpoint normalization (v75)
+        run: npx tsx tests/v75-search-integrity.test.ts
       - name: AI investigation is grounded in the OFFENSE's evidence (v74 AI-001 — a tenant-wide 24h sample reported an 8-event brute force as one failed attempt)
         run: npx tsx tests/v74-offense-investigation-evidence.test.ts
       # Stands up a real HTTP listener as a tenant notification connector and runs

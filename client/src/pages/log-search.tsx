@@ -212,10 +212,20 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
                   {tenantNames?.get(log.tenantId) ?? log.tenantId.slice(0, 8)}
                 </Badge>
               )}
-              <Badge variant="outline" className={getLogLevelColor(log.level)}>
-                {(log.level || 'info').toUpperCase()}
-              </Badge>
-              <Badge variant="secondary">{log.category}</Badge>
+              {/* V75-EXQL-003: a `table`/`fields` projection can legitimately omit
+                  level and category. Defaulting a MISSING level to 'info' told an
+                  analyst that twelve error-level SSH failures were informational.
+                  An absent field is unknown — render it as such, never as a value. */}
+              {log.level ? (
+                <Badge variant="outline" className={getLogLevelColor(log.level)}>
+                  {String(log.level).toUpperCase()}
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="text-muted-foreground border-muted-foreground/40" title="Not selected by this query's projection">
+                  — not selected
+                </Badge>
+              )}
+              {log.category && <Badge variant="secondary">{log.category}</Badge>}
               {/* Log source TYPE — the vendor parser that recognized this event
                   (iptables, dovecot, sophos-central…), falling back to the
                   transport. Was buried in the detail dialog only; an analyst
@@ -273,9 +283,17 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
             )}
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-              <div>
-                <span className="font-medium">Source:</span> {log.source}
-              </div>
+              {log.source ? (
+                <div>
+                  <span className="font-medium">Source:</span> {log.source}
+                </div>
+              ) : (
+                /* Same rule as the level badge: a projection that omitted `source`
+                   must not render an authoritative-looking blank value. */
+                <div className="text-muted-foreground">
+                  <span className="font-medium">Source:</span> — not selected
+                </div>
+              )}
               {log.sourceIp && (
                 <div>
                   <span className="font-medium">Source IP:</span> {log.sourceIp}

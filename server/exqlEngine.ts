@@ -151,6 +151,16 @@ export interface ExQLResult {
    * unfiltered results. Empty/undefined means the query was fully understood.
    */
   warnings?: string[];
+  /**
+   * V75-EXQL-003: bounded analytical aggregate captured BEFORE a display
+   * projection (`table` / `fields`) discarded level/source/category/threatScore.
+   * Counts only — never the unprojected records — so a caller who deliberately
+   * narrowed the projection never gets the hidden fields back, while risk and
+   * summary builders still reason from the real evidence.
+   */
+  analysis?: ExQLAnalysisBasis;
+  /** True when a lossy display projection ran; `analysis` is then authoritative. */
+  projectionApplied?: boolean;
   fanout?: { enabled: boolean; pgRows: number; chRows: number };
   /**
    * Cross-tier query plan — surfaces which tiers were inspected, why,
@@ -2897,6 +2907,17 @@ export async function executeExQL(query: string, tenantId: string | null, offset
 }
 
 async function _executeExQLCore(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
+  // V75-EXQL-003: capture the pre-projection analysis basis AT the call, not off
+  // the returned array — downstream tier merges and paging re-slice `rows` into
+  // new arrays, which would drop a property riding along with them.
+  let _analysisBasis: ExQLAnalysisBasis | undefined;
+  const _applyPP = (r: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] => {
+    const out = applyPostProcessing(r, pipes, lateWheres);
+    const b = readAnalysisBasis(out);
+    if (b) _analysisBasis = b;
+    return out;
+  };
+
   const t0 = Date.now();
 
   if (!query || query.trim().length === 0 || query.length > 4000) {
@@ -3988,7 +4009,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
         const lateComputedWheres = computedWheres.filter(f => computedFieldNames.has(f.value));
         const earlyComputedWheres = computedWheres.filter(f => !computedFieldNames.has(f.value));
-        rows = applyPostProcessing(rows, pipesForProcessing, lateComputedWheres.length > 0 ? lateComputedWheres : undefined);
+        rows = _applyPP(rows, pipesForProcessing, lateComputedWheres.length > 0 ? lateComputedWheres : undefined);
         // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
         if (makeResultsPipeAhead) totalCount = rows.length;
@@ -4045,7 +4066,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           if (skipDbAgg && (aggPipe || postIocMultistats)) {
             if (postIocMultistats) {
               // multistats: multiple aggregate functions (e.g. count, avg(X)) by field(s)
-              rows = applyPostProcessing(rows, [postIocMultistats]);
+              rows = _applyPP(rows, [postIocMultistats]);
             } else {
               // single agg: count/top/rare/stats by field
               const fn: string = (aggPipe!.args.fn || "count").toLowerCase();
@@ -4230,7 +4251,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               let pr = (pageRows as any[]).map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
               // Re-apply row-shaping pipes but NOT head/tail slicing — the global
               // page is sliced after the tier merge.
-              pr = applyPostProcessing(pr, pipesForProcessing.filter(p => p.type !== "head" && p.type !== "tail"), undefined);
+              pr = _applyPP(pr, pipesForProcessing.filter(p => p.type !== "head" && p.type !== "tail"), undefined);
               rows = pr;
               tierGlobalPageActive = true;
             } catch (pageErr) {
@@ -4803,7 +4824,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = alertsCnt[0]?.count || 0;
         rows = alertsRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -4909,7 +4930,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = offensesCnt[0]?.count || 0;
         rows = offensesRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -4939,7 +4960,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = anomaliesCnt[0]?.count || 0;
         rows = anomaliesRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -4977,7 +4998,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = profilesCnt[0]?.count || 0;
         rows = profilesRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -5034,7 +5055,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = iocsCnt[0]?.count || 0;
         rows = iocsRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -5078,7 +5099,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = assetsCnt[0]?.count || 0;
         rows = assetsRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -5131,7 +5152,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = rulesCnt[0]?.count || 0;
         rows = rulesRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -5169,7 +5190,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = usersCnt[0]?.count || 0;
         rows = usersRows;
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -5210,7 +5231,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           successCount: soarPlaybooks.successCount, failureCount: soarPlaybooks.failureCount,
           lastExecutedAt: soarPlaybooks.lastExecutedAt, updatedAt: soarPlaybooks.updatedAt,
         }).from(soarPlaybooks).where(and(...conditions)).orderBy(orderCol, desc(soarPlaybooks.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -5237,7 +5258,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           agentVersion: agents.agentVersion, status: agents.status,
           lastSeen: agents.lastSeen, lastIpAddress: agents.lastIpAddress, createdAt: agents.createdAt,
         }).from(agents).where(and(...conditions)).orderBy(orderCol, desc(agents.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
 
@@ -5273,7 +5294,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           alertThreshold: tenants.alertThreshold, emailEnabled: tenants.emailEnabled,
           autoOffenseThreshold: tenants.autoOffenseThreshold, createdAt: tenants.createdAt,
         }).from(tenants).where(where).orderBy(orderCol, desc(tenants.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
-        rows = applyPostProcessing(rows, parsed.pipes);
+        rows = _applyPP(rows, parsed.pipes);
         break;
       }
     }
@@ -5305,9 +5326,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       rows: rows.length, total: totalCount, ms: executionMs,
     });
 
+    // V75-EXQL-003: a lossy display projection hid analytical fields — carry the
+    // pre-projection aggregate so the caller's risk/summary never reads a
+    // stripped row as an absence of severity.
+    const _analysis = _analysisBasis ?? readAnalysisBasis(rows);
+
     const result: ExQLResult = {
       success: true, query, rows, totalCount, executionMs, columns,
       format: (formatPipe?.args.fmt ?? "table") as any,
+      ...(_analysis ? { analysis: _analysis, projectionApplied: true } : {}),
       ...(fanoutMeta ? { fanout: fanoutMeta } : {}),
       ...(queryPlan ? { plan: queryPlan } : {}),
     };
@@ -5330,6 +5357,82 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 }
 
 // ── Post-processing pipes ─────────────────────────────────────────────────────
+
+// ── Analysis basis (V75-EXQL-003) ────────────────────────────────────────────
+// `table` and `fields` are DISPLAY projections: they legitimately reduce each
+// row to what the analyst asked to see. The v75 external validation found the
+// caller then derived its RISK NARRATIVE from those projected rows, so
+//   auth last 24h | where level = error | table timestamp, user, src, message
+// selected twelve error-level SSH failures and reported them as LOW risk with
+// no suspicious activity — `level`, `source` and `category` had already been
+// stripped. The projection is not the defect; deriving facts from its output is.
+//
+// So before any lossy projection runs we capture a BOUNDED aggregate: counts
+// only, never the unprojected records themselves (a caller who deliberately
+// narrowed the projection must not get the hidden fields back), exposed as
+// `result.analysis` for the summary/risk builders to reason from.
+const ANALYSIS_SAMPLE_CAP = 500;
+
+export interface ExQLAnalysisBasis {
+  /** Rows inspected (capped) — the basis for every count below. */
+  rowsAnalyzed: number;
+  levelCounts: Record<string, number>;
+  sourceCounts: Record<string, number>;
+  categoryCounts: Record<string, number>;
+  severityCounts: Record<string, number>;
+  maxThreatScore: number | null;
+  /**
+   * Severity BUCKETS, counted with the same mutually-exclusive precedence the
+   * consumers apply per row (a row is an error OR a warning, never both).
+   * Deriving these from the raw counts above cannot work — a single row is
+   * routinely `level: error` AND `severity: high`, so adding the two families
+   * reports it twice. Bucketing here, where the rows are still whole, keeps the
+   * numbers exact instead of approximate.
+   *   summary* — level/severity only (matches buildSearchSummary)
+   *   risk*    — level/severity plus threatScore bands (matches buildThreatAnalysis)
+   */
+  summaryErrors: number;
+  summaryWarnings: number;
+  riskErrors: number;
+  riskWarnings: number;
+}
+
+function captureAnalysisBasis(rows: any[]): ExQLAnalysisBasis {
+  const levelCounts: Record<string, number> = {};
+  const sourceCounts: Record<string, number> = {};
+  const categoryCounts: Record<string, number> = {};
+  const severityCounts: Record<string, number> = {};
+  let maxThreatScore: number | null = null;
+  const bump = (m: Record<string, number>, v: any) => {
+    if (v === null || v === undefined || v === "") return;
+    const k = String(v).slice(0, 64);
+    m[k] = (m[k] ?? 0) + 1;
+  };
+  let summaryErrors = 0, summaryWarnings = 0, riskErrors = 0, riskWarnings = 0;
+  const n = Math.min(rows.length, ANALYSIS_SAMPLE_CAP);
+  for (let i = 0; i < n; i++) {
+    const r = rows[i] ?? {};
+    bump(levelCounts, r.level);
+    bump(sourceCounts, r.source);
+    bump(categoryCounts, r.category);
+    bump(severityCounts, r.severity);
+    const ts = Number(r.threatScore);
+    if (Number.isFinite(ts)) maxThreatScore = maxThreatScore === null ? ts : Math.max(maxThreatScore, ts);
+    // Same predicates, same precedence, as the consumers — see the interface.
+    if (r.level === "error" || r.severity === "critical") summaryErrors++;
+    else if (r.level === "warn" || r.severity === "high") summaryWarnings++;
+    if (r.level === "error" || r.severity === "critical" || (r.threatScore && r.threatScore >= 7)) riskErrors++;
+    else if (r.level === "warn" || r.severity === "high" || (r.threatScore && r.threatScore >= 5)) riskWarnings++;
+  }
+  return { rowsAnalyzed: n, levelCounts, sourceCounts, categoryCounts, severityCounts, maxThreatScore,
+           summaryErrors, summaryWarnings, riskErrors, riskWarnings };
+}
+
+/** Non-enumerable carrier so the basis rides the returned array without ever serializing onto a row. */
+const ANALYSIS_PROP = "__exqlAnalysisBasis";
+export function readAnalysisBasis(rows: any[]): ExQLAnalysisBasis | undefined {
+  return (rows as any)?.[ANALYSIS_PROP];
+}
 
 function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
   // Normalize a `count` pipe into the equivalent `stats count` so the in-memory
@@ -5811,6 +5914,16 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // row instead of one per session).
   if (dedupPipe && !dedupFieldExistsNow) {
     result = applyDedup(result);
+  }
+
+  // V75-EXQL-003: capture the analysis basis BEFORE the display projections
+  // below discard level/source/category/threatScore. Any `fields` pipe (include
+  // OR exclude) and any field-listing `table` pipe can hide analytical columns,
+  // so all of them arm the capture; it is bounded (counts over at most
+  // ANALYSIS_SAMPLE_CAP rows) and runs only when a projection is actually present.
+  let _analysisBasis: ExQLAnalysisBasis | undefined;
+  if (pipes.some(p => p.type === "fields" || (p.type === "table" && p.args?.fields?.length > 0))) {
+    _analysisBasis = captureAnalysisBasis(result);
   }
 
   // fields (include or exclude)
@@ -6385,6 +6498,13 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     }
   }
 
+  // Ride the basis out on the returned array (non-enumerable: it must never
+  // appear on a row or in serialized output). executeExQL promotes it.
+  if (_analysisBasis) {
+    try {
+      Object.defineProperty(result, ANALYSIS_PROP, { value: _analysisBasis, enumerable: false, configurable: true });
+    } catch { /* frozen array — the basis is an optimization, never a hard dependency */ }
+  }
   return result;
 }
 

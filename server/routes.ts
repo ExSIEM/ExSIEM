@@ -75,7 +75,7 @@ import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { claudeService } from './claudeService';
-import { aiModelProvider, buildOpenAIChatTokenParams } from './aiModelProvider';
+import { aiModelProvider, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl } from './aiModelProvider';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat, refreshIocCache } from './realtimePipeline';
@@ -723,7 +723,12 @@ async function testAiModel(model: any) {
         // Normalize endpoint: if the user supplied a base URL (no chat/completions path),
         // append the standard OpenAI-compatible path. If they already supplied the full
         // path, use it as-is. This supports OpenAI, Together, Groq, Mistral, local vLLM, etc.
-        let testEndpoint = model.endpoint.replace(/\/+$/, '');
+        //
+        // V75-AI-002: start from the SAME normalized base the inference path uses
+        // (normalizeOpenAiCompatibleBaseUrl), so a green Test can no longer certify
+        // an endpoint spelling that normal inference then 404s on — the two paths
+        // resolve one effective target instead of normalizing independently.
+        let testEndpoint = normalizeOpenAiCompatibleBaseUrl(model.endpoint).replace(/\/+$/, '');
         const alreadyHasPath = /\/chat\/completions/i.test(testEndpoint) ||
                                /\/completions$/i.test(testEndpoint);
         if (!alreadyHasPath) {
@@ -1328,6 +1333,44 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
   return exql;
 }
 
+/**
+ * Validate caller-supplied explicit search bounds (V75-SEARCH-001).
+ *
+ * ONE parser for every search surface. `POST /api/logs/ai-search` used to
+ * compute its bounds with
+ *   typeof startDate === "string" && !isNaN(Date.parse(startDate)) ? startDate : undefined
+ * which makes a SUPPLIED-BUT-INVALID bound indistinguishable from an absent
+ * one: the v75 validation sent `startDate: "not-a-date"` with a valid end,
+ * got HTTP 200, and was told "This is a true no-match" about a window the
+ * server had silently widened — while the deterministic Log Management route
+ * rejected the identical input with 400. Reversed-but-parseable bounds were
+ * likewise executed as a contradictory after/before query with no warning.
+ *
+ * Supplied invalid data must never become absence. An omitted bound stays
+ * omitted; anything supplied must parse, and the window must run forwards.
+ */
+function validateExplicitSearchBounds(
+  rawStart: unknown,
+  rawEnd: unknown,
+): { ok: true; startDate?: string; endDate?: string; start?: Date; end?: Date } | { ok: false; message: string } {
+  const parseBound = (v: unknown, field: "startDate" | "endDate"):
+    { ok: true; value?: string; date?: Date } | { ok: false; message: string } => {
+    if (v === undefined || v === null || v === "") return { ok: true };
+    if (typeof v !== "string") return { ok: false, message: `${field} must be a valid ISO-8601 timestamp` };
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return { ok: false, message: `${field} must be a valid ISO-8601 timestamp` };
+    return { ok: true, value: v, date: d };
+  };
+  const s = parseBound(rawStart, "startDate");
+  if (!s.ok) return s;
+  const e = parseBound(rawEnd, "endDate");
+  if (!e.ok) return e;
+  if (s.date && e.date && e.date.getTime() <= s.date.getTime()) {
+    return { ok: false, message: "endDate must be after startDate" };
+  }
+  return { ok: true, startDate: s.value, endDate: e.value, start: s.date, end: e.date };
+}
+
 function buildSearchSummary(query: string, result: any): string {
   if (!result.success) return `Search failed: ${result.error}`;
   if (result.totalCount === 0) return `No results found for "${query}". Try broadening your search or adjusting the time range.`;
@@ -1341,40 +1384,75 @@ function buildSearchSummary(query: string, result: any): string {
 
   // Analyze severity distribution — single pass over rows for both
   // counters instead of two filter().length calls.
+  //
+  // V75-EXQL-003: when a `table`/`fields` projection hid level/source, the rows
+  // no longer carry the evidence — the engine's pre-projection `analysis`
+  // aggregate does, and it is what the counts must come from. Reading the
+  // stripped rows instead is what let twelve error-level SSH failures be
+  // summarized as a bare "Found 12 log entries."
+  const basis = result.projectionApplied ? result.analysis : null;
   const rows = result.rows || [];
   let errors = 0;
   let warnings = 0;
-  for (const r of rows as any[]) {
-    if (r.level === "error" || r.severity === "critical") errors++;
-    else if (r.level === "warn" || r.severity === "high") warnings++;
+  let sources: string[];
+  if (basis) {
+    // Pre-bucketed with this function's own precedence, so a row that is both
+    // level:error and severity:high counts once — not once in each column.
+    errors = basis.summaryErrors ?? 0;
+    warnings = basis.summaryWarnings ?? 0;
+    sources = Object.keys(basis.sourceCounts ?? {});
+  } else {
+    for (const r of rows as any[]) {
+      if (r.level === "error" || r.severity === "critical") errors++;
+      else if (r.level === "warn" || r.severity === "high") warnings++;
+    }
+    sources = [...new Set(rows.slice(0, 50).map((r: any) => r.source).filter(Boolean))] as string[];
   }
 
   let summary = `Found ${count} log entries.`;
   if (errors > 0) summary += ` ${errors} error-level events detected.`;
   if (warnings > 0) summary += ` ${warnings} warning-level events.`;
-
-  // Extract unique sources
-  const sources = [...new Set(rows.slice(0, 50).map((r: any) => r.source).filter(Boolean))];
   if (sources.length > 0 && sources.length <= 5) summary += ` Sources: ${sources.join(", ")}.`;
+  if (basis) summary += ` (Severity and source were read from the pre-projection evidence; your \`table\`/\`fields\` projection hid those columns from the rows below.)`;
 
   return summary;
 }
 
 function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] } {
   const rows = result.rows || [];
-  // Single-pass split into errors/warnings — was two full filter() scans
-  // over the same rows.
-  const errors: any[] = [];
-  const warnings: any[] = [];
-  for (const r of rows as any[]) {
-    if (r.level === "error" || r.severity === "critical" || (r.threatScore && r.threatScore >= 7)) errors.push(r);
-    else if (r.level === "warn" || r.severity === "high" || (r.threatScore && r.threatScore >= 5)) warnings.push(r);
+  // V75-EXQL-003: a display projection (`table` / `fields`) legitimately strips
+  // level/severity/category/threatScore from the rows — but risk must never be
+  // inferred from their ABSENCE. The engine captures a bounded aggregate before
+  // projecting; when it is present it is authoritative here. Without this, the
+  // reproduction query (an explicit `where level = error` over twelve SSH
+  // failures, then `table timestamp, user, src, message`) reported riskLevel
+  // "low" with no suspicious activity.
+  const basis = result.projectionApplied ? result.analysis : null;
+  let errorCount = 0;
+  let warnCount = 0;
+  let categories: string[];
+  if (basis) {
+    // Bucketed at capture time with the exact predicates below (level/severity
+    // plus the threatScore bands), so these are the same numbers the
+    // unprojected path would have produced — not an aggregate approximation.
+    errorCount = basis.riskErrors ?? 0;
+    warnCount = basis.riskWarnings ?? 0;
+    categories = Object.keys(basis.categoryCounts ?? {});
+  } else {
+    // Single-pass split into errors/warnings — was two full filter() scans
+    // over the same rows.
+    for (const r of rows as any[]) {
+      if (r.level === "error" || r.severity === "critical" || (r.threatScore && r.threatScore >= 7)) errorCount++;
+      else if (r.level === "warn" || r.severity === "high" || (r.threatScore && r.threatScore >= 5)) warnCount++;
+    }
+    categories = [...new Set(rows.slice(0, 50).map((r: any) => r.category).filter(Boolean))] as string[];
   }
+  const errors = { length: errorCount };
+  const warnings = { length: warnCount };
 
   const riskLevel = errors.length >= 5 ? "critical" : errors.length > 0 ? "high" : warnings.length > 0 ? "medium" : "low";
 
   const activities: string[] = [];
-  const categories = [...new Set(rows.slice(0, 50).map((r: any) => r.category).filter(Boolean))];
   if (categories.includes("authentication")) activities.push("Authentication failures detected");
   if (categories.includes("malware")) activities.push("Malware indicators present");
   if (categories.includes("firewall")) activities.push("Firewall blocks observed");
@@ -7855,11 +7933,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       let queryEndDate: Date | undefined = new Date();
       let windowSource: "explicit" | "timeRange" = "timeRange";
 
-      if (startDate) {
-        queryStartDate = new Date(startDate as string);
-        if (isNaN(queryStartDate.getTime())) {
-          return res.status(400).json({ message: "startDate must be a valid ISO-8601 timestamp" });
-        }
+      // Same validator the AI search route uses (V75-SEARCH-001) — one set of
+      // ISO-8601 and ordering rules for every search surface.
+      const _mgmtBounds = validateExplicitSearchBounds(startDate, endDate);
+      if (!_mgmtBounds.ok) {
+        return res.status(400).json({ message: _mgmtBounds.message });
+      }
+      if (_mgmtBounds.start) {
+        queryStartDate = _mgmtBounds.start;
         windowSource = "explicit";
       } else if (timeRange) {
         const now = new Date();
@@ -7872,15 +7953,9 @@ Be specific, actionable, and concise. Use security terminology.`;
           default: queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
         }
       }
-      if (endDate) {
-        queryEndDate = new Date(endDate as string);
-        if (isNaN(queryEndDate.getTime())) {
-          return res.status(400).json({ message: "endDate must be a valid ISO-8601 timestamp" });
-        }
+      if (_mgmtBounds.end) {
+        queryEndDate = _mgmtBounds.end;
         windowSource = "explicit";
-      }
-      if (queryStartDate && queryEndDate && queryEndDate.getTime() <= queryStartDate.getTime()) {
-        return res.status(400).json({ message: "endDate must be after startDate" });
       }
 
       // FOCUSED-SEARCH-005: the response used to echo the caller's raw limit
@@ -10316,9 +10391,17 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      // Validate date strings if provided
-      const validatedStartDate = typeof startDate === "string" && !isNaN(Date.parse(startDate)) ? startDate : undefined;
-      const validatedEndDate   = typeof endDate   === "string" && !isNaN(Date.parse(endDate))   ? endDate   : undefined;
+      // Validate explicit bounds BEFORE any audit, model, ExQL or fallback work
+      // (V75-SEARCH-001) — a supplied-but-invalid bound must fail closed, exactly
+      // as the deterministic Log Management route does, rather than silently
+      // becoming "no bound" and producing a confident no-match over a window the
+      // analyst never asked for. Same validator, so the two surfaces cannot drift.
+      const _bounds = validateExplicitSearchBounds(startDate, endDate);
+      if (!_bounds.ok) {
+        return res.status(400).json({ message: _bounds.message });
+      }
+      const validatedStartDate = _bounds.startDate;
+      const validatedEndDate   = _bounds.endDate;
 
       // Security audit for AI search
       auditLog(SecurityEvents.AI_SEARCH_QUERY, {

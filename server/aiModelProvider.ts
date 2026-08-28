@@ -237,6 +237,38 @@ async function recordChatInference(row: {
   }
 }
 
+/**
+ * Normalize an operator-supplied OpenAI-compatible endpoint to the SDK **base
+ * URL** (V75-AI-002).
+ *
+ * The AI Models form calls its field a "Full URL to your model API endpoint"
+ * and shows `https://api.openai.com/v1/chat/completions`. The model Test route
+ * happily called that exact URL and returned success — while normal inference
+ * handed the same stored string to the OpenAI SDK as `baseURL`, and the SDK
+ * appended its own path, dialling `…/v1/chat/completions/chat/completions`.
+ * The v75 validation watched an administrator follow the form's own example,
+ * see a green Test, enable the model, and then get four HTTP 404 `log_search`
+ * inferences that fell back to the heuristic translator — the outage masked by
+ * the fallback.
+ *
+ * So both paths now derive their target from THIS function: a terminal
+ * `/chat/completions` (with or without trailing slashes) is the completion path,
+ * not part of the base, and is removed. A URL carrying a query or fragment is
+ * returned untouched — Azure-style deployment endpoints
+ * (`…/openai/deployments/{d}/chat/completions?api-version=…`) follow a different
+ * convention and must not be rewritten.
+ */
+export function normalizeOpenAiCompatibleBaseUrl(endpoint: string): string {
+  const raw = String(endpoint ?? "").trim();
+  if (!raw) return raw;
+  if (raw.includes("?") || raw.includes("#")) return raw;
+  const trimmed = raw.replace(/\/+$/, "");
+  const stripped = trimmed.replace(/\/chat\/completions$/i, "");
+  // Never normalize a URL down to nothing (or to a bare scheme) — if the path
+  // WAS only the completion path, the original is the more useful target.
+  return /^https?:\/\/[^/]+$/i.test(stripped) || stripped.length > 0 ? (stripped || trimmed) : trimmed;
+}
+
 export class AIModelProvider {
   private static instance: AIModelProvider;
 
@@ -257,7 +289,11 @@ export class AIModelProvider {
       // metadata / .internal / rebinding targets. On failure fall through to the
       // provider default below (never dial the disallowed host) — the default must
       // match modelType, or a google model's key gets sent to api.openai.com.
-      if (isAllowedFetchUrl(endpoint, modelType)) return endpoint;
+      // Normalize AFTER the SSRF guard (the guard must judge what the operator
+      // actually stored) and BEFORE returning — createOpenAIClient keys its
+      // client cache on this value, so the cache identity is the effective
+      // target rather than the pre-normalization spelling.
+      if (isAllowedFetchUrl(endpoint, modelType)) return normalizeOpenAiCompatibleBaseUrl(endpoint);
     }
 
     switch (modelType) {

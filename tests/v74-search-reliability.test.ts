@@ -132,9 +132,18 @@ async function main() {
   {
     const routes = read("server/routes.ts");
     const mgmt = routes.slice(routes.indexOf('app.get("/api/logs/management"'), routes.indexOf('app.get("/api/logs/analytics"'));
-    ok(/startDate must be a valid ISO-8601 timestamp/.test(mgmt),
-      "FS-001: invalid startDate is a 400 at the route boundary");
-    ok(/endDate must be after startDate/.test(mgmt), "FS-001: reversed range is a 400");
+    // The v75 remediation moved these rules into the shared
+    // validateExplicitSearchBounds() so the AI-search route could not keep a
+    // second, laxer date parser. The FS-001 invariant is unchanged — the
+    // management route still fails closed on a bad or reversed window — so pin
+    // the rules where they now live, plus this route's use of them.
+    ok(/function validateExplicitSearchBounds\(/.test(routes) &&
+       /\$\{field\} must be a valid ISO-8601 timestamp/.test(routes) &&
+       /field: "startDate" \| "endDate"/.test(routes),
+      "FS-001: invalid start/end dates are rejected with a field-named ISO-8601 error");
+    ok(/endDate must be after startDate/.test(routes), "FS-001: reversed range is a 400");
+    ok(/validateExplicitSearchBounds\(startDate, endDate\)/.test(mgmt) && /return res\.status\(400\)/.test(mgmt),
+      "FS-001: the management route applies those rules at its boundary");
     ok(/limit:\s*effectiveLimit/.test(mgmt) && !/limit:\s*parseInt\(limit as string\)/.test(mgmt),
       "FS-005: the response serializes the enforced limit, not the caller's raw value");
     ok(/limitCapped:\s*true/.test(mgmt), "FS-005: capped requests carry a limitCapped receipt");
