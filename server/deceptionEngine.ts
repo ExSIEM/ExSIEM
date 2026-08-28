@@ -1260,6 +1260,115 @@ export async function checkHoneyToken(
 }
 
 /**
+ * recordAgentDecoyEvent — bridge for endpoint-planted decoys (agent/exsiem-decoy.js).
+ *
+ * The agent runs decoy TCP listeners and canary files ON the monitored hosts and
+ * forwards a hit as an ordinary log (source "decoy", category "deception"). This
+ * function turns that log into the SAME deception outcome a server-side trap
+ * produces: the endpoint trap is registered once as a honeypot row — so it appears
+ * in the Deception dashboard and its triggerCount accrues — and every hit runs the
+ * shared handleTrapTriggered path (critical alert, deception_events row, WebSocket
+ * broadcast). Called from the agent-log ingest path; never throws into ingest.
+ *
+ * The honeypot row is keyed on a synthetic, stable path so repeat hits on the same
+ * endpoint trap accrue to one row rather than spawning duplicates:
+ *   agent://<hostname>/<port>         for a decoy service listener
+ *   agent-canary://<hostname>/<file>  for a canary file
+ */
+export async function recordAgentDecoyEvent(entry: {
+  tenantId: string;
+  hostname?: string | null;
+  decoy: {
+    kind?: string;
+    name?: string;
+    port?: number;
+    persona?: string;
+    path?: string;
+    change?: string;
+    sourceIp?: string;
+    sourcePort?: number;
+    capture?: string;
+    mitre?: string;
+    suppressedSinceLast?: number;
+  };
+}): Promise<boolean> {
+  const d = entry?.decoy;
+  if (!entry?.tenantId || !d) return false;
+  try {
+    const host = String(entry.hostname || "unknown-host").slice(0, 200);
+    const isCanary = d.kind === "canary_file";
+    const syntheticPath = isCanary
+      ? `agent-canary://${host}/${String(d.path || d.name || "canary").slice(0, 300)}`
+      : `agent://${host}/${String(d.port ?? d.name ?? "decoy").slice(0, 60)}`;
+    const hpType: Honeypot["honeypotType"] = isCanary ? "canary_file" : "fake_service";
+    const name = d.name || (isCanary ? `Canary ${d.path}` : `Decoy ${d.persona ?? "service"} :${d.port}`);
+
+    // Find-or-create the honeypot row for this endpoint trap (path is the key).
+    // The unique surface is (tenant, path); a race on first hit can insert twice,
+    // so we re-select and take the first — both point at the same trap.
+    let [hp] = await db
+      .select()
+      .from(honeypots)
+      .where(and(
+        eq(honeypots.tenantId, entry.tenantId),
+        eq(honeypots.path, syntheticPath),
+        eq(honeypots.honeypotType, hpType),
+      ))
+      .limit(1);
+
+    if (!hp) {
+      try {
+        [hp] = await db
+          .insert(honeypots)
+          .values({
+            tenantId: entry.tenantId,
+            name: name.slice(0, 200),
+            description: `Endpoint decoy planted by the ExSIEM agent on ${host}` +
+              (isCanary ? ` (canary file ${d.path})` : ` (${d.persona ?? "service"} listener on port ${d.port})`),
+            honeypotType: hpType,
+            path: syntheticPath,
+            alertSeverity: "critical",
+            isActive: true,
+            createdBy: "agent",
+            metadata: { origin: "agent", host, port: d.port, persona: d.persona, mitre: d.mitre },
+          })
+          .returning();
+      } catch {
+        // Concurrent insert won the unique path — re-select it.
+        [hp] = await db
+          .select()
+          .from(honeypots)
+          .where(and(eq(honeypots.tenantId, entry.tenantId), eq(honeypots.path, syntheticPath)))
+          .limit(1);
+      }
+    }
+    if (!hp) return false;
+
+    // Build the attacker-facing request context from the decoy metadata, then run
+    // the same trigger path as a server trap. skipResponse: there is no live
+    // socket to answer — the agent already handled the wire.
+    const capture = String(d.capture || "").slice(0, 4096);
+    const fakeReq = {
+      headers: { "user-agent": isCanary ? `canary-file-touch (${d.change ?? "modified"})` : `decoy-${d.persona ?? "service"}` },
+      socket: { remoteAddress: d.sourceIp || "unknown", remotePort: d.sourcePort || 0 },
+      ip: d.sourceIp || "unknown",
+      method: isCanary ? "FILE" : "TCP",
+      path: isCanary ? String(d.path || "") : `:${d.port}`,
+      body: capture,
+    } as unknown as Request;
+    const fakeRes = {
+      setHeader: () => {}, status: () => fakeRes, send: () => {}, json: () => {},
+    } as unknown as Response;
+
+    await handleTrapTriggered(fakeReq, fakeRes, hp, false /* isTest */, true /* skipResponse */);
+    return true;
+  } catch (err: any) {
+    log.error(`recordAgentDecoyEvent error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return false;
+  }
+}
+
+/**
  * testTriggerHoneypot — fires a test event without incrementing trigger count
  * or creating real alerts.
  */

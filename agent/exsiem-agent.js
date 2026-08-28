@@ -48,6 +48,7 @@ const { createIdentity } = require("./exsiem-identity");
 const { createUsbMon } = require("./exsiem-usbmon");
 const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
+const { createDecoy } = require("./exsiem-decoy");
 const { createKmod } = require("./exsiem-kmod");
 const { createDnsMon } = require("./exsiem-dnsmon");
 const { createCryptoMine } = require("./exsiem-cryptomine");
@@ -223,6 +224,18 @@ function loadConfig() {
     // 15s so a config can't hot-spin it.
     enableUsbMonitor: getBool("ENABLE_USB_MONITOR", "enableUsbMonitor", false),
     usbMonPollSecs: Math.max(15, parseInt(get("USB_MON_POLL_SECS", "usbMonPollSecs", "60"), 10) || 60),
+    // Endpoint deception (exsiem-decoy.js): decoy TCP listeners on ports nothing
+    // legitimate serves ("port=persona" list; personas telnet/ssh/http/redis/
+    // generic) plus watched canary bait files. Any touch emits a critical
+    // source:'decoy' event the server routes into the deception engine (the trap
+    // auto-registers as a honeypot and fires the same alert path as server-side
+    // traps). Connections to these ports have no benign explanation, so this is
+    // the highest-signal module in the agent — and still OFF BY DEFAULT, because
+    // opening listeners and planting files on a host is an operator's decision.
+    enableDecoy: getBool("ENABLE_DECOY", "enableDecoy", false),
+    decoyPorts: get("DECOY_PORTS", "decoyPorts", "2323=telnet,8087=http"),
+    decoyFiles: get("DECOY_FILES", "decoyFiles", ""),
+    decoyMaxEventsPerMin: Math.max(1, parseInt(get("DECOY_MAX_EVENTS_PER_MIN", "decoyMaxEventsPerMin", "30"), 10) || 30),
     // Host-firewall change monitoring (MITRE T1562.004 Impair Defenses: Disable or
     // Modify System Firewall; see exsiem-fwmon.js). Snapshots the firewall posture
     // every poll and reports against a FIM-style baseline: the firewall DISABLED
@@ -519,6 +532,7 @@ const REMOTE_CONFIG_KEYS = [
   "enablePersistence", "persistPollSecs",
   "enableIdentity", "identityPollSecs",
   "enableUsbMonitor", "usbMonPollSecs",
+  "enableDecoy", "decoyPorts", "decoyFiles", "decoyMaxEventsPerMin",
   "enableFirewallMonitor", "fwMonPollSecs",
   "enableKernelMonitor", "kernelMonPollSecs",
   "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
@@ -1941,6 +1955,36 @@ const usbMon = createUsbMon({
   emit: (ev) => enqueue(ev),
 });
 let usbMonStarted = false;
+
+// ── Endpoint deception (exsiem-decoy.js) ────────────────────────────────────
+// Decoy TCP listeners + canary bait files on THIS host, feeding the platform
+// deception engine through the ordinary event pipeline (source 'decoy',
+// category 'deception'). Event-driven (sockets + fs.watch), not poll-driven —
+// sync (re)arms or tears down the traps when the toggle or trap set changes.
+const decoy = createDecoy({
+  log: (m) => console.warn("[decoy] " + m),
+  emit: (ev) => enqueue(ev),
+  maxEventsPerMin: config.decoyMaxEventsPerMin,
+});
+let decoyStarted = false;
+
+function syncDecoy() {
+  try {
+    if (config.enableDecoy) {
+      // start() is idempotent-by-replacement: it tears down existing traps
+      // first, so a decoyPorts/decoyFiles change re-arms with the new set.
+      const armed = decoy.start({ decoyPorts: config.decoyPorts, decoyFiles: config.decoyFiles });
+      decoyStarted = true;
+      console.log(`[decoy] Armed: ${armed.listeners} listener(s), ${armed.canaries} canary file(s)`);
+    } else if (decoyStarted) {
+      decoy.stop();
+      decoyStarted = false;
+      console.log("[decoy] Disarmed");
+    }
+  } catch (e) {
+    console.warn("[decoy] sync failed: " + (e && e.message ? e.message : String(e)));
+  }
+}
 
 // ── AI client telemetry (exsiem-aiclient.js) ────────────────────────────────
 // Discovers the local artifacts AI desktop apps and CLIs write — session
@@ -3669,6 +3713,10 @@ async function pullRemoteConfig() {
       syncUsbMon();
       syncAiClient();
     }
+    // Decoy traps: a toggle or trap-set change (dis)arms listeners/canaries live.
+    if (changedKeys.some((k) => ["enableDecoy", "decoyPorts", "decoyFiles", "decoyMaxEventsPerMin"].includes(k))) {
+      syncDecoy();
+    }
     if (changedKeys.some((k) => ["enableFirewallMonitor", "fwMonPollSecs"].includes(k))) {
       syncFwMon();
     }
@@ -4084,6 +4132,7 @@ async function main() {
   syncIdentity();
   syncUsbMon();
   syncAiClient();
+  syncDecoy();
   syncFwMon();
   syncKmod();
   syncDnsMon();

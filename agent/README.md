@@ -111,6 +111,10 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `NET_MONITOR_INCLUDE_INTERNAL` | No | `false` | Set `true` to also report new connections to RFC1918 / link-local peers (loopback is always skipped) |
 | `ENABLE_CONTAINER_MONITOR` | No | `false` | Set `true` to enumerate running containers each cycle (docker/podman/nerdctl) and report risky configurations, lifecycle changes, and rule-matched containers |
 | `CONTAINER_MONITOR_INTERVAL_SECS` | No | `120` | Seconds between container-monitor scans (minimum 30) |
+| `ENABLE_DECOY` | No | `false` | Set `true` to plant **endpoint deception** on this host — decoy TCP listeners on unused ports and watched canary bait files. Any touch is high-signal (nothing legitimate connects to these ports or edits these files) and rides the spool→server path into the platform Deception dashboard as a **critical** alert. See **Endpoint deception** below. **Opt-in — it opens listeners and writes bait files on the host.** |
+| `DECOY_PORTS` | No | `2323=telnet,8087=http` | Comma-separated `port=persona` decoy listeners. Personas: `telnet`, `ssh`, `http`, `redis`, `generic` (persona sets the banner a scanner sees). Ports 22/3389/5514 (the agent's own live services) are refused; up to 16 listeners |
+| `DECOY_FILES` | No | — | Comma-separated absolute paths of canary bait files. Each is planted with obviously-fake content (chosen by name: `.env`→fake creds, `id_rsa`/`.key`→fake key, `password`→fake list) if absent and then watched; a write/rename/delete fires an event and the bait is re-planted. Up to 32 files. **Note:** `fs.watch` surfaces writes/renames/deletes portably, not pure reads — pair with `ENABLE_WHODATA` where read auditing matters |
+| `DECOY_MAX_EVENTS_PER_MIN` | No | `30` | Per-source-IP cap on decoy events per minute (a port sweep can't flood the pipeline); suppressed hits are counted and the count rides the next surfaced event |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
 | `UPDATE_VERIFY_TOKEN` | No | — | Optional pre-shared secret (== the server's HMAC signing key) enabling end-to-end manifest **signature** verification; without it the trust is sha256-per-file + TLS |
@@ -1064,6 +1068,45 @@ rows; a container that `inspect` can't resolve still enumerates in a degraded
   loop.
 
 ---
+
+### Endpoint deception (decoy listeners + canary files)
+
+`exsiem-decoy.js` moves deception **out to the endpoints**. The platform's own
+Deception layer (server-side honeypot HTTP routes and honey tokens) lives on the
+SIEM's web origin — valuable, but an attacker moving laterally through the estate
+never touches it unless they probe the SIEM itself. This module plants the traps
+where the attacker actually is, on the monitored host, run by the agent.
+
+Two trap kinds, both **off by default** (`ENABLE_DECOY=true` arms them):
+
+- **Decoy service listeners** (`DECOY_PORTS`, e.g. `2323=telnet,8087=http`) —
+  plain TCP sockets on ports nothing legitimate serves. A connection is hostile
+  by construction: there is no benign reason to reach these ports, so unlike
+  most detections there is no false-positive story beyond an authorized scanner.
+  The persona sets the banner a scanner sees (`telnet`/`ssh`/`http`/`redis`/
+  `generic`) and up to 512 bytes of what the peer sends are captured (control
+  bytes stripped) for the analyst. Ports 22/3389/5514 — the agent's own live
+  services — are refused.
+- **Canary bait files** (`DECOY_FILES`, absolute paths) — the module creates each
+  file with obviously-fake content if it is absent (fake `.env` credentials, a
+  fake SSH key, a fake password list, chosen by filename) and then watches it.
+  A write, rename, or delete fires an event and the bait is re-planted. Honest
+  limitation: `fs.watch` surfaces writes/renames/deletes on every platform but
+  **not pure reads** — pair with `ENABLE_WHODATA` (auditd) where read auditing is
+  required.
+
+A trap touch is emitted as an ordinary agent event (`source:"decoy"`,
+`category:"deception"`, level **critical**) so it inherits the agent's durable
+spool and batching and arrives at `POST /api/agents/logs` like all telemetry. The
+server recognizes that shape and routes each hit into the deception engine: the
+endpoint trap **auto-registers as a honeypot** (so it appears in the Deception
+dashboard next to the server-side traps, and its trigger count accrues) and every
+hit runs the same critical-alert path — which means decoy hits can drive SOAR
+playbooks like any other alert. Per-source-IP rate limiting
+(`DECOY_MAX_EVENTS_PER_MIN`, default 30) keeps a port sweep from flooding the
+pipeline; suppressed hits are counted and the count rides the next surfaced event,
+so nothing is dropped silently. Dependency-free (`net`/`fs`/`path` only), like
+every agent module.
 
 ### Agent self-protection / anti-tamper
 

@@ -11,6 +11,7 @@ import { storage, computeBatchRollupStatus, escapeLike } from "./storage";
 import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
+import { recordAgentDecoyEvent } from "./deceptionEngine";
 
 /**
  * Categories the ExSIEM lightweight agent uses for its own structured telemetry
@@ -6271,6 +6272,20 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
           if (AGENT_DETECTION_CATEGORIES.has(category)) {
             detectionEntries.push({ category, level, source, message, timestamp, metadata: entry?.metadata || {}, logId: preLogId });
+          }
+
+          // Endpoint deception (agent/exsiem-decoy.js): a decoy-listener or
+          // canary-file hit is stored as telemetry above, then ALSO routed into
+          // the deception engine so it produces the same critical alert + trap
+          // registration + dashboard visibility as a server-side honeypot.
+          // "deception" is intentionally NOT in AGENT_DETECTION_CATEGORIES, so
+          // this is the single alerting path for a decoy hit (no double alert).
+          if (category === "deception" && source === "decoy" && entry?.metadata?.decoy) {
+            void recordAgentDecoyEvent({
+              tenantId: agent.tenantId,
+              hostname: entry?.hostname ?? agent.name,
+              decoy: entry.metadata.decoy,
+            }).catch(() => { /* never break ingest on a decoy-bridge failure */ });
           }
         }
       }
