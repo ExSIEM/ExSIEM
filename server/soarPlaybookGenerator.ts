@@ -32,6 +32,7 @@
 import { aiModelProvider } from "./aiModelProvider";
 import { compileSoarLogQuery } from "./lib/soarLogQuery";
 import { allowedTriggerFields, TRIGGER_FIELD_ALIASES, OFFENSE_TRIGGER_FIELDS } from "./lib/soarTriggerContract";
+import { applyExecutionPolicy, isActionAllowed, isRestrictive, surfaceOf, type ExecutionPolicy, type DroppedAction, type ExecutionSurface } from "./soarExecutionSurface";
 
 // ── Engine action catalog ────────────────────────────────────────────────────
 // Mirrors the executeStep switch in server/soarEngine.ts. `config` documents
@@ -179,6 +180,15 @@ export interface GeneratedPlaybookDraft {
   explanation: string;
   warnings: string[];
   modelUsed?: string;
+  /** What each surviving step can reach. Drives the review UI's surface badges. */
+  executionSurfaces?: Array<{ name: string; actionType: string; surface: ExecutionSurface }>;
+  /**
+   * V74-AI-002: how the requested execution policy was applied — the policy in
+   * force and every step removed to honour it. Present whenever a policy was
+   * supplied, so the UI can explain a shorter playbook instead of the analyst
+   * wondering what the model did.
+   */
+  policyAdjustments?: { effectivePolicy: ExecutionPolicy; droppedActions: DroppedAction[] };
   /**
    * V71-SOAR-001: false when the draft references trigger-context fields the
    * executor will never hydrate for its seed type — blockingErrors lists each.
@@ -260,9 +270,20 @@ async function configuredChannelsLine(tenantId: string): Promise<string> {
 
 export async function generatePlaybookDraft(
   description: string,
-  opts: { tenantId: string; userId?: string | null; offense?: OffenseSeed | null; category?: string | null },
+  opts: { tenantId: string; userId?: string | null; offense?: OffenseSeed | null; category?: string | null;
+          policy?: ExecutionPolicy | null },
 ): Promise<GeneratedPlaybookDraft> {
   let userPrompt = `Create a SOAR playbook for the following requirement:\n\n${description}`;
+  // Telling the model the allowed action set makes a compliant draft more
+  // likely; it does NOT make the boundary safe. validateDraft enforces the same
+  // policy afterwards, because a prompt is advice and v74 is what happens when
+  // advice is the only control (see server/soarExecutionSurface.ts).
+  if (opts.policy && isRestrictive(opts.policy)) {
+    const banned = Object.keys(SOAR_ACTION_CATALOG).filter((a) => !isActionAllowed(a, opts.policy!));
+    userPrompt += `\n\nHARD CONSTRAINT — the requester has restricted what this playbook may do.` +
+      ` You must NOT use any of these action types: ${banned.join(", ")}.` +
+      ` Use only local actions. If the response would normally notify someone or contain a host, say so in the explanation instead of adding a step.`;
+  }
   userPrompt += await configuredChannelsLine(opts.tenantId);
   if (opts.offense) {
     userPrompt += `\n\nThe playbook should respond to incidents like this live one:\n` +
@@ -296,7 +317,7 @@ export async function generatePlaybookDraft(
     throw new Error("The AI model's response was not valid JSON — try rephrasing the description");
   }
 
-  return validateDraft(raw, (response as any)?.modelUsed, opts.offense ? "offense" : undefined);
+  return validateDraft(raw, (response as any)?.modelUsed, opts.offense ? "offense" : undefined, opts.policy ?? null);
 }
 
 // Refine an EXISTING playbook: the model receives the current definition and
@@ -378,7 +399,7 @@ const clamp = (v: any, lo: number, hi: number, dflt: number) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt;
 };
 
-export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "offense" | "alert"): GeneratedPlaybookDraft {
+export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "offense" | "alert", policy?: ExecutionPolicy | null): GeneratedPlaybookDraft {
   const warnings: string[] = [];
   const blockingErrors: string[] = [];
   if (!raw || typeof raw !== "object") throw new Error("AI output was not an object");
@@ -494,6 +515,21 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
     ? String(raw.triggerType) as (typeof TRIGGER_TYPES)[number]
     : (warnings.push(`Unknown trigger type "${raw.triggerType}" — defaulted to manual.`), "manual" as const);
 
+  // ── Policy enforcement (V74-AI-002). Independent of whether the model
+  // honoured the constraint in the prompt: a draft the author restricted must
+  // not be SAVED carrying an action that reaches outside, because the analyst
+  // enabling it will believe the restriction held.
+  let droppedByPolicy: DroppedAction[] = [];
+  if (policy && isRestrictive(policy)) {
+    const applied = applyExecutionPolicy(steps, policy);
+    droppedByPolicy = applied.dropped;
+    steps.length = 0;
+    steps.push(...applied.steps);
+    for (const d of droppedByPolicy) {
+      warnings.push(`Removed step "${d.name}" (${d.actionType}, ${d.surface}): ${d.reason}.`);
+    }
+  }
+
   const hasContainment = steps.some((s) => CONTAINMENT_ACTIONS.has(s.actionType));
   let requiresApproval = raw.requiresApproval === true;
   if (hasContainment && !requiresApproval) {
@@ -522,6 +558,12 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
     explanation: String(raw.explanation ?? "").slice(0, 4000),
     warnings,
     modelUsed,
+    // Every surviving step says what it can REACH, so a review UI can never
+    // present a playbook containing a notification as "local only".
+    executionSurfaces: steps.map((s) => ({ name: s.name, actionType: s.actionType, surface: surfaceOf(s.actionType) })),
+    policyAdjustments: policy
+      ? { effectivePolicy: policy, droppedActions: droppedByPolicy }
+      : undefined,
     isValid: blockingErrors.length === 0,
     blockingErrors,
   };

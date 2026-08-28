@@ -47,6 +47,7 @@ import { storage, escapeLike } from "./storage";
 import { dispatchContainment } from "./containmentDispatch";
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
+import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./soarExecutionSurface";
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -1669,6 +1670,11 @@ async function runPlaybookSteps(
 ): Promise<any> {
   const playbookId = playbook.id;
   const executionLog: StepResult[] = [];
+  // Parsed once per run. parseStoredPolicy fails CLOSED: a policy object that is
+  // present but malformed denies rather than permits, so a corrupted or
+  // partially-written row can never widen the boundary. Null = unrestricted,
+  // which is every playbook created before the column existed.
+  const persistedPolicy = parseStoredPolicy((playbook as any).executionPolicy);
   // V70-SOAR-001: hydrate triggerData from the trigger ENTITY, not just the
   // caller's inputData. Playbooks — the AI generator's especially — template
   // {{triggerData.title}} / {{triggerData.sourceIp}} / {{triggerData.severity}},
@@ -1754,6 +1760,30 @@ async function runPlaybookSteps(
       executionLog.push({
         stepId: step.id, stepName: step.name, status: "skipped",
         output: { reason: "Skipped by previous condition" }, durationMs: 0,
+      });
+      continue;
+    }
+
+    // ── Execution-policy gate (V74-AI-002) ────────────────────────────────
+    // The boundary the playbook's AUTHOR asked for, re-read from the persisted
+    // playbook rather than trusted from authoring time. Approval governs WHEN a
+    // playbook runs; it has never governed WHAT it may reach. So a draft saved
+    // as local-only cannot become an external delivery path through a later
+    // step edit, a direct API insert, or a new tenant integration being
+    // configured after the fact. The step is refused and RECORDED — never
+    // silently dropped, because an analyst reading the run needs to see that
+    // something was withheld and why.
+    if (persistedPolicy && !isActionAllowed(step.actionType, persistedPolicy)) {
+      slog.warn(`Playbook "${playbook.name}" step "${step.name}" (${step.actionType}) blocked: ${refusalReason(step.actionType)}`);
+      executionLog.push({
+        stepId: step.id, stepName: step.name, status: "skipped",
+        output: {
+          policyBlocked: true,
+          actionType: step.actionType,
+          surface: surfaceOf(step.actionType),
+          reason: refusalReason(step.actionType),
+        },
+        durationMs: 0,
       });
       continue;
     }

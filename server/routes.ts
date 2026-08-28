@@ -13260,31 +13260,33 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       if (!off) return res.status(404).json({ error: "Offense not found" });
 
-      const recentLogs = await db
-        .select({
-          message: securityLogs.message,
-          source: securityLogs.source,
-          sourceIp: securityLogs.sourceIp,
-          severity: securityLogs.level,
-          category: securityLogs.category,
-          timestamp: securityLogs.timestamp,
-        })
-        .from(securityLogs)
-        .where(
-          and(
-            eq(securityLogs.tenantId, tenantId),
-            gte(securityLogs.timestamp, new Date(Date.now() - 24 * 60 * 60 * 1000))
-          )
-        )
-        .orderBy(desc(securityLogs.timestamp))
-        .limit(20);
+      // V74-AI-001. This used to be `securityLogs WHERE tenantId = ? AND
+      // timestamp >= now() - 24h LIMIT 20`, presented to the model as "RELATED
+      // LOG EVENTS". Nothing in that query mentioned the offense: it was the
+      // tenant's most recent traffic, and on an offense older than a day it
+      // returned somebody else's events or none at all. An eight-event brute
+      // force was investigated as "only a single failed attempt".
+      const { getOffenseInvestigationEvidence, detectEvidenceContradictions } =
+        await import("./offenseInvestigationEvidence");
+      const evidence = await getOffenseInvestigationEvidence(off as any);
 
-      const logSample = recentLogs
+      const logSample = evidence.rows
         .map(
-          (l: { timestamp: Date | null; severity: string | null; category: string | null; sourceIp: string | null; message: string | null }) =>
-            `[${l.timestamp?.toISOString()}] ${l.severity?.toUpperCase()} ${l.category} from ${l.sourceIp || "unknown"}: ${l.message?.substring(0, 200)}`
+          (l) =>
+            `[${l.timestamp?.toISOString()}] ${l.level?.toUpperCase()} ${l.category} from ${l.sourceIp || "unknown"}${l.user ? ` user=${l.user}` : ""}: ${l.message?.substring(0, 200)}`
         )
         .join("\n");
+
+      // What the model is told about its own evidence. Stating the scope is the
+      // point: a capped sample described as the whole is how a count gets
+      // understated, and an empty set described as "no related logs" reads as
+      // "nothing happened" rather than "the platform showed me nothing".
+      const evidenceHeader = evidence.evidenceMode === "insufficient"
+        ? `EVIDENCE SCOPE: NONE AVAILABLE. The platform returned no events for this offense (${evidence.selector}). You must NOT infer that few or no events occurred — you have been shown nothing, which is not the same as nothing existing. Say explicitly that the evidence set was empty and that the assessment is limited by it.`
+        : `EVIDENCE SCOPE: ${evidence.eventCount} event(s) belong to this offense; ${evidence.sampledEventCount} of them are included below.` +
+          ` Selection: ${evidence.evidenceMode === "linked" ? "events linked to this offense" : "events matching this offense's own indicators, bounded by the offense's own time span"} (${evidence.selector}).` +
+          (evidence.evidenceWindow ? ` Window: ${evidence.evidenceWindow.start} → ${evidence.evidenceWindow.end}.` : "") +
+          ` Do not state an event count other than ${evidence.eventCount}.`;
 
       const prompt = `You are a senior SOC analyst investigating a security offense in a SIEM system.
 
@@ -13294,10 +13296,13 @@ OFFENSE DETAILS:
 - Status: ${off.status}
 - Category: ${off.category || "Unknown"}
 - Description: ${off.description || "No description"}
-- Alert Count: ${(off as any).iocCount || 1}
+- Linked Event Count: ${evidence.eventCount}
+- IOC Count (distinct indicators, NOT events): ${evidence.iocCount}
 
-RELATED LOG EVENTS (last 24h):
-${logSample || "No related logs found"}
+${evidenceHeader}
+
+OFFENSE EVIDENCE:
+${logSample || "(the evidence set is empty — see EVIDENCE SCOPE above)"}
 
 Provide a concise security investigation report with these sections:
 1. **Attack Summary** (2-3 sentences: what happened)
@@ -13328,6 +13333,11 @@ Be specific, actionable, and concise. Use security terminology.`;
           throw new Error("AI returned no content");
         }
         const investigation = aiResponse.content;
+        // A narrative that contradicts the evidence it was handed is reported,
+        // never silently rewritten — the analyst sees the model's words AND the
+        // contradiction. This is the guard that would have caught v74's
+        // "only one failed attempt" against an eight-event offense.
+        const evidenceWarnings = detectEvidenceContradictions(investigation, evidence.eventCount);
 
         await db
           .update(offensesTable)
@@ -13337,21 +13347,47 @@ Be specific, actionable, and concise. Use security terminology.`;
           })
           .where(and(eq(offensesTable.id, id), eq(offensesTable.tenantId, tenantId)));
 
-        auditLog(SecurityEvents.AI_SEARCH_QUERY, { offenseId: id, action: "ai_investigate", modelUsed: aiResponse.modelUsed }, req);
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, {
+          offenseId: id, action: "ai_investigate", modelUsed: aiResponse.modelUsed,
+          // Provenance in the audit trail: WHICH evidence produced this report.
+          // Field names and counts only — no log content, no prompt text.
+          evidenceMode: evidence.evidenceMode, eventCount: evidence.eventCount,
+          sampledEventCount: evidence.sampledEventCount, iocCount: evidence.iocCount,
+          contradictionsFlagged: evidenceWarnings.length,
+        }, req);
 
         res.json({
           investigation,
           offenseId: id,
           generatedAt: new Date().toISOString(),
           modelUsed: aiResponse.modelUsed,
+          // Evidence provenance, shown beside the narrative. Without it the
+          // analyst cannot tell a grounded report from a guess.
+          evidenceMode: evidence.evidenceMode,
+          eventCount: evidence.eventCount,
+          iocCount: evidence.iocCount,
+          sampledEventCount: evidence.sampledEventCount,
+          evidenceWindow: evidence.evidenceWindow,
+          evidenceSelector: evidence.selector,
+          evidenceWarnings,
         });
       } catch (err: any) {
         routeLog.warn(`AI investigation unavailable, returning template: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.json({
-          investigation: `**Attack Summary**\nOffense "${off.title}" triggered with ${off.severity} severity. Manual investigation required.\n\n**Why This Alert Fired**\n${off.description || "No description available"}\n\n**Recommended Actions**\n- Review related log events\n- Check source IP reputation\n- Escalate if severity is high/critical`,
+          investigation: `**Attack Summary**\nOffense "${off.title}" triggered with ${off.severity} severity. Manual investigation required.\n\n**Evidence**\n${evidence.eventCount} event(s) belong to this offense (${evidence.evidenceMode}); ${evidence.iocCount} distinct indicator(s).\n\n**Why This Alert Fired**\n${off.description || "No description available"}\n\n**Recommended Actions**\n- Review the ${evidence.eventCount} linked event(s)\n- Check source IP reputation\n- Escalate if severity is high/critical`,
           offenseId: id,
           generatedAt: new Date().toISOString(),
           aiUnavailable: true,
+          // The template branch is not a model result and must not be reported
+          // as one, but it IS grounded in the same evidence — so it carries the
+          // same provenance rather than leaving the UI to guess.
+          evidenceMode: evidence.evidenceMode,
+          eventCount: evidence.eventCount,
+          iocCount: evidence.iocCount,
+          sampledEventCount: evidence.sampledEventCount,
+          evidenceWindow: evidence.evidenceWindow,
+          evidenceSelector: evidence.selector,
+          evidenceWarnings: [],
         });
       }
     } catch (error: any) {
@@ -18676,6 +18712,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         category: z.string().max(100).optional(),
         offenseId: z.string().max(100).optional(),
         save: z.boolean().optional(),
+        // V74-AI-002. The authoritative safety boundary. Natural-language
+        // constraints in `description` are still honoured (and tighten this),
+        // but a caller that means it can say so in a field rather than trusting
+        // a model to read English.
+        executionPolicy: z.object({
+          allowExternalActions: z.boolean().optional(),
+          allowNotifications: z.boolean().optional(),
+          allowContainmentActions: z.boolean().optional(),
+        }).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -18692,11 +18737,22 @@ Be specific, actionable, and concise. Use security terminology.`;
         offenseSeed = { title: off.title, description: off.description, severity: off.severity, category: off.category, source: off.source };
       }
 
+      // V74-AI-002: resolve the boundary BEFORE generating. The v74 request said
+      // "Do not contact external systems or take containment actions" and got
+      // back a draft with an email notification step, because that sentence was
+      // only ever passed to the model as prose.
+      const { resolveExecutionPolicy, isRestrictive: policyIsRestrictive } = await import("./soarExecutionSurface");
+      const resolvedPolicy = resolveExecutionPolicy({
+        explicit: parsed.data.executionPolicy ?? null,
+        description: parsed.data.description,
+      });
+
       const { generatePlaybookDraft } = await import("./soarPlaybookGenerator");
       let draft;
       try {
         draft = await generatePlaybookDraft(parsed.data.description, {
           tenantId, userId, offense: offenseSeed, category: parsed.data.category ?? null,
+          policy: resolvedPolicy.policy,
         });
       } catch (genErr: any) {
         // Model/validation failures are the caller's 422, not a server fault —
@@ -18705,13 +18761,24 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(422).json({ message: genErr?.message ?? "Generation failed" });
       }
 
+      const policyReport = {
+        executionPolicy: resolvedPolicy.policy,
+        policySource: resolvedPolicy.source,
+        policyMatchedPhrases: resolvedPolicy.matched,
+      };
+
       if (parsed.data.save !== true) {
-        return res.json({ saved: false, ...draft });
+        return res.json({ saved: false, ...draft, ...policyReport });
       }
 
       const playbook = await storage.createSoarPlaybook({
         ...draft.playbook,
         isEnabled: false, // AI drafts never auto-arm
+        // Persisted so the boundary survives the request. Re-read at execution:
+        // approval controls WHEN a playbook runs, never WHAT it may reach, and a
+        // later edit or a direct API call must not turn a restricted draft into
+        // an external delivery path.
+        executionPolicy: policyIsRestrictive(resolvedPolicy.policy) ? resolvedPolicy.policy : null,
         tenantId,
         createdBy: userId,
       } as any);
@@ -18725,7 +18792,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         );
       }
       void snapshotPlaybookVersion(playbook.id, "ai_generate", userId);
-      res.status(201).json({ saved: true, playbookId: playbook.id, ...draft });
+      res.status(201).json({ saved: true, playbookId: playbook.id, ...draft, ...policyReport });
     } catch (error: any) {
       routeLog.error(`POST /api/soar/playbooks/ai-generate failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to generate playbook" });

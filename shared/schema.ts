@@ -3611,6 +3611,12 @@ export const soarPlaybooks = pgTable("soar_playbooks", {
   approvalTimeoutMinutes: integer("approval_timeout_minutes").default(60),
   maxConcurrentExecutions: integer("max_concurrent_executions").default(1),
   cooldownMinutes: integer("cooldown_minutes").default(5), // Minimum time between executions
+  // V74-AI-002: the execution boundary the AUTHOR asked for, persisted with the
+  // playbook. Null means unrestricted. Re-read by the engine before every step,
+  // so approval (which governs WHEN a playbook runs) can never be mistaken for a
+  // control over WHAT it may reach, and a later edit or a direct API call cannot
+  // turn a restricted draft into an external delivery path.
+  executionPolicy: jsonb("execution_policy"),
   tags: text("tags").array(),
   // Custom icon as a data: URL (image/png|jpeg|gif|webp|svg+xml, ≤150KB —
   // validated at the routes). Nullable → UI falls back to the default glyph.
