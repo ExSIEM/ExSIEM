@@ -31,29 +31,13 @@ async function main() {
     deactivateHoneypot,
     __setHoneyTokenCacheForTests,
     __getHoneyTokenCacheForTests,
+    ensureDeceptionTables,
   } = await import("../server/deceptionEngine.ts");
 
-  // Ensure the honeypots table exists (idempotent) so the test is self-contained.
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS honeypots (
-      id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-      tenant_id VARCHAR NOT NULL,
-      name TEXT NOT NULL,
-      description TEXT,
-      honeypot_type TEXT NOT NULL DEFAULT 'http_endpoint',
-      path TEXT,
-      token_value TEXT,
-      is_active BOOLEAN DEFAULT TRUE,
-      trigger_count INTEGER DEFAULT 0,
-      last_triggered_at TIMESTAMP,
-      alert_severity TEXT NOT NULL DEFAULT 'critical',
-      response_template TEXT,
-      metadata JSONB,
-      created_by VARCHAR,
-      created_at TIMESTAMP DEFAULT NOW(),
-      updated_at TIMESTAMP DEFAULT NOW()
-    )
-  `);
+  // Ensure the boot-created deception tables exist (idempotent) so the test is
+  // self-contained. This calls the engine's own DDL rather than restating it: the
+  // copy that used to live here had drifted, missing active_content_approved.
+  await ensureDeceptionTables();
 
   const tenantId = `zt-honey-arming-${randomBytes(4).toString("hex")}`;
   const token = `EXSIEM_CANARY_ARMING_${randomBytes(12).toString("hex")}`;

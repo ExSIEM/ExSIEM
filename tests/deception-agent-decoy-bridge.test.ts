@@ -32,7 +32,14 @@ const TENANT = "decoy-bridge-" + randomUUID().slice(0, 8);
 async function main() {
   const { db } = await import("../server/db");
   const { sql } = await import("drizzle-orm");
-  const { recordAgentDecoyEvent, honeypots, deceptionEvents } = await import("../server/deceptionEngine");
+  const { recordAgentDecoyEvent, honeypots, deceptionEvents, ensureDeceptionTables } =
+    await import("../server/deceptionEngine");
+
+  // honeypots and deception_events are boot-created — drizzle.config.ts excludes
+  // them from `drizzle-kit push`, so a db:push-only database (CI's db-simulation
+  // job) does not have them and every query below fails with
+  // `relation "honeypots" does not exist`. Call the engine's own DDL, never a copy.
+  await ensureDeceptionTables();
 
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${TENANT}, 'decoy bridge', 't@test') ON CONFLICT (id) DO NOTHING`);
   const cleanup = async () => {

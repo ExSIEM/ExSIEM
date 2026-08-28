@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1180.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1181.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -166,7 +166,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1180.0):** 2.1179.0's three repairs are confirmed green on CI — `typecheck-and-tests` passed for the first time in five releases. But neither of the new v76 gates produced a signal: each sits behind a step that aborts its job, so both were skipped entirely. A gate that cannot run reports nothing, and reporting nothing looks exactly like passing. Both now run ahead of their blockers.
+> **Latest (2.1181.0)** — **Two red gates on main, both red about their own wiring.** The alerts-index gate had been anchored on an index name a later release deliberately deleted, so it failed against a schema that was entirely correct; the agent-decoy bridge queried tables `drizzle-kit push` is configured never to create. Both now read ground truth from source, and one exported `ensureDeceptionTables()` replaces a test's drifted copy of the DDL.
+
+> **2.1180.0**: 2.1179.0's three repairs are confirmed green on CI — `typecheck-and-tests` passed for the first time in five releases. But neither of the new v76 gates produced a signal: each sits behind a step that aborts its job, so both were skipped entirely. A gate that cannot run reports nothing, and reporting nothing looks exactly like passing. Both now run ahead of their blockers.
 
 > **2.1179.0**: Main was red on gates nobody owned. A test file carried a **literal NUL byte** — intentional control-character test data written as a raw byte rather than an escape, which makes the file binary and drops it out of every ripgrep-backed scan, including the security sweep that reads it. `updateAgentConfigSchema` is `.strict()` and never learned the four endpoint-deception keys, so decoys could not be armed or tuned through the config API at all: the feature shipped unreachable. And a gate that slices a fixed 12,000 characters of `testAiModel` went red when the function grew to 14,294 — the string it pins landed six characters past the window, while the behaviour was still correct.
 

@@ -789,13 +789,20 @@ export function reconcileHoneypotRoute(honeypot: Honeypot): void {
 }
 
 /**
- * initDeceptionEngine — registers all active honeypots from DB and seeds
- * built-in traps for any tenant that has none yet.
- * Call this BEFORE registerRoutes() in server/index.ts.
+ * ensureDeceptionTables — the ONE definition of the deception tables.
+ *
+ * honeypots and deception_events are boot-created (they are listed in
+ * BOOT_CREATED_TABLES in drizzle.config.ts and therefore excluded from
+ * `drizzle-kit push`), so a database that has never had the server boot
+ * against it does not have them. Tests that drive the deception engine on a
+ * db:push-only database must call this first.
+ *
+ * It is exported so those tests read the real DDL instead of keeping a copy:
+ * a copy in tests/honey-token-immediate-arming.test.ts had already drifted,
+ * missing active_content_approved, so whichever test happened to run first on
+ * a fresh database decided whether that NOT NULL column existed at all.
  */
-export async function initDeceptionEngine(app: Express): Promise<void> {
-  _app = app;
-
+export async function ensureDeceptionTables(): Promise<void> {
   // CREATE TABLE IF NOT EXISTS is idempotent in Postgres; every worker
   // runs it so a fresh DB is correctly populated regardless of which
   // worker happens to come up first. The earlier "gate DDL to worker 1"
@@ -874,6 +881,17 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
   } catch (err: any) {
     log.warn(`Table creation skipped (may already exist): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
+}
+
+/**
+ * initDeceptionEngine — registers all active honeypots from DB and seeds
+ * built-in traps for any tenant that has none yet.
+ * Call this BEFORE registerRoutes() in server/index.ts.
+ */
+export async function initDeceptionEngine(app: Express): Promise<void> {
+  _app = app;
+
+  await ensureDeceptionTables();
 
   // Seed built-in traps ONCE under the platform tenant, and idempotently retire the
   // legacy per-tenant system-seeded copies so a shared-origin scan-bait probe

@@ -3,6 +3,46 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1181.0] - 2026-08-28
+
+### Fixed
+
+- **`tests/alerts-offense-index.test.ts` failed against a schema that was entirely
+  correct.** It located the alerts index block by slicing from
+  `index("idx_alerts_tenant_status")`, an index release 2.1107.0 deliberately removed
+  (it is a strict prefix of `idx_alerts_tenant_status_sev`, and declaring it re-created
+  it on every `db:push`). `indexOf` returned -1, `slice(-1, …)` returned the empty
+  string, and all three source assertions failed — including the one asserting
+  `idx_alerts_offense_tenant`, which has been declared correctly the whole time. The
+  block is now found by bracket-matching the real `pgTable("alerts", …)` index array,
+  so a legitimate edit to any single index cannot silently blind the gate again.
+
+- **`tests/deception-agent-decoy-bridge.test.ts` failed with `relation "honeypots" does
+  not exist` on every CI run.** `honeypots` and `deception_events` are boot-created:
+  `drizzle.config.ts` lists them in `BOOT_CREATED_TABLES` and filters them out of
+  `drizzle-kit push` precisely so push does not offer to drop them. CI's db-simulation
+  job never boots the server, so the tables were never created. This was the test's
+  gap, not the schema's — the exclusion is deliberate and stays.
+
+### Changed
+
+- **The deception DDL now has one source.** `server/deceptionEngine.ts` exports
+  `ensureDeceptionTables()`; `initDeceptionEngine` calls it, and so do the two tests
+  that need the tables. The workaround copy in
+  `tests/honey-token-immediate-arming.test.ts` had already drifted — it was missing
+  `active_content_approved` (`NOT NULL DEFAULT FALSE`), so on a fresh database
+  whichever test ran first decided whether that column existed at all. That copy is
+  gone.
+
+### Added
+
+- `tests/deception-ddl-single-source.test.ts` (30 assertions) — pins that
+  `ensureDeceptionTables()` is the only `CREATE TABLE` for these tables, that
+  `initDeceptionEngine` calls it rather than inlining it, that every column of the
+  `honeypots` `pgTable` is reached by the DDL (`CREATE TABLE` or an `ADD COLUMN`), that
+  no test file keeps a second copy, and that both tables remain excluded from
+  `drizzle-kit push` so the gate stays necessary. Wired into `.github/workflows/ci.yml`.
+
 ## [2.1180.0] - 2026-08-28
 
 ### A gate that never ran, twice

@@ -64,7 +64,29 @@ const INDEX = "idx_alerts_offense_tenant";
 
 console.log("\n=== source: declared in the schema AND the runtime DDL, same name ===");
 const schema = readFileSync(join(root, "shared", "schema.ts"), "utf8");
-const alertsBlock = schema.slice(schema.indexOf('index("idx_alerts_tenant_status")'), schema.indexOf("export const alertNotes"));
+
+// Locate the alerts table by its pgTable declaration and bracket-match its index
+// array, so the block is the real one whatever it contains. The previous anchor
+// was a specific index name — `index("idx_alerts_tenant_status")` — which release
+// 2.1107.0 deliberately deleted (it is a strict prefix of
+// idx_alerts_tenant_status_sev). indexOf then returned -1, slice(-1, …) returned
+// "", and all three source assertions below failed against a schema that was
+// entirely correct. An anchor that a legitimate edit can delete is not an anchor.
+function alertsIndexBlock(src: string): string {
+  const decl = src.indexOf('export const alerts = pgTable("alerts"');
+  if (decl < 0) return "";
+  // The index array is the `(table) => [ … ]` callback that closes the pgTable call.
+  const arrow = src.indexOf("(table) => [", decl);
+  if (arrow < 0) return "";
+  let depth = 0;
+  for (let i = src.indexOf("[", arrow); i < src.length; i++) {
+    const c = src[i];
+    if (c === "[") depth++;
+    else if (c === "]") { depth--; if (depth === 0) return src.slice(arrow, i + 1); }
+  }
+  return "";
+}
+const alertsBlock = alertsIndexBlock(schema);
 ok(alertsBlock.length > 200, "located the alerts index block");
 ok(new RegExp(`index\\("${INDEX}"\\)`).test(alertsBlock),
   `shared/schema.ts declares ${INDEX} on alerts (so drizzle-kit push creates it — the migrations never run)`);
