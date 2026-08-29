@@ -1762,7 +1762,18 @@ export function _extractDetectionFields(raw: string, msg: string): Record<string
                                // spelling has to be listed in full or it is simply never found.
                                "actor_process_image_name", "os_actor_process_image_name",
                                "process_image_name", "target_process_image_name"], "[^\",;\\s]{1,300}");
-  if (proc) out.processName = proc;
+  // `Image` is in that list for Sysmon, where it is a filesystem path to the
+  // executable (`Image=C:\Windows\System32\cmd.exe`). Container tooling spells
+  // a CONTAINER IMAGE the same way — `image="registry.acme.io/payments/api:1.24.3"`
+  // — and it is not a process at all. Two parsers were filing a registry
+  // reference as processName: an Aqua runtime block whose actual process was
+  // `nc`, and a containerd image-pull failure. Either way a search for
+  // processName=nc misses the record, and processName=<registry reference>
+  // answers no question anyone asks. A container image reference is
+  // `host/path:tag` or a `sha256:` digest; a Sysmon Image never is.
+  const CONTAINER_IMAGE_REF =
+    /^sha256:[0-9a-f]{12,}$|^[\w.-]+(?:\.[\w-]{2,}|:\d{2,5})\/[\w./-]+(?::[\w.-]+)?$|^[\w-]+\/[\w-]+:[\w.-]+$/;
+  if (proc && !CONTAINER_IMAGE_REF.test(proc)) out.processName = proc;
   // Command line. This is the single highest-value EDR field, and it was NULL in
   // storage for Microsoft Defender for Endpoint, Carbon Black Cloud and Cortex
   // XDR — all three name it with a PREFIX (ProcessCommandLine, process_cmdline,
