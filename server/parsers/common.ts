@@ -510,6 +510,50 @@ export function _yearlessUtcMs(
   return t;
 }
 
+/**
+ * A yearless header has to be GUESSED at, and `_yearlessUtcMs` above guesses as
+ * well as anything can from a month and a day alone. But some devices state the
+ * instant twice: a yearless RFC-3164 header AND an absolute epoch in the body —
+ * Meraki puts one straight after the hostname, a Juniper IDP record writes
+ * `IDP: at <epoch>`, a Huawei USG session teardown carries BeginTime/EndTime.
+ * When the record says which year it is there is nothing to infer, and three
+ * parsers were guessing anyway and landing a year in the future: an event
+ * stamped 2026 that happened in 2025 sorts above everything forever, can never
+ * be joined by a time-windowed correlation, and outlives every retention pass.
+ *
+ * Deliberately conservative, for the reason `_epochToken` documents below: an
+ * epoch is the only format here with no punctuation of its own, so a bare
+ * `1[5-9]\d{8}` matches ANY large counter — a byte count, an id, a phone
+ * number. (A Code42 record's `file_size=1699999999` once became its event
+ * time.) The whole guard is therefore one question: with that year swapped in,
+ * does the header land within two hours of the number? Only then are the two
+ * describing the same moment, and only the year was ever in question.
+ *
+ * That one window is the entire test, on purpose. An earlier draft also
+ * required the month and day to match, which turns out to be strictly implied
+ * by a ±2h window — no test could tell the two versions apart — while wrongly
+ * rejecting a header at 23:59 whose epoch reads 00:01 the next day. A branch
+ * nothing can distinguish is not a safeguard; it is an untested claim.
+ *
+ * The `setUTCFullYear` rollover (Feb 29 → Mar 1 in a non-leap year) needs no
+ * separate check either: it moves the instant by a day, which the window then
+ * rejects on its own.
+ */
+const _EPOCH_YEAR_MAX_SKEW_MS = 2 * 3600 * 1000;
+export function _yearFromEmbeddedEpoch(line: string, inferred: Date): Date {
+  if (!Number.isFinite(inferred.getTime())) return inferred;
+  for (const m of line.matchAll(/\b(1[5-9]\d{8}|20\d{8})\b/g)) {
+    const stated = new Date(Number(m[1]) * 1000);
+    if (!Number.isFinite(stated.getTime())) continue;
+    if (stated.getUTCFullYear() === inferred.getUTCFullYear()) continue;
+    const fixed = new Date(inferred.getTime());
+    fixed.setUTCFullYear(stated.getUTCFullYear());
+    if (Math.abs(fixed.getTime() - stated.getTime()) > _EPOCH_YEAR_MAX_SKEW_MS) continue;
+    return fixed;
+  }
+  return inferred;
+}
+
 // Per-source override (Log Sources → parserConfig.timezoneOffsetMinutes) wins
 // over the global env default — Splunk-props-style per-device timezones.
 export function _syslogOffsetMin(tzOffsetMinutes?: number): number {
@@ -945,7 +989,10 @@ export function extractTimestamp(line: string): string {
   if (rfc3164) {
     // Deterministic UTC (env-adjustable) — never the server's local timezone.
     const d = _parseRfc3164Utc(rfc3164[1]);
-    if (d) return d.toISOString();
+    // …but the header is yearless, and some devices state the instant twice.
+    // When the body carries an absolute epoch describing the same moment, the
+    // record has said which year it is and there is nothing left to guess.
+    if (d) return _yearFromEmbeddedEpoch(line, d).toISOString();
   }
   // Bare epoch integers, unit chosen by width the way `_flexibleEventTime` in
   // this same file already does it. 16-digit microseconds and 19-digit
