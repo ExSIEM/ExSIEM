@@ -812,6 +812,8 @@ jobs:
         run: npx tsx tests/deception-ddl-single-source.test.ts
       - name: Agent compliance collection (an unevaluatable SCA check reports error, never passed; per-OS baselines; FIM sees chmod/chown; inventory reports only listening sockets and every local account)
         run: npx tsx tests/agent-compliance-collection.test.ts
+      - name: AI investigation report guard (the model's action plan is never shown as the investigation; a deterministic write-up is labelled as such, not attributed to the model)
+        run: npx tsx tests/ai-investigation-report-guard.test.ts
       - name: Active-response blast-radius breaker (default-off per-tenant cap on destructive actions; reversals exempt; counter tenant/type/window-scoped)
         run: npx tsx tests/active-response-breaker.test.ts
       - name: Offense storm breaker (per-tenant cluster-wide cap on automated offense creation; every automated creator gated before its NEW-offense insert; AI-batch find-or-reuse dedup)

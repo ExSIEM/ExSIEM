@@ -3,6 +3,54 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1183.0] - 2026-08-29
+
+### Fixed
+
+- **The AI analyst rendered the model's action plan as the investigation
+  report.** Asked to "brief me" against an OpenAI-compatible gpt-4o, the analyst
+  was shown
+
+  ```
+  [{"action":"list_alerts","params":{"limit":10,"severity":"critical"}},
+   {"action":"get_blade_anomalies","params":{"limit":10}}, …]
+  ```
+
+  as the answer. `server/agenticAI.ts` Phase 3 accepted the synthesis response
+  with `if (synth?.content) { synthesizedReport = synth.content; }` — the entire
+  acceptance test was "is it non-empty", so the plan echo, whitespace, and a
+  one-line refusal all became the analyst-facing report. The deterministic
+  report built from the real action results (`buildFallbackReport`) already
+  existed and is strictly better than any of those; the only thing missing was
+  noticing.
+
+  New `server/synthesisGuard.ts` decides whether model output is a report at
+  all. It is deliberately narrow: it rejects output that parses *whole* as JSON
+  (the plan echo, fenced or not) and output too short to be a report, and does
+  not try to classify refusals or judge quality. A report that merely *contains*
+  a JSON code block, or opens with a bracket, still passes — a guard that eats
+  good reports would push every investigation onto the fallback.
+
+- **A deterministic report was attributed to the model.** `modelUsed` names the
+  model that PLANNED the run and stays set even when its write-up is refused or
+  the synthesis call throws, so the UI labelled a fallback report with the
+  model's name and nothing distinguished it. The result now carries
+  `reportSource: "model" | "deterministic"` and `synthesisRejected`, and the AI
+  Analyst page shows a notice — naming the reason — when the narrative was not
+  written by the model.
+
+- **The offense AI summary had the same defect.** `server/routes.ts` accepted
+  model prose on `prose.length > 0`, with the same deterministic template
+  already sitting behind it, so the same plan echo would have been shown as the
+  offense analysis. It uses the same guard now.
+
+### Added
+
+- `tests/ai-investigation-report-guard.test.ts` (32), wired into
+  `typecheck-and-tests`. Pins the literal payload from the bug report as
+  refused, the non-report cases alongside it, and — equally — that real reports
+  containing JSON blocks or opening with a bracket are still accepted.
+
 ## [2.1182.0] - 2026-08-29
 
 ### Fixed
