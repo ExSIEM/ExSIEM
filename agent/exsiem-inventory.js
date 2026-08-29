@@ -81,15 +81,38 @@ function collectListeningPorts() {
     return dedupePorts(ports);
   }
 
+  // The first two forms already restrict to listening sockets (-l). The third
+  // does NOT: `netstat -an` prints ESTABLISHED connections too, and the old
+  // parser took the first "port-like" number on every line — so an outbound
+  // connection's ephemeral local port was reported as a listening port. An
+  // inventory that invents open ports is worse than one that reports none.
   let out = safeExec("ss -tulnp 2>/dev/null");
+  let listenOnly = true;
   if (!out.trim()) out = safeExec("netstat -tulnp 2>/dev/null");
-  if (!out.trim()) out = safeExec("netstat -an 2>/dev/null");
+  if (!out.trim()) { out = safeExec("netstat -an 2>/dev/null"); listenOnly = false; }
 
   const ports = [];
-  for (const line of out.split("\n")) {
+  for (const rawLine of out.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const protocol = /^udp/i.test(line) ? "udp" : "tcp";
+    // In the unfiltered fallback a TCP row counts only when it is LISTEN. UDP
+    // is connectionless and has no state column, so "bound but not connected"
+    // is what listening means — and that shows in the FOREIGN address column
+    // being a wildcard. Keying on the foreign column rather than the local one
+    // matters: a syslog receiver bound to one interface (10.0.0.5:514) is
+    // listening just as much as one on 0.0.0.0, and testing the local address
+    // for a wildcard would have silently dropped it.
+    if (!listenOnly) {
+      if (protocol === "tcp") {
+        if (!/\bLISTEN(ING)?\b/i.test(line)) continue;
+      } else if (!/\s(\*:\*|\*\.\*|0\.0\.0\.0:\*|\[?::\]?:\*)(\s|$)/i.test(line)) {
+        continue;
+      }
+    }
+    // Read the LOCAL address column, never the remote peer's.
     const m = line.match(/[.:](\d+)\s/);
     if (!m) continue;
-    const protocol = /^udp/i.test(line.trim()) ? "udp" : "tcp";
     ports.push({ port: parseInt(m[1], 10), protocol });
   }
   return dedupePorts(ports);
@@ -123,20 +146,35 @@ function collectUsers() {
   }
 
   try {
+    // Every account, including the service accounts whose shell is nologin.
+    // Those used to be filtered out entirely, which is backwards for an audit:
+    // an unexpected nologin account, or a service account that has quietly been
+    // given a real shell, is exactly what a reviewer is looking for. They are
+    // reported with canLogin:false rather than omitted.
     const passwd = fs.readFileSync("/etc/passwd", "utf8");
     const users = passwd.trim().split("\n")
       .map((line) => {
         const parts = line.split(":");
         return { name: parts[0], uid: parseInt(parts[2], 10), shell: parts[6] || "" };
       })
-      .filter((u) => u.name && !/nologin|false$/.test(u.shell));
+      .filter((u) => u.name);
 
-    let sudoers = new Set();
-    const sudoOut = safeExec("getent group sudo 2>/dev/null") || safeExec("getent group wheel 2>/dev/null");
-    const members = sudoOut.trim().split(":")[3];
-    if (members) members.split(",").forEach((u) => sudoers.add(u.trim()));
+    // Both groups, not the first that exists: a host can carry `sudo` and
+    // `wheel` at once (RHEL-derived images with a Debian-style group added),
+    // and short-circuiting on `sudo` hid every wheel member from the audit.
+    const sudoers = new Set();
+    for (const group of ["sudo", "wheel", "admin"]) {
+      const members = safeExec(`getent group ${group} 2>/dev/null`).trim().split(":")[3];
+      if (members) members.split(",").forEach((u) => { if (u.trim()) sudoers.add(u.trim()); });
+    }
 
-    return users.map((u) => ({ name: u.name, uid: u.uid, isAdmin: u.uid === 0 || sudoers.has(u.name) }));
+    return users.map((u) => ({
+      name: u.name,
+      uid: u.uid,
+      shell: u.shell || null,
+      canLogin: !/(nologin|\/false)$/.test(u.shell),
+      isAdmin: u.uid === 0 || sudoers.has(u.name),
+    }));
   } catch {
     return [];
   }

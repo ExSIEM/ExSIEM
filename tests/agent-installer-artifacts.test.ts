@@ -26,7 +26,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { generateInstaller, RUNTIME_JS, RUNTIME_POLICY, type InstallerOs } from "../server/agentInstaller";
+import { generateInstaller, RUNTIME_JS, RUNTIME_POLICY, RUNTIME_POLICIES, runtimePolicyFor, type InstallerOs } from "../server/agentInstaller";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -35,7 +35,13 @@ function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails
 const here = dirname(fileURLToPath(import.meta.url));
 const AGENT_SRC = join(here, "..", "agent");
 
-const runtimeFiles = RUNTIME_JS.map((name) => {
+// Mirror what server/routes.ts actually hands generateInstaller for the .deb:
+// the JS manifest PLUS the policy manifest. Building this from RUNTIME_JS alone
+// would make the package assertions below self-consistent by construction — the
+// .deb would be missing the policies because the fixture never supplied them,
+// not because the product omits them. The pin further down keeps the two lists
+// in step.
+const runtimeFiles = [...RUNTIME_JS, ...RUNTIME_POLICIES].map((name) => {
   const p = join(AGENT_SRC, name);
   if (!existsSync(p)) throw new Error(`manifest lists ${name} but agent/${name} is missing`);
   return { name, content: readFileSync(p) };
@@ -96,12 +102,25 @@ for (const os of ["linux", "macos", "windows"] as const) {
 // policy" against any single format would have passed throughout, because four
 // of them always did. The .deb is covered separately below by unpacking it,
 // which is stronger than a substring search over compressed bytes.
+//
+// The policy is now PER-OS, and this assertion used to require every target to
+// fetch RUNTIME_POLICY — the LINUX baseline. Windows satisfied it by literally
+// downloading a policy whose every rule reads /etc or shells out to `stat`, so
+// the check that was meant to prove SCA works on every platform was the thing
+// pinning it broken on one. It asks for the policy written for the target now,
+// and additionally that no installer carries the other OS's.
 for (const os of ["linux", "macos", "windows", "docker"] as const) {
   const art = artifacts.get(os);
   if (!art) continue;
   const text = art.body.toString("utf8");
-  ok(text.includes(RUNTIME_POLICY),
-    `${os}: provisions the SCA policy (${RUNTIME_POLICY}) — an installer that creates sca-policies/ and leaves it empty makes configuration assessment a no-op on that platform alone`);
+  const expected = runtimePolicyFor(os);
+  ok(text.includes(expected),
+    `${os}: provisions the SCA policy written for it (${expected}) — an installer that creates sca-policies/ and leaves it empty makes configuration assessment a no-op on that platform alone`);
+  const wrong = RUNTIME_POLICIES.filter((pol) => pol !== expected);
+  for (const w of wrong) {
+    ok(!text.includes(w),
+      `${os}: does NOT provision ${w} — a policy aimed at another OS can only produce checks that cannot be evaluated`);
+  }
 }
 
 // ── Debian package: unpack it and read the payload ──────────────────────────
@@ -143,6 +162,17 @@ if (deb) {
         ok(basenames.has(f),
           `debian: ${f} is in the package — its absence is what stopped every installed agent from starting`);
       }
+
+      // The .deb is the one target that SHIPS the policies rather than fetching
+      // them, so it must carry every one. A Debian host runs the Linux baseline,
+      // but shipping the whole set keeps the package a complete mirror of the
+      // manifest — the property that stops a new policy being added to the
+      // download list and silently omitted from the package.
+      for (const pol of RUNTIME_POLICIES) {
+        const base = pol.split("/").pop() ?? pol;
+        ok(basenames.has(base),
+          `debian: the package ships ${base} — the .deb fetches nothing at install time, so a policy missing here is a policy the host never gets`);
+      }
     }
     // postinst failure semantics (the `|| true` / unconditional `exit 0`
     // defect) are covered by tests/deb-postinst-failure-semantics.test.ts,
@@ -151,6 +181,15 @@ if (deb) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// ── The .deb fixture above must match what the server really sends ──────────
+// generateInstaller only embeds what its caller hands it, so the package checks
+// are only meaningful if routes.ts supplies the same list this fixture does.
+{
+  const routesSrc = readFileSync(join(here, "..", "server", "routes.ts"), "utf8");
+  ok(/const names = \[\.\.\.RUNTIME_JS, \.\.\.RUNTIME_POLICIES\]/.test(routesSrc),
+    "routes.ts builds the .deb payload from RUNTIME_JS + RUNTIME_POLICIES — the same list this test embeds, so the package assertions reflect the product rather than the fixture");
 }
 
 // ── Docker compose: it must reference an image/build that carries the agent ──

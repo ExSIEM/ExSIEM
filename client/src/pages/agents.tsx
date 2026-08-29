@@ -1109,7 +1109,7 @@ export default function AgentsPage() {
                       value={configForm.scaPolicies}
                       onChange={(e) => setConfigForm({ ...configForm, scaPolicies: e.target.value })}
                       disabled={!configForm.enableSca}
-                      placeholder="linux-baseline.yml"
+                      placeholder="linux-baseline.json"
                     />
                   </div>
                   <div>

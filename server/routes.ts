@@ -232,7 +232,7 @@ import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, NODE_DIST_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
 import * as maxmind from './maxmindService';
@@ -2995,7 +2995,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // missing entry would 404 at install time and crash the agent on require.
       const AGENT_DOWNLOADABLES = new Set<string>([
         ...RUNTIME_JS,
-        'sca-policies/linux-baseline.json',
+        // From the authoritative per-OS policy list, for the same reason as
+        // RUNTIME_JS: the Windows installer fetches the Windows baseline, and a
+        // hand-copied literal here would 404 it while the Linux one kept working.
+        ...RUNTIME_POLICIES,
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
         const rel = String(req.params.file || '');
@@ -6649,7 +6652,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // Embed the FULL authoritative runtime manifest (agentInstaller.RUNTIME_JS)
         // + the SCA policy so the .deb ships every module the agent requires; a
         // stale subset would omit modules and crash the agent on require.
-        const names = [...RUNTIME_JS, "sca-policies/linux-baseline.json"];
+        const names = [...RUNTIME_JS, ...RUNTIME_POLICIES];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
