@@ -3,6 +3,102 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1185.0] - 2026-08-29
+
+### What a regulation rule can honestly detect
+
+A rule named for a regulation describes a legal **consequence**, not an event. No
+log line says *"this was a reportable GDPR breach"* — that conclusion is reached
+afterwards, by a person, from evidence.
+
+Three critical rules asked a log line to make the lawyer's finding for them, in
+four `.*` hops each. None of them could fire. The evidence they were reaching for
+is already read, better, by rules built on the artifact:
+
+- **PII Mass Exfiltration Detected** requires a bulk-export *mechanism* and a
+  regulated *column name* together — `INTO OUTFILE` beside `ssn`, not one or the
+  other.
+- **SOX Financial Data Unauthorized Access** reads `BKPF` and `BSEG`, SAP's
+  journal header and line tables, and Oracle EBS's `GL_JE_` tables. Direct DML
+  against any of them is somebody writing to the ledger around the application
+  that controls who can.
+- **Defense Contractor ITAR Data Exfiltration** reads the marking stamped on the
+  file. Nothing else has to be true for CUI leaving on a USB stick to be the
+  finding.
+
+Each took the one token its duplicate had and nothing else did: a journal entry
+posted to a **closed period**, the words CMMC and DFARS, and the European
+spelling of a customer record.
+
+Naming the regulation in the alert title is a **reporting** decision, not a
+detection one, and this library keeps those apart. But a compliance obligation
+that *is* an event keeps its rule: **GDPR Data Subject Request Mishandling** was
+rewritten rather than retired, because a request running past its statutory month
+is a fine waiting to happen, and a small business without a privacy team is
+exactly who misses it. It reads the ticket state — overdue, breached SLA, past
+due — and the erasure job that errored out silently while the ticket closed.
+
+### The opposite conclusion, one release later
+
+The threat-intelligence sweep in the same pass reached the **opposite** verdict
+from the malware-family consolidation one release earlier, and the difference is
+the point.
+
+`Threat Intelligence Feed IOC Match` was a strict duplicate and went.
+`Nation-State Actor Infrastructure Contact` did not — because attribution changes
+what happens next. A blocklist hit is a block; a match against a CISA advisory is
+a regulated notification in some sectors and a board conversation in most. It is
+now **Threat Actor Attribution Reported by Intelligence Source**, reading the
+advisory identifier as a *shape* (`AA25-141a`, `TA505`) so next year's advisories
+work without an edit — and it absorbed the actor-name layer's one pure relay.
+
+The actor rules that carry real tradecraft stay. Volt Typhoon's `netsh portproxy`
+and `ntdsutil ifm`, APT29's SUNBURST and `avsvmcloud.com` read what an actor
+**does** rather than what it is called, which is a better rule than an
+attribution relay will ever be.
+
+### Two false positives in PROVEN rules
+
+Both are the same hazard: a rule that reads a **name** will read it in the report
+about the name.
+
+- A threat feed reporting **zero** matches fired `Connection to Known Malware C2
+  Infrastructure` at critical. *"41,204 indicators loaded from MISP, 0 matches in
+  the last hour"* contains MISP and the word match, and it is the commonest line
+  a threat-intelligence integration writes.
+- A weekly intelligence **briefing** summarising Volt Typhoon tradecraft fired the
+  Volt Typhoon rule at critical.
+
+Both have a negative condition now. The Volt Typhoon rule also lost five
+duplicate branches — `volt.*typhoon` appeared four times with different tails —
+which cost nothing and took five prose chains off the backlog.
+
+### Three mistakes of my own
+
+- The consolidated actor list put `\bLazarus\b` in the **bare** group. It is a
+  personal name, and a previous session had already qualified it and left a decoy
+  behind saying why. Caught at 100 hits in 100 on an HR onboarding line — the
+  second batch running where an existing decoy caught me re-introducing exactly
+  what it was written for.
+- Re-running an older patterns file to fix that **clobbered** the C2 rule's new
+  negative condition back to one. The fix was applied, then silently undone, and
+  only a column count on the seeded row explained why the bench still failed.
+- I misread a grep that had run past a rule into its neighbour and briefly
+  believed a rule had an unrelated second condition. Conditions are ANDed by
+  `conditions.every`; that rule has one.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| Detection efficacy | 1036 scenarios | **1049 / 1049 detected** (floor 636) |
+| False-positive rate | 0.00% | **0.00%** — twice above it during the batch |
+| Alert multiplicity | 1.47 mean / 775 covered | **1.47 mean / 969 covered** |
+| Rules PROVEN | 656 | **659** |
+| Rules UNTESTED | 723 | **714** (critical 74 → 68) |
+| Prose-chain conditions | 707 | **698** |
+| Shipped rules | 1,402 | **1,396** |
+
 ## [2.1184.0] - 2026-08-29
 
 ### Fixed
