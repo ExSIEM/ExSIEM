@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1186.0] - 2026-08-29
+
+### Fixed
+
+- **Events were stamped a year in the future when their own line said otherwise.** A traditional syslog header gives a month, a day and a time, but no year, so the year has to be inferred from context. Some devices state the instant a second time as an absolute epoch: Meraki puts one directly after the hostname, a Juniper IDP attack record writes `IDP: at <epoch>`, and a Huawei USG session teardown carries its begin and end times. On the Meraki and Juniper records that epoch agrees with the header to the second — the year was the only thing ever in question — and the inference was landing on the wrong one. An event dated a year ahead sorts above everything in every view, can never be joined to anything by a time-windowed rule, and survives every retention pass.
+
+  Corrected once, centrally, where the timestamp is extracted, rather than in each parser. The correction is applied only when the stated epoch and the header describe the same moment to within two hours, because an epoch is the one format with no punctuation of its own and any large counter — a byte count, an identifier — can otherwise be mistaken for a clock. Measured across the full sample corpus: five records changed, all of them year-only, and no detection changed.
+
 ## [2.1185.0] - 2026-08-29
 
 ### What a regulation rule can honestly detect

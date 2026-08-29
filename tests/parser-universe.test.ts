@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 325;    // may only grow
+  const FIXED_FLOOR = 326;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -8908,6 +8908,77 @@ const covered = new Set<string>();
     event_type: "bind", success: true, username: "svc-app", client_ip: "10.0.20.5" }));
   ok(!jcOk?.fields?.failureReason && jcOk?.level === "info",
     `3dd: a successful bind invents no failure (got ${JSON.stringify(jcOk?.fields)})`);
+}
+
+// ── 3de. The record said which year it was, and the parser guessed anyway ────
+//
+// Found by sweeping every realistic record for a stored timestamp that matches
+// no instant the record states. Nothing was ingest-stamped — that gate already
+// holds — but three parsers were reading a YEARLESS RFC-3164 header and
+// inferring a year while the same line carried an absolute epoch saying which
+// year it was. Each landed a year in the FUTURE: such an event sorts above
+// everything forever, can never be joined by a time-windowed correlation, and
+// outlives every retention pass.
+{
+  const yr = (l: string) => { const p: any = parseLogLine(l);
+    return p?.timestamp ? new Date(p.timestamp).toISOString() : "(none)"; };
+
+  // Juniper IDP writes `IDP: at <epoch>` — and it agrees with the header to the
+  // second, so only the year was ever in question.
+  ok(yr("Jul  2 10:31:12 srx340 RT_IDP: IDP_ATTACK_LOG_EVENT: IDP: at 1751452272, "
+        + "SIG Attack log <45.146.164.110/40011->10.30.1.100/80> for TCP protocol and "
+        + "service HTTP application HTTP by rule 5 of rulebase IPS in policy Recommended. "
+        + "attack: repeat=0, action=DROP, threat-severity=HIGH, name=HTTP:SQL:INJECTION")
+     === "2025-07-02T10:31:12.000Z",
+    `3de: Juniper IDP states its year in the epoch (got ${yr("Jul  2 10:31:12 srx340 RT_IDP: IDP_ATTACK_LOG_EVENT: IDP: at 1751452272, SIG Attack log")})`);
+
+  // Meraki puts its own epoch straight after the hostname.
+  ok(yr("Jul  2 10:25:00 meraki-mx 1751451900.556677889 MX84_appliance flows deny "
+        + "src=194.147.140.5 dst=10.80.1.10 protocol=tcp sport=39112 dport=3389")
+     === "2025-07-02T10:25:00.000Z",
+    "3de: Meraki states its year in the epoch after the hostname");
+
+  // Huawei USG session teardown carries BeginTime/EndTime.
+  ok(yr("Jul  2 10:15:42 USG6600 %%01SEC/6/SESSION_TEARDOWN(l): IPVer=4, Protocol=tcp, "
+        + "SourceIP=10.120.1.10, DestinationIP=124.126.1.20, SourcePort=52344, "
+        + "DestinationPort=443, BeginTime=1751450142, EndTime=1751450162, Action=permit.")
+     === "2025-07-02T10:15:42.000Z",
+    "3de: Huawei USG states its year in BeginTime/EndTime");
+
+  // …and the reason this has to be conservative. An epoch is the only format
+  // with no punctuation of its own, so a bare `1[5-9]\d{8}` matches ANY large
+  // counter — this repo has already had a Code42 record whose `file_size`
+  // became its event time.
+  //
+  // These decoys are put on a MERAKI-shaped line on purpose. The first draft of
+  // this block used a bare syslog line, which routes to `syslog3164-bsd` and
+  // never reaches `extractTimestamp` at all — so the assertions passed with the
+  // guards deleted, i.e. they were decoration. A line that actually travels the
+  // changed path is the only thing that pins it.
+  const inferredYear = new Date().getUTCFullYear();
+  const decoy = (body: string) =>
+    yr(`Jul  2 10:25:00 meraki-mx MX84_appliance flows deny src=194.147.140.5 `
+       + `dst=10.80.1.10 protocol=tcp sport=39112 dport=3389 ${body}`);
+  // A byte count that lands on a different DATE.
+  ok(decoy("file_size=1699999999").startsWith(String(inferredYear))
+     || decoy("file_size=1699999999").startsWith(String(inferredYear - 1)),
+    `3de: a byte count on another date is not a clock (got ${decoy("file_size=1699999999")})`);
+  // …and one on the SAME month and day but nine hours from the header: a
+  // different moment, so it says nothing about this event's year. (1688325600 is
+  // 2023-07-02T19:20:00Z against a 10:25:00 header — the date guard alone lets
+  // this through, so this assertion is what pins the skew guard.)
+  ok(!decoy("job_started=1688325600").startsWith("2023"),
+    `3de: an epoch hours from the header is a different moment (got ${decoy("job_started=1688325600")})`);
+  // The same epoch moved to the header's own time IS the event's clock, and
+  // must be believed — the skew guard has to be a window, not a blanket refusal.
+  ok(decoy("evt=1688293500").startsWith("2023"),
+    `3de: …but one that agrees with the header is (got ${decoy("evt=1688293500")})`);
+  // A Kerberos ticket's authtime is a different fact on a different day. This
+  // one goes through the `kerberos` parser rather than the changed path, so it
+  // is a regression guard on the end-to-end result, not on the helper.
+  ok(!yr("Jan 15 10:23:45 kdc01 krb5kdc[2314](info): AS_REQ (8 etypes) 10.0.0.5: ISSUE: "
+         + "authtime 1673000000, etypes {rep=18}, jsmith@EXAMPLE.COM").startsWith("2023-01-06"),
+    "3de: a ticket's authtime is not the log line's clock");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
