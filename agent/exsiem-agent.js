@@ -334,7 +334,11 @@ function loadConfig() {
     // until an admin opts in centrally; see pullRemoteConfig().
     enableSca: getBool("ENABLE_SCA", "enableSca", false),
     scaIntervalSecs: parseInt(get("SCA_INTERVAL_SECS", "scaIntervalSecs", "86400"), 10),
-    scaPolicies: getList("SCA_POLICIES", "scaPolicies"),
+    // Defaults to the baseline for THIS platform. Without a default, turning
+    // "Enable compliance benchmark scanning" on in the UI did nothing at all:
+    // scanSca returns immediately on an empty list, so the switch reported
+    // itself as on while assessing zero checks. Server/UI config still wins.
+    scaPolicies: withDefault(getList("SCA_POLICIES", "scaPolicies"), DEFAULT_SCA_POLICIES[PLATFORM] || DEFAULT_SCA_POLICIES.linux),
     enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", false),
     inventoryIntervalSecs: parseInt(get("INVENTORY_INTERVAL_SECS", "inventoryIntervalSecs", "86400"), 10),
     // Application-dependency (SCA) scanning: walk deployed code roots for
@@ -494,6 +498,17 @@ function loadConfig() {
 // Default watch list of high-value config/auth files per platform — the kind
 // of paths host-based file integrity tools commonly track; only paths that
 // exist on the host are ever baselined.
+// The SCA baseline shipped for each platform. server/agentInstaller.ts makes
+// the same per-OS choice when provisioning the file; these two must agree, and
+// tests/agent-sca-policy-per-os.test.ts pins that they do.
+const DEFAULT_SCA_POLICIES = {
+  linux: ["linux-baseline.json"],
+  darwin: ["linux-baseline.json"],
+  win32: ["windows-baseline.json"],
+};
+
+const withDefault = (list, fallback) => (Array.isArray(list) && list.length > 0 ? list : fallback.slice());
+
 const DEFAULT_FIM_PATHS = {
   linux: [
     "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/group",
@@ -3114,6 +3129,37 @@ function collectFimTargets(rootPath, out) {
   }
 }
 
+// File ATTRIBUTES, tracked alongside the content hash.
+//
+// FIM used to compare content only — the baseline was {hash, size, mtimeMs} and
+// the test was `prior.hash !== hash`. A `chmod 777 /etc/shadow` or a `chown` of
+// sshd_config changes no bytes, so it produced no event at all: the two changes
+// a hardening baseline most wants to hear about were the two it could not see.
+// mode is masked to the permission bits; uid/gid are numeric (name resolution
+// would need /etc/passwd on every scan and would be wrong inside a container).
+function fileAttributes(stat) {
+  return {
+    mode: typeof stat.mode === "number" ? (stat.mode & 0o7777) : null,
+    uid: typeof stat.uid === "number" ? stat.uid : null,
+    gid: typeof stat.gid === "number" ? stat.gid : null,
+  };
+}
+
+const octal = (m) => (m === null || m === undefined ? "unknown" : m.toString(8).padStart(4, "0"));
+
+// Which attributes actually differ. Returns [] when the prior baseline predates
+// attribute tracking (an agent upgraded in place), so the first scan after an
+// upgrade adopts the current values instead of reporting every watched file as
+// having just changed permissions.
+function attributeChanges(prior, next) {
+  if (!prior || prior.mode === undefined) return [];
+  const changes = [];
+  if (prior.mode !== next.mode) changes.push({ field: "mode", from: octal(prior.mode), to: octal(next.mode) });
+  if (prior.uid !== next.uid) changes.push({ field: "uid", from: prior.uid, to: next.uid });
+  if (prior.gid !== next.gid) changes.push({ field: "gid", from: prior.gid, to: next.gid });
+  return changes;
+}
+
 function processFimFile(filePath, stat, isInitial) {
   let hash;
   try {
@@ -3123,6 +3169,7 @@ function processFimFile(filePath, stat, isInitial) {
   }
 
   const prior = fimBaseline[filePath];
+  const attrs = fileAttributes(stat);
   const severity = FIM_HIGH_SEVERITY.test(filePath) ? "error" : "warn";
 
   if (!prior) {
@@ -3135,6 +3182,7 @@ function processFimFile(filePath, stat, isInitial) {
         category: "file-integrity",
         metadata: {
           path: filePath, action: "added", hash, size: stat.size,
+          ...attrs,
           ...(who ? { who } : {}),
         },
       });
@@ -3154,6 +3202,7 @@ function processFimFile(filePath, stat, isInitial) {
       metadata: {
         path: filePath, action: "modified",
         previousHash: prior.hash, hash, size: stat.size,
+        ...attrs,
         ...(who ? { who } : {}),
       },
     });
@@ -3163,7 +3212,30 @@ function processFimFile(filePath, stat, isInitial) {
     }
   }
 
-  fimBaseline[filePath] = { hash, size: stat.size, mtimeMs: stat.mtimeMs };
+  // Permissions/ownership are checked independently of content: a file whose
+  // bytes are untouched can still have been opened up to the world. Reported
+  // even on the same pass as a content change, since they are separate acts.
+  if (prior) {
+    const attrChanges = attributeChanges(prior, attrs);
+    if (attrChanges.length > 0) {
+      const who = whodata.attributionFor(filePath);
+      enqueue({
+        message: `File integrity: permissions or ownership changed — ${filePath} (` +
+          attrChanges.map((c) => `${c.field} ${c.from} → ${c.to}`).join(", ") + ")",
+        source: "file-integrity",
+        level: severity,
+        category: "file-integrity",
+        metadata: {
+          path: filePath, action: "attributes-changed",
+          changes: attrChanges, hash, size: stat.size,
+          ...attrs,
+          ...(who ? { who } : {}),
+        },
+      });
+    }
+  }
+
+  fimBaseline[filePath] = { hash, size: stat.size, mtimeMs: stat.mtimeMs, ...attrs };
 }
 
 async function scanFim(isInitial) {
@@ -3246,12 +3318,21 @@ async function scanSca() {
       const policy = sca.loadPolicyFile(filePath);
       const { policyId, results } = sca.runScaPolicy(policy, { listProcesses });
       for (const r of results) {
+        // "error" means the check could not be evaluated on this host — a
+        // missing command, an unreadable file, a policy aimed at another OS.
+        // It is reported as its own state and never folded into passed: a
+        // control nobody could measure is not a control that is in place.
         enqueue({
-          message: `Configuration assessment: ${r.title} — ${r.result}`,
+          message: `Configuration assessment: ${r.title} — ${r.result}` +
+            (r.reason ? ` (${r.reason})` : ""),
           source: "compliance-sca",
-          level: r.result === "failed" ? "warn" : "info",
+          level: r.result === "failed" ? "warn" : r.result === "error" ? "warn" : "info",
           category: "compliance-sca",
-          metadata: { policyId, checkId: r.checkId, title: r.title, result: r.result },
+          metadata: {
+            policyId, checkId: r.checkId, title: r.title, result: r.result,
+            ...(r.reason ? { reason: r.reason } : {}),
+            ...(r.controls ? { controls: r.controls } : {}),
+          },
         });
       }
     } catch (e) {
@@ -3281,7 +3362,13 @@ async function scanInventory() {
 
     enqueue({
       message: `Asset inventory: ${data.packages.length} packages, ${data.ports.length} listening ports, ` +
-        `${data.users.length} local users, ${data.patches.upgradable?.length ?? 0} pending updates, ` +
+        // Service accounts are now reported too (they used to be filtered out),
+        // so name the login-capable subset rather than letting the total read as
+        // if it had grown fivefold.
+        `${data.users.length} local users` +
+        (data.users.some((u) => typeof u.canLogin === "boolean")
+          ? ` (${data.users.filter((u) => u.canLogin !== false).length} able to log in)` : "") +
+        `, ${data.patches.upgradable?.length ?? 0} pending updates, ` +
         `firewall ${data.firewall.active === null ? "unknown" : data.firewall.active ? "active" : "inactive"}` +
         (config.enableDepScan ? `, ${depResult.dependencies.length} app dependencies` : ""),
       source: "asset-inventory",

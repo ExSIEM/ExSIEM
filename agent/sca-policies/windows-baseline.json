@@ -1,0 +1,253 @@
+{
+  "id": "windows-baseline",
+  "title": "ExSIEM Windows Security Baseline",
+  "description": "A small set of original, publicly-documented Windows hardening checks (SMBv1, Guest account, RDP network-level authentication, firewall profiles, password policy, Defender real-time protection, legacy name resolution, and unnecessary services). Not a full CIS benchmark — a starting point. Every check is evaluated through PowerShell; on a host where a query cannot run the check reports 'error', never 'passed'.",
+  "checks": [
+    {
+      "id": "win_smbv1_disabled",
+      "title": "SMBv1 should be disabled (legacy protocol, no signing or encryption)",
+      "condition": "all",
+      "controls": {
+        "CIS": [
+          "18.3.1"
+        ],
+        "PCI-DSS": [
+          "2.2.4"
+        ],
+        "NIST-800-53": [
+          "CM-7"
+        ],
+        "SOC2": [
+          "CC6.6"
+        ],
+        "ISO27001": [
+          "A.13.1.1"
+        ],
+        "HIPAA": [
+          "164.312(e)(1)"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(Get-SmbServerConfiguration).EnableSMB1Protocol\" -> r:^\\s*False\\s*$"
+      ]
+    },
+    {
+      "id": "win_guest_account_disabled",
+      "title": "The built-in Guest account should be disabled",
+      "condition": "all",
+      "controls": {
+        "CIS": [
+          "2.3.1.3"
+        ],
+        "PCI-DSS": [
+          "8.2"
+        ],
+        "NIST-800-53": [
+          "AC-2"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.2.1"
+        ],
+        "HIPAA": [
+          "164.308(a)(4)"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(Get-LocalUser -Name Guest).Enabled\" -> r:^\\s*False\\s*$"
+      ]
+    },
+    {
+      "id": "win_rdp_nla_required",
+      "title": "RDP should require Network Level Authentication (or be disabled entirely)",
+      "condition": "any",
+      "controls": {
+        "CIS": [
+          "18.9.65.3.9.1"
+        ],
+        "PCI-DSS": [
+          "8.3"
+        ],
+        "NIST-800-53": [
+          "IA-2"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.4.2"
+        ],
+        "HIPAA": [
+          "164.312(d)"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server').fDenyTSConnections\" -> r:^\\s*1\\s*$",
+        "c:powershell -NoProfile -Command \"(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp').UserAuthentication\" -> r:^\\s*1\\s*$"
+      ]
+    },
+    {
+      "id": "win_firewall_all_profiles_on",
+      "title": "Windows Firewall should be enabled on the Domain, Private and Public profiles",
+      "condition": "none",
+      "controls": {
+        "CIS": [
+          "9.1.1",
+          "9.2.1",
+          "9.3.1"
+        ],
+        "PCI-DSS": [
+          "1.2"
+        ],
+        "NIST-800-53": [
+          "SC-7"
+        ],
+        "SOC2": [
+          "CC6.6"
+        ],
+        "ISO27001": [
+          "A.13.1.1"
+        ],
+        "HIPAA": [
+          "164.312(e)(1)"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(Get-NetFirewallProfile | Where-Object { -not $_.Enabled }).Count\" -> r:^\\s*[1-9]"
+      ]
+    },
+    {
+      "id": "win_password_min_length",
+      "title": "Minimum password length should be at least 14 characters",
+      "condition": "all",
+      "controls": {
+        "CIS": [
+          "1.1.4"
+        ],
+        "PCI-DSS": [
+          "8.3.6"
+        ],
+        "NIST-800-53": [
+          "IA-5"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.4.3"
+        ],
+        "HIPAA": [
+          "164.308(a)(5)"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(net accounts) -match 'Minimum password length'\" -> r:(1[4-9]|[2-9]\\d|\\d{3,})\\s*$"
+      ]
+    },
+    {
+      "id": "win_defender_realtime_on",
+      "title": "Microsoft Defender real-time protection should be enabled",
+      "condition": "all",
+      "controls": {
+        "CIS": [
+          "18.10.42.5.1"
+        ],
+        "PCI-DSS": [
+          "5.2"
+        ],
+        "NIST-800-53": [
+          "SI-3"
+        ],
+        "SOC2": [
+          "CC6.8"
+        ],
+        "ISO27001": [
+          "A.12.2.1"
+        ],
+        "HIPAA": [
+          "164.308(a)(5)"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(Get-MpComputerStatus).RealTimeProtectionEnabled\" -> r:^\\s*True\\s*$"
+      ]
+    },
+    {
+      "id": "win_llmnr_disabled",
+      "title": "LLMNR should be disabled (legacy name resolution, credential-relay exposure)",
+      "condition": "all",
+      "controls": {
+        "CIS": [
+          "18.5.4.2"
+        ],
+        "NIST-800-53": [
+          "CM-7"
+        ],
+        "SOC2": [
+          "CC6.6"
+        ],
+        "ISO27001": [
+          "A.13.1.1"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(Get-ItemProperty 'HKLM:\\Software\\Policies\\Microsoft\\Windows NT\\DNSClient' -ErrorAction Stop).EnableMulticast\" -> r:^\\s*0\\s*$"
+      ]
+    },
+    {
+      "id": "win_remote_registry_not_running",
+      "title": "The Remote Registry service should not be running",
+      "condition": "all",
+      "controls": {
+        "CIS": [
+          "5.27"
+        ],
+        "PCI-DSS": [
+          "2.2.4"
+        ],
+        "NIST-800-53": [
+          "CM-7"
+        ],
+        "SOC2": [
+          "CC6.6"
+        ],
+        "ISO27001": [
+          "A.12.5.1"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"(Get-Service -Name RemoteRegistry).Status\" -> r:^\\s*Stopped\\s*$"
+      ]
+    },
+    {
+      "id": "win_autologon_not_configured",
+      "title": "Automatic logon should not store a password in the registry",
+      "condition": "none",
+      "controls": {
+        "CIS": [
+          "18.4.2"
+        ],
+        "PCI-DSS": [
+          "8.2"
+        ],
+        "NIST-800-53": [
+          "IA-5"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.4.3"
+        ],
+        "HIPAA": [
+          "164.312(a)(2)(i)"
+        ]
+      },
+      "rules": [
+        "c:powershell -NoProfile -Command \"if ((Get-ItemProperty 'HKLM:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon').DefaultPassword) { 'PRESENT' } else { 'ABSENT' }\" -> r:^\\s*PRESENT\\s*$"
+      ]
+    }
+  ]
+}

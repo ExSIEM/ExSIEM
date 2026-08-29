@@ -3,6 +3,88 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1182.0] - 2026-08-29
+
+### Fixed
+
+- **A configuration-assessment check the agent could not evaluate reported as
+  PASSED.** `agent/exsiem-sca.js` caught every error — command not found, file
+  unreadable, wrong OS — and returned `false` for that rule. Combined with
+  `condition: "none"`, which passes when every rule is false, "I could not check
+  this" became "this host is compliant". Rules are now tri-state (true / false /
+  unevaluatable): a check whose verdict depends on a rule that could not run
+  reports `error` with the reason, and can never report passed. Definitive
+  answers still short-circuit, so real verdicts are unchanged — one true rule
+  satisfies `any`, one false rule fails `all`.
+
+- **The Windows installer downloaded the Linux policy onto Windows.**
+  `server/agentInstaller.ts` had one `RUNTIME_POLICY` constant, and the
+  PowerShell installer wrote `linux-baseline.json` into the Windows install
+  directory — nine checks reading `/etc` and shelling out to `stat`, on a host
+  that has neither. The policy is now chosen per target (`runtimePolicyFor`),
+  and the `/downloads/agent` allowlist and the `.deb` file list both derive from
+  the policy manifest so a new policy cannot 404 behind them.
+
+- **Turning on "Enable compliance benchmark scanning" assessed nothing.**
+  `scaPolicies` had no default, and `scanSca` returns immediately on an empty
+  list — the switch reported itself on while running zero checks. It now
+  defaults to the baseline for the host's platform. The feature stays opt-in; a
+  default policy is not a default ON. The UI placeholder also named
+  `linux-baseline.yml`, a file that does not exist, so following the hint
+  produced `[sca] Policy file not found`.
+
+- **File integrity monitoring could not see a permission or ownership change.**
+  The baseline was `{hash, size, mtimeMs}` and the test was
+  `prior.hash !== hash`, so `chmod 777` on a watched file — no byte changed —
+  produced no event at all. mode, uid and gid are now tracked and a distinct
+  `attributes-changed` event is emitted, reported in octal with from/to. A
+  baseline written by an older agent adopts current attributes on the first scan
+  rather than reporting every watched file as having just changed.
+
+- **The asset inventory reported outbound connections as listening ports.** The
+  third fallback in `collectListeningPorts` (`netstat -an`, reached in a
+  stripped container where `ss` and `netstat -tulnp` are absent) did not filter
+  for LISTEN, so an ESTABLISHED connection's ephemeral local port was reported
+  as an open port. TCP rows now require LISTEN and UDP rows require a bound
+  local address.
+
+- **The asset inventory hid every service account.** `collectUsers` dropped
+  accounts whose shell is `nologin`/`false` — precisely the set an auditor wants
+  enumerated, since an unexpected service account, or one quietly given a real
+  shell, is the finding. All accounts are now reported with `canLogin`, and
+  admin membership consults `sudo`, `wheel` and `admin` rather than
+  short-circuiting on the first group that exists.
+
+### Added
+
+- **Agent SCA results are compliance evidence.** `server/complianceCoverage.ts`
+  built its framework matrix purely from enabled correlation rules mapped to
+  ATT&CK techniques, so "is SSH root login disabled across the fleet" — answered
+  on every host, every day — appeared in no report. New
+  `server/endpointHardeningPosture.ts` reads those results back and aggregates
+  them per framework control, and the coverage matrix and its auditor CSV now
+  carry an `endpointHardening` section.
+
+  Two rules make the number meaningful, and both are pinned by the gate: an
+  unevaluated result is excluded from the pass rate entirely rather than counted
+  either way, and a control with no rows is `no-evidence` — not a pass and not a
+  failure. Endpoint hardening is reported beside detection coverage and never
+  averaged into it: a fleet with perfect rules and unhardened hosts is not 100%
+  of anything.
+
+- `agent/sca-policies/windows-baseline.json` — nine Windows checks (SMBv1,
+  Guest account, RDP network-level authentication, firewall profiles, password
+  length, Defender real-time protection, LLMNR, Remote Registry, stored autologon
+  password). Original content, not derived from any third-party benchmark file.
+
+- Both baselines now carry a `controls` map per check (CIS, PCI-DSS,
+  NIST-800-53, SOC2, ISO27001, HIPAA), which is what the posture aggregation
+  groups by.
+
+- `tests/agent-compliance-collection.test.ts` (55) and
+  `tests/endpoint-hardening-posture.test.ts` (32), wired into
+  `typecheck-and-tests` and `db-simulation`.
+
 ## [2.1181.0] - 2026-08-28
 
 ### Fixed

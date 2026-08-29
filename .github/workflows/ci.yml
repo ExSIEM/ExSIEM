@@ -810,6 +810,8 @@ jobs:
         run: npx tsx tests/deception-path-collision.test.ts
       - name: Deception DDL has one source (ensureDeceptionTables is the only honeypots/deception_events CREATE; no test keeps a copy that can drift)
         run: npx tsx tests/deception-ddl-single-source.test.ts
+      - name: Agent compliance collection (an unevaluatable SCA check reports error, never passed; per-OS baselines; FIM sees chmod/chown; inventory reports only listening sockets and every local account)
+        run: npx tsx tests/agent-compliance-collection.test.ts
       - name: Active-response blast-radius breaker (default-off per-tenant cap on destructive actions; reversals exempt; counter tenant/type/window-scoped)
         run: npx tsx tests/active-response-breaker.test.ts
       - name: Offense storm breaker (per-tenant cluster-wide cap on automated offense creation; every automated creator gated before its NEW-offense insert; AI-batch find-or-reuse dedup)
@@ -1142,6 +1144,8 @@ jobs:
         run: npx tsx tests/v76-exql-refusal-contract.test.ts
       - name: Agent decoy bridge (an endpoint decoy/canary hit auto-registers ONE honeypot, fires a critical alert, and reuses the row on repeat hits)
         run: npx tsx tests/deception-agent-decoy-bridge.test.ts
+      - name: Endpoint hardening posture (agent SCA results reach the compliance matrix; an unevaluated check is excluded from pass rates and never counted as passed)
+        run: npx tsx tests/endpoint-hardening-posture.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

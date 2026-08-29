@@ -41,11 +41,32 @@ export const AGENT_VERSION = "1.29.6";
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"];
+export type InstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";
+
 // Exported so tests assert against the real constant. A test carrying its own
 // copy of this string would keep passing if the policy were renamed here and
 // only some installers updated — which is the exact class of drift that left
 // Docker shipping an empty sca-policies/ directory.
+//
+// The policy is PER-OS. It used to be one constant, and the Windows installer
+// downloaded the Linux baseline onto Windows — a policy whose every rule reads
+// /etc or shells out to `stat`. Nine checks aimed at a host that has none of
+// them. Pick by target, and ship the whole set in packages that carry files.
 export const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
+export const RUNTIME_POLICY_WINDOWS = "sca-policies/windows-baseline.json";
+
+/** Every policy file the server must be able to serve from /downloads/agent/. */
+export const RUNTIME_POLICIES = [RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS];
+
+/**
+ * The policy an installer for `os` should provision. Windows gets the Windows
+ * baseline; every other target is a POSIX host and gets the Linux one.
+ * Also the default the agent itself falls back to — see scaPolicies in
+ * agent/exsiem-agent.js, which makes the same choice from process.platform.
+ */
+export function runtimePolicyFor(os: InstallerOs): string {
+  return os === "windows" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
+}
 
 // Node.js runtime the script installers auto-download when the host has no
 // Node 18+. Pinned to a current LTS; the installer fetches the official
@@ -53,7 +74,6 @@ export const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
 // TLS before use. Bump alongside the server's install.sh pin.
 export const NODE_DIST_VERSION = "v22.12.0";
 
-export type InstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";
 
 export interface InstallerOpts {
   agentName: string;
@@ -456,7 +476,7 @@ New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies" | Out-Null
 foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
   Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/$f" -OutFile "$InstallDir\\$f"
 }
-try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY}" -OutFile "$InstallDir\\sca-policies\\linux-baseline.json" } catch {}
+try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" } catch {}
 
 $config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
 # Inherits the SYSTEM+Administrators-only DACL applied by

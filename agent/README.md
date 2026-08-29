@@ -87,7 +87,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_WHODATA` | No | `false` | Set `true` to attribute FIM changes via auditd (Linux only; needs auditd) |
 | `REGISTRY_PATHS` | No | persistence keys*** | **Semicolon**-separated registry keys for Windows registry FIM (registry paths contain backslashes, so the env form is `;`-separated, not JSON; set to an empty string to disable) |
 | `ENABLE_SCA` | No | `false` | Set `true` to enable configuration assessment scanning |
-| `SCA_POLICIES` | No | `[]` | JSON array of policy filenames (in `sca-policies/`) to run |
+| `SCA_POLICIES` | No | platform baseline | JSON array of policy filenames (in `sca-policies/`) to run. Defaults to `["windows-baseline.json"]` on Windows and `["linux-baseline.json"]` elsewhere |
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
 | `ENABLE_INVENTORY` | No | `false` | Set `true` to enable asset inventory collection |
 | `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
@@ -511,10 +511,20 @@ installers do this automatically).
 together) and evaluates small JSON policy files from `sca-policies/` against
 the local host — file checks, command-output checks, and process-running
 checks, combined with `all`/`any`/`none` conditions per check. Disabled by
-default; enable via `enableSca` + `scaPolicies` (a list of filenames in
-`sca-policies/`) in the Configure dialog. Results are reported as
-`compliance-sca` category events on the `scaIntervalSecs` interval (default
-daily). Policy file format:
+default; enable via `enableSca` in the Configure dialog. `scaPolicies`
+defaults to the baseline for the host's platform, so enabling the switch
+assesses something without further configuration — set it explicitly to run a
+different or additional policy. Results are reported as `compliance-sca`
+category events on the `scaIntervalSecs` interval (default daily), and are
+aggregated per framework control in the compliance coverage report.
+
+**A check that cannot be evaluated is never a pass.** Each rule is tri-state:
+true, false, or *unevaluatable* — a missing command, an unreadable file, a
+policy aimed at another OS. A check whose verdict depends on a rule that could
+not run reports `error` with the reason, and is excluded from pass rates rather
+than counted either way. A definitive answer still decides the check (one true
+rule satisfies `any`; one false rule fails `all`), so real verdicts are
+unaffected. Policy file format:
 
 ```json
 {
@@ -534,17 +544,26 @@ daily). Policy file format:
 Rule prefixes: `f:<path>` (file exists), `f:<path> -> r:<regex>` (file
 content match), `d:<path>` (directory exists), `p:<name>` (a running
 process's command line contains `<name>`), `c:<command> -> r:<regex>`
-(command output match). `linux-baseline.json` ships with nine starter
-checks (SSH hardening, password policy, sensitive file permissions, log
-directory permissions, expected services) — original content, not derived
-from any third-party benchmark
-file; expand it or add more policy files as needed.
+(command output match). Each check may also carry a `controls` map
+(`{"SOC2": ["CC6.1"], "CIS": ["5.2.7"], ...}`) naming the framework controls it
+evidences; the compliance coverage report groups results by those ids.
+
+Two baselines ship, and **each OS is given the one written for it** —
+`linux-baseline.json` for Linux/macOS/Docker, `windows-baseline.json` for
+Windows. Nine starter checks each (SSH/RDP hardening, password policy,
+sensitive file permissions, firewall state, legacy protocols, expected
+services) — original content, not derived from any third-party benchmark file;
+expand them or add more policy files as needed. A policy aimed at the wrong OS
+now reports `error` for every check rather than manufacturing passes from rules
+that could not run.
 
 ### Asset Inventory
 
 `exsiem-inventory.js` ships alongside the other two files and collects
 installed packages (`dpkg`/`rpm`/`Get-Package`), listening ports
-(`ss`/`netstat`), local users and admin/sudo membership, pending OS updates
+(`ss`/`netstat`, listening sockets only), every local account — service
+accounts included, flagged `canLogin: false` rather than omitted — with
+admin/sudo/wheel membership, pending OS updates
 (`apt`/`dnf`/`yum`/`Get-HotFix`), and firewall status
 (`firewalld`/`ufw`/`iptables`/Windows Firewall) — all native commands, no
 bundled binaries. Every collector degrades to an empty/neutral result rather

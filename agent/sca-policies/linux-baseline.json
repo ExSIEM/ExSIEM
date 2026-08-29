@@ -7,6 +7,26 @@
       "id": "ssh_root_login_disabled",
       "title": "SSH: PermitRootLogin should be disabled",
       "condition": "all",
+      "controls": {
+        "CIS": [
+          "5.2.7"
+        ],
+        "PCI-DSS": [
+          "8.3"
+        ],
+        "NIST-800-53": [
+          "AC-6"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.2.3"
+        ],
+        "HIPAA": [
+          "164.312(a)(1)"
+        ]
+      },
       "rules": [
         "f:/etc/ssh/sshd_config -> r:^\\s*PermitRootLogin\\s+no\\b"
       ]
@@ -15,6 +35,26 @@
       "id": "ssh_password_auth_configured",
       "title": "SSH: PasswordAuthentication should be explicitly set (not left at the implicit default)",
       "condition": "any",
+      "controls": {
+        "CIS": [
+          "5.2.10"
+        ],
+        "PCI-DSS": [
+          "8.3"
+        ],
+        "NIST-800-53": [
+          "IA-2"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.4.2"
+        ],
+        "HIPAA": [
+          "164.312(d)"
+        ]
+      },
       "rules": [
         "f:/etc/ssh/sshd_config -> r:^\\s*PasswordAuthentication\\s+no\\b",
         "f:/etc/ssh/sshd_config -> r:^\\s*PasswordAuthentication\\s+yes\\b"
@@ -24,6 +64,26 @@
       "id": "password_min_length",
       "title": "Minimum password length should be at least 14 characters",
       "condition": "any",
+      "controls": {
+        "CIS": [
+          "5.4.1"
+        ],
+        "PCI-DSS": [
+          "8.3.6"
+        ],
+        "NIST-800-53": [
+          "IA-5"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.4.3"
+        ],
+        "HIPAA": [
+          "164.308(a)(5)"
+        ]
+      },
       "rules": [
         "f:/etc/login.defs -> r:^\\s*PASS_MIN_LEN\\s+(1[4-9]|[2-9]\\d|\\d{3,})\\b"
       ]
@@ -32,6 +92,26 @@
       "id": "shadow_file_not_world_readable",
       "title": "/etc/shadow permissions should not grant access to others",
       "condition": "none",
+      "controls": {
+        "CIS": [
+          "6.1.3"
+        ],
+        "PCI-DSS": [
+          "8.2"
+        ],
+        "NIST-800-53": [
+          "AC-3"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.4.1"
+        ],
+        "HIPAA": [
+          "164.312(a)(1)"
+        ]
+      },
       "rules": [
         "c:stat -c %a /etc/shadow -> r:[1-7]$"
       ]
@@ -40,6 +120,20 @@
       "id": "passwd_file_present",
       "title": "/etc/passwd should exist",
       "condition": "all",
+      "controls": {
+        "CIS": [
+          "6.1.2"
+        ],
+        "NIST-800-53": [
+          "AC-2"
+        ],
+        "SOC2": [
+          "CC6.1"
+        ],
+        "ISO27001": [
+          "A.9.2.1"
+        ]
+      },
       "rules": [
         "f:/etc/passwd"
       ]
@@ -48,6 +142,26 @@
       "id": "telnet_service_not_running",
       "title": "Telnet service should not be running",
       "condition": "none",
+      "controls": {
+        "CIS": [
+          "2.2.2"
+        ],
+        "PCI-DSS": [
+          "2.2.4"
+        ],
+        "NIST-800-53": [
+          "CM-7"
+        ],
+        "SOC2": [
+          "CC6.6"
+        ],
+        "ISO27001": [
+          "A.13.1.1"
+        ],
+        "HIPAA": [
+          "164.312(e)(1)"
+        ]
+      },
       "rules": [
         "p:telnetd",
         "p:in.telnetd"
@@ -57,6 +171,26 @@
       "id": "logging_daemon_running",
       "title": "A system logging daemon should be running",
       "condition": "any",
+      "controls": {
+        "CIS": [
+          "4.2.3"
+        ],
+        "PCI-DSS": [
+          "10.2"
+        ],
+        "NIST-800-53": [
+          "AU-2"
+        ],
+        "SOC2": [
+          "CC7.2"
+        ],
+        "ISO27001": [
+          "A.12.4.1"
+        ],
+        "HIPAA": [
+          "164.312(b)"
+        ]
+      },
       "rules": [
         "p:auditd",
         "p:rsyslogd",
@@ -68,6 +202,20 @@
       "id": "cron_daemon_running",
       "title": "A scheduling (cron) daemon should be running",
       "condition": "any",
+      "controls": {
+        "CIS": [
+          "5.1.1"
+        ],
+        "NIST-800-53": [
+          "CM-7"
+        ],
+        "SOC2": [
+          "CC7.1"
+        ],
+        "ISO27001": [
+          "A.12.1.1"
+        ]
+      },
       "rules": [
         "p:cron",
         "p:crond"
@@ -77,6 +225,26 @@
       "id": "log_directory_not_world_writable",
       "title": "Log directory should not be world-writable",
       "condition": "none",
+      "controls": {
+        "CIS": [
+          "4.2.4"
+        ],
+        "PCI-DSS": [
+          "10.3"
+        ],
+        "NIST-800-53": [
+          "AU-9"
+        ],
+        "SOC2": [
+          "CC7.2"
+        ],
+        "ISO27001": [
+          "A.12.4.2"
+        ],
+        "HIPAA": [
+          "164.312(b)"
+        ]
+      },
       "rules": [
         "c:stat -c %a /var/log -> r:[2367]$"
       ]

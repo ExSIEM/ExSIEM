@@ -24,6 +24,7 @@
 import { db } from "./db";
 import { correlationRules } from "@shared/schema";
 import { eq, and } from "drizzle-orm";
+import { computeEndpointHardening, type EndpointHardeningPosture } from "./endpointHardeningPosture";
 
 export interface ControlCoverageSpec {
   controlId: string;
@@ -99,6 +100,16 @@ export interface CoverageMatrix {
   controls: ControlCoverageResult[];
   summary: { controls: number; covered: number; partial: number; gap: number; overallPercent: number };
   caveat: string;
+  /**
+   * Endpoint hardening evidence from agent configuration assessment — a SECOND,
+   * independent axis. `controls` above says whether DETECTION CONTENT exists for
+   * a control; this says whether the hosts themselves are configured for it.
+   * They are reported side by side and never averaged together: a fleet with
+   * perfect detection rules and unhardened endpoints is not 100% of anything.
+   * Absent when the posture query fails — never silently zero.
+   */
+  endpointHardening?: EndpointHardeningPosture;
+  endpointHardeningError?: string;
 }
 
 /**
@@ -177,13 +188,25 @@ export async function computeCoverageMatrix(framework: string, tenantId: string)
     overallPercent: controls.length === 0 ? 0 : Math.round(controls.reduce((s, c) => s + c.coveragePercent, 0) / controls.length),
   };
 
+  // Endpoint hardening is additive evidence: a failure to gather it must not
+  // fail the whole matrix, and must not be reported as "nothing failing".
+  let endpointHardening: EndpointHardeningPosture | undefined;
+  let endpointHardeningError: string | undefined;
+  try {
+    endpointHardening = await computeEndpointHardening(framework, tenantId);
+  } catch (e: any) {
+    endpointHardeningError = e?.message ? String(e.message) : String(e);
+  }
+
   return {
     framework,
     generatedAt: new Date().toISOString(),
     enabledRuleCount: rules.length,
     controls,
     summary,
-    caveat: "Coverage means an ENABLED rule is tagged with the control's ATT&CK technique — necessary detection content exists. It does NOT assert the rule is tuned or effective; a covered control can still miss a real attack if its rule is misconfigured.",
+    caveat: "Coverage means an ENABLED rule is tagged with the control's ATT&CK technique — necessary detection content exists. It does NOT assert the rule is tuned or effective; a covered control can still miss a real attack if its rule is misconfigured. The endpointHardening section is a SEPARATE axis — how the hosts are configured, from agent configuration assessment — and is deliberately not averaged into the coverage percentage above.",
+    ...(endpointHardening ? { endpointHardening } : {}),
+    ...(endpointHardeningError ? { endpointHardeningError } : {}),
   };
 }
 
@@ -205,6 +228,35 @@ export function coverageMatrixToCsv(m: CoverageMatrix): string {
       esc(c.uncoveredTechniques.join(" ")), esc(c.coveringRules.map((r) => r.name).join("; ")),
     ].join(","));
   }
+  // Endpoint hardening as its own block, below the detection matrix and never
+  // merged into it — the two answer different questions about the same control.
+  if (m.endpointHardening) {
+    const h = m.endpointHardening;
+    lines.push("");
+    lines.push("ENDPOINT HARDENING (agent configuration assessment)");
+    lines.push(`Reporting hosts,${h.reportingHosts}`);
+    lines.push(`Evidence window (days),${h.windowDays}`);
+    lines.push(`Results,${h.totalResults}`);
+    lines.push(`Passed,${h.outcomeTally.passed}`);
+    lines.push(`Failed,${h.outcomeTally.failed}`);
+    lines.push(`Unevaluated (could not be checked — NOT counted as passed),${h.outcomeTally.error + h.outcomeTally.not_applicable}`);
+    lines.push("");
+    lines.push("Control ID,Status,Pass rate,Hosts passing,Hosts failing,Hosts unevaluated,Failing checks");
+    for (const c of h.controls) {
+      lines.push([
+        esc(c.controlId), c.status,
+        c.passRate === null ? esc("n/a — no verdict") : `${c.passRate}%`,
+        String(c.hostsPassing), String(c.hostsFailing), String(c.hostsUnevaluated),
+        esc(c.failingChecks.map((f) => `${f.checkId} (${f.hosts})`).join("; ")),
+      ].join(","));
+    }
+    lines.push("");
+    lines.push(esc(h.caveat));
+  } else if (m.endpointHardeningError) {
+    lines.push("");
+    lines.push(esc(`ENDPOINT HARDENING UNAVAILABLE: ${m.endpointHardeningError}. No hardening conclusion should be drawn from this report.`));
+  }
+
   lines.push("");
   lines.push(esc(m.caveat));
   return lines.join("\n");
