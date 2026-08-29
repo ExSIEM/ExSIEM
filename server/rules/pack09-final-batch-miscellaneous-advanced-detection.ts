@@ -1176,21 +1176,28 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1572"],
   },
   {
-    name: "C2 via Cloud Service API (OneDrive/Dropbox)",
+    name: "C2 over a Cloud Storage or File-Sync API",
     description: "Detects malware using cloud storage APIs as covert C2 channels.",
     ruleType: "pattern_match",
     conditions: [
-            // Every alternative needed the log to say "C2" — `OneDrive.*API.*C2.*malware`.
-      // A proxy does not classify traffic as command-and-control; it records a
-      // POST to content.dropboxapi.com with a bearer token and a python-requests
-      // user-agent. THAT is the observable, and it is also the discriminator:
-      // consumer cloud is used legitimately all day, but the official sync client
-      // identifies itself (Microsoft SkyDriveSync) and a browser identifies itself
-      // as a browser. Scripted access to the storage API does not.
-      //
-      // Kept at threshold 3 grouped by process, because one API call is a file
-      // and three in a window is a channel.
-      { field: "message", operator: "regex", value: "(?i)((content\\.dropboxapi\\.com|api\\.dropboxapi\\.com|api\\.onedrive\\.com|graph\\.microsoft\\.com[^\\n]{0,30}/drive|www\\.googleapis\\.com[^\\n]{0,20}/drive|api\\.box\\.com|api\\.pcloud\\.com)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp|\\blibcurl|\\bokhttp|Bearer\\s)|(\\bOneDrive|\\bDropbox|Google[ _-]?Drive|\\bBox)[^\\n]{0,20}API[^\\n]{0,20}(\\bC2|\\bbeacon|command[ _-]?channel))" },
+      // Renamed and extended, and it absorbs "C2 via Cloud Storage
+      // (S3/Blob/GCS)" and "C2 via Microsoft Graph API". Those two were prose
+      // chains asking a log line to say the words command and control; this
+      // rule was already PROVEN and already carried the shape that works. The
+      // shape is the whole idea and it is worth stating plainly: the carrier is
+      // a service the organisation genuinely uses, so the hostname alone proves
+      // nothing -- what betrays a dead drop is WHO is talking to it. A browser
+      // sends a browser user-agent. python-requests, curl, Go-http-client,
+      // WinHttp and a bare PowerShell web client do not, and none of them has
+      // any business holding a Bearer token against a file-sync API. S3, Azure
+      // Blob and Google Cloud Storage join the carrier list on those terms, as
+      // does the Graph drive endpoint that the retired Graph rule was reaching
+      // for. Adding a carrier is now a token rather than a rule. The bucket
+      // hostnames are matched from the service suffix rather than the full
+      // name-plus-suffix, which fits the shape gate's cap and loses nothing:
+      // the suffix is the part that identifies the service, and the bucket name
+      // in front of it is different for every customer anyway.
+      { field: "message", operator: "regex", value: "(?i)((content\\.dropboxapi\\.com|api\\.dropboxapi\\.com|api\\.onedrive\\.com|graph\\.microsoft\\.com[^\\n]{0,30}/drive|www\\.googleapis\\.com[^\\n]{0,20}/(drive|storage)|api\\.box\\.com|\\.s3[.-][a-z0-9-]{1,20}\\.amazonaws\\.com|\\.blob\\.core\\.windows\\.net|storage\\.googleapis\\.com)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp|\\blibcurl|\\bokhttp|Bearer\\s)|(\\bOneDrive|\\bDropbox|Google[ _-]?Drive|\\bBox|\\bS3\\b|blob[\\s_-]?storage)[^\\n]{0,40}(\\bC2|\\bbeacon|dead[\\s_-]?drop|command[ _-]?channel))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "process_name" },
     timeWindowMinutes: 30,
@@ -1601,7 +1608,17 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects C2 communication using WebSocket protocol for persistent connections.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WebSocket.*C2.*persistent|ws.*wss.*C2.*detect|WebSocket.*malware.*beacon|WebSocket.*reverse.*shell|C2.*websocket.*channel)" },
+      // Rewritten. The old chain wanted "WebSocket .* C2 .* persistent" on one
+      // line and could not fire. What a proxy or a Zeek log writes is the HTTP
+      // upgrade handshake itself -- Connection: Upgrade with Upgrade:
+      // websocket, or a ws:// and wss:// scheme -- and the discriminator is the
+      // same one that makes the cloud-carrier rules work: which client asked. A
+      // browser opens WebSockets constantly and sends a browser user-agent;
+      // python-websockets, websocket-client, Go-http-client and a PowerShell
+      // ClientWebSocket do not. A WebSocket is attractive to an operator
+      // precisely because it is one long-lived connection carrying
+      // bidirectional traffic that no beacon-interval analysis will find.
+      { field: "message", operator: "regex", value: "(?i)((Upgrade[\\s:=]{1,3}websocket|Sec-WebSocket-Key|\\bwss?://)[^\\n]{0,140}(python-websockets|websocket-client|Go-http-client|ClientWebSocket|\\bpowershell|\\bWinHttp|curl/|python-requests)|(python-websockets|websocket-client|ClientWebSocket|\\bpowershell)[^\\n]{0,120}(Upgrade[\\s:=]{1,3}websocket|Sec-WebSocket-Key|\\bwss?://)|websocket[^\\n]{0,30}(\\bC2\\b|beacon|reverse[\\s_-]?shell|command[\\s_-]?channel))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -1616,7 +1633,28 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects botnet C2 communication using Internet Relay Chat (IRC) protocol.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IRC.*bot.*C2.*command|PRIVMSG.*bot.*command|IRC.*channel.*bot.*control|botnet.*IRC.*detect|irc.*port.*6667.*malware)" },
+      // Rewritten. IRC is the oldest command channel there is and it is still
+      // in use, mostly by commodity botnets whose builders never changed. The
+      // old chain asked for "IRC .* bot .* C2 .* command" and matched nothing;
+      // the protocol itself is trivially readable because it is plain text with
+      // a fixed command vocabulary. NICK, JOIN, PRIVMSG and USER at the start
+      // of a line ARE the protocol, and the ports are conventional -- 6667
+      // plaintext, 6697 over TLS, 6660 to 6669 for the rest. On a corporate
+      // network none of that is ambiguous: nothing legitimate speaks IRC any
+      // more, which is what makes an old protocol a good detection rather than
+      // a stale one. Two of the four IRC commands came back OUT after the
+      // false-positive bench caught them: NICK is a personal name, and `USER
+      // <word> <digit>` matched an ordinary sshd disconnect. The reason is
+      // worth recording for whoever writes the next rule -- a condition on the
+      // message field is evaluated against a HAYSTACK wider than the message,
+      // so the application name and the port number sit next to the word user
+      // and form an IRC command that was never there. PRIVMSG and JOIN keep
+      // their channel sigil, # or &, which nothing else in a log puts after
+      // those words. Both are written with bounded quantifiers: the shape gate
+      // refused the first attempt for using \\s+ and \\S{1,30} next to each
+      // other, which is the pattern catastrophic backtracking is built from,
+      // and a refused condition is dropped silently at runtime.
+      { field: "message", operator: "regex", value: "(?i)(\\bPRIVMSG[\\s_]{1,3}[#&][^\\n]{0,40}:|\\bJOIN[\\s_]{1,3}[#&][^\\s\\n]{1,30}|\\b(dst|dest|destination)?[\\s_]?port[\\s_=:-]{1,3}(6667|6697|666[0-9])\\b|\\b(6667|6697)/tcp\\b|\\bIRC\\b[^\\n]{0,40}(botnet|\\bC2\\b|command[\\s_-]?(and[\\s_-]?)?control|bot[\\s_-]?(net|master|command))|(botnet|malware)[^\\n]{0,30}\\bIRC\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -136,6 +136,47 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1186.0 ─────────────────────────────────────────────────────────────
+  // C2 over legitimate web services: one rule per CARRIER, eight of them, and
+  // the two that worked showed why the other six could not.
+  //
+  // The carrier is a service the organisation genuinely uses, so the hostname
+  // alone proves nothing — every one of these domains is in a proxy log all day
+  // for good reasons. What betrays a dead drop is WHO is talking to it. A
+  // browser sends a browser user-agent; python-requests, curl, Go-http-client,
+  // WinHttp and a bare PowerShell web client do not, and none of them has any
+  // business holding a Bearer token against a file-sync API.
+  //
+  // Both PROVEN rules in the family were built that way, and the six prose ones
+  // were built the other way — asking a proxy log to contain the words command
+  // and control, which no proxy log contains. Carriers are tokens now.
+  "C2 via Cloud Service API (OneDrive/Dropbox)": "C2 over a Cloud Storage or File-Sync API",
+  "C2 via Cloud Storage (S3/Blob/GCS)": "C2 over a Cloud Storage or File-Sync API",
+  "C2 via Microsoft Graph API": "C2 over a Cloud Storage or File-Sync API",
+  "C2 via Discord Webhook": "C2 or Exfiltration over a Chat Service Webhook",
+  "C2 via Slack/Teams API": "C2 or Exfiltration over a Chat Service Webhook",
+  // That survivor is a RENAME of a ninth carrier rule the first sweep missed.
+  // "Slack / Teams Data Exfiltration via Webhook" was PROVEN, was already
+  // reading Discord, Telegram and Zapier despite its name, and had the better
+  // pattern — the webhook id as a long number, and a non-browser client. A draft
+  // rewrote the Discord rule as the survivor instead; running it showed this one
+  // firing on the same three lines, so the draft was thrown away and the PROVEN
+  // rule renamed to what it actually covers. Two tokens came across: Discord's
+  // channels API, which is the same dead drop without the word webhook in the
+  // URL, and the office365 spelling of the Teams connector.
+  "Slack / Teams Data Exfiltration via Webhook": "C2 or Exfiltration over a Chat Service Webhook",
+  // The chat rule is not a consolidation for tidiness. A webhook endpoint exists
+  // so a MACHINE can post into a channel with no user session, which is why
+  // commodity stealers reach for it ahead of FTP and ahead of a hard-coded IP:
+  // it is TLS to a domain no proxy blocks and no analyst questions.
+  //
+  // Two stayed separate because they are PROTOCOLS rather than carriers, and
+  // both were rewritten on what the protocol actually puts on the wire.
+  // "C2 Communication via WebSocket" reads the HTTP upgrade handshake, and
+  // "C2 via IRC Protocol" reads NICK, JOIN, PRIVMSG and the 6667/6697 ports —
+  // nothing legitimate speaks IRC on a corporate network any more, which makes
+  // an old protocol a good detection rather than a stale one.
+
   // ── 2.1184.0 ─────────────────────────────────────────────────────────────
   // The compliance-framework layer, and the design question it kept posing.
   //

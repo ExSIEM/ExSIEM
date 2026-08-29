@@ -2006,7 +2006,20 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Execution of bulk cloud-copy tooling with an upload-shaped command line: rclone copy/sync/move to a remote, MEGAcmd/MEGAsync, or aws s3 cp/sync pushing local paths to a bucket. rclone-to-Mega is the single most common exfiltration channel in ransomware double-extortion casework; legitimate rclone backup jobs exist, which is why the rule requires the transfer-verb + remote shape rather than the bare binary name.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rclone(\\.exe)?\\b[^\\n]{0,60}\\b(copy|sync|move|mount)\\b[^\\n]{0,120}\\w[\\w.-]*:|mega(cmd|sync|-put)\\b|aws\\s+s3\\s+(\\bcp|\\bsync)\\b[^\\n]{0,120}s3:)" },
+      // One branch qualified after a benign line caught it. `aws s3 cp` or
+      // `sync` to any bucket fired this at high severity on sight -- and
+      // copying a build artifact to a bucket is what every
+      // continuous-integration pipeline on earth does, thousands of times a
+      // day. That is not a detection, it is the AWS CLI working. rclone and
+      // megacmd stay bare because they are genuinely rare on a corporate
+      // endpoint and their whole purpose is moving bulk data to a personal
+      // remote; the AWS CLI is the sanctioned tool and cannot be read the same
+      // way. What makes an aws s3 copy suspicious is the SOURCE: a user
+      // profile, a home directory, /etc or /var is not where a build artifact
+      // lives, and a pipeline copying from build/ or dist/ no longer matches.
+      // Both scenarios that make this rule PROVEN use rclone, so the proof is
+      // untouched.
+      { field: "message", operator: "regex", value: "(?i)(rclone(\\.exe)?\\b[^\\n]{0,60}\\b(copy|sync|move|mount)\\b[^\\n]{0,120}\\w[\\w.-]*:|mega(cmd|sync|-put)\\b|aws\\s+s3\\s+(\\bcp|\\bsync)\\b[^\\n]{0,70}(/home/|/root/|/etc/|/var/(lib|log)|\\\\Users\\\\|[A-Z]:\\\\Users)[^\\n]{0,90}s3:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

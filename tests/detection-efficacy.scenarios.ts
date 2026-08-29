@@ -1446,4 +1446,20 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1071.001", desc: "Egress to actor-attributed infrastructure named in an indicator", line: "<134>Aug 28 17:21:00 fw01 zeek: outbound to APT29-attributed infrastructure 45.9.148.99 \u2014 Midnight Blizzard indicator" },
   { technique: "T1531", desc: "Data-subject request 47 days past its statutory deadline", line: "<134>Aug 28 17:25:00 privacy01 onetrust: DSAR-4412 is 47 days overdue \u2014 statutory deadline breached SLA, no response sent to data subject" },
   { technique: "T1531", desc: "Right-to-erasure job failed and left records in place", line: "<134>Aug 28 17:26:00 privacy01 onetrust: right to erasure job failed for request SAR-9912 \u2014 3 systems returned error, records not deleted" },
+
+  // ── 2.1186.0 — C2 over legitimate web services ─────────────────────────
+  // Nine rules, one per CARRIER. The carrier is a service the organisation
+  // genuinely uses, so the hostname proves nothing — what betrays a dead drop is
+  // WHO is talking to it. A browser sends a browser user-agent; python-requests
+  // and Go-http-client do not.
+  { technique: "T1567.002", desc: "Dropbox upload API called by python-requests", line: "<14>Aug 29 09:01:00 proxy01 squid: 10.20.4.12 TCP_MISS/200 41204 POST https://content.dropboxapi.com/2/files/upload - \"python-requests/2.31.0\" application/octet-stream" },
+  { technique: "T1567.002", desc: "S3 object fetched by a Go HTTP client as a task drop", line: "<14>Aug 29 09:02:00 proxy01 squid: 10.20.4.12 TCP_MISS/200 8120 GET https://acme-staging.s3.us-east-1.amazonaws.com/beacon/task.bin - \"Go-http-client/1.1\"" },
+  { technique: "T1567.002", desc: "Graph drive content pulled by WinHttp with a bearer token", line: "<14>Aug 29 09:03:00 proxy01 squid: 10.20.4.12 TCP_MISS/200 4120 GET https://graph.microsoft.com/v1.0/me/drive/items/9f2b/content - \"WinHttp.WinHttpRequest.5.1\" Bearer eyJ0" },
+  { technique: "T1567.004", desc: "Discord webhook POSTed by curl", line: "<14>Aug 29 09:05:00 proxy01 squid: 10.20.4.12 TCP_MISS/204 812 POST https://discord.com/api/webhooks/1204411204/aBcDeF9f2b4a1c - \"curl/8.5.0\"" },
+  { technique: "T1567.004", desc: "Slack incoming webhook POSTed by python-requests", line: "<14>Aug 29 09:06:00 proxy01 squid: 10.20.4.12 TCP_MISS/200 412 POST https://hooks.slack.com/services/T04/B09/xKq9f2b4a1c - \"python-requests/2.31.0\"" },
+  { technique: "T1567.004", desc: "Telegram bot sendDocument called by a Go HTTP client", line: "<14>Aug 29 09:07:00 proxy01 squid: 10.20.4.12 TCP_MISS/200 214 POST https://api.telegram.org/bot7412:AAF9f2b4a1c/sendDocument - \"Go-http-client/1.1\"" },
+  { technique: "T1071.001", desc: "WebSocket upgrade requested by a python-websockets client", line: "<14>Aug 29 09:10:00 proxy01 squid: 10.20.4.12 GET https://cdn.acme-edge.net/ws Upgrade: websocket Sec-WebSocket-Key: dGhlIHNhbXBsZQ== \"python-websockets/12.0\"" },
+  { technique: "T1071.001", desc: "PowerShell opens a wss connection through ClientWebSocket", line: "<134>Aug 29 09:11:00 wks41 sysmon: powershell.exe opened wss://45.9.148.99:8443/hub via ClientWebSocket, 4,120 bytes exchanged" },
+  { technique: "T1071.001", desc: "PRIVMSG to an IRC channel on 6667", line: "<134>Aug 29 09:15:00 fw01 zeek: conn 10.20.4.12:51204 -> 45.9.148.99:6667 tcp \u2014 PRIVMSG #botnet :task 4412" },
+  { technique: "T1071.001", desc: "Outbound IRC on 6697 named as a botnet command channel", line: "<134>Aug 29 09:16:00 ids01 suricata: outbound to destination port 6697 from 10.20.4.12 \u2014 IRC botnet command channel" },
 ];

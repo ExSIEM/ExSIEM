@@ -27,17 +27,25 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1530"],
   },
   {
-    name: "Slack / Teams Data Exfiltration via Webhook",
+    name: "C2 or Exfiltration over a Chat Service Webhook",
     description: "Detects use of collaboration platform webhooks (Slack, Teams) to exfiltrate data out of the organization.",
     ruleType: "pattern_match",
     conditions: [
-      // A proxy log records a URL, a byte count and a user-agent. It does not
-      // record the word "exfil" — that was the analyst's conclusion, and waiting
-      // for the device to write it meant this rule could not fire on any real
-      // proxy line. Now it keys on the webhook host plus evidence of scale (a
-      // six-digit body) or of automation (requests/curl/Go/PowerShell), so the
-      // browser tab talking to Teams stays quiet and the scripted dump does not.
-      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|outlook\\.office\\.com/webhook|[a-z0-9-]+\\.webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}\\b\\d{6,}\\b|(hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|api\\.telegram\\.org/bot)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp)|webhook[^\\n]{0,20}(\\bexfil|bulk[^\\n]{0,10}post))" },
+      // Renamed to what it covers and made the survivor of the chat-carrier
+      // family. It was called Slack / Teams while already reading Discord,
+      // Telegram and Zapier, and it absorbs "C2 via Discord Webhook" and "C2
+      // via Slack/Teams API", both prose. A draft went the other way round --
+      // rewriting the Discord rule as the survivor -- and running it showed
+      // THIS rule firing on the same three lines, PROVEN and with the better
+      // pattern. Two tokens came across: Discord's channels API, which is the
+      // same dead drop without the word webhook in the URL, and the office365
+      // spelling of the Teams connector. A webhook endpoint exists so a MACHINE
+      // can post into a channel with no user session, which is why commodity
+      // stealers reach for it ahead of FTP and ahead of a hard-coded IP: TLS to
+      // a domain no proxy blocks and no analyst questions. The webhook id is a
+      // long number and the client is not a browser -- those two facts are the
+      // rule.
+      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/(webhooks|v\\d{1,2}/channels)|outlook\\.office(365)?\\.com/webhook|[a-z0-9-]+\\.webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}\\b\\d{6,}\\b|(hooks\\.slack\\.com|discord(app)?\\.com/api/(webhooks|v\\d{1,2}/channels)|api\\.telegram\\.org/bot)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp)|webhook[^\\n]{0,20}(\\bexfil|bulk[^\\n]{0,10}post))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

@@ -1704,4 +1704,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 28 18:0{i}:00 privacy01 onetrust: DSAR-441{i} completed within 1{i} days — response sent to data subject, records exported` },
   { id: "erasure-job-succeeded", bucket: "policy", why: "An erasure that completes is the obligation discharged. The rule reads the job that failed and left the records in place.",
     line: `<134>Aug 28 18:0{i}:00 privacy01 onetrust: right to erasure job completed for request SAR-991{i} — 3 systems confirmed deletion` },
+
+  // ── 2.1186.0 — decoys for the C2-carrier consolidation ──────────────────
+  // Every one of these hostnames is in a proxy log all day for good reasons,
+  // which is the whole point of the carrier: the destination proves nothing and
+  // the CLIENT is the detection. The last one changed a different rule.
+  { id: "dropbox-browser-download", bucket: "clean", why: "A person downloading their own file from Dropbox sends a browser user-agent. The rule reads the machine clients — python-requests, curl, Go-http-client, WinHttp — because the carrier is a service the organisation genuinely uses and the hostname proves nothing.",
+    line: `<14>Aug 29 10:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/200 4120{i} GET https://content.dropboxapi.com/2/files/download - \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\"` },
+  { id: "s3-asset-browser-fetch", bucket: "clean", why: "Public assets are served from S3 to browsers constantly. Same discriminator: who asked.",
+    line: `<14>Aug 29 10:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/200 812{i} GET https://acme-assets.s3.us-east-1.amazonaws.com/img/logo.png - \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)\"` },
+  { id: "graph-outlook-client", bucket: "clean", why: "Outlook talks to Microsoft Graph all day and identifies itself. The rule reads the drive endpoint reached by a scripting client holding a bearer token.",
+    line: `<14>Aug 29 10:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/200 412{i} GET https://graph.microsoft.com/v1.0/me/messages - \"Microsoft Office/16.0 (Windows NT 10.0; Outlook)\"` },
+  { id: "slack-desktop-client", bucket: "clean", why: "The Slack desktop app is a browser in a trench coat and says so. The webhook rule reads hooks.slack.com with a long webhook id, not app.slack.com with a user session.",
+    line: `<14>Aug 29 10:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/200 81{i} GET https://app.slack.com/client/T04/C0{i} - \"Mozilla/5.0 (Windows NT 10.0) Slack/4.36.140\"` },
+  { id: "teams-websocket-upgrade", bucket: "clean", why: "Teams, Slack and every collaboration app hold WebSockets open all day. The rule reads the upgrade requested by a scripting client, not by the app that ships with it.",
+    line: `<14>Aug 29 10:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/101 0 GET https://teams.microsoft.com/socket.io Upgrade: websocket - \"Mozilla/5.0 (Windows NT 10.0) Teams/1.6\"` },
+  { id: "ci-s3-artifact-upload", bucket: "clean", why: "Copying a build artifact to a bucket is what every CI pipeline does. This decoy is why the aws s3 branch was qualified on its SOURCE: a pipeline copies from build/ or dist/, and an exfiltration copies from a home directory or a user profile.",
+    line: `<134>Aug 29 10:0{i}:00 build01 jenkins: aws s3 cp build/artifact.tar s3://acme-artifacts/ci/412{i}.tar completed by deploy-role` },
 ];
