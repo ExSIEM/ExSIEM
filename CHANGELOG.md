@@ -3,6 +3,85 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1187.0] - 2026-08-29
+
+### Nine rules, one per carrier
+
+The carrier is a service the organisation genuinely uses. Dropbox, OneDrive,
+Graph, S3, Slack, Discord, Telegram — every one of these domains is in a proxy
+log all day for good reasons, so the hostname proves nothing.
+
+**What betrays a dead drop is who is talking to it.** A browser sends a browser
+user-agent. `python-requests`, `curl`, `Go-http-client`, `WinHttp` and a bare
+PowerShell web client do not, and none of them has any business holding a Bearer
+token against a file-sync API.
+
+Both PROVEN rules in the family were built that way. The six prose ones were
+built the other way — asking a proxy log to contain the words *command and
+control*. Carriers are tokens now:
+
+- **C2 over a Cloud Storage or File-Sync API** absorbs the Microsoft Graph and
+  S3/Blob/GCS rules, adding those bucket suffixes beside Dropbox, OneDrive, Box
+  and Drive.
+- **C2 or Exfiltration over a Chat Service Webhook** absorbs the Discord and
+  Slack/Teams rules. A webhook endpoint exists so a *machine* can post into a
+  channel with no user session, which is why commodity stealers reach for it
+  ahead of FTP and ahead of a hard-coded IP: TLS to a domain no proxy blocks and
+  no analyst questions.
+
+Two stayed separate because they are **protocols**, not carriers, and both were
+rewritten on what the protocol puts on the wire — the WebSocket upgrade
+handshake, and IRC's `PRIVMSG` and `JOIN` with the channel sigil. Nothing
+legitimate speaks IRC on a corporate network any more, which makes an old
+protocol a good detection rather than a stale one.
+
+### One unrelated fix
+
+`aws s3 cp` or `sync` to any bucket fired at **high** severity on sight. Copying
+a build artifact to a bucket is what every CI pipeline on earth does, thousands
+of times a day — that is not a detection, it is the AWS CLI working.
+
+`rclone` and `megacmd` stay bare: they are rare on a corporate endpoint and exist
+to move bulk data to a personal remote. The AWS branch now needs a **source**
+that is a home directory or a user profile — a pipeline copying from `build/` no
+longer matches. Both scenarios that make that rule PROVEN use rclone, so its
+proof is untouched.
+
+### A finding worth more than the fix it produced
+
+The IRC rewrite fired on an ordinary sshd disconnect and on a laptop docking, 100
+times out of 100 each. **The regex does not match either message** — checked in
+Python and in Node against the exact parsed text.
+
+It fires because a condition on the `message` field is evaluated against a
+**haystack wider than the message**. The application name and the port number sit
+next to the word `user`, and together they form an IRC `USER <word> <digit>`
+command that was never in the log. `NICK` went the same way, being a personal
+name. `PRIVMSG` and `JOIN` keep their `#` or `&` channel sigil, which nothing
+else in a log puts after those words.
+
+Any rule with a loose branch has that hazard, and it is not visible by reading
+the pattern against the message you think it will see.
+
+Two smaller ones, both self-inflicted: the replacement branch was refused by
+`isSafeRegexShape` for putting `\s+` next to `\S{1,30}` — the shape catastrophic
+backtracking is built from, and a refused condition is dropped *silently* at
+runtime. And re-running a patterns file whose rule had already been renamed
+aborted the file before its later entries, so a fix appeared to apply and did
+not. That is the second time that exact failure has cost a debugging round.
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| Detection efficacy | 1049 scenarios | **1059 / 1059 detected** (floor 636) |
+| False-positive rate | 0.00% | **0.00%** — 0.31% on the loose IRC branch |
+| Alert multiplicity | 1.47 mean / 775 covered | **1.47 mean / 974 covered** |
+| Rules PROVEN | 659 | **660** |
+| Rules UNTESTED | 714 | **709** (high 470 → 465) |
+| Prose-chain conditions | 698 | **692** |
+| Shipped rules | 1,396 | **1,392** |
+
 ## [2.1186.0] - 2026-08-29
 
 ### Fixed
