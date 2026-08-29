@@ -161,6 +161,7 @@ function mergeClusterFirst<T extends Record<string, any>>(
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
+import { isUsableSynthesis } from './synthesisGuard';
 import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets } from './soarEngine';
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
@@ -13401,7 +13402,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
                 modelInvoked: true,
                 generatedBy: "model",
               };
-            } else if (prose.length > 0) {
+            } else if (isUsableSynthesis(prose).ok) {
+              // Same guard as the AI analyst's investigation report. `prose.length
+              // > 0` accepted anything the model said, so a model that answered
+              // with its action plan (observed on the analyst surface: an
+              // OpenAI-compatible gpt-4o returned a JSON action array for a
+              // narrative prompt) would have had that shown as the offense
+              // summary. The deterministic template below is strictly better than
+              // a JSON blob presented to an analyst as analysis.
               aiResponse = {
                 summary: prose.slice(0, 12000),
                 confidence: 0.75,

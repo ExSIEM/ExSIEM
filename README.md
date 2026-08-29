@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1182.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1183.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,402 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -39,7 +39,9 @@ install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
-supported) · a **Dashboard Hub** landing page listing every built-in view next to
+supported; when the model does not return a usable write-up the investigation
+report is built deterministically from what was actually collected, and is
+labelled as such rather than attributed to the model) · a **Dashboard Hub** landing page listing every built-in view next to
 custom dashboards you build by hand or have your configured AI model design from a
 prompt (local model or API; falls back to a deterministic generator — and says so —
 when no model is configured); every built-in dashboard is grouped under the single
@@ -166,7 +168,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1182.0)** — **Endpoint compliance collection: an unevaluatable check is no longer a passing one.** The agent's configuration assessment caught every failure to evaluate a rule and returned false, which `condition: "none"` turned into "compliant" — so a host that could not be checked reported as hardened, and the Windows installer was downloading the *Linux* policy onto Windows. Rules are now tri-state, each OS gets a baseline written for it, and the results finally reach the compliance report instead of dying as log lines. FIM also sees a `chmod` for the first time.
+> **Latest (2.1183.0)** — **The AI analyst showed its action plan as the investigation.** Asked to "brief me", gpt-4o returned its JSON action array instead of a write-up, and the analyst was shown that array as the finding. Phase 3's entire acceptance test was `if (synth?.content)` — non-empty was the whole bar, so whitespace and a one-line refusal passed too. Model prose is now checked for being a report at all, the deterministic report already sitting behind it is used when it is not, and the UI says which one you are reading.
+
+> **2.1182.0** — **Endpoint compliance collection: an unevaluatable check is no longer a passing one.** The agent's configuration assessment caught every failure to evaluate a rule and returned false, which `condition: "none"` turned into "compliant" — so a host that could not be checked reported as hardened, and the Windows installer was downloading the *Linux* policy onto Windows. Rules are now tri-state, each OS gets a baseline written for it, and the results finally reach the compliance report instead of dying as log lines. FIM also sees a `chmod` for the first time.
 
 > **2.1181.0** — **Two red gates on main, both red about their own wiring.** The alerts-index gate had been anchored on an index name a later release deliberately deleted, so it failed against a schema that was entirely correct; the agent-decoy bridge queried tables `drizzle-kit push` is configured never to create. Both now read ground truth from source, and one exported `ensureDeceptionTables()` replaces a test's drifted copy of the DDL.
 

@@ -48,6 +48,14 @@ interface AnalysisResult {
   severity: 'low' | 'medium' | 'high' | 'critical';
   iocs: string[];
   nextSteps: string[];
+  /**
+   * Who wrote the narrative. `modelUsed` names the model that PLANNED the
+   * investigation and is set even when the model's write-up was refused, so
+   * without this a deterministic report was labelled with the model's name.
+   */
+  reportSource?: 'model' | 'deterministic';
+  /** Why the model's narrative was refused, when it was. */
+  synthesisRejected?: string | null;
 }
 
 export default function AIAnalystPage() {
@@ -165,6 +173,8 @@ export default function AIAnalystPage() {
         nextSteps: ['Review full investigation report', 'Check MITRE ATT&CK mappings', 'Update correlation rules if needed'],
         // Extra fields from the agentic system
         modelUsed: result.modelUsed,
+        reportSource: result.reportSource,
+        synthesisRejected: result.synthesisRejected,
         totalDuration: result.totalDuration,
         plan: result.plan,
         actionCount: actionResults.length,
@@ -419,6 +429,20 @@ export default function AIAnalystPage() {
                           <span className="text-xs text-muted-foreground">Confidence: {Math.round(currentResult.confidence * 100)}%</span>
                         </div>
                       </div>
+                      {/* Say who wrote this. The model that PLANNED the run is
+                          named either way, so a deterministic write-up used to
+                          carry the model's name with nothing to distinguish it. */}
+                      {currentResult.reportSource === 'deterministic' && (
+                        <div
+                          className="text-xs rounded border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                          data-testid="deterministic-report-notice"
+                        >
+                          <span className="font-medium">Written from the collected results, not by the model.</span>{' '}
+                          The model did not return a usable write-up
+                          {currentResult.synthesisRejected ? ` (${currentResult.synthesisRejected})` : ''}
+                          , so this summary is built directly from what the investigation actually gathered.
+                        </div>
+                      )}
                       <p className="text-sm text-gray-700 dark:text-gray-300">{currentResult.summary}</p>
                       <div className="grid md:grid-cols-2 gap-4">
                         <div>
