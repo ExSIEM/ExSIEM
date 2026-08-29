@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1184.0] - 2026-08-29
+
+### Fixed
+
+- **Keycloak reported a GUID where the record named the person.** Keycloak sends both an internal `userId` and the `username`, and the GUID was taken first — so the same person appeared as `f47ac10b-58cc-…` on some events and as `jsmith` on others. A brute-force rule grouped by user split one account's failed logins across two identities, and searching for the human name missed the events that named them. Two further defects in the same few lines: the comma-delimited form of this log captured its own delimiter into every value, and Keycloak's `error=` — the reason the login failed — was discarded, though a wrong password and an already-tripped lockout call for different responses.
+- **A Juniper SRX deny never said which policy denied it.** The SRX writes its protocol as a numeric `protocol-id`, which was not read, so the protocol column was empty on every record and the message carried a visible gap where it belonged. The policy name, the matched service and the firewall's own reason were dropped with it, leaving a message that says only that something was blocked.
+- **A container image was filed as the name of a running process.** `Image` means an executable path in Windows Sysmon and a container image in container tooling, and the shared extractor read both the same way — so a runtime block whose actual process was `nc` recorded its process as `registry.acme.io/payments/api:1.24.3`. Searching for the process missed the record. Windows keeps its process name unchanged.
+- **JumpCloud discarded its own summary and error.** A failed LDAP bind recorded that it failed and not why, though the record carries both a human-readable message and an explicit error string.
+
 ## [2.1183.0] - 2026-08-29
 
 ### Fixed

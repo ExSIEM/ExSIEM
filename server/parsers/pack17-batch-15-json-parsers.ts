@@ -2732,10 +2732,25 @@ export function parseJumpCloud(obj: any): NormalizedLog | null {
     source: "jumpcloud",
     level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: `${obj.event_type} user=${jcUser} service=${obj.service}${obj.success === false ? " result=failure" : ""}`,
+    // JumpCloud sends its OWN summary in `message` and its reason in `error`,
+    // and both were discarded — a failed LDAP bind read `bind user=svc-app
+    // service=ldap result=failure`, which does not say why it failed. "invalid
+    // credentials" (a wrong password, worth counting toward a spray) and a
+    // lockout or an unknown account are different events, and the record
+    // distinguishes them.
+    message: [obj.event_type, `user=${jcUser}`, `service=${obj.service}`,
+              obj.success === false ? "result=failure" : "",
+              typeof obj.message === "string" && obj.message.trim() ? `— ${obj.message.trim()}` : "",
+              typeof obj.error === "string" && obj.error.trim() ? `error="${obj.error.trim()}"` : "",
+             ].filter(Boolean).join(" ").slice(0, 500),
     sourceIp: safeIp(obj.ip || obj.source_ip || obj.client_ip),
     action: isFailure ? "deny" : "allow",
     user: safeUser(jcUser),
+    fields: (obj.error || isFailure) ? {
+      ...(typeof obj.error === "string" && obj.error.trim()
+        ? { failureReason: obj.error.trim().slice(0, 96) } : {}),
+      ...(isFailure ? { outcome: "failure" } : {}),
+    } : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "jumpcloud",
   };

@@ -2601,8 +2601,25 @@ export function parseJuniperSRXJson(obj: any): NormalizedLog | null {
   const srcIp = obj["source-address"] ?? obj.sourceAddress ?? obj.src_ip ?? "";
   const dstIp = obj["destination-address"] ?? obj.destinationAddress ?? obj.dst_ip ?? "";
   const dstPort = obj["destination-port"] ?? obj.destinationPort ?? "";
-  const proto = obj.protocol ?? obj.proto ?? "";
+  // The SRX security-event schema spells the protocol `protocol-id`, as an IANA
+  // NUMBER. Only `protocol` was read, so `proto` was empty on every real record:
+  // the protocol column was blank, and the message rendered a doubled space
+  // where it should have been — the visible hole that led here.
+  const SRX_PROTO: Record<string, string> = { "1": "icmp", "6": "tcp", "17": "udp", "47": "gre", "50": "esp", "58": "icmpv6" };
+  const protoId = obj["protocol-id"] ?? obj.protocolId;
+  const proto = obj.protocol ?? obj.proto
+    ?? (protoId != null ? SRX_PROTO[String(protoId)] ?? String(protoId) : "");
   const zone = obj["source-zone-name"] ?? obj.sourceZone ?? "";
+  // The POLICY that made the decision, the SERVICE it matched and the SRX's own
+  // reason were all dropped. "deny-inbound-smb matched junos-smb, policy deny"
+  // is the whole finding on an inbound 445 from an external address — without
+  // it the message says only that something was denied. The sibling SRX parser
+  // in pack13 already carries the policy name; the same product parsed two ways
+  // should not disagree about which facts matter.
+  const srxPolicy = obj["policy-name"] ?? obj.policyName;
+  const srxService = obj["service-name"] ?? obj.serviceName;
+  const srxReason = obj.reason;
+  const srxDstZone = obj["destination-zone-name"] ?? obj.destinationZone;
   const action = /DENY|BLOCK|DROP/i.test(eventTag) ? "Deny" : "Allow";
   const lvl = /DENY|BLOCK|DROP/i.test(eventTag) ? "warn" : "info";
   // `username` is "N/A" on flow events that carry no identity — a literal, not
@@ -2620,7 +2637,11 @@ export function parseJuniperSRXJson(obj: any): NormalizedLog | null {
     source: "juniper-srx",
     level: lvl,
     category: "network",
-    message: `Juniper ${eventTag} ${proto} ${srcIp}→${dstIp}:${dstPort} zone=${zone}`,
+    message: [`Juniper ${eventTag}`, proto, `${srcIp}→${dstIp}:${dstPort}`,
+              zone ? `zone=${zone}${srxDstZone ? `→${srxDstZone}` : ""}` : "",
+              srxService ? `service=${srxService}` : "",
+              srxPolicy ? `policy=${srxPolicy}` : "",
+              srxReason ? `reason=${srxReason}` : ""].filter(Boolean).join(" ").slice(0, 500),
     // The device that made the decision was in the line under the literal key
     // `hostname` and was dropped, so a multi-firewall estate could not tell
     // which SRX denied the flow.
@@ -2631,6 +2652,12 @@ export function parseJuniperSRXJson(obj: any): NormalizedLog | null {
     port: safePort(dstPort ? parseInt(String(dstPort), 10) : undefined),
     protocol: safeProto(proto),
     action,
+    fields: (srxPolicy || srxService || srxReason) ? {
+      ...(srxPolicy ? { policyName: String(srxPolicy).slice(0, 96) } : {}),
+      ...(srxService ? { service: String(srxService).slice(0, 64) } : {}),
+      ...(srxReason ? { failureReason: String(srxReason).slice(0, 96) } : {}),
+      ...(action === "Deny" ? { outcome: "blocked" } : {}),
+    } : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseJuniperSRXJson",
   };

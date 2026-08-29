@@ -989,20 +989,48 @@ export function parseKeycloak(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/keycloak|rhsso|org\.keycloak/i.test(line)) return null;
   const ts = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
-  const type = line.match(/type=(\S+)/)?.[1];
-  const realm = line.match(/realmId=(\S+)/)?.[1] || line.match(/realm=(\S+)/)?.[1];
-  const user = line.match(/userId=(\S+)/)?.[1] || line.match(/username=(\S+)/)?.[1];
+  // Keycloak writes this line in two forms — space-delimited and
+  // comma-delimited — and `(\S+)` swallows the delimiter, so every value in the
+  // comma form carried a trailing comma: type "LOGIN_ERROR," realm "master,".
+  const kcVal = (re: RegExp) => line.match(re)?.[1]?.replace(/,$/, "") || undefined;
+  const type = kcVal(/type=(\S+)/);
+  const realm = kcVal(/realmId=(\S+)/) || kcVal(/realm=(\S+)/);
+  // `userId ?? username` put the GUID first, and Keycloak sends BOTH on the
+  // events that matter. The same person was `f47ac10b-58cc-…` on a record that
+  // carried a userId and `jsmith` on one that did not — so a brute-force rule
+  // grouped by user split one account's failures across two identities, and a
+  // search for the human name missed the events that named them. The name is
+  // the identity; the GUID is a join key and belongs in a field.
+  const kcUserId = kcVal(/userId=([0-9a-fA-F-]{8,})/);
+  const kcName = kcVal(/username=(\S+)/);
+  const user = kcName || (kcUserId && kcUserId !== "null" ? kcUserId : undefined);
   const ip = line.match(/ipAddress=([0-9a-fA-F.:]+)/)?.[1];
+  // `error=` is Keycloak's own reason, and it was dropped. invalid_user_credentials
+  // (a wrong password) and user_temporarily_disabled (a lockout that has already
+  // tripped) call for different responses, and the record distinguishes them.
+  const kcError = kcVal(/error=(\S+)/);
+  const kcClient = kcVal(/clientId=(\S+)/);
   const isFailure = /LOGIN_ERROR|REFRESH_TOKEN_ERROR|LOGOUT_ERROR|CODE_TO_TOKEN_ERROR/i.test(type || line);
   return {
     timestamp: ts ? new Date(ts[1]) : new Date(),
     source: "keycloak",
     level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: `${type || "event"} realm=${realm || ""} user=${user || ""} ip=${ip || ""}`,
+    message: [type || "event",
+              realm ? `realm=${realm}` : "",
+              user ? `user=${user}` : "",
+              ip ? `ip=${ip}` : "",
+              kcClient ? `client=${kcClient}` : "",
+              kcError ? `error=${kcError}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip),
     user: safeUser(user),
     action: isFailure ? "deny" : "allow",
+    fields: (kcUserId || kcError || kcClient) ? {
+      ...(kcUserId && kcUserId !== "null" ? { userId: kcUserId.slice(0, 64) } : {}),
+      ...(kcError ? { failureReason: kcError.slice(0, 96) } : {}),
+      ...(kcClient ? { application: kcClient.slice(0, 96) } : {}),
+      ...(isFailure ? { outcome: "failure" } : {}),
+    } : undefined,
     rawLine: line,
     parserUsed: "keycloak",
   };
