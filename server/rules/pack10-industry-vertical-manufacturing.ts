@@ -611,12 +611,15 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects potential exfiltration of ITAR-controlled technical data from defense contractor systems.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `ITAR.*data.*exfil`. The marking is what appears in a real log —
-      // ITAR, CUI, NOFORN, export-controlled — and it has to be next to a
-      // movement verb. ITAR COMPLIANCE TRAINING mentions the same marking and
-      // stays quiet, which the old form would also have caught by luck rather
-      // than by design.
-      { field: "message", operator: "regex", value: "(?i)((\\bITAR\\b|\\bEAR99\\b|export[\\s_-]?controlled|\\bCUI\\b|controlled[\\s_-]?unclassified|\\bNOFORN\\b|technical[\\s_-]?data[\\s_-]?package)[^\\n]{0,80}(upload|exfil|transfer|email|copied|\\bUSB\\b|external|shared)|(upload|exfil|transfer|email)[^\\n]{0,60}(\\bITAR\\b|\\bCUI\\b|export[\\s_-]?controlled|\\bNOFORN\\b))" },
+      // Absorbs "CMMC Cybersecurity Maturity Model Violation", a critical prose
+      // chain over the same markings this rule already reads. CUI, ITAR, NOFORN
+      // and export-controlled were all here; CMMC and DFARS were not, and they
+      // are the two words a defence subcontractor's own tooling uses -- CMMC is
+      // the maturity model the assessment is against, DFARS 252.204-7012 is the
+      // clause in the contract that requires it. The markings are the detection
+      // because a marking is a fact stamped on the file: nothing else has to be
+      // true for CUI leaving on a USB stick to be the finding.
+      { field: "message", operator: "regex", value: "(?i)((\\bITAR\\b|\\bEAR99\\b|export[\\s_-]?controlled|\\bCUI\\b|controlled[\\s_-]?unclassified|\\bNOFORN\\b|\\bCMMC\\b|\\bDFARS\\b|technical[\\s_-]?data[\\s_-]?package)[^\\n]{0,80}(upload|exfil|transfer|email|copied|\\bUSB\\b|external|shared|unauthori[sz]|violat)|(upload|exfil|transfer|email|unauthori[sz]ed)[^\\n]{0,60}(\\bITAR\\b|\\bCUI\\b|export[\\s_-]?controlled|\\bNOFORN\\b|controlled[\\s_-]?unclassified))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

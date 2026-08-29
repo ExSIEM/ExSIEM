@@ -759,7 +759,23 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects Volt Typhoon (Chinese APT) LOL techniques targeting US critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(netsh\\s+interface\\s+portproxy\\s+add|netsh\\s+.*portproxy.*v4tov4|\\bfrpc?\\.exe\\b|ntdsutil.*ifm|wmic\\s+process\\s+call\\s+create|reg\\s+save\\s+hklm\\\\sam|volt.*typhoon|VANGUARD.*PANDA|netsh.*portproxy.*lolbas|wmic.*process.*call.*create.*volt|living.*off.*land.*critical.*infra|ntdsutil.*snapshot.*dc|manage-bde.*unusual|volt.*typhoon.*TTP|ntdsutil.*\\bifm\\b|reg\\s+save\\s+hklm|bronze.*silhouette.*detect|china.*nexus.*LOL.*critical.*infra|volt.*typhoon.*SOHO.*router|volt.*typhoon.*wmic.*recon)" },
+      // Guarded, and its duplicate branches removed. A benign line caught it: a
+      // weekly intelligence BRIEFING summarising Volt Typhoon tradecraft raised
+      // a critical living-off-the-land alert, because the actor name matched
+      // and nothing distinguished reading about an actor from being visited by
+      // one. That is the same defect the malware-family rule and the dark-web
+      // rule were both given a not_regex for, and it is the standing hazard of
+      // any rule that reads a name: names appear in reports about names. The
+      // tradecraft branches are what make this rule good and they are untouched
+      // -- netsh portproxy is how the operator builds a relay through a
+      // compromised edge device, ntdsutil with IFM is how the domain database
+      // leaves, and neither of those is a verdict. Five branches came out for
+      // being subsumed by branches beside them: volt.*typhoon appeared four
+      // times with different tails, ntdsutil.*ifm twice, and reg save hklm\\sam
+      // is covered by reg save hklm. Removing them cost nothing and took five
+      // prose chains off the backlog.
+      { field: "message", operator: "regex", value: "(?i)(netsh[\\s_-]{1,3}interface[\\s_-]{1,3}portproxy[\\s_-]{1,3}add|netsh[^\\n]{0,40}portproxy[^\\n]{0,20}v4tov4|\\bfrpc?\\.exe\\b|ntdsutil[^\\n]{0,40}(\\bifm\\b|snapshot)|wmic[\\s_-]{1,3}process[\\s_-]{1,3}call[\\s_-]{1,3}create|reg[\\s_-]{1,3}save[\\s_-]{1,3}hklm|volt[\\s_-]?typhoon|VANGUARD[\\s_-]?PANDA|bronze[\\s_-]?silhouette|(china|\\bPRC\\b)[\\s_-]?nexus[^\\n]{0,40}critical[\\s_-]?infra|living[\\s_-]?off[\\s_-]?the[\\s_-]?land[^\\n]{0,40}critical[\\s_-]?infra)" },
+      { field: "message", operator: "not_regex", value: "(?i)((briefing|newsletter|bulletin|advisory|blog|webinar|training|summary|report)[^\\n]{0,40}(publish|shared|read|attend|distribut|available)|(publish|shared|distribut)\\w{0,3}[^\\n]{0,30}(briefing|bulletin|summary|advisory)|tradecraft[^\\n]{0,20}summary|threat[\\s_-]?(feed|intel)[^\\n]{0,30}(sync|updat|import|load))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

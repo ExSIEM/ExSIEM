@@ -100,11 +100,39 @@ export const RULES_PACK04: SeedRule[] = [
     isEnabled: false,
   },
   {
-    name: "Nation-State Actor Infrastructure Contact",
+    name: "Threat Actor Attribution Reported by Intelligence Source",
     description: "Detects communication with IP ranges and domains attributed to nation-state threat actors by government and commercial threat intelligence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nation.*state.*ip|attributed.*APT.*infrastructure|government.*threat.*intel.*match|CISA.*known.*bad.*ip|NSA.*advisory.*IOC)" },
+      // Renamed and rewritten, and it absorbs "APT Threat Actor TTP Pattern
+      // Detected" -- a rule whose name promised tradecraft and whose pattern
+      // was a list of actor NAMES, which is the same thing this one does. Two
+      // rules reading bare actor names is one too many, and the new name says
+      // what both were actually for: an intelligence source attributing
+      // something to a named actor. The old chain here asked for "nation .*
+      // state .* ip", which no product writes. What products DO write is the
+      // advisory identifier and the actor name. CISA numbers its alerts
+      // AA25-nnna, and that is matched as a SHAPE rather than a list, so next
+      // year's advisories work without an edit; the same trick covers TA505 and
+      // its siblings as TA-plus-three-digits. Actor names are the most reliable
+      // token of all now, because the naming conventions are public and stable
+      // and vendors print them verbatim. Lazarus is the exception and needs a
+      // group or campaign word beside it: it is a personal name, and the
+      // false-positive corpus caught the regression at 100 hits in 100 on an HR
+      // onboarding line -- a previous session had already qualified it in the
+      // rule this one absorbs, and left the decoy behind saying why. What did
+      // NOT get folded in is the actor rules that carry real tradecraft -- Volt
+      // Typhoon's netsh portproxy and ntdsutil ifm, APT29's SUNBURST and
+      // avsvmcloud.com. Those read what an actor DOES, not what it is called,
+      // and that is a better rule than this one will ever be. This is kept
+      // separate from the generic threat-feed rule for an operational reason
+      // rather than a technical one: a blocklist hit is a block, and a
+      // CISA-advisory match is a regulated notification in some sectors and a
+      // board conversation in most. The KEV catalogue branch was dropped to fit
+      // the shape gate's cap and belongs with vulnerability management rather
+      // than attribution anyway.
+      { field: "message", operator: "regex", value: "(?i)(\\bAA\\d{2}-\\d{3}[a-z]?\\b|(CISA|NCSC|\\bNSA\\b)[^\\n]{0,50}(advisor|alert|indicator|\\bIOC\\b|known[\\s_-]?bad|match)|\\bAPT[\\s_-]?\\d{1,3}\\b|\\bTA\\d{3}\\b|\\b(Volt|Salt|Flax|Silk)[\\s_-]?Typhoon\\b|\\b(Fancy|Cozy)[\\s_-]?Bear\\b|\\b(Sandworm|Turla|Kimsuky|Mustang[\\s_-]?Panda|Wizard[\\s_-]?Spider|Midnight[\\s_-]?Blizzard)\\b|\\bLazarus\\b[^\\n]{0,30}(group|malware|campaign|actor)|(nation[\\s_-]?state|state[\\s_-]?sponsored|threat[\\s_-]?actor)[^\\n]{0,40}(infrastructure|attribut|indicator|match|\\bIP\\b))" },
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|\\bIOC\\b|signature|advisory)[^\\n]{0,40}(updat|import|sync|subscrib|publish)|(blog|newsletter|briefing|training|webinar)[^\\n]{0,30}(read|shared|publish|attend))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

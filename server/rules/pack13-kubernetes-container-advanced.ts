@@ -1096,43 +1096,24 @@ export const RULES_PACK13: SeedRule[] = [
     description: "A bulk-export operation (INTO OUTFILE / COPY TO / mysqldump / pg_dump) run against columns holding personal data — the single query that takes the whole table out the door.",
     ruleType: "pattern_match",
     conditions: [
-      // Two ANDed halves, because either one alone is wrong. A database logs
-      // "SELECT ssn FROM customers WHERE id=5" a thousand times a day for the
-      // application itself, so PII column names alone are pure noise; and
-      // "mysqldump" against a non-sensitive table is a routine backup. The
-      // signal is a BULK-EXPORT verb applied to PII.
-      //
-      // The old condition asked for a narration nothing emits ("PII.*bulk.*export"),
-      // so it matched no log ever written — and it was typed as a threshold rule
-      // with threshold 1, which is a pattern match wearing the wrong label.
-      // Bulk-export verbs ONLY. An earlier draft also accepted a bare
-      // "SELECT * FROM <table>", which every ORM in existence emits on a list
-      // page — paired with the PII half below (which matches "customers") it
-      // would have raised a CRITICAL on routine application traffic. These verbs
-      // each mean "write this table somewhere off the database", full stop.
+      // Absorbs "GDPR Data Breach Indicator", a critical prose chain that asked
+      // a log line to declare itself a reportable incident. No log line does
+      // that -- a breach is a legal characterisation reached afterwards, by a
+      // person, from evidence. The evidence is what this rule already reads: a
+      // bulk-export MECHANISM in one condition and a regulated COLUMN NAME in
+      // the other, both required. Two words came across, data subject and GDPR
+      // itself, because a European system labels the record that way where an
+      // American one says customer. Naming the regulation in the alert title
+      // would be a reporting decision, not a detection one, and the library
+      // keeps those apart.
       { field: "message", operator: "regex", value: "(?i)(into\\s+outfile|into\\s+dumpfile|\\bcopy\\b[^\\n]{0,80}\\bto\\b[^\\n]{0,40}(\\bstdout|'|\")|\\bmysqldump\\b|\\bpg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,40}\\bout\\b|\\bsqlcmd\\b[^\\n]{0,40}\\s-o\\s)" },
-      { field: "message", operator: "regex", value: "(?i)(\\bssn\\b|social_?security|\\bdate_?of_?birth\\b|\\bdob\\b|card_?number|\\bcardholder\\b|\\bpan\\b|\\bcvv\\b|passport_?(no|number)|\\bpatients?\\b|\\bcustomers?\\b|\\bsubscribers?\\b|\\bmembers?\\b|personal_?(data|info)|\\bpii\\b|\\bphi\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bssn\\b|social_?security|\\bdate_?of_?birth\\b|\\bdob\\b|card_?number|\\bcardholder\\b|\\bpan\\b|\\bcvv\\b|passport_?(no|number)|\\bpatients?\\b|\\bcustomers?\\b|\\bsubscribers?\\b|\\bmembers?\\b|personal_?(data|info)|data_?subjects?|\\bgdpr\\b|\\bpii\\b|\\bphi\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Exfiltration",
     alertTitle: "PII Mass Exfiltration Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
-  {
-    name: "GDPR Data Breach Indicator",
-    description: "Detects indicators that a GDPR-reportable data breach may have occurred.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GDPR.*breach.*detect|EU.*personal.*data.*exfil|data.*subject.*record.*mass.*access|GDPR.*reportable.*incident|personal.*data.*unauthori[sz]ed.*access.*EU|data.*protection.*incident.*EU)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Compliance",
-    alertTitle: "GDPR Data Breach Indicator Detected",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1530"],
   },

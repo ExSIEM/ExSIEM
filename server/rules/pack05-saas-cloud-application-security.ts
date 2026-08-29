@@ -1321,28 +1321,22 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects network connections to IP addresses or domains on threat intelligence block lists.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `TI.*blocklist.*hit` / `known.*bad.*IP.*connection` — descriptions of
-      // an analyst's summary. Firewalls and IDS name this directly: Palo Alto's
-      // command-and-control threat category, Fortinet's Botnet.C&C attack name,
-      // Suricata's ET CNC and ETPRO TROJAN rule prefixes, Zscaler's Botnets URL
-      // category, and a threat-feed or IOC match. A feed being UPDATED is not a
-      // match, which is why the match/hit/block verb is required.
-      // Was `TI.*blocklist.*hit` / `known.*bad.*IP.*connection` — descriptions of
-      // an analyst's summary. Firewalls and IDS name this directly: Palo Alto's
-      // command-and-control threat category, Fortinet's Botnet.C&C attack name,
-      // Suricata's ET CNC and ETPRO TROJAN prefixes, Zscaler's Botnets URL
-      // category, and a threat-feed or IOC match. A feed being UPDATED is not a
-      // match, which is why the match/hit/block verb is required.
-      // A generic `C2 ... beacon` branch was tried and removed: it spilled onto
-      // every framework scenario in the corpus, and "it is a beacon" is what the
-      // Sliver, Cobalt Strike and Metasploit rules already say. This rule is
-      // about KNOWN infrastructure — a feed, a category, a signature.
-      // The MISP/OTX branch matched the word "indicator", so `misp: feed update,
-      // 4211 indicators loaded` read as an indicator MATCH. A feed reporting how
-      // many indicators it now holds is inventory. The branch needs a match or hit
-      // verb, which is the same distinction the threat-feed branch beside it
-      // already made.
-      { field: "message", operator: "regex", value: "(?i)(command[\\s_-]?and[\\s_-]?control|botnet[^\\n]{0,4}(c&?c|command)|\\bbotnets?\\b[^\\n]{0,20}(block|categor|denied)|\\bET\\s{0,2}(CNC|TROJAN)|ETPRO[\\s_-]?TROJAN|A Network Trojan was detected|(threat[\\s_-]?(feed|list|intel)|blocklist|blackhole|\\bIOC\\b)[^\\n]{0,40}(match|\\bhit\\b|block)|(MISP|AlienVault|OTX|Recorded[\\s_-]?Future)[^\\n]{0,40}(match|\\bhit\\b))" },
+      // Absorbs BOTH "Threat Intelligence Feed IOC Match" and "Known Exploit
+      // Kit Domain Access". The first was a strict duplicate: this rule already
+      // reads a threat feed, blocklist or IOC reporting a match or a hit, and
+      // names MISP, AlienVault OTX and Recorded Future directly. The second
+      // brought the exploit kits by name, folded in rather than dropped -- the
+      // era of RIG and Fallout has largely passed with Flash, but a kit that
+      // resurfaces will resurface under its old name and a token costs nothing.
+      // The second condition arrived with a benign line and is the more
+      // important half of this change: "threat feed sync completed -- 41,204
+      // indicators loaded from MISP, 0 matches in the last hour" fired this
+      // rule at critical, because MISP and the word match are both in it. A
+      // feed telling you it found nothing is the single most common line a
+      // threat-intelligence integration writes, and a rule that alerts on its
+      // own plumbing is worse than no rule at all.
+      { field: "message", operator: "regex", value: "(?i)(command[\\s_-]?and[\\s_-]?control|botnet[^\\n]{0,4}(c&?c|command)|\\bbotnets?\\b[^\\n]{0,20}(block|categor|denied)|\\bET\\s{0,2}(CNC|TROJAN)|ETPRO[\\s_-]?TROJAN|A Network Trojan was detected|(threat[\\s_-]?(feed|list|intel)|blocklist|blackhole|\\bIOC\\b|reputation)[^\\n]{0,40}(match|\\bhit\\b|block|critical)|(MISP|AlienVault|OTX|Recorded[\\s_-]?Future)[^\\n]{0,40}(match|\\bhit\\b)|exploit[\\s_-]?kit|\\b(RIG|Fallout|Spelevo|Magnitude|Underminer|Purple[\\s_-]?Fox)\\b[^\\n]{0,20}(\\bEK\\b|exploit|kit|landing)|malvertis)" },
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|blocklist|ruleset)[^\\n]{0,40}(sync|updat|import|load|refresh|subscrib)|(sync|updat|import|load)\\w{0,3}[^\\n]{0,30}(indicator|\\bIOC\\b|feed)|\\bno\\b[^\\n]{0,14}(match|hit|detection)|(?<![:\\d])0\\s[^\\n]{0,10}(match|hit|detection|indicator)|none[^\\n]{0,10}(found|matched))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1351,21 +1345,6 @@ export const RULES_PACK05: SeedRule[] = [
     alertTitle: "Connection to Threat Intelligence Known C2",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071"],
-  },
-  {
-    name: "Known Exploit Kit Domain Access",
-    description: "Detects DNS queries or web requests to domains associated with known exploit kits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(exploit.*kit.*domain.*match|Rig.*EK.*domain|Fallout.*exploit.*kit|Spelevo.*EK.*access|nuclear.*pack.*domain|malvertising.*domain.*hit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Exploit Kit Domain Accessed",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1189"],
   },
   {
     name: "Hash Match Against Known Malware Samples",
@@ -1620,7 +1599,17 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects failure to process or unauthorized handling of GDPR data subject access requests.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GDPR.*SAR.*expired.*unprocessed|data.*subject.*request.*overdue|GDPR.*deletion.*request.*failed|right.*to.*erasure.*not.*processed|GDPR.*compliance.*violation.*log)" },
+      // Rewritten. Not a threat detection and not pretending to be one: a
+      // data-subject request that runs past its statutory month is a fine
+      // waiting to happen, and a small business without a privacy team is
+      // exactly who misses it. The old chain wanted "GDPR .* SAR .* expired .*
+      // unprocessed" in that order, which no privacy tool writes. What they
+      // write is the ticket state -- overdue, breached SLA, past due, escalated
+      // -- and the failure of the job that was meant to do the work, because an
+      // erasure that errors out silently leaves the record in place while the
+      // ticket closes. Severity stays HIGH rather than critical: nobody is in
+      // the network, but the clock is running and it does not stop.
+      { field: "message", operator: "regex", value: "(?i)((DSAR|\\bSAR\\b|data[\\s_-]?subject[\\s_-]?(access[\\s_-]?)?request|subject[\\s_-]?access[\\s_-]?request|right[\\s_-]?to[\\s_-]?(erasure|be[\\s_-]?forgotten))[^\\n]{0,60}(overdue|past[\\s_-]?due|expired|breach\\w{0,3}[\\s_-]?SLA|missed[\\s_-]?deadline|unprocessed|not[\\s_-]?(processed|actioned)|fail\\w{0,3}|reject\\w{0,3}|escalat)|(overdue|past[\\s_-]?due|expired|missed[\\s_-]?deadline)[^\\n]{0,50}(DSAR|\\bSAR\\b|erasure|data[\\s_-]?subject)|erasure[^\\n]{0,40}(job|request|task)[^\\n]{0,30}(fail|error|incomplete))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -1629,21 +1618,6 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     alertTitle: "GDPR Data Subject Request Compliance Violation",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565"],
-  },
-  {
-    name: "SOX Financial Record Tampering",
-    description: "Detects unauthorized modifications to financial records or audit logs violating SOX requirements.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(financial.*record.*modified.*unauthori[sz]ed|audit.*trail.*deletion.*financial|SOX.*control.*bypass|general.*ledger.*modified.*off.*cycle|financial.*report.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Policy Violation",
-    alertTitle: "SOX Financial Record Tampering Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565.001"],
   },
 
   // ── Advanced Persistent Threat Indicators ────────────────────────────────

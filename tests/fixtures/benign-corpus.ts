@@ -1682,4 +1682,26 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 28 15:0{i}:00 fs01 backup: 4,12{i} files archived to backup-2026-08-2{i}.zip and uploaded to s3://acme-backups/daily` },
   { id: "getthreadcontext-self", bucket: "clean", why: "A process reading its own thread context is ordinary. The rule reads the PAIR — suspend, rewrite, resume — which is what injection needs.",
     line: `<134>Aug 28 15:0{i}:00 wks4{i} edr: process notepad.exe called GetThreadContext on its own thread during startup — benign self-inspection` },
+
+  // ── 2.1184.0 — decoys for the compliance layer ──────────────────────────
+  // Two of these changed a rule. A threat feed reporting ZERO matches fired the
+  // C2 rule, and a weekly intelligence briefing naming an actor fired a critical
+  // living-off-the-land rule. Both are the same hazard: a rule that reads a NAME
+  // will read it in the report about the name.
+  { id: "sap-journal-open-period", bucket: "clean", why: "Journal entries are posted every day, to the OPEN period, with an approval behind them. The rule reads the closed or back-dated period, and direct DML that goes around the application entirely.",
+    line: `<134>Aug 28 18:0{i}:00 erp01 sap: journal entry JE-441{i} posted to open period AUG-26 by user jsmith via FB50, approved by controller` },
+  { id: "oracle-gl-read", bucket: "clean", why: "Reporting services read the general ledger constantly. The rule reads writes and exports, not the month-end trial balance being assembled.",
+    line: `<134>Aug 28 18:0{i}:00 erp01 oracle: GL_JE_HEADERS read by reporting service gl_ro for month-end trial balance extract` },
+  { id: "dlp-internal-label-shared", bucket: "clean", why: "Files labelled Internal are shared with partners under policy. The rule reads the CONTROLLED markings — CUI, ITAR, NOFORN, DFARS — because a marking is a fact stamped on the file.",
+    line: `<134>Aug 28 18:0{i}:00 dlp01 purview: file 'Q3-marketing-plan.pptx' labelled Internal shared with partner{i}@vendor.com — policy allows` },
+  { id: "select-without-pii-columns", bucket: "clean", why: "An application reads its own order table all day. The exfiltration rule needs a bulk-export MECHANISM and a regulated COLUMN NAME together, and order_total is neither.",
+    line: `<134>Aug 28 18:0{i}:00 db01 mysql: SELECT customer_id, order_total FROM orders WHERE created_at > '2026-08-0{i}' by app_ro` },
+  { id: "threat-feed-sync-zero-matches", bucket: "clean", why: "A feed telling you it found nothing is the commonest line a threat-intelligence integration writes, and it contains both MISP and the word match. This decoy is why the C2 rule gained a negative condition: a rule that alerts on its own plumbing is worse than no rule.",
+    line: `<134>Aug 28 18:0{i}:00 fw01 paloalto: threat feed sync completed — 41,20{i} indicators loaded from MISP, 0 matches in last hour` },
+  { id: "intel-briefing-names-actor", bucket: "clean", why: "Reading about an actor is not being visited by one. This decoy is why the Volt Typhoon rule gained a negative condition — the actor name matched and nothing distinguished a weekly briefing from a compromise.",
+    line: `<134>Aug 28 18:0{i}:00 soc01 recordedfuture: weekly intelligence briefing published — Volt Typhoon tradecraft summary shared with SOC` },
+  { id: "dsar-completed-in-time", bucket: "policy", why: "A data-subject request answered inside its statutory month is the process WORKING. The mishandling rule reads overdue, expired and failed. It does still advance the DSAR-access counter, which needs three in a window and is excluded from the false-positive rate by design.",
+    line: `<134>Aug 28 18:0{i}:00 privacy01 onetrust: DSAR-441{i} completed within 1{i} days — response sent to data subject, records exported` },
+  { id: "erasure-job-succeeded", bucket: "policy", why: "An erasure that completes is the obligation discharged. The rule reads the job that failed and left the records in place.",
+    line: `<134>Aug 28 18:0{i}:00 privacy01 onetrust: right to erasure job completed for request SAR-991{i} — 3 systems confirmed deletion` },
 ];

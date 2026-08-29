@@ -1428,4 +1428,22 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1055.012", desc: "Cobalt Strike's msagent named pipe created by rundll32", line: "<134>Aug 28 14:20:00 wks41 sysmon: PipeName: \\msagent_4f2b created by rundll32.exe \u2014 beacon named pipe" },
   { technique: "T1555.003", desc: "Browser credentials and a wallet archived and posted to a file drop", line: "<134>Aug 28 14:25:00 wks41 edr: browser credentials and crypto wallet files archived to stage.zip and uploaded to gofile.io by asyncclient.exe" },
   { technique: "T1566.001", desc: "Reply-chain thread hijacking delivers an attachment to 41 recipients", line: "<134>Aug 28 14:26:00 mail01 proofpoint: email thread hijacking campaign \u2014 reply-chain attachment delivered malware to 41 recipients" },
+
+  // ── 2.1184.0 — the compliance-framework layer ──────────────────────────
+  // A rule named for a regulation describes a legal CONSEQUENCE, not an event.
+  // No log line says "this was a reportable GDPR breach" — that conclusion is
+  // reached afterwards, by a person, from evidence. These are the evidence.
+  { technique: "T1565.001", desc: "Direct DML on SAP's BKPF journal table through SE16N", line: "<134>Aug 28 17:01:00 erp01 sap: direct DML on table BKPF by user CONTRACTOR04 via SE16N \u2014 412 rows updated outside the application" },
+  { technique: "T1565.001", desc: "Journal entry posted to a closed Oracle GL period", line: "<134>Aug 28 17:02:00 erp01 oracle: journal entry posted to GL_JE_HEADERS for closed period JUL-26 by user jsmith, batch JE-4412" },
+  { technique: "T1078.004", desc: "Segregation-of-duties conflict on invoice entry and payment release", line: "<134>Aug 28 17:03:00 grc01 sap: segregation of duties conflict \u2014 user jsmith holds both AP_INVOICE_ENTRY and AP_PAYMENT_RELEASE" },
+  { technique: "T1052.001", desc: "CUI-labelled technical data package copied to a USB device", line: "<134>Aug 28 17:05:00 dlp01 purview: file 'TDP-Rev-C.pdf' labelled CUI//SP-CTI copied to USB device by contractor04" },
+  { technique: "T1048.003", desc: "DFARS-covered data package emailed to a personal account", line: "<134>Aug 28 17:06:00 dlp01 forcepoint: DFARS-covered technical data package emailed to gmail.com by user jsmith \u2014 blocked" },
+  { technique: "T1005", desc: "SELECT of SSN and card number written out with INTO OUTFILE", line: "<134>Aug 28 17:10:00 db01 mysql: SELECT ssn, date_of_birth, card_number FROM customers INTO OUTFILE '/tmp/x.csv' by user app_ro" },
+  { technique: "T1005", desc: "pg_dump of a data-subject table to a temp file", line: "<134>Aug 28 17:11:00 db01 postgres: pg_dump of table data_subjects executed by account contractor04 to /tmp/gdpr.sql" },
+  { technique: "T1071.001", desc: "Firewall blocks egress on a MISP threat-feed match", line: "<134>Aug 28 17:15:00 fw01 paloalto: threat feed match \u2014 outbound to 45.9.148.99 blocked, MISP indicator hit, category command-and-control" },
+  { technique: "T1189", desc: "RIG exploit-kit landing page blocked after a malvertising redirect", line: "<134>Aug 28 17:16:00 proxy01 squid: RIG EK landing page blocked \u2014 10.20.4.12 -> hxxp://45.9.148.99/index.php, malvertising redirect" },
+  { technique: "T1590", desc: "Infrastructure matched against a named CISA advisory", line: "<134>Aug 28 17:20:00 soc01 recordedfuture: infrastructure match against CISA advisory AA25-141a \u2014 Volt Typhoon, host 10.20.4.12 contacted 45.9.148.99" },
+  { technique: "T1071.001", desc: "Egress to actor-attributed infrastructure named in an indicator", line: "<134>Aug 28 17:21:00 fw01 zeek: outbound to APT29-attributed infrastructure 45.9.148.99 \u2014 Midnight Blizzard indicator" },
+  { technique: "T1531", desc: "Data-subject request 47 days past its statutory deadline", line: "<134>Aug 28 17:25:00 privacy01 onetrust: DSAR-4412 is 47 days overdue \u2014 statutory deadline breached SLA, no response sent to data subject" },
+  { technique: "T1531", desc: "Right-to-erasure job failed and left records in place", line: "<134>Aug 28 17:26:00 privacy01 onetrust: right to erasure job failed for request SAR-9912 \u2014 3 systems returned error, records not deleted" },
 ];

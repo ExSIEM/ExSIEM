@@ -136,6 +136,62 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1184.0 ─────────────────────────────────────────────────────────────
+  // The compliance-framework layer, and the design question it kept posing.
+  //
+  // A rule named for a regulation describes a LEGAL CONSEQUENCE, not an event.
+  // No log line says "this was a reportable GDPR breach" — that conclusion is
+  // reached afterwards, by a person, from evidence. What each of these rules
+  // did was ask a log line to make the lawyer's finding for it, in four `.*`
+  // hops, and none of them could ever fire.
+  //
+  // The evidence they were reaching for is already read, better, by rules built
+  // on the artifact: PII Mass Exfiltration Detected requires a bulk-export
+  // MECHANISM and a regulated COLUMN NAME together; SOX Financial Data
+  // Unauthorized Access reads SAP's BKPF and BSEG and Oracle's GL_JE_ tables;
+  // Defense Contractor ITAR Data Exfiltration reads the marking stamped on the
+  // file. Each took the tokens its duplicate had and nothing else did — a
+  // journal entry posted to a CLOSED period, the words CMMC and DFARS, and the
+  // European spelling of a customer record.
+  "SOX Financial Record Tampering": "SOX Financial Data Unauthorized Access",
+  "CMMC Cybersecurity Maturity Model Violation": "Defense Contractor ITAR Data Exfiltration",
+  "GDPR Data Breach Indicator": "PII Mass Exfiltration Detected",
+  //
+  // Naming the regulation in the alert title is a REPORTING decision, not a
+  // detection one, and this library keeps those apart. A compliance obligation
+  // that IS an event keeps its rule: GDPR Data Subject Request Mishandling was
+  // rewritten rather than retired, because a request running past its statutory
+  // month is a fine waiting to happen and a small business without a privacy
+  // team is exactly who misses it.
+  //
+  // And the threat-intelligence pair, from the same sweep. The first was a
+  // strict duplicate — Connection to Known Malware C2 Infrastructure already
+  // reads a feed, blocklist or IOC reporting a match, and names MISP, OTX and
+  // Recorded Future directly. The second brought the exploit kits by name, and
+  // they were folded in rather than dropped.
+  "Threat Intelligence Feed IOC Match": "Connection to Known Malware C2 Infrastructure",
+  "Known Exploit Kit Domain Access": "Connection to Known Malware C2 Infrastructure",
+  // "Nation-State Actor Infrastructure Contact" was NOT folded into that rule,
+  // and the reason is operational rather than technical: a blocklist hit is a
+  // block, and a match against a CISA advisory is a regulated notification in
+  // some sectors and a board conversation in most. Attribution changes what
+  // happens next, so it keeps its own alert — renamed to say what it is for and
+  // rewritten to read the advisory identifier and the actor name, which are the
+  // two things a product actually writes down.
+  "Nation-State Actor Infrastructure Contact": "Threat Actor Attribution Reported by Intelligence Source",
+  //
+  // It absorbed the ACTOR-NAME layer's one pure relay along the way — a rule
+  // whose name promised tradecraft and whose pattern was a list of names, which
+  // is the same job. Two rules reading bare actor names is one too many.
+  "APT Threat Actor TTP Pattern Detected": "Threat Actor Attribution Reported by Intelligence Source",
+  // The rest of that layer STAYS, and the difference is worth writing down.
+  // Volt Typhoon Living-Off-the-Land Activity reads netsh portproxy and ntdsutil
+  // ifm; APT29 Cozy Bear TTPs Detected reads SUNBURST, TEARDROP and
+  // avsvmcloud.com. Those rules read what an actor DOES rather than what it is
+  // called, which is a better rule than an attribution relay will ever be — the
+  // opposite conclusion from the malware-family sweep one release earlier, and
+  // for the opposite reason.
+
   // ── 2.1172.0 ─────────────────────────────────────────────────────────────
   // The malware-family layer: one rule per family name, and a shape that can
   // never keep up.

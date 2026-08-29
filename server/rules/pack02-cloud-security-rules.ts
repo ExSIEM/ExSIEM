@@ -964,50 +964,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
   },
 
   // ── Threat Intelligence & IOC Matching ────────────────────────────────────
-  {
-    name: "APT Threat Actor TTP Pattern Detected",
-    description: "Detects behavioral patterns associated with known Advanced Persistent Threat (APT) groups based on MITRE ATT&CK threat intelligence.",
-    ruleType: "pattern_match",
-    conditions: [
-      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
-      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
-      // matches phish1042. Found by embedding each rule's own shortest satisfying
-      // string mid-word in ordinary log lines — the alphanumeric counterpart to
-      // the integer-collision audit, which asks the same question about numbers.
-      // `\bLazarus\b` fired on an HR record for a new starter named Lazarus Chen.
-      // Actor names that are also ordinary words or personal names now need a
-      // context word within 40 characters; APT28, Sandworm and Turla stay bare,
-      // because nothing else is called those.
-      { field: "message", operator: "regex", value: "(?i)(apt[^\\n]{0,20}group[^\\n]{0,20}detected|threat[^\\n]{0,20}actor[^\\n]{0,20}match|nation[^\\n]{0,12}state[^\\n]{0,20}indicator|\\bAPT28\\b|\\bAPT29\\b|Cozy[^\\n]{0,4}Bear|Fancy[^\\n]{0,4}Bear|\\bSandworm\\b|\\bTurla\\b|\\bTA505\\b|(\\bLazarus\\b|\\bWizard[\\s_-]?Spider\\b)[^\\n]{0,40}(group|malware|campaign|activity|infrastructure|attribut|implant|c2))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "APT Threat Actor Pattern Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1592"],
-  },
-  {
-    name: "Threat Intelligence Feed IOC Match",
-    description: "Detects any network or endpoint activity matching indicators from subscribed threat intelligence feeds.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Survivor of 2 rules that all fired on each other's records.
-      // A library-wide multiplicity sweep found them: the alert-multiplicity
-      // bench only sees rules a SCENARIO reaches, and none of these had one, so
-      // 2 rules for one signal cost nothing until the signal arrived. This is
-      // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(TI.*feed.*match|threat.*intel.*hit|IOC.*match|indicator.*match.*malicious|reputation.*score.*critical|blacklist.*match))|(?:(threat.*intel.*hit|IOC.*match|indicator.*of.*compromise.*match|cobalt.*strike.*IOC|threat.*feed.*hit|threat.*intelligence.*feed|malware.*families.*IOC))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Threat Intelligence IOC Match",
-    mitreTactics: ["TA0043","TA0001"],
-    mitreTechniqueIds: ["T1592","T1590"],
-  },
 
   // ── Authentication Advanced Attacks ──────────────────────────────────────
   {

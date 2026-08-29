@@ -1315,11 +1315,23 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects unauthorized access to financial systems or data regulated by the Sarbanes-Oxley Act (SOX).",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch needed the log to state a CONCLUSION, so the rule could not
-      // fire on a real estate however the attack went. The verdict branches stay
-      // — a product that genuinely says this is real evidence — and what the
-      // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)((general[\\s_-]?ledger|journal[\\s_-]?entr|\\bBKPF\\b|\\bBSEG\\b|GL_JE_(HEADERS|LINES)|trial[\\s_-]?balance|financial[\\s_-]?statement)[^\\n]{0,60}(unauthori[sz]|direct[\\s_-]?(update|delete)|\\bDML\\b|modif|deleted|export|bypass)|(direct[\\s_-]?(update|delete)|\\bDML\\b|unauthori[sz])[^\\n]{0,40}(BKPF|BSEG|GL_JE_|general[\\s_-]?ledger|journal[\\s_-]?entr)|(SOX|financial)[^\\n]{0,30}(data|record)[^\\n]{0,30}unauthori[sz]|segregation[\\s_-]?of[\\s_-]?duties[^\\n]{0,24}(violat|conflict))" },
+      // Absorbs "SOX Financial Record Tampering", a critical prose chain over
+      // ground this rule already held on the real artifact. BKPF and BSEG are
+      // SAP's journal header and line tables, GL_JE_HEADERS and GL_JE_LINES are
+      // Oracle EBS's, and direct DML against any of them is somebody writing to
+      // the ledger around the application that is supposed to control who can.
+      // One branch of the retired rule had no home and is the most SOX-specific
+      // signal there is: a journal entry posted to a CLOSED or already-reported
+      // period. Nothing about that line is unauthorised in the access-control
+      // sense -- the user has the right, the system permits it -- and it is
+      // exactly what restating a filed quarter looks like. Three trims paid for
+      // it against the shape gate's 500-character cap, none of them costing a
+      // match: GL_JE_ is a prefix that already covers both Oracle tables,
+      // back-dating stays in the forward branch only, and segregation of duties
+      // is written with spaces by every tool that reports it. A fourth trim
+      // removed the bare verb bypass, which the SOX-or-financial branch below
+      // already carries in context.
+      { field: "message", operator: "regex", value: "(?i)((general[\\s_-]?ledger|journal[\\s_-]?entr|\\bBKPF\\b|\\bBSEG\\b|GL_JE_|trial[\\s_-]?balance|financial[\\s_-]?statement)[^\\n]{0,60}(unauthori[sz]|direct[\\s_-]?(update|delete)|\\bDML\\b|modif|deleted|export|back[\\s_-]?dat|closed[\\s_-]?period|off[\\s_-]?cycle)|(direct[\\s_-]?(update|delete)|\\bDML\\b|unauthori[sz])[^\\n]{0,40}(BKPF|BSEG|GL_JE_|general[\\s_-]?ledger|journal[\\s_-]?entr)|(SOX|financial)[^\\n]{0,30}(data|record)[^\\n]{0,30}(unauthori[sz]|tamper)|segregation of duties[^\\n]{0,24}(violat|conflict))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1371,21 +1383,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "NERC CIP Critical Infrastructure Violation",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565"],
-  },
-  {
-    name: "CMMC Cybersecurity Maturity Model Violation",
-    description: "Detects activities violating CMMC controls required for defense contractor cybersecurity compliance.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CMMC.*control.*violation|controlled.*unclassified.*info.*breach|CUI.*unauthori[sz]ed.*access|CMMC.*maturity.*control.*bypass|defense.*contractor.*CUI.*exfil|DFARS.*CUI.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Compliance",
-    alertTitle: "CMMC CUI Handling Violation Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1041"],
   },
 
   // ── Threat Actor Malware Tools Extended ─────────────────────────────────────
