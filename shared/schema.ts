@@ -439,6 +439,7 @@ export const AI_TASK_TYPES = [
   "forensic_analysis",       // Forensic analysis assistance
   "entity_profiling",        // ML entity profiling and artifact stitching
   "parser_generation",       // Generate custom log parsers from sample lines
+  "dashboard_generation",    // Design a custom dashboard from a plain-English brief
 ] as const;
 
 export type AiTaskType = typeof AI_TASK_TYPES[number];

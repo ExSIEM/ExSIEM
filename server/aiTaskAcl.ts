@@ -44,10 +44,20 @@ export async function getTaskAclState(userId?: string | null): Promise<AclState>
  * user whose ACL could not be read may NOT. That last clause is the fix: the
  * function returned true on a database error, so a user confined to `log_search`
  * could invoke every task exactly while the table that says so was unreachable.
+ *
+ * An ABSENT taskType is no longer an automatic yes. It used to short-circuit to
+ * `true` alongside the missing-userId case, which made "this call names no task"
+ * indistinguishable from "there is nobody to check" — the same conflation
+ * aiAclState.ts exists to prevent, one level up. A caller that never asks the
+ * authorization question was therefore permitted, and that is exactly how
+ * aiDashboardGenerator reached a model for an analyst restricted to `log_search`
+ * (v79 V79-CR-002). An unnamed task now falls through to the ACL like any other:
+ * an unrestricted user still passes, a restricted user does not, because no
+ * grant can name a task that was never named.
  */
 export async function isTaskAllowedForUser(userId: string | null | undefined, taskType?: string | null): Promise<boolean> {
-  if (!userId || !taskType) return true;
-  return aclPermits(await getTaskAclState(userId), taskType);
+  if (!userId) return true;
+  return aclPermits(await getTaskAclState(userId), taskType ?? "");
 }
 
 /**

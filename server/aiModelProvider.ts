@@ -834,7 +834,15 @@ export class AIModelProvider {
   ): Promise<{ content: string; modelUsed: string } | null> {
     // Per-user task access control: a restricted user may not invoke AI for a
     // task outside their grant. Return null (clean deny) — callers fall back.
-    if (options?.userId && options?.taskType && !(await isTaskAllowedForUser(options.userId, options.taskType))) {
+    //
+    // The taskType conjunct is deliberately GONE. Requiring it meant a call that
+    // omitted its task skipped this check entirely rather than failing it, so the
+    // allowlist governed only the callers that had remembered to declare
+    // themselves — and one had not (v79 V79-CR-002). A user-attributed call is
+    // now always checked; isTaskAllowedForUser treats an unnamed task as one no
+    // grant can contain, so restricted users are denied and unrestricted users
+    // are unaffected.
+    if (options?.userId && !(await isTaskAllowedForUser(options.userId, options.taskType))) {
       return null;
     }
 

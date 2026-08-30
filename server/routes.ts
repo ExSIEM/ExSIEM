@@ -11101,17 +11101,31 @@ Be specific, actionable, and concise. Use security terminology.`;
 
           const parentName = parentNameIndex !== -1 ? values[parentNameIndex] : undefined;
 
-          const segmentData = {
+          // Validate the row with the SAME schema the REST create path uses.
+          // This importer used to hand-build the row and pass it straight to
+          // storage, so `networkRange: "not-a-cidr"` imported as a success while
+          // POST /api/network-segments rejected the identical value with 400
+          // (v79 V79-CR-001). Two validity rules for one column is how the CSV
+          // path became a way in for exactly what the API refuses — and the
+          // asset importer beside this one was already routed through its schema,
+          // which is what made the divergence easy to miss.
+          const parsedRow = insertNetworkSegmentSchema.safeParse({
             name,
             networkRange: cidr,
-            securityZone: normalizedZone as "trusted" | "untrusted" | "restricted" | "public" | "guest",
-            segmentType: normalizedType as "dmz" | "internal" | "guest" | "management" | "production" | "development" | "iot",
+            securityZone: normalizedZone,
+            segmentType: normalizedType,
             vlanId: vlanIndex !== -1 && values[vlanIndex] ? parseInt(values[vlanIndex]) || undefined : undefined,
             description: descriptionIndex !== -1 ? values[descriptionIndex] : undefined,
             tenantId: (req as any).tenantId ?? user?.tenantId ?? undefined
-          };
+          });
+          if (!parsedRow.success) {
+            const detail = parsedRow.error.errors.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
+            results.errors.push(`Row ${i + 1}: ${detail}`);
+            results.failed++;
+            continue;
+          }
 
-          const segment = await storage.createNetworkSegment(segmentData);
+          const segment = await storage.createNetworkSegment(parsedRow.data);
           createdSegments.push({ name, id: segment.id, parentName });
           results.success++;
         } catch (error: any) {
