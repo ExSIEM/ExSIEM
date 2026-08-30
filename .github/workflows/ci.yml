@@ -814,6 +814,8 @@ jobs:
         run: npx tsx tests/agent-compliance-collection.test.ts
       - name: AI investigation report guard (the model's action plan is never shown as the investigation; a deterministic write-up is labelled as such, not attributed to the model)
         run: npx tsx tests/ai-investigation-report-guard.test.ts
+      - name: Offense summary selection (v78 control — a JSON action array yields the deterministic template with template provenance, modelInvoked false and null confidence; real prose stays the model's)
+        run: npx tsx tests/v78-offense-summary-selection.test.ts
       - name: Active-response blast-radius breaker (default-off per-tenant cap on destructive actions; reversals exempt; counter tenant/type/window-scoped)
         run: npx tsx tests/active-response-breaker.test.ts
       - name: Offense storm breaker (per-tenant cluster-wide cap on automated offense creation; every automated creator gated before its NEW-offense insert; AI-batch find-or-reuse dedup)
