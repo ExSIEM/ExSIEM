@@ -58,7 +58,7 @@ import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId } from "./security";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
@@ -10987,11 +10987,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(400).json({ message: "parentSegmentId does not reference a network segment in your tenant" });
         }
       }
-      const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse({
+      const _updateParsed = patchNetworkSegmentSchema.safeParse({
         ...rest,
         ...(cidr !== undefined && { networkRange: cidr }),
         ...(parentId !== undefined && { parentSegmentId: parentId }),
       });
+      if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
+      const updateData = _updateParsed.data;
       const segment = await storage.updateNetworkSegment(id, updateData);
       res.json(segment);
     } catch (error: any) {
@@ -11243,7 +11245,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       const existing = await storage.getNetworkAsset(id);
       if (!existing) return res.status(404).json({ message: "Network asset not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      const updateData = insertNetworkAssetSchema.partial().omit({ tenantId: true }).parse(req.body);
+      // Strict: an unknown key is a 400, not a silently dropped field, and the
+      // whole body is validated before storage is touched so a rejected PATCH
+      // cannot half-write over a previously valid asset.
+      const _updateParsed = patchNetworkAssetSchema.safeParse(req.body);
+      if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
+      const updateData = _updateParsed.data;
       const asset = await storage.updateNetworkAsset(id, updateData);
       res.json(asset);
     } catch (error: any) {
@@ -11345,7 +11352,12 @@ Be specific, actionable, and concise. Use security terminology.`;
             segmentId = segmentMap.get(segmentName.toLowerCase());
           }
 
-          await storage.createNetworkAsset({
+          // Validate the row with the shared asset schema — the same object the
+          // REST create/update paths use. Before this, the importer built the row
+          // by hand and handed it straight to storage, so a CSV was a way in for
+          // exactly the malformed names/IPs/types the API now rejects. The throw
+          // is caught by the per-row handler below and reported as a row error.
+          const parsedRow = insertNetworkAssetSchema.safeParse({
             name,
             assetType,
             ipAddress,
@@ -11358,6 +11370,13 @@ Be specific, actionable, and concise. Use security terminology.`;
             lastSeen: new Date(),
             discoveredAt: new Date()
           });
+          if (!parsedRow.success) {
+            const detail = parsedRow.error.errors.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
+            results.errors.push(`Row ${i + 1}: ${detail}`);
+            results.failed++;
+            continue;
+          }
+          await storage.createNetworkAsset(parsedRow.data);
 
           results.success++;
         } catch (error: any) {

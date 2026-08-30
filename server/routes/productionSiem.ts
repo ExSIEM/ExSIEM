@@ -18,6 +18,7 @@ function liveEventsPerSecond(): number {
   return getClusterStats().totalEps || batchLogWriter.getStats().eventsPerSecond || 0;
 }
 import { reattributeUnknownSources, countUnknownSources } from "../unknownSourceReattribution";
+import { isIpOrCidr, blankToUndefined, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
@@ -141,7 +142,7 @@ router.use(apiLimiter);
 const LOG_SOURCE_TYPES = ['syslog_udp', 'syslog_tcp', 'syslog_tls', 'webhook', 'agent', 'cloud_api', 'file_watch', 'kafka', 'beats'] as const;
 const PARSER_TYPES = ['auto', 'syslog_rfc3164', 'syslog_rfc5424', 'json', 'cef', 'leef', 'csv', 'regex', 'grok'] as const;
 
-const logSourceCreateSchema = z.object({
+export const logSourceCreateSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(500).optional(),
   sourceType: z.enum(LOG_SOURCE_TYPES),
@@ -154,7 +155,19 @@ const logSourceCreateSchema = z.object({
   apiEndpoint: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().max(2048).optional().nullable()),
   // Device IP / CIDR — a real logIngestionSources column (source_ip). Without it
   // here zod stripped the client's value, so the IP silently vanished on write.
-  sourceIp: z.string().max(255).optional().nullable(),
+  //
+  // The form and the CSV import instructions both label this "Device IP address or
+  // CIDR", but it was validated as `z.string().max(255)` — any text at all. So
+  // `POST /api/siem/log-sources {"sourceIp":"not-an-ip"}` returned 201 and the
+  // source read back the garbage, and PATCH would happily overwrite a correct
+  // value with more of it. The UI's label was the contract; now the schema is.
+  // Blank preprocesses to undefined so the field stays genuinely optional — the
+  // client binds "" for an untouched input, and "" must mean "not provided"
+  // rather than "provided, and invalid".
+  sourceIp: z.preprocess(
+    blankToUndefined,
+    z.string().max(255).refine(isIpOrCidr, { message: `sourceIp ${IP_OR_CIDR_MESSAGE}` }).optional().nullable(),
+  ),
   pollIntervalMinutes: z.number().int().min(1).max(1440).optional().default(5),
   pollCredentials: z.object({
     authType: z.enum(["none", "bearer", "api_key", "basic", "custom"]).default("none"),
@@ -172,7 +185,7 @@ const logSourceCreateSchema = z.object({
   }).optional().nullable(),
 });
 
-const logSourceUpdateSchema = logSourceCreateSchema.partial().extend({
+export const logSourceUpdateSchema = logSourceCreateSchema.partial().extend({
   status: z.enum(['active', 'paused', 'error', 'configuring']).optional(),
 });
 

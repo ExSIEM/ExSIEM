@@ -9,6 +9,7 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 });
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import { isIpOrCidr, isCidr, blankToUndefined, IP_OR_CIDR_MESSAGE, CIDR_MESSAGE } from "./netAddress";
 
 // Canonical "default" tenant. ExSIEM works as a single organization out of the
 // box: until real tenants are created, all data that arrives without an
@@ -1345,17 +1346,105 @@ export const insertAlertRuleSchema = createInsertSchema(alertRules).omit({
   updatedAt: true,
 });
 
+// ── Network inventory input contracts (v78 EXPANDED-V78-002 / -003) ─────────
+//
+// `networkAssets.name`, `.assetType`, `.criticality`, `.status` and
+// `networkSegments.name`, `.networkRange` are plain `text` columns, so a bare
+// `createInsertSchema()` validated exactly what the column promises: any string.
+// `POST /api/network-assets {"name":"","ipAddress":"not-an-ip","criticality":"x"}`
+// therefore returned 200 and persisted the row, and the PATCH path could corrupt a
+// previously valid asset the same way. The UI's select boxes were the only thing
+// enforcing the vocabulary, which protects nobody calling the API, the CSV
+// importers, or an automation.
+//
+// The refinements live on the INSERT schemas rather than in a route-local schema
+// on purpose: every ingress path already funnels through these two objects
+// (`POST`/`PATCH /api/network-assets`, `POST`/`PATCH /api/network-segments`, both
+// dedicated CSV importers, and the generic `/api/import` at routes.ts), so
+// tightening here closes all of them at once and leaves no secondary route to
+// bypass. Each refinement is applied per FIELD via `.extend()`, never as an
+// object-level `.superRefine()`, because the latter yields a ZodEffects and the
+// PATCH routes need `.partial()`, which only a ZodObject has.
+
+/**
+ * The supported asset vocabulary. This is deliberately the UNION of what the
+ * assets UI offers and what ExSIEM's own writers produce — narrowing it to the
+ * ten select options would have rejected the product's own rows: asset discovery
+ * writes `unknown` (assetDiscovery.ts), the demo and integration seeders write
+ * `domain_controller`, and agent registration writes `endpoint` (routes.ts).
+ * A closed enum that rejects the platform's own values is not validation, it is
+ * an outage.
+ */
+export const NETWORK_ASSET_TYPES = [
+  "server", "workstation", "router", "switch", "firewall", "load_balancer",
+  "database", "application", "iot_device", "mobile_device",
+  "domain_controller", "endpoint", "unknown",
+] as const;
+
+export const NETWORK_ASSET_CRITICALITIES = ["critical", "high", "medium", "low"] as const;
+export const NETWORK_ASSET_STATUSES = ["active", "inactive", "maintenance", "decommissioned"] as const;
+
+/**
+ * Fold the spellings a CSV cell or a hand-written API call realistically uses onto
+ * the canonical token: `"Domain Controller"`, `"domain-controller"` and
+ * `"DOMAIN_CONTROLLER"` all mean `domain_controller`. Without this, closing the
+ * enum would have turned working imports into row errors over letter case alone.
+ * Anything that is not a string is passed through untouched so zod reports the
+ * type error rather than this helper masking it.
+ */
+function canonicalToken(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const t = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return t === "" ? undefined : t;
+}
+
+const assetNameField = z.string().trim().min(1, "name is required").max(255);
+const optionalIpOrCidrField = z.preprocess(
+  blankToUndefined,
+  z.string().max(255).refine(isIpOrCidr, { message: `ipAddress ${IP_OR_CIDR_MESSAGE}` }).nullable().optional(),
+);
+
 export const insertNetworkAssetSchema = createInsertSchema(networkAssets).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
+}).extend({
+  name: assetNameField,
+  assetType: z.preprocess(canonicalToken, z.enum(NETWORK_ASSET_TYPES)),
+  ipAddress: optionalIpOrCidrField,
+  criticality: z.preprocess(canonicalToken, z.enum(NETWORK_ASSET_CRITICALITIES).nullable().optional()),
+  status: z.preprocess(canonicalToken, z.enum(NETWORK_ASSET_STATUSES).nullable().optional()),
 });
+
+/**
+ * PATCH form. `.strict()` (rather than the old bare `.partial()`) so an unknown key
+ * — a typo'd field, or an attempt to smuggle a server-managed one — is a 400
+ * instead of being silently dropped, and `tenantId` is omitted so ownership stays
+ * server-assigned. Validation is total: zod parses every supplied field before the
+ * route touches storage, so a rejected PATCH never half-writes a valid asset.
+ */
+export const patchNetworkAssetSchema = insertNetworkAssetSchema
+  .partial()
+  .omit({ tenantId: true })
+  .strict();
 
 export const insertNetworkSegmentSchema = createInsertSchema(networkSegments).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
+}).extend({
+  name: z.string().trim().min(1, "name is required").max(255),
+  // `network_range` is documented as CIDR notation in the column, the segment form
+  // and the CSV template, so an explicit prefix length is REQUIRED here: a bare
+  // `10.0.0.0` in a range field is ambiguous, and picking a prefix on the author's
+  // behalf makes a segment silently cover more or less than it says.
+  networkRange: z.string().trim().max(64).refine(isCidr, { message: `networkRange ${CIDR_MESSAGE}` }),
 });
+
+export const patchNetworkSegmentSchema = insertNetworkSegmentSchema
+  .partial()
+  .omit({ tenantId: true })
+  .strict();
 
 export const insertMobileDeviceSchema = createInsertSchema(mobileDevices).omit({
   id: true,
