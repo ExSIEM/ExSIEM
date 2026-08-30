@@ -51,6 +51,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import ForwardersPanel from "@/components/ForwardersPanel";
+import { isIpOrCidr, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
 
 interface LogSource {
   id: string;
@@ -818,6 +819,12 @@ export default function LogSources() {
       }
       if (parserType && !VALID_PARSER_TYPES.includes(parserType.toLowerCase())) {
         errors.push(`Invalid parserType. Must be one of: ${VALID_PARSER_TYPES.join(', ')}`);
+      }
+      // The template documents sourceIp as "Device IP address or CIDR". Flag a bad
+      // one here so the preview shows the offending row, not just a failed import:
+      // the server rejects it either way, but the operator needs to see which row.
+      if (sourceIp && !isIpOrCidr(sourceIp)) {
+        errors.push(`Invalid sourceIp "${sourceIp}" — ${IP_OR_CIDR_MESSAGE}`);
       }
 
       const listenPort = listenPortStr ? (parseInt(listenPortStr) || undefined) : undefined;
@@ -1595,9 +1602,15 @@ export default function LogSources() {
                     value={(formData as any).sourceIp || ""}
                     onChange={(e) => setFormData({ ...formData, sourceIp: e.target.value } as any)}
                   />
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Device address for display and future source routing.
-                  </p>
+                  {(formData as any).sourceIp && !isIpOrCidr((formData as any).sourceIp) ? (
+                    <p className="text-xs text-red-500 mt-1" data-testid="error-source-ip">
+                      Device IP {IP_OR_CIDR_MESSAGE}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Device address for display and future source routing.
+                    </p>
+                  )}
                 </div>
               </div>
             )}

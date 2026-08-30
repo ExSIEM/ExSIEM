@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { NETWORK_ASSET_TYPES } from "@shared/schema";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -1257,13 +1258,24 @@ function NetworkAssetForm({
 
               <div>
                 <Label htmlFor="assetType">Asset Type</Label>
-                <Input
-                  id="assetType"
+                {/* A free-text input here could only ever produce a value the server
+                    now rejects — the asset vocabulary is closed (NETWORK_ASSET_TYPES).
+                    A select is the honest control: it offers exactly what will save. */}
+                <Select
                   value={formData.assetType}
-                  onChange={(e) => setFormData({ ...formData, assetType: e.target.value })}
-                  placeholder="e.g., server, workstation, router, switch, firewall"
-                  required
-                />
+                  onValueChange={(value) => setFormData({ ...formData, assetType: value })}
+                >
+                  <SelectTrigger id="assetType" data-testid="select-asset-type">
+                    <SelectValue placeholder="Select an asset type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {NETWORK_ASSET_TYPES.map((t) => (
+                      <SelectItem key={t} value={t}>
+                        {t.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               <div>

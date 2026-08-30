@@ -1370,7 +1370,7 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
 // when one exists (auto-created for high/critical, or by SOAR/hand) and
 // "Create Case" otherwise — either way, one click lands on the case command
 // center with the full timeline and everything automation did.
-function LinkedCaseButton({ offense }: { offense: Offense }) {
+export function LinkedCaseButton({ offense }: { offense: Offense }) {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -1385,23 +1385,12 @@ function LinkedCaseButton({ offense }: { offense: Offense }) {
   });
   const existing = linked[0];
 
-  // Until the lookup answers, don't offer "Create Case" — a click during the
-  // load window would fork a duplicate case for an offense that has one.
-  if (linkedLoading && !existing) {
-    return (
-      <Button
-        size="sm"
-        variant="outline"
-        disabled
-        className="border-gray-700 text-gray-400 text-xs"
-        aria-label="Checking for a linked case"
-      >
-        <Loader2 className="h-3 w-3 animate-spin mr-1" />
-        Case
-      </Button>
-    );
-  }
-
+  // useMutation MUST be declared before the loading early-return below. React
+  // counts hooks per render: with the mutation after the return, the first render
+  // (linkedLoading true) ran one hook fewer than the render after the lookup
+  // resolved, and React tore the whole page down with invariant #310 — the offense
+  // detail rendered the error boundary instead of the investigation workspace.
+  // Declaring it here costs nothing: creating a mutation does not run it.
   const createCase = useMutation({
     mutationFn: () =>
       apiJson<{ id: string }>(`/api/cases`, "POST", {
@@ -1420,6 +1409,23 @@ function LinkedCaseButton({ offense }: { offense: Offense }) {
       toast({ title: "Failed to create case", description: err?.message || "Operation failed", variant: "destructive" });
     },
   });
+
+  // Until the lookup answers, don't offer "Create Case" — a click during the
+  // load window would fork a duplicate case for an offense that has one.
+  if (linkedLoading && !existing) {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled
+        className="border-gray-700 text-gray-400 text-xs"
+        aria-label="Checking for a linked case"
+      >
+        <Loader2 className="h-3 w-3 animate-spin mr-1" />
+        Case
+      </Button>
+    );
+  }
 
   if (existing) {
     return (

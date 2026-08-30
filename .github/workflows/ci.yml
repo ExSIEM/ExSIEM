@@ -816,6 +816,16 @@ jobs:
         run: npx tsx tests/ai-investigation-report-guard.test.ts
       - name: Offense summary selection (v78 control — a JSON action array yields the deterministic template with template provenance, modelInvoked false and null confidence; real prose stays the model's)
         run: npx tsx tests/v78-offense-summary-selection.test.ts
+      - name: 'Network input validation (v78 EXPANDED-002/003/004 — a blank asset name, "not-an-ip", "not-a-cidr" or an unsupported type/criticality/status is a 400 on create, PATCH and CSV import, on assets, segments and log sources)'
+        run: npx tsx tests/v78-network-input-validation.test.ts
+      - name: 'Offense-detail hook order (v78 EXPANDED-001 — LinkedCaseButton rendered in a REAL browser across the linked-case loading→resolved transition, which used to throw React #310 and replace the whole investigation workspace with the error boundary; plus a rules-of-hooks analyzer over all of client/src)'
+        run: |
+          set -e
+          # The gate mounts the real component in headless Chrome. A browser gate
+          # that silently no-ops is decoration, so this install failing is a
+          # failure, not a skip.
+          npx puppeteer browsers install chrome
+          npx tsx tests/v78-linked-case-hook-order.test.ts
       - name: Active-response blast-radius breaker (default-off per-tenant cap on destructive actions; reversals exempt; counter tenant/type/window-scoped)
         run: npx tsx tests/active-response-breaker.test.ts
       - name: Offense storm breaker (per-tenant cluster-wide cap on automated offense creation; every automated creator gated before its NEW-offense insert; AI-batch find-or-reuse dedup)

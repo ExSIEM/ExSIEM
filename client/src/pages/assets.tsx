@@ -118,7 +118,10 @@ const createAssetSchema = insertNetworkAssetSchema.omit({
   lastSeen: true,
   discoveredAt: true,
 }).extend({
-  ipAddress: z.string().optional(),
+  // NOTE: ipAddress is deliberately NOT overridden here. It used to be widened to
+  // a bare `z.string().optional()`, which meant the form happily submitted
+  // "not-an-ip" and the user saw a generic API error instead of a field error.
+  // Inheriting the shared IPv4/IPv6/CIDR refinement puts the message on the input.
   hostname: z.string().optional(),
   macAddress: z.string().optional(),
   operatingSystem: z.string().optional(),
@@ -127,8 +130,6 @@ const createAssetSchema = insertNetworkAssetSchema.omit({
   department: z.string().optional(),
   owner: z.string().optional(),
   segmentId: z.string().optional(),
-  securityZone: z.string().optional(),
-  description: z.string().optional(),
 });
 
 const createSegmentSchema = insertNetworkSegmentSchema.omit({
@@ -356,7 +357,7 @@ export default function AssetsPage() {
     setEditingAsset(asset);
     assetForm.reset({
       name: asset.name,
-      assetType: asset.assetType,
+      assetType: asset.assetType as CreateAssetForm["assetType"],
       ipAddress: asset.ipAddress || "",
       macAddress: asset.macAddress || "",
       hostname: asset.hostname || "",
@@ -365,8 +366,8 @@ export default function AssetsPage() {
       location: asset.location || "",
       department: asset.department || "",
       owner: asset.owner || "",
-      criticality: asset.criticality,
-      status: asset.status,
+      criticality: asset.criticality as CreateAssetForm["criticality"],
+      status: asset.status as CreateAssetForm["status"],
     });
     setAssetDialogOpen(true);
   };
@@ -509,7 +510,7 @@ export default function AssetsPage() {
                       <p className="text-gray-600">Required columns for assets:</p>
                       <div className="bg-gray-50 dark:bg-gray-800 p-2 rounded text-xs space-y-1">
                         <div><code className="font-semibold">name</code> - Asset name (required)</div>
-                        <div><code className="font-semibold">assetType</code> - server, workstation, router, switch, firewall, database, etc.</div>
+                        <div><code className="font-semibold">assetType</code> - one of: server, workstation, router, switch, firewall, load_balancer, database, application, iot_device, mobile_device, domain_controller, endpoint, unknown</div>
                         <div><code>ipAddress</code> - IP address</div>
                         <div><code>macAddress</code> - MAC address</div>
                         <div><code>hostname</code> - Network hostname</div>
@@ -790,7 +791,7 @@ export default function AssetsPage() {
                           <FormItem>
                             <FormLabel>IP Address</FormLabel>
                             <FormControl>
-                              <Input placeholder="192.168.1.100" {...field} />
+                              <Input placeholder="192.168.1.100 or 10.0.0.0/24" {...field} value={field.value ?? ""} />
                             </FormControl>
                             <FormMessage />
                           </FormItem>

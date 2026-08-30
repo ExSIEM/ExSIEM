@@ -3,6 +3,106 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1189.0] - 2026-08-30
+
+### Fixed
+
+- **Every offense investigation could crash before it rendered.** `LinkedCaseButton`
+  in `client/src/pages/offense-detail.tsx` ran `useQuery` for the linked case,
+  returned a disabled placeholder while the lookup was in flight, and only *then*
+  declared `useMutation`. React counts hooks per render, so the first render ran one
+  hook fewer than the render after `/api/cases?offenseId=…` resolved, and React threw
+  invariant #310 mid-render — taking the whole subtree with it. An analyst following
+  the **Investigate** link got the production error boundary instead of the offense
+  workspace: no evidence, no notes, no artifacts, no forensic export, no linked-case
+  navigation. Every underlying API answered 200 the entire time, which is why this
+  never showed up as a server fault.
+
+  `useMutation` is now declared before the early return. Creating a mutation does not
+  run it, so the loading branch still renders exactly as before.
+
+- **Asset, segment and log-source inputs are validated against the contract the UI
+  advertises, not the one the database column implies.** Three findings, one root
+  cause: a field the interface labels "Device IP address or CIDR" — or offers as a
+  fixed select — is a plain `text` column, `createInsertSchema()` faithfully
+  reproduces "any string", and so the API accepted anything:
+
+  - `POST /api/network-assets` stored a blank name, `ipAddress: "not-an-ip"` and an
+    arbitrary `criticality` with HTTP 200, and `PATCH` would write the same over a
+    previously valid asset.
+  - `POST`/`PATCH /api/network-segments` stored a blank name and
+    `cidr: "not-a-cidr"`. (The adjacent `segmentType` enum was already correct, and
+    still is.)
+  - `POST /api/siem/log-sources` returned 201 for `sourceIp: "not-an-ip"`, and the
+    update route preserved it.
+
+  New `shared/netAddress.ts` holds one IPv4/IPv6/CIDR grammar for all of them —
+  dependency-free so the browser bundle and the server share it, and checked against
+  Node's own `net.isIP` over 305,000 inputs. It rejects ambiguity rather than
+  guessing: leading zeros in an octet (octal in some resolvers), an IPv6 zone index
+  (names a local interface, meaningless as a stored device identity), and a range
+  written without an explicit prefix length.
+
+  The refinements sit on the insert schemas rather than in route-local objects, so
+  every ingress path is closed at once — REST create, PATCH, both CSV importers and
+  the generic import route already funnel through them, leaving no secondary route to
+  bypass. PATCH now uses strict, whitelisted schemas: an unknown key is a 400 instead
+  of a silent drop, `tenantId` stays server-assigned, and the whole body is validated
+  before storage is touched, so a rejected PATCH cannot half-write a valid row.
+
+  The asset vocabulary is deliberately the union of what the UI offers and what
+  ExSIEM's own writers produce. Closing it to the ten select options would have
+  rejected the platform's own rows — discovery writes `unknown`, the seeders write
+  `domain_controller`, agent registration writes `endpoint` — and a closed enum that
+  rejects your own data is an outage, not validation. Case and separators are folded
+  (`"Domain Controller"` → `domain_controller`) so closing the enum does not turn
+  working CSV imports into row errors over letter case.
+
+### Changed
+
+- The asset form's `ipAddress` no longer overrides the shared refinement with a bare
+  `z.string()`, so a malformed address is reported on the field instead of arriving
+  as a generic API error. The log-source dialog and its CSV preview flag a bad
+  Device IP the same way, naming the offending row. The network-hierarchy asset form
+  now offers the supported types as a select — a free-text box there could only
+  produce values the server rejects.
+
+### Added
+
+- `tests/v78-linked-case-hook-order.test.ts` (16), wired into `typecheck-and-tests`.
+  Section A builds the real `LinkedCaseButton` with vite and mounts it in headless
+  Chrome under a real QueryClient, holding the linked-case fetch open so the loading
+  render definitely happens, then resolving it — the exact two-render transition the
+  defect needed. Both branches are covered (resolves empty → "Create Case"; resolves
+  a case → the navigable control). A source pin could have asserted the line order,
+  but this repo has already shipped a gate that could not fail; with `useMutation`
+  moved back below the return this one reports the literal production symptom,
+  `ERROR BOUNDARY: Minified React error #310`, which was verified before it was
+  committed. Section B is a rules-of-hooks analyzer over the TypeScript AST of all
+  218 files in `client/src`, so the bug class cannot reappear elsewhere unnoticed;
+  it carries a self-check that it still detects the shape it exists to detect.
+
+- `tests/v78-network-input-validation.test.ts` (136), wired into
+  `typecheck-and-tests`. It executes the shipped schemas on the validation report's
+  literal inputs, checks the address grammar against `net.isIP`, and confirms the
+  optional fields stay optional and the working enum guards keep working. One
+  section is structural and says so: an AST walk proving each of the five routes
+  feeds its body to the strict schema and answers 400 before writing to storage —
+  executing those handlers for real needs an authenticated session against a live
+  database, which the gate does not have.
+
+- `server/routes/productionSiem.ts` exports `logSourceCreateSchema` and
+  `logSourceUpdateSchema` so the gate can drive them directly.
+
+### Changed
+
+- `tests/security-regression.test.ts` #300 pinned the literal text
+  `sourceIp: z.string().max(255).optional().nullable(),` — the exact declaration that
+  accepted `"not-an-ip"`. It was asserting a defect verbatim. It now pins the two
+  properties that matter (the field is declared, and stays optional and nullable),
+  plus the requirement that it be validated at all; the behaviour is exercised in the
+  new gate.
+
 ## [2.1188.0] - 2026-08-30
 
 ### Changed

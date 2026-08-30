@@ -4422,8 +4422,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/apiEndpoint: z\.preprocess\(\(v\) => \(v === "" \? undefined : v\), z\.string\(\)\.url\(\)/.test(ps),
     "productionSiem.ts logSourceCreateSchema: blank apiEndpoint ('') must be treated as unset, not fail .url()");
   // sourceIp was stripped (absent from schema) so the device IP silently vanished.
-  ok(/sourceIp: z\.string\(\)\.max\(255\)\.optional\(\)\.nullable\(\),/.test(ps),
+  // This used to pin the literal `z.string().max(255).optional().nullable()`, which
+  // made the check assert the exact text of a DEFECT: that declaration accepted
+  // "not-an-ip" (v78 EXPANDED-V78-004). The two properties that actually matter are
+  // pinned instead — the field is still declared (or the IP vanishes again) and it
+  // is still optional (or every source without one 400s). Its validation behaviour
+  // is exercised for real in tests/v78-network-input-validation.test.ts.
+  const sourceIpDecl = ps.match(/sourceIp: [\s\S]{0,260}?\n  (?=\w|\})/)?.[0] ?? "";
+  ok(/sourceIp:/.test(sourceIpDecl),
     "productionSiem.ts logSourceCreateSchema: must include sourceIp so the device IP/CIDR is persisted");
+  ok(/\.optional\(\)/.test(sourceIpDecl) && /\.nullable\(\)/.test(sourceIpDecl),
+    "productionSiem.ts logSourceCreateSchema: sourceIp must stay optional and nullable");
+  ok(/isIpOrCidr/.test(sourceIpDecl),
+    "productionSiem.ts logSourceCreateSchema: sourceIp must be validated as an IP or CIDR, not accepted as arbitrary text");
 }
 
 // ── 301. Cloud-API source Test must read parse fields from pollCredentials, not phantom columns ─
