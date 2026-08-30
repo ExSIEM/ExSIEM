@@ -37,7 +37,9 @@
  *
  * Usage: npx tsx tests/ai-acl-fails-closed.test.ts
  */
-import { readFileSync } from "fs";
+import { readFileSync, writeFileSync, unlinkSync } from "fs";
+import { execFileSync } from "child_process";
+import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
@@ -99,8 +101,20 @@ async function main(): Promise<void> {
       ok(!/catch \(e: any\) \{ log\.warn\([^)]*\); return null; \}/.test(src),
         `…and no longer returns null from its catch (${name})`);
     }
-    ok(/return aclPermits\(await getTaskAclState\(userId\), taskType\)/.test(taskAcl),
+    // Assert the ROUTING, not the argument expression. This used to require the
+    // literal `aclPermits(await getTaskAclState(userId), taskType)`, so v79's
+    // `taskType ?? ""` turned it red while the property it names — an unreadable
+    // ACL denies — was not merely intact but stronger (see the behavioural
+    // section at the end of this file: the old short-circuit ALLOWED an unnamed
+    // task even on an unreadable ACL, because it returned before consulting the
+    // tri-state at all).
+    ok(/return aclPermits\(await getTaskAclState\(userId\),/.test(taskAcl),
       "isTaskAllowedForUser routes through the tri-state, so an unreadable ACL denies the task");
+    // The v79 regression guard: an absent task must not short-circuit to allowed.
+    // `if (!userId || !taskType) return true;` is how a caller that named no task
+    // skipped the check entirely rather than failing it (V79-CR-002).
+    ok(!/if \(!userId \|\| !taskType\) return true;/.test(taskAcl),
+      "…and an ABSENT taskType no longer short-circuits to allowed");
     ok(!/allowed == null \|\| allowed\.has\(taskType\)/.test(taskAcl),
       "…and the `null means allowed` expression is gone");
   }
@@ -159,6 +173,56 @@ async function main(): Promise<void> {
         `…with both statements inside it (${name})`);
       ok(!/^\s*await db\.execute\(sql`DELETE FROM ai_\w+_user_access/m.test(fn),
         `…and no autocommitted delete survives (${name})`);
+    }
+  }
+
+  // ── BEHAVIOURAL: an unreadable ACL actually denies ────────────────────────
+  //
+  // Everything above this line reads source text. That is a weak way to hold the
+  // single most important claim in this file, and v79 showed why: a pin on the
+  // exact argument expression went red for a change that STRENGTHENED the
+  // property. So the property is now executed, in a child process whose
+  // DATABASE_URL points at a port nothing listens on — the honest way to make the
+  // lookup genuinely unanswerable rather than mocking the answer.
+  console.log("\n=== an unreadable ACL denies, for real (child process, unreachable DB) ===");
+  {
+    const probe = `
+      import { randomBytes } from "crypto";
+      process.env.DATABASE_URL = "postgresql://nobody:nobody@127.0.0.1:1/nope";
+      process.env.SESSION_SECRET = randomBytes(48).toString("hex");
+      process.env.FIELD_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+      const { isTaskAllowedForUser, getTaskAclState } = await import(${JSON.stringify(join(ROOT, "server/aiTaskAcl.ts"))});
+      const out = {
+        state:   (await getTaskAclState("probe-user")).status,
+        named:   await isTaskAllowedForUser("probe-user", "dashboard_generation"),
+        unnamed: await isTaskAllowedForUser("probe-user", undefined),
+        empty:   await isTaskAllowedForUser("probe-user", ""),
+        noUser:  await isTaskAllowedForUser(null, "dashboard_generation"),
+      };
+      console.log("__PROBE__" + JSON.stringify(out));
+      process.exit(0);
+    `;
+    const probeFile = join(tmpdir(), `acl-probe-${Date.now()}.mts`);
+    writeFileSync(probeFile, probe);
+    let out = "";
+    try {
+      out = execFileSync("npx", ["tsx", probeFile], { encoding: "utf8", timeout: 120000, stdio: ["ignore", "pipe", "ignore"] });
+    } catch (e: any) {
+      out = String(e?.stdout ?? "");
+    } finally {
+      try { unlinkSync(probeFile); } catch { /* best effort */ }
+    }
+    const line = out.split("\n").find((l) => l.includes("__PROBE__"));
+    const r = line ? JSON.parse(line.slice(line.indexOf("__PROBE__") + 9)) : null;
+    ok(r !== null, `the probe reported a result${r ? "" : " — got: " + JSON.stringify(out.slice(-200))}`);
+    if (r) {
+      ok(r.state === "unavailable", `an unreachable database yields the 'unavailable' state (got ${r.state})`);
+      ok(r.named === false, "unreadable ACL + a NAMED task → denied");
+      // The one the old short-circuit got wrong: it returned true here without
+      // ever consulting the tri-state.
+      ok(r.unnamed === false, "unreadable ACL + an UNNAMED task → denied");
+      ok(r.empty === false, "unreadable ACL + an empty task → denied");
+      ok(r.noUser === true, "no userId at all → allowed (there is nobody to check)");
     }
   }
 

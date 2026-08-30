@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1192.0] - 2026-08-30
+
+### Changed
+
+- **The ACL fail-closed gate held its most important claim as source text, and
+  that text was an argument expression.** `tests/ai-acl-fails-closed.test.ts`
+  asserted "an unreadable ACL denies the task" with a regex requiring the literal
+  `aclPermits(await getTaskAclState(userId), taskType)`. 2.1190.0 changed that
+  argument to `taskType ?? ""` and the pin went red — while the property it names
+  was not merely intact but **stronger**: the old short-circuit returned `true`
+  for an unnamed task without ever consulting the tri-state, so an unreadable ACL
+  *allowed* it. The pin was red about the fix that closed a second hole.
+
+  It now asserts the routing rather than the argument, and gained the v79
+  regression guard: an absent taskType must not short-circuit to allowed.
+
+- **That property is now executed instead of pattern-matched.** A new behavioural
+  section runs `isTaskAllowedForUser` in a child process whose `DATABASE_URL`
+  points at a port nothing listens on — the honest way to make the lookup
+  genuinely unanswerable rather than mocking the answer — and asserts the state
+  resolves to `unavailable` and that a named task, an unnamed task and an empty
+  task are all denied, while a call with no user at all is still allowed.
+
+  Re-proved in both directions: restoring the v79 short-circuit fails 3 checks
+  (including the two behavioural ones, which is how we know the old code was
+  fail-OPEN for an unnamed task), and making the lookup fail open fails 5.
+
+  This was the last part of that file's central invariant that could pass on a
+  string match alone.
+
+No product code changed in this release.
+
 ## [2.1191.0] - 2026-08-30
 
 ### Changed
