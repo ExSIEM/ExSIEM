@@ -107,10 +107,24 @@ console.log("\n=== V69-AI-001: the benign false-negative path is gone ===");
   const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
   ok(!routes.includes("no specific threats identified"),
     "the fixed 'no specific threats identified' reassurance no longer exists anywhere in routes.ts");
-  const m = /aiRecordUsage\(tenantId, aiEstimateTokens\(aiPrompt\)[\s\S]{0,2500}?generateOffenseTemplate\(offense, summaryType\);/.exec(routes);
-  ok(!!m, "the offense-summary model path ends in the deterministic template as its last resort");
-  ok(!!m && /result\.threats\?\.length > 0/.test(m[0]) && /rawContent/.test(m[0]),
-    "…preferring parsed threats, then the model's own prose (rawContent), in that order");
+  const m = /aiRecordUsage\(tenantId, aiEstimateTokens\(aiPrompt\)[\s\S]{0,2500}?generateOffenseTemplate\(offense, summaryType\)/.exec(routes);
+  ok(!!m, "the offense-summary model path still ends in the deterministic template as its last resort");
+  ok(!!m && /selectOffenseSummary\(\{/.test(m[0]) && /threats: result\.threats/.test(m[0]) && /rawContent: result\.rawContent/.test(m[0]),
+    "…and hands both the parsed threats and the model's own prose (rawContent) to the selection");
+
+  // The ordering itself moved to server/offenseSummarySelection.ts. This pin
+  // followed it rather than being deleted — but note what happened here: this
+  // assertion, and two others in other files, all went red when the code moved
+  // and NOTHING about the behaviour changed. Three source pins covering one
+  // branch, none of which had ever executed it. The behaviour is now driven for
+  // real by tests/v78-offense-summary-selection.test.ts, which is the regression
+  // the v78 external validation asked for.
+  const sel = readFileSync(join(ROOT, "server", "offenseSummarySelection.ts"), "utf8");
+  const threatsAt = sel.indexOf("if (threats.length > 0)");
+  const proseAt = sel.indexOf("if (usable.ok)");
+  const templateAt = sel.indexOf("opts.template()");
+  ok(threatsAt > 0 && proseAt > threatsAt && templateAt > proseAt,
+    "the selection prefers parsed threats, then usable prose, then the deterministic template — in that order");
   const ai = readFileSync(join(ROOT, "server", "aiService.ts"), "utf8");
   // Four provider branches return parsed threats (Anthropic, Google, OpenAI,
   // local/OpenAI-compatible); each must also carry the verbatim model text.

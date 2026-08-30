@@ -161,7 +161,7 @@ function mergeClusterFirst<T extends Record<string, any>>(
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
-import { isUsableSynthesis } from './synthesisGuard';
+import { selectOffenseSummary } from './offenseSummarySelection';
 import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets } from './soarEngine';
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
@@ -13391,37 +13391,21 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             // the requested analysis); and when the model returned nothing
             // usable, fall back to the deterministic evidence-based template —
             // never a reassurance the analysis cannot support.
-            const prose = (result.rawContent ?? "").trim();
-            if (result.threats?.length > 0) {
-              const content = result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n");
-              aiResponse = {
-                summary: content,
-                confidence: 0.9,
-                tokensUsed: content.length,
-                estimatedCost: 0.002,
-                modelInvoked: true,
-                generatedBy: "model",
-              };
-            } else if (isUsableSynthesis(prose).ok) {
-              // Same guard as the AI analyst's investigation report. `prose.length
-              // > 0` accepted anything the model said, so a model that answered
-              // with its action plan (observed on the analyst surface: an
-              // OpenAI-compatible gpt-4o returned a JSON action array for a
-              // narrative prompt) would have had that shown as the offense
-              // summary. The deterministic template below is strictly better than
-              // a JSON blob presented to an analyst as analysis.
-              aiResponse = {
-                summary: prose.slice(0, 12000),
-                confidence: 0.75,
-                tokensUsed: prose.length,
-                estimatedCost: 0.002,
-                modelInvoked: true,
-                generatedBy: "model",
-              };
-            } else {
-              // Model returned an empty completion — indeterminate, not benign.
-              aiResponse = generateOffenseTemplate(offense, summaryType);
+            // The branch selection lives in server/offenseSummarySelection.ts so
+            // it can be driven by a test. While it was inline here, every gate
+            // covering it was a source pin — nothing ever ran the branches and
+            // checked what the response said, which is precisely the regression
+            // the v78 external validation recommended adding.
+            const selected = selectOffenseSummary({
+              threats: result.threats,
+              rawContent: result.rawContent,
+              template: () => generateOffenseTemplate(offense, summaryType),
+            });
+            if (selected.rejectedReason) {
+              routeLog.warn(`Offense AI summary fell back to the template: ${selected.rejectedReason}`);
             }
+            const { branch: _branch, rejectedReason: _rejected, ...summaryResponse } = selected;
+            aiResponse = summaryResponse;
           }
         } catch (aiErr) {
           // Fall through to template
@@ -23948,7 +23932,10 @@ ${offense.mispTags?.length ? `- MISP Tags: ${offense.mispTags.join(", ")}` : ""}
     // confidence; saying so is more useful than a plausible decimal.
     confidence: null,
     modelInvoked: false,
-    generatedBy: "template",
+    // `as const` so the literal type survives: selectOffenseSummary's
+    // OffenseSummary requires "model" | "template", and a widened `string`
+    // would force a cast at the call site rather than being checked here.
+    generatedBy: "template" as const,
     tokensUsed: 0,
     estimatedCost: 0,
   };

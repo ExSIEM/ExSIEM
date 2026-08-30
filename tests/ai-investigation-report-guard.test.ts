@@ -154,14 +154,27 @@ console.log("\n=== the offense AI summary carries the same guard ===");
   // behind it. A model that answers a narrative prompt with its action plan
   // would have had that shown as the offense analysis too.
   const routes = readFileSync(join(root, "server", "routes.ts"), "utf8");
-  ok(/import \{ isUsableSynthesis \} from '\.\/synthesisGuard'/.test(routes),
-    "routes.ts imports the same guard rather than keeping its own rule");
-  ok(/\} else if \(isUsableSynthesis\(prose\)\.ok\) \{/.test(routes),
-    "the offense AI summary accepts model prose only when it is a report");
   ok(!/\} else if \(prose\.length > 0\) \{/.test(routes),
     "the old accept-any-non-empty-prose branch is gone");
-  ok(/generateOffenseTemplate\(offense, summaryType\)/.test(routes),
-    "…and the deterministic template remains behind it, so a refusal is never a blank summary");
+
+  // The branch moved out of routes.ts into server/offenseSummarySelection.ts,
+  // which is why this assertion now reads the module rather than the handler.
+  // The move is the point: a regex over the handler would still have matched a
+  // branch that had been rewired never to run, and this file's own history is
+  // the example — the pin here went red the moment the logic moved, having
+  // proved nothing about whether it still worked. The behaviour is now driven
+  // for real by tests/v78-offense-summary-selection.test.ts.
+  const selection = readFileSync(join(root, "server", "offenseSummarySelection.ts"), "utf8");
+  ok(/import \{ isUsableSynthesis \} from "\.\/synthesisGuard"/.test(selection),
+    "the offense summary selection uses the same guard rather than its own rule");
+  ok(/const usable = isUsableSynthesis\(prose\);/.test(selection) && /if \(usable\.ok\)/.test(selection),
+    "…and accepts model prose only when it is a report");
+  ok(/return \{ \.\.\.opts\.template\(\), branch: "template"/.test(selection),
+    "the deterministic template remains behind it, so a refusal is never a blank summary");
+  ok(/selectOffenseSummary/.test(routes),
+    "routes.ts calls that selection instead of carrying its own copy");
+  ok(!/import \{ isUsableSynthesis \} from '\.\/synthesisGuard'/.test(routes),
+    "…and no longer imports the guard directly — the extraction moved its only use, and a dead import invites a second copy growing back beside it");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

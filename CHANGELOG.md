@@ -3,6 +3,60 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1188.0] - 2026-08-30
+
+### Changed
+
+- **The offense AI-summary branch choice is now testable.** Which summary an
+  analyst gets — the model's parsed structured threats, its prose, or the
+  deterministic template — was decided inline in the
+  `POST /api/offenses/:id/ai-summary` handler. Inline meant unreachable: every
+  gate covering it was a SOURCE pin, and `tests/v73-ai-summary-provenance.test.ts`
+  says so in its own header ("source-contract pins on the handler"). Nothing ever
+  ran the branches and checked what the response said.
+
+  That gap included this repo's own prior work: 2.1183.0 added the synthesis
+  guard to this route and pinned it with
+  `/generateOffenseTemplate\(offense, summaryType\)/.test(routes)` — a regex that
+  would still match if the branch were rewired never to execute.
+
+  New `server/offenseSummarySelection.ts` holds the choice; the route calls it.
+  Behaviour is unchanged. `generateOffenseTemplate`'s provenance also keeps its
+  literal type (`"template" as const`), so the response contract is checked at
+  compile time rather than cast away at the call site.
+
+### Added
+
+- `tests/v78-offense-summary-selection.test.ts` (32), wired into
+  `typecheck-and-tests` — the regression the v78 validation recommended as
+  `ai_offense_summary_rejects_action_array_synthesis`. It drives the real
+  selection and asserts the full response contract the validators observed: a
+  JSON action array yields `generatedBy: "template"`, `modelInvoked: false`,
+  `confidence: null`, the deterministic summary, and no trace of the array —
+  with zero tokens and cost attributed to a summary the model did not write.
+
+  It pins the other direction just as hard: usable prose is still reported as the
+  model's at its own confidence, parsed structured threats still outrank prose,
+  and V69-AI-001 stays fixed — an empty extraction never reports the
+  structured-threat confidence and never produces a canned all-clear.
+
+  `branch` and `rejectedReason` are diagnostics and are stripped before the
+  response; the gate pins that too.
+
+### Fixed
+
+- **Three source pins covering one branch, none of which had ever run it.**
+  Moving the selection turned `tests/v69-ai-soar-fixes.test.ts`,
+  `tests/ai-investigation-report-guard.test.ts` and the handler pins in
+  `tests/v73-ai-summary-provenance.test.ts` red while nothing about the
+  behaviour changed — the clearest possible demonstration of what a source pin
+  does and does not prove. All were repointed at the module, and the ordering is
+  now additionally driven for real. Under a reintroduced defect the source pin
+  reports one failure; the behavioural gate reports three, naming the wrong
+  value it got.
+- `server/routes.ts` no longer imports `isUsableSynthesis` — the extraction moved
+  its only use, and a dead import invites a second copy growing back beside it.
+
 ## [2.1187.0] - 2026-08-29
 
 ### Nine rules, one per carrier
