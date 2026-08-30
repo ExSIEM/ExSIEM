@@ -89,8 +89,20 @@ ok(/generatedBy: 'rule-based'/.test(routes.slice(gdfAt, gdfAt + 5000)),
   "the fallback still declares itself rule-based");
 ok(/aiModelProvider\.chat\(/.test(gen),
   "inference goes through aiModelProvider.chat (tenant models, local or API, ACL/budget governed)");
-ok(/tenantId,\s*\n\s*userId/.test(gen),
-  "the call is tenant- and user-scoped");
+// Scope the assertion to the chat() ARGUMENT OBJECT and look for each property
+// independently. This used to be /tenantId,\s*\n\s*userId/ — which required the
+// two to sit on adjacent lines, so 2.1190.0 turned it red by inserting `taskType`
+// and a comment between them, with the call still tenant- and user-scoped. A pin
+// that fails on formatting is a pin that gets edited to pass rather than read.
+const chatAt = gen.indexOf("await aiModelProvider.chat(");
+const chatCall = chatAt >= 0 ? gen.slice(chatAt, chatAt + 1200) : "";
+ok(/(^|[\s{,])tenantId[,:]/.test(chatCall), "the call is tenant-scoped");
+ok(/(^|[\s{,])userId:/.test(chatCall), "the call is user-scoped");
+// And it must NAME its task, or the per-user task allowlist has nothing to check:
+// chat() skipped isTaskAllowedForUser entirely for a call with no taskType, which
+// let a log_search-only analyst reach a model here (v79 V79-CR-002).
+ok(/taskType:\s*["']dashboard_generation["']/.test(chatCall),
+  "the call names its task, so the per-user task allowlist governs it");
 ok(/return null;/.test(gen) && /catch \(err/.test(gen),
   "no model / failed inference returns null (clean fallback), never a throw to the route");
 
