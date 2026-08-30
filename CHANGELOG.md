@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1191.0] - 2026-08-30
+
+### Changed
+
+- **A dashboard-hub gate went red on formatting, not behaviour.**
+  `tests/dashboard-hub.test.ts` asserted the generator's `aiModelProvider.chat()`
+  call was tenant- and user-scoped with `/tenantId,\s*\n\s*userId/` — a regex that
+  required the two properties to sit on *adjacent lines*. 2.1190.0 added
+  `taskType: "dashboard_generation"` and a comment between them, and the pin went
+  red while the call remained exactly as tenant- and user-scoped as before.
+
+  This is the failure mode this repo keeps paying for: a pin that fails on
+  formatting is a pin that gets edited to pass rather than read. It now scopes to
+  the chat() argument object and looks for each property independently, so
+  reordering or commenting the call cannot turn it red — and it gained the
+  assertion that actually matters after 2.1190.0: the call must NAME its task, or
+  the per-user allowlist has nothing to check.
+
+  Re-proved in three directions rather than assumed: dropping `taskType` fails it,
+  dropping `userId` fails it, and pure reformatting does not.
+
+  No product code changed in this release.
+
 ## [2.1190.0] - 2026-08-30
 
 ### Fixed
