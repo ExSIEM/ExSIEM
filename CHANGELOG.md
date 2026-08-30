@@ -3,6 +3,73 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1190.0] - 2026-08-30
+
+### Fixed
+
+- **The per-user AI task allowlist governed only the callers that remembered to
+  declare themselves.** `AIModelProvider.chat()` ran `isTaskAllowedForUser` only
+  when *both* `userId` and `taskType` were present, and `isTaskAllowedForUser`
+  returned `true` outright for an absent task. A call that omitted its `taskType`
+  therefore did not *fail* the authorization check — it *skipped* one.
+
+  `aiDashboardGenerator.generateDashboardWithModel` omitted it. So an analyst a
+  tenant administrator had deliberately restricted to `log_search` could still
+  POST to `/api/custom-dashboards/ai-generate` and get HTTP 200 with
+  `modelInvoked: true`: a model-backed dashboard draft, the prompt sent to the
+  configured provider, and the tenant's AI budget spent on a capability nobody
+  granted. The call also fell through to the generic fallback model rather than
+  the tenant's assignment for the task.
+
+  This is the same conflation `server/aiAclState.ts` exists to prevent, one level
+  up. That file stopped "no restriction" and "no answer" being the same value;
+  this stops "no restriction" and "no question asked" being the same value. Three
+  changes, so the instance and the class both close:
+
+  - `dashboard_generation` is registered in `AI_TASK_TYPES` — the canonical list
+    the assignment table's own enum derives from — and the generator names it.
+  - `isTaskAllowedForUser` no longer short-circuits on an absent task. It falls
+    through to the ACL like any other value, where an unrestricted user still
+    passes and a restricted one does not, because no grant can name a task that
+    was never named.
+  - `chat()` drops the `taskType &&` conjunct, so a user-attributed call is
+    always checked. The next caller that forgets its task is denied rather than
+    silently ungoverned.
+
+  Unrestricted users are unaffected in every case.
+
+- **The network-segment CSV importer accepted ranges the API rejects.** It
+  hand-built its row and passed it straight to storage, so
+  `networkRange: "not-a-cidr"` imported as a *success* with no row error while
+  `POST /api/network-segments` rejected the identical value with 400.
+
+  This one is 2.1189.0's. That release routed the *asset* importer through its
+  shared schema and its commit message claimed both importers were closed; only
+  one was. The segment importer now parses through `insertNetworkSegmentSchema`
+  before any insert, and a rejected row reports a field-level error and is
+  counted as failed rather than imported.
+
+### Added
+
+- `tests/v79-task-acl-and-import-parity.test.ts` (33), wired into the DB-backed CI
+  job. Section A is behavioural against a real mock model endpoint and a real ACL
+  row: an allowed call returns the model's content, a denied one returns `null`,
+  so "was a model actually invoked" is observed rather than asserted about
+  internals. With the fix reverted, `restricted user: a call that names NO task
+  invokes no model` goes red — the model really was reached. Section B runs the
+  shipped segment schema on the report's literal values. Section C is structural
+  and says so: an AST walk proving both CSV importers reach their insert schema
+  before storage and record a row-level failure instead of counting a rejected
+  row as imported. Driving an importer for real needs a multipart upload on an
+  authenticated session against a live server, which the gate does not have.
+
+### Changed
+
+- The AI Task Assignments admin screen documents `dashboard_generation`: what it
+  controls, and what restricting it does — dashboard requests fall back to the
+  deterministic rule-based designer, with no model call and no prompt sent to the
+  provider.
+
 ## [2.1189.0] - 2026-08-30
 
 ### Fixed

@@ -159,6 +159,14 @@ export async function generateDashboardWithModel(
   try {
     reply = await aiModelProvider.chat(buildPrompt(prompt), {
       tenantId,
+      // A user-attributed AI call MUST name its task, or the per-user task
+      // allowlist has nothing to check: chat() used to run isTaskAllowedForUser
+      // only when BOTH userId and taskType were present, so omitting the task
+      // here did not fail an authorization check — it skipped one. An analyst
+      // deliberately restricted to `log_search` still got a model-backed
+      // dashboard draft, and the call fell through to the generic fallback model
+      // instead of the tenant's dashboard assignment (v79 V79-CR-002).
+      taskType: "dashboard_generation",
       userId: userId ?? undefined,
       maxTokens: 1600,
       temperature: 0.2,

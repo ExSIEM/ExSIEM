@@ -1499,6 +1499,8 @@ jobs:
         run: npx tsx tests/rate-limit-loopback-exempt.test.ts
       - name: "Per-user AI task ACL (granular feature allowlist)"
         run: npx tsx tests/ai-task-acl.test.ts
+      - name: "v79 task-ACL and import parity (an AI call that names NO task is governed like any other, so a log_search-only analyst cannot reach a model via dashboard generation; both CSV importers validate through the shared insert schema)"
+        run: npx tsx tests/v79-task-acl-and-import-parity.test.ts
       - name: "AI tenant lock (no cross-tenant model use)"
         run: npx tsx tests/ai-tenant-lock.test.ts
       - name: "Case command center (SOAR runs stamped with their case + recorded on its timeline, auto-case on every offense path, queue filters, UI panels)"

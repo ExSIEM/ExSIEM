@@ -72,6 +72,12 @@ const TASK_DETAILS: Record<string, { phase?: string; controls: string; details: 
     details: "When the built-in parsers don't recognize an incoming log, the model assigned here parses it into structured fields and identifies its format/vendor. It powers the auto-normalizer, the ingestion AI gate (which can auto-promote a newly discovered format into a reusable parser), and the /api/logs/normalize-auto and /api/logs/identify endpoints.",
     unassigned: "Ingestion still runs on the built-in rule-based parsers; truly unknown formats stay unparsed until a parser exists.",
   },
+  dashboard_generation: {
+    phase: "Dashboards",
+    controls: "AI-designed custom dashboards from a plain-English brief.",
+    details: "Drives \"describe the dashboard you want\" on Custom Dashboards — the model proposes widgets and the server validates them down to renderable widget types with computed positions. Restricting a user from this task means their dashboard requests are answered by the deterministic rule-based designer instead, with no model call and no prompt sent to the provider.",
+    unassigned: "Dashboard requests fall back to the built-in rule-based designer.",
+  },
   log_search: {
     phase: "Search",
     controls: "Natural-language log search and query assistance.",
