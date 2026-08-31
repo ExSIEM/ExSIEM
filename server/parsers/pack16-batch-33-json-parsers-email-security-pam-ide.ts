@@ -3420,7 +3420,30 @@ export function parseCiscoTalos(obj: any): NormalizedLog | null {
     source: "cisco-talos",
     level: conf >= 80 ? "error" : conf >= 50 ? "warn" : "info",
     category: "threat-intel",
-    message: `[Talos TI] ${obj.type}=${obj.indicator} threat=${obj.threat_type} conf=${conf}`,
+    // A threat-intel record exists to deliver an INDICATOR, and this one reached
+    // no `iocs` list at all — the one field the whole feed is for. Nothing could
+    // match a Talos domain against an observed DNS lookup or a proxy log.
+    //
+    // The `tags` and `description` were dropped with it, and they carry the
+    // FAMILY: "Qakbot C2 domain observed in AP invoice-lure campaign" is the
+    // finding, while `threat=Malware` is a category so broad it distinguishes
+    // nothing. A rule keyed on qakbot, or on C2, could not see this record.
+    message: [`[Talos TI] ${obj.type}=${obj.indicator}`,
+              `threat=${obj.threat_type}`, `conf=${conf}`,
+              Array.isArray(obj.tags) && obj.tags.length
+                ? `tags=${obj.tags.filter((t: any) => typeof t === "string").slice(0, 10).join(",")}` : "",
+              obj.description ? `— ${String(obj.description).slice(0, 300)}` : "",
+             ].filter(Boolean).join(" ").slice(0, 600),
+    iocs: (() => {
+      const ind = String(obj.indicator);
+      const kind = /^ip$/i.test(obj.type) ? "ip"
+        : /^domain$/i.test(obj.type) ? "domain"
+        : /^url$/i.test(obj.type) ? "url"
+        : /^sha256$/i.test(obj.type) || /^[0-9a-f]{64}$/i.test(ind) ? "sha256"
+        : /^md5$/i.test(obj.type) || /^[0-9a-f]{32}$/i.test(ind) ? "md5"
+        : /^file_hash$/i.test(obj.type) ? "hash" : undefined;
+      return kind ? [`${kind}:${ind.slice(0, 300)}`] : undefined;
+    })(),
     sourceIp: safeIp(obj.type === "ip" ? obj.indicator : undefined),
     // NO action. This product REPORTS; it permits and refuses nothing, so a
     // hardcoded verdict asserted a fact it never stated. `allow` is the more

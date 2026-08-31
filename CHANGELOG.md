@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1196.0] - 2026-08-31
+
+### Fixed
+
+- **A Dragos alert named the victim as the attacker.** In Dragos the asset is the OT device an alert is *about* — here a PLC that was written to — and its address was being recorded as the source of the traffic, inverting the direction of the event. The alert's own summary says the write came from an engineering workstation, an address that appeared nowhere else in the record and was discarded along with the summary. The asset is now the destination, an explicitly stated source still wins, and the summary is kept.
+- **A Defender XDR credential-dumping alert named neither its tool nor what it touched.** The title reads "Suspicious credential dumping activity"; the evidence names `procdump64.exe` and the description says the process was accessing LSASS memory. The rule for LSASS access needs both, and the message carried neither, so a genuine detection was invisible to it.
+- **A Microsoft Sentinel alert reported a category instead of a behaviour.** The alert name is generic; the description — "multiple failed sign-ins followed by a success" — is the actual finding and the only place it was stated. The message also printed an entity count of zero on records that carry no entity list at all.
+- **A Cisco Talos threat-intelligence record delivered no indicator.** The one field the feed exists for reached no indicator list, so a Talos domain could not be matched against an observed DNS lookup or proxy log. The tags and description went with it, and those name the malware family — the difference between "malware" and "Qakbot command-and-control".
+- **An Orca finding said malware was found but not what was found.** The file name lives in the record's details, which were dropped, leaving nothing to pivot on or to match against the next scan.
+
 ## [2.1195.0] - 2026-08-31
 
 ### Fixed

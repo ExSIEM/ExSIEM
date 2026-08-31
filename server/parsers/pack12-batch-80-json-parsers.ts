@@ -1075,7 +1075,16 @@ export function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
     source: "mdefender-xdr",
     level: sevMap[String(severity).toLowerCase()] ?? "warn",
     category: "edr",
-    message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}${evCmd ? ` cmd=${String(evCmd).slice(0, 500)}` : ""}`,
+    // …and the same holds for the FILE the evidence names and for Defender's own
+    // `description`. On the corpus alert the title is "Suspicious credential
+    // dumping activity" — which contains neither "lsass" nor a tool name — while
+    // evidence[0].fileName is `procdump64.exe` and the description reads "A
+    // process was observed accessing LSASS memory…". "LSASS Process Memory
+    // Accessed" (critical) needs BOTH `lsass` and a dumping indicator, and this
+    // message carried neither: a genuine credential-dump detection, with the
+    // tool named in the record, was dark to the rule written for it. The command
+    // line above was only half the evidence.
+    message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}${evFile ? ` file=${String(evFile).slice(0, 300)}` : ""}${evCmd ? ` cmd=${String(evCmd).slice(0, 500)}` : ""}${obj.description ? ` — ${String(obj.description).slice(0, 400)}` : ""}`,
     user: safeUser(userName || undefined),
     hostname: deviceName || undefined,
     sourceIp: safeIp(ev.find((e: any) => typeof e?.ipAddress === "string")?.ipAddress),

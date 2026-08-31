@@ -4327,6 +4327,19 @@ const covered = new Set<string>();
         candidates++;
         const got = (r as any)[s.slot];
         if (got !== undefined && got !== null && String(got) !== "") break;
+        // An address that landed in the OTHER address slot was not dropped — it
+        // was placed, and this gate is about values left empty. The header
+        // already adjudicates this shape for scan targets (Nuclei, Censys, where
+        // a bare `ip` is the thing being scanned); Dragos is the same case from
+        // the OT side, where `asset.ip` is the monitored device an alert is
+        // ABOUT — the PLC that was written to — and calling it the source
+        // inverts the direction and makes the victim look like the attacker.
+        // Checking the sibling slot decides that structurally instead of
+        // spending ratchet headroom on it.
+        if (s.slot === "sourceIp" || s.slot === "destinationIp") {
+          const other = s.slot === "sourceIp" ? (r as any).destinationIp : (r as any).sourceIp;
+          if (other !== undefined && other !== null && String(other) === String(v)) break;
+        }
         const id = pu + "|" + s.slot;
         if (seen.has(id)) break;
         seen.add(id);
@@ -4648,7 +4661,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 326;    // may only grow
+  const FIXED_FLOOR = 333;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -8979,6 +8992,101 @@ const covered = new Set<string>();
   ok(!yr("Jan 15 10:23:45 kdc01 krb5kdc[2314](info): AS_REQ (8 etypes) 10.0.0.5: ISSUE: "
          + "authtime 1673000000, etypes {rep=18}, jsmith@EXAMPLE.COM").startsWith("2023-01-06"),
     "3de: a ticket's authtime is not the log line's clock");
+}
+
+// ── 3df. The sentence the product wrote to say what happened ────────────────
+//
+// Swept for a vendor's own description / summary / details — prose the product
+// wrote to state the finding — reaching neither message nor fields. Most hits
+// were CVE reference text or remediation advice, which is the same on every
+// record that cites the CVE and adds nothing per event. These four carried the
+// finding itself, and in each case the title alone is a category.
+{
+  // Defender XDR: the title is "Suspicious credential dumping activity" — no
+  // "lsass", no tool name — while evidence[0].fileName is procdump64.exe and the
+  // description says "accessing LSASS memory". "LSASS Process Memory Accessed"
+  // (critical) needs BOTH `lsass` and a dumping indicator, and the message had
+  // neither: a real credential-dump detection, naming its tool, was dark.
+  const xdr: any = parseLogLine(JSON.stringify({
+    id: "da637472900382838869_1364969609", incidentId: 924524, severity: "High",
+    status: "New", detectionSource: "WindowsDefenderAtp", category: "CredentialAccess",
+    title: "Suspicious credential dumping activity",
+    description: "A process was observed accessing LSASS memory in a manner consistent with credential theft tooling.",
+    computerDnsName: "fin-ws-0421.corp.contoso.com", mitreTechniques: ["T1003.001"],
+    relatedUser: { userName: "m.okafor", domainName: "CONTOSO" },
+    evidence: [{ entityType: "File", sha1: "5f2b1c9a3d4e5f60718293a4b5c6d7e8f9012345",
+      sha256: "9c1f44e0f3b24a8e9d7c5b6a1f0e2d3849a7b6c5d4e3f201928374655a1b2c3d",
+      fileName: "procdump64.exe", filePath: "C:\\Users\\m.okafor\\Downloads" }] }));
+  ok(/procdump64\.exe/.test(String(xdr?.message)) && /LSASS/i.test(String(xdr?.message)),
+    `3df: the alert names its tool and what it touched (got ${xdr?.message})`);
+
+  // Microsoft Sentinel: the alert NAME is a category, the Description is the
+  // behaviour, and only the description says what was actually seen.
+  const sent: any = parseLogLine(JSON.stringify({
+    TenantId: "8f4a2c1d-3b7e-4d19-9c0a-2e5f6a7b8c9d", TimeGenerated: "2026-08-08T09:14:02Z",
+    DisplayName: "Suspicious authentication activity", AlertName: "Suspicious authentication activity",
+    AlertSeverity: "High", Description: "Multiple failed sign-ins followed by a success",
+    ProviderName: "Azure Sentinel", VendorName: "Microsoft", ProductName: "Azure Sentinel",
+    Status: "New", Tactics: "CredentialAccess", SystemAlertId: "9f2c-11ee", Type: "SecurityAlert" }));
+  ok(/Multiple failed sign-ins followed by a success/.test(String(sent?.message)),
+    `3df: Sentinel's description is the finding (got ${sent?.message})`);
+  // `entities=0` was printed on every record carrying no entity list — a count
+  // nobody supplied.
+  ok(!/entities=0/.test(String(sent?.message)),
+    `3df: no count is asserted where none was given (got ${sent?.message})`);
+
+  // Cisco Talos: a threat-intel record exists to deliver an INDICATOR, and it
+  // reached no iocs list at all — the one field the whole feed is for. The tags
+  // and description carry the FAMILY; `threat=Malware` is a category so broad it
+  // distinguishes nothing.
+  const talos: any = parseLogLine(JSON.stringify({
+    indicator: "invoice-payments-secure.example", type: "domain", threat_type: "Malware",
+    confidence: 90, tags: ["banking-trojan", "qakbot"], last_updated: "2026-08-08T14:22:31Z",
+    description: "Qakbot C2 domain observed in AP invoice-lure campaign" }));
+  ok((talos?.iocs ?? []).includes("domain:invoice-payments-secure.example"),
+    `3df: the indicator a TI feed exists to deliver is an indicator (got ${JSON.stringify(talos?.iocs)})`);
+  ok(/qakbot/i.test(String(talos?.message)),
+    `3df: …and the family it belongs to (got ${talos?.message})`);
+  // A type this parser does not recognise must not be labelled as though it did.
+  const talosOther: any = parseLogLine(JSON.stringify({
+    indicator: "something-else", type: "file_hash", threat_type: "Malware", confidence: 50 }));
+  ok((talosOther?.iocs ?? []).every((i: string) => !/^(ip|domain|url):/.test(i)),
+    `3df: an unrecognised indicator type is not mislabelled (got ${JSON.stringify(talosOther?.iocs)})`);
+
+  // Dragos: the summary is where the alert says what happened, and it names the
+  // ORIGINATING workstation — which appears nowhere else in the record.
+  const dragos: any = parseLogLine(JSON.stringify({
+    asset: { ip: "10.80.4.51", name: "PLC-LINE4-07" },
+    alert: { type: "Modbus Write to Coil from New Source", severity: "high",
+      summary: "First-seen Modbus write to PLC-LINE4-07 from engineering workstation 10.80.4.19" },
+    detected_at: "2026-08-08T14:22:31Z" }));
+  ok(/10\.80\.4\.19/.test(String(dragos?.message)),
+    `3df: the summary names the origin, and nothing else does (got ${dragos?.message})`);
+  ok(!/protocol=(\s|$)/.test(String(dragos?.message)),
+    `3df: no bare protocol= where the record carries none (got ${dragos?.message})`);
+  // The monitored ASSET was filed as the source. In Dragos the asset is the OT
+  // device the alert is ABOUT — here the PLC that was written TO — and calling
+  // it the source inverts the direction and makes the victim look like the
+  // attacker, which this repo's PowerShell 4104 parser already refuses to do.
+  ok(dragos?.sourceIp !== "10.80.4.51",
+    `3df: the PLC that was written to is not the source (got ${dragos?.sourceIp})`);
+  ok(dragos?.destinationIp === "10.80.4.51",
+    `3df: it is the destination (got ${dragos?.destinationIp})`);
+  // …and an explicit src still wins over the asset fallback.
+  const dragosSrc: any = parseLogLine(JSON.stringify({
+    asset: { ip: "10.80.4.51", name: "PLC-LINE4-07" }, src: { ip: "10.80.4.19" },
+    alert: { type: "Modbus Write to Coil from New Source", severity: "high" } }));
+  ok(dragosSrc?.sourceIp === "10.80.4.19" && dragosSrc?.destinationIp === "10.80.4.51",
+    `3df: a stated src is believed over the fallback (got ${dragosSrc?.sourceIp}/${dragosSrc?.destinationIp})`);
+
+  // Orca: the title is a category, `details` names the file.
+  const orca: any = parseLogLine(JSON.stringify({
+    state: { alert_severity: "high", status: "open", created_at: "2026-08-08T14:22:31Z" },
+    asset: { name: "pay-worker-14", cloud_account: "482915031744", cloud_provider: "aws" },
+    title: "Malware found on compute instance", model: "Malware",
+    details: "invoice_scan.exe sha256 7f83b165... flagged by 14 engines" }));
+  ok(/invoice_scan\.exe/.test(String(orca?.message)),
+    `3df: the record says WHAT was found (got ${orca?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

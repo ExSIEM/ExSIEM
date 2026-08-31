@@ -2858,9 +2858,30 @@ export function parseDragos(obj: any): NormalizedLog | null {
     source: "dragos",
     level: /critical|high/i.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
     category: "ot_security",
-    message: `[${sev}] ${obj.alert.type} asset=${obj.asset.name || obj.asset.ip} protocol=${obj.alert.protocol || ""}`,
-    sourceIp: safeIp(obj.src?.ip || obj.asset?.ip),
-    destinationIp: safeIp(obj.dst?.ip),
+    // `protocol=${… || ""}` rendered a bare `protocol=` on every record that
+    // does not carry one, and Dragos's own `summary` — which is where the alert
+    // says what actually happened — reached nothing. On the corpus record the
+    // summary is "First-seen Modbus write to PLC-LINE4-07 from engineering
+    // workstation 10.80.4.19": the originating workstation appears ONLY there.
+    message: [`[${sev}]`, obj.alert.type,
+              `asset=${obj.asset.name || obj.asset.ip}`,
+              obj.alert.protocol ? `protocol=${obj.alert.protocol}` : "",
+              obj.alert.summary ? `— ${String(obj.alert.summary).slice(0, 400)}` : "",
+             ].filter(Boolean).join(" ").slice(0, 600),
+    // The monitored ASSET was filed as the source. In Dragos the asset is the OT
+    // device the alert is ABOUT — here the PLC that was written to — and the
+    // record's own summary says the write came from elsewhere. Calling it the
+    // source inverts the direction and makes the victim look like the attacker,
+    // which the PowerShell 4104 parser in this repo already refuses to do for
+    // exactly this reason. An explicit `src` still wins; the asset falls back to
+    // the destination, never the source.
+    sourceIp: safeIp(obj.src?.ip),
+    destinationIp: safeIp(obj.dst?.ip || obj.asset?.ip),
+    fields: {
+      ...(obj.asset?.name ? { targetObject: String(obj.asset.name).slice(0, 128) } : {}),
+      ...(obj.alert?.type ? { findingType: String(obj.alert.type).slice(0, 96) } : {}),
+      ...(sev ? { vendorSeverity: String(sev).slice(0, 16) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "dragos",
   };
@@ -4108,7 +4129,18 @@ export function parseOrca(obj: any): NormalizedLog | null {
     source: "orca",
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "cloud_security",
-    message: `[${sev}] ${obj.title || obj.subject || obj.model}: asset=${obj.asset?.name || ""} account=${obj.asset?.cloud_account || ""}`,
+    // Orca's `details` names the FILE. The title is a category — "Malware found
+    // on compute instance" — and the details read "invoice_scan.exe sha256
+    // 7f83b165… flagged by 14 engines". Without them the record says malware was
+    // found and not what was found, so there is nothing to pivot on and nothing
+    // to deduplicate against the next scan. (The hash Orca prints here is
+    // already elided by the vendor, so it is not an indicator either way — the
+    // filename is what survives.)
+    message: [`[${sev}]`, `${obj.title || obj.subject || obj.model}:`,
+              obj.asset?.name ? `asset=${obj.asset.name}` : "",
+              obj.asset?.cloud_account ? `account=${obj.asset.cloud_account}` : "",
+              obj.details ? `— ${String(obj.details).slice(0, 300)}` : "",
+             ].filter(Boolean).join(" ").slice(0, 600),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "orca",
   };
