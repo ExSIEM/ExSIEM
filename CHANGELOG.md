@@ -3,6 +3,80 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1197.0] - 2026-08-31
+
+### Detection rules — the persistence cluster
+
+Six rules retired as duplicates, thirteen rewritten. Five of the six pairs had the
+same MITRE technique, category and severity under two names, so a single event
+raised two alerts carrying one fact:
+
+- `Systemd Service Unit File Backdoor` → `Systemd Service Persistence on Linux`
+- `Windows AppInit DLL Hijacking` → `AppInit DLLs Persistence`
+- `Scheduled Task Created via API (No schtasks.exe)` → `Scheduled Task Created via API`
+- `SSH Authorized Key Added` → `SSH Authorized Keys Modified`
+- `Screensaver Hijacking for Persistence` → `Screensaver Hijacked for Persistence`
+- `Living-off-the-Land Binary (LOLBin) Abuse` → `LOLBAS Binary Chain with Network Access`
+
+Branches worth keeping were carried into the survivor before deletion
+(`Schedule.Service…CreateTask`, `rundll32` driving a `javascript:` URI, and
+`wmic process call create`, which has no URL at all).
+
+**Severity corrected.** `SSH Authorized Keys Added to Root` is named for root and
+shipped at critical, but its pattern matched an append to ANY user's
+`authorized_keys` — a developer adding their own laptop key paged someone at
+critical. It is now actually root-scoped; non-root key additions are covered at
+high by `SSH Authorized Keys Modified`.
+
+**A LOLBin name is not evidence.** `Living-Off-the-Land Binary Execution Chain`
+matched a bare alternation of binary names at a threshold of 3 per host. A healthy
+Windows desktop runs `rundll32` dozens of times an hour for control-panel applets
+and printer UI, and the rule was caught firing on a legitimate screensaver change
+whose only sin was that the writing process was `rundll32.exe`. The counter now
+only advances on a LOLBin reaching the network, a user-writable path, or a
+scriptlet, so a threshold of 3 means three abuses rather than three boots.
+
+**Duplicate alerts removed.** `Suspicious Base64 Encoded Command Execution` had
+two branches duplicating `Encoded PowerShell Execution` — which is CRITICAL and
+matches the same `-enc` command line — so every hit was a second, lower-severity
+alert with no new fact. Its other three branches were prose chains needing the log
+to contain the literal word `exec` next to `base64`. It now owns the lane the
+PowerShell rule does not cover: `certutil -decode`, a `base64 -d` piped into an
+interpreter, and an in-script `FromBase64String` handed to `IEX` or
+`Assembly.Load`.
+
+**Prose replaced with artefacts.** Thirteen rules moved off words the log would
+have to volunteer — persist, backdoor, malicious, tamper, weakened, anomaly,
+obfuscated — and onto what the technique leaves behind: a public key appended to
+`authorized_keys`, `PermitRootLogin yes` written to `sshd_config`, a DLL path
+arriving in the `AppInit_DLLs` value, `SCRNSAVE.EXE` pointed at a `.exe`, a
+base64 blob in a scheduled task's action, a script host writing `Normal.dotm`.
+
+Several rewrites are shaped by a specific benign case, each now a decoy in the
+corpus: a legitimate screensaver IS a `.scr` (and the Sysmon record carries the
+writing process's own `.exe` a few dozen characters later); Word rewrites
+`Normal.dotm` on nearly every clean exit; `PasswordAuthentication yes` is a
+shipped default on several distributions; a compliance report about
+`AppInit_DLLs`, `SCRNSAVE.EXE` and `Normal.dotm` contains all three strings and
+zero findings; and `Accepted publickey … authorized_keys` is what sshd logs on an
+ORDINARY successful key login — a retired rule alerted on every keyed SSH session
+in the estate.
+
+### Gates
+
+- **New invariant 853** — no shipped rule fires on an ordinary LOLBin invocation.
+  The false-positive bench excludes threshold rules by design, so the twelve new
+  decoys score zero there and this fix would otherwise have shipped with no gate
+  at all. Shown to fail: restoring the bare-name condition turns all three checks
+  red. Rules AND their conditions, so a rule only counts when EVERY condition
+  matches — testing them independently reported four rules and all four were
+  false.
+- **Prose-chain ratchet 692 → 681**, shown to fail at 680.
+- Detection efficacy **1,059 → 1,077 scenarios**, all detected (floor 636).
+- Benign corpus **+12 decoys**; false-positive rate **0.00%**.
+- Alert multiplicity **1.48 → 1.46** with coverage **775 → 992** — a certutil
+  download raised five alerts before this batch and now raises three.
+
 ## [2.1196.0] - 2026-08-31
 
 ### Fixed
