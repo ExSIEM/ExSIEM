@@ -1159,6 +1159,64 @@ export function parseMimecastB233Json(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
+// Proofpoint Protection Server (PPS) filter log — the MTA's own decision record.
+//   <iso-ts> mx1 filter_instance1[24815]: rprt s=abcd1234 mod=session cmd=data
+//   connection=e5f6a1b2 hops-ip=203.0.113.45 module=access rule=allowed action=continue
+//
+// This had no parser. The nearest Proofpoint syslog parsers are for OTHER
+// products — TAP, Security Awareness, and Essentials (`ProofpointESSEG`) — and
+// widening one of those to swallow a PPS record would be the wrong-product claim
+// this tree has already had to unwind several times. So: its own parser, gated
+// on PPS's own `rprt`/`mod=`/`module=` reporting vocabulary, which no other
+// vendor here emits. Before this, both labelled corpus records reached the
+// generic key-value parser, where a `rule=reject` on a recipient-unknown probe
+// looked like any other line.
+export function parseProofpointPpsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\b(?:filter_instance\d*|pfilter)\[\d+\]:/i.test(line)) return null;
+  if (!/\brprt\s+s=/i.test(line) || !/\bmod=\w+/i.test(line) || !/\bmodule=\w+/i.test(line)) return null;
+  const kv = (k: string) => line.match(new RegExp(`\\b${k}=\\s*"([^"]*)"`, "i"))?.[1]
+    ?? line.match(new RegExp(`\\b${k}=([^\\s]+)`, "i"))?.[1];
+  const rule = kv("rule");
+  const action = kv("action");
+  const reason = kv("reason") ?? line.match(/\breason="([^"]*)"/i)?.[1];
+  const hopsIp = line.match(/\bhops-ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const cmd = kv("cmd");
+  const sessionId = line.match(/\brprt\s+s=(\S+)/i)?.[1];
+  // PPS states its own verdict in `action` / `rule`. `continue` means the
+  // message carried on through the pipeline; reject/discard/quarantine are
+  // refusals. This is reported, not inferred.
+  const refused = /reject|discard|quarantin|block|defer/i.test(`${action ?? ""} ${rule ?? ""}`);
+  return {
+    timestamp: extractTimestamp(line),
+    source: "proofpoint-pps",
+    level: refused ? "warn" : "info",
+    category: "email_security",
+    message: ["Proofpoint PPS",
+              cmd ? `cmd=${cmd}` : "",
+              kv("module") ? `module=${kv("module")}` : "",
+              rule ? `rule=${rule}` : "",
+              action ? `action=${action}` : "",
+              hopsIp ? `hops-ip=${hopsIp}` : "",
+              reason ? `reason="${reason.slice(0, 200)}"` : "",
+             ].filter(Boolean).join(" ").slice(0, 500),
+    // hops-ip is the CONNECTING MTA — the sending side of the SMTP conversation,
+    // and the address a mail-abuse rule pivots on.
+    sourceIp: safeIp(hopsIp),
+    hostname: extractHostname(line),
+    action: refused ? "block" : action ? "allow" : undefined,
+    fields: {
+      ...(rule ? { policyName: rule.slice(0, 64) } : {}),
+      ...(reason ? { failureReason: reason.slice(0, 200) } : {}),
+      ...(sessionId ? { sessionId: sessionId.slice(0, 64) } : {}),
+      ...(cmd ? { operation: cmd.slice(0, 32) } : {}),
+      ...(refused ? { outcome: "blocked" } : {}),
+    },
+    rawLine: line,
+    parserUsed: "parseProofpointPpsSyslog",
+  };
+}
+
 export function parseProofpointB233Syslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("ProofpointESSEG") && !line.includes("proofpoint_esseg") && !line.includes("proofpoint.com/esseg")) return null;

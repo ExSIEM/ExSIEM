@@ -2365,21 +2365,65 @@ export function parseRadwareAppWallSyslog(line: string): NormalizedLog | null {
 //   fortiweb: type=attack main_type="SQL Injection" sub_type=blind src=198.51.100.44 action=Alert_&_Deny policy=main_policy
 export function parseFortiWebSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(line)) return null;
-  if (!/\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(line)) return null;
-  const mainType = line.match(/\bmain_type="?([^",\n]+)"?/i)?.[1];
+  // A real FortiWeb attack log names no product at all: it identifies itself by
+  // `device_id=FV-…` (FV is FortiWeb's model prefix, against FortiGate's FG and
+  // FortiAnalyzer's FAZ) plus FortiWeb's `log_id=`, and it spells the event
+  // `type=`/`subtype=` rather than `main_type=`/`sub_type=`. Both guards
+  // rejected it, so two labelled corpus records — a WAF signature detection and
+  // a cross-site-scripting block — reached the GENERIC key-value parser: no WAF
+  // category, no attack subtype, no policy, no destination.
+  const fwebDevice = /\bdevice_id\s*=\s*"?FV-/i.test(line) && /\blog_id\s*=/i.test(line);
+  if (!fwebDevice && !/\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(line)) return null;
+  if (!fwebDevice && !/\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(line)) return null;
+  const kv = (k: string) => line.match(new RegExp(`\\b${k}\\s*=\\s*"([^"]*)"`, "i"))?.[1]
+    ?? line.match(new RegExp(`\\b${k}\\s*=\\s*([^\\s,]+)`, "i"))?.[1];
+  const mainType = kv("main_type") ?? kv("type");
+  const subType = kv("sub_type") ?? kv("subtype");
   const srcIp = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
-  const action = line.match(/\baction=([^\s,&]+)/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
-  const level = /Deny|Block|Alert.*Deny/i.test(action || "") ? "warn" : "info";
+  const dstIp = line.match(/\bdst=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstPort = kv("dst_port");
+  const action = kv("action");
+  const policy = kv("policy");
+  const httpUrl = kv("http_url");
+  const sevLevel = kv("severity_level");
+  // `Alert_Deny` and `Deny` are both refusals; `Alert` alone only reported.
+  const isBlock = /deny|block|drop/i.test(action || "");
+  const level: "error" | "warn" | "info" =
+    isBlock || /high|critical/i.test(sevLevel || "") ? "warn" : "info";
   return {
     timestamp: new Date().toISOString(),
     source: "fortiweb",
     level,
     category: "waf",
-    message: `FortiWeb ${action || "event"}: ${mainType || "unknown"} from ${srcIp || "unknown"}${policy ? " policy=" + policy : ""}`,
+    // FortiWeb's own `msg=` names the attack — "SQL Injection detected in
+    // parameter", "XSS attack blocked" — and the protocol and destination port
+    // are what a firewall-style rule pivots on. Routing this record away from
+    // the generic key-value parser dropped all three the first time round, which
+    // cost four rule matches; a record must not lose detections by reaching the
+    // parser written for it.
+    message: [`FortiWeb ${action || "event"}:`,
+              kv("msg") ? `${kv("msg")}` : "",
+              mainType || "unknown",
+              subType ? `subtype=${subType}` : "",
+              srcIp ? `from ${srcIp}` : "",
+              dstIp ? `to ${dstIp}` : "",
+              dstPort ? `dport=${dstPort}` : "",
+              kv("proto") ? `proto=${kv("proto")}` : "",
+              httpUrl ? `url=${httpUrl.slice(0, 200)}` : "",
+              policy ? `policy=${policy}` : "",
+              sevLevel ? `severity=${sevLevel}` : "",
+             ].filter(Boolean).join(" ").slice(0, 500),
     sourceIp: safeIp(srcIp),
-    action: action?.toLowerCase(),
+    destinationIp: safeIp(dstIp),
+    port: safePort(dstPort ? parseInt(dstPort, 10) : undefined),
+    action: isBlock ? "block" : action?.toLowerCase(),
+    fields: {
+      ...(subType ? { findingType: subType.slice(0, 96) } : {}),
+      ...(policy ? { policyName: policy.slice(0, 96) } : {}),
+      ...(sevLevel ? { vendorSeverity: sevLevel.slice(0, 16) } : {}),
+      ...(httpUrl ? { requestUrl: httpUrl.slice(0, 400) } : {}),
+      ...(isBlock ? { outcome: "blocked" } : {}),
+    },
     rawLine: line,
     parserUsed: "fortiweb-syslog",
   };

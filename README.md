@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1198.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,386 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1199.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,380 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,884 log parsers · 1,386 detection rules mapped to MITRE ATT&CK
-(1,306 out-of-box · 49 cloud · 31 AI/MCP), of which **1,365 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,380 detection rules mapped to MITRE ATT&CK
+(1,300 out-of-box · 49 cloud · 31 AI/MCP), of which **1,359 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
@@ -168,7 +168,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1198.0)** — **Platform telemetry is not tenant telemetry.** v81 found five routes handing an ordinary analyst the node's own counters — pipeline totals, ingest rate, host CPU model and load, heap, uptime, the file tailer. In a multi-tenant or MSSP deployment those read as another tenant's operational volume. Sweeping for the underlying call sites rather than the reported paths found **eight routes, nine paths**: `/api/storage/stats`, `/api/siem/metrics/realtime` and `/api/siem/metrics/performance` — which also returned the process **PID, Node version and host platform** — had the same hole and were in no report. The rule is now stated once, in `server/platformTelemetryScope.ts`: tenant-derived counts are available to any authenticated user, platform/node/process telemetry needs `admin`. Four routes that return nothing but platform data are admin-gated; the five that mix keep serving their tenant half and drop the platform half, because `/api/system-status` alone has six callers and one is the app shell on every page. Withheld fields are **absent, never zeroed** — every consumer in this client coerces `undefined` to `0`, so blanking `eps` would have told an analyst the platform ingested nothing; responses now carry `telemetryScope` and the Detection Pipeline panel and dashboard ingest tile render an explicit admin-required state instead of a green zero. `/api/system/gate-stats`'s hand-rolled role check became the shared middleware — it was correct, but a duplicated comparison is invisible to any audit of middleware chains, which is how these went unnoticed twice. `tests/platform-telemetry-scope.test.ts` (83) **enumerates the call sites from source**, so a ninth route fails CI without anyone remembering this file: shown red for an ungated new route, for a zero-fill instead of a delete, for an un-gated reported route, and for the client rendering zeros again. A fifth red-proof covers a bug the structural check first missed and only a live probe caught — `/api/siem/metrics/realtime` served platform EPS from its 15-second cache-hit path while the miss path was scoped. v81 also re-verified all three v80 fixes holding in a live runtime.
+> **Latest (2.1199.0)** — **Vendors whose real records reached no vendor parser.** The check that a labelled record reaches its vendor's parser had quietly stopped enforcing anything, and six real vendor logs — Zscaler ZIA web, FortiWeb attacks, Proofpoint PPS mail — were landing in the generic key-value fallback. All three are now parsed by name, and a Confluence audit record reports the person who acted rather than their row number.
+
+> **2.1198.0**: Two TRIPLICATE clusters, found by listing every rule name for one technique rather than reading rules one at a time. **Five** cron rules matched one crontab edit; **three** Startup-folder rules shared a single prose chain written out three times. Seven retired into two survivors, and the survivors rewritten to read the artefact — auditd's `key=cron_modify`, crontab's own `BEGIN EDIT`, a payload extension in the Startup path. `Cron Job Added by Non-Root User` had last release's defect again: the name promises a user check the pattern never performs. Two of the fixes are for bugs in this batch's own first draft, both caught by running the drafts through the pipeline: the Startup rule fired on `Teams.lnk` and on `notes.txt`, because a Sysmon `FileCreate` names the WRITING process first and puts an `.exe` within 90 characters of the Startup path on every record.
 
 > **2.1197.0**: The persistence cluster shipped five techniques under two names each — SSH authorized_keys, sshd_config, AppInit DLLs, screensaver hijacking, scheduled-task-via-COM — so one event raised two alerts that said the same thing. Six duplicates retired into their survivors, and thirteen rules rewritten off prose (`systemd.*service.*persist.*malware`) onto the artefact the technique actually leaves. `SSH Authorized Keys Added to Root` was paging at **critical** for any user's key, not root's. `Living-Off-the-Land Binary Execution Chain` counted a bare `rundll32` at a threshold of 3 per host — which a healthy desktop reaches inside an hour — and was caught firing on a legitimate screensaver change.
 
@@ -6686,7 +6688,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,306 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,300 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6814,7 +6816,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,306 out-of-box correlation rules, 3,884 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,300 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6886,7 +6888,7 @@ is honest — and the docs say so in the same words.
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,884 parsers, all formats)    │
+  ──────────────────►  Log Parser (3,885 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
@@ -6991,7 +6993,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,306 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,300 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **49 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
@@ -7000,7 +7002,7 @@ is honest — and the docs say so in the same words.
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,884 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,885 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
@@ -7008,7 +7010,7 @@ is honest — and the docs say so in the same words.
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,884 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,885 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 

@@ -795,21 +795,6 @@ export const RULES_PACK06: SeedRule[] = [
 
   // ── Linux & Unix Specific Threats ─────────────────────────────────────────
   {
-    name: "Linux Cron Job Persistence Added",
-    description: "Detects addition of malicious cron jobs for persistent execution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(crontab.*new.*entry.*suspicious|/etc/cron\\.d.*new.*file|cron.*job.*wget.*curl.*exec|crontab.*malicious.*add|/etc/crontab.*modified.*unauth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Linux Cron Job Persistence Mechanism Added",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.003"],
-  },
-  {
     name: "Linux Capabilities Abuse for Privilege Escalation",
     description: "Detects exploitation of Linux capabilities (CAP_NET_RAW, CAP_SYS_ADMIN) for privilege escalation.",
     ruleType: "pattern_match",

@@ -4350,7 +4350,7 @@ const covered = new Set<string>();
   }
   ok(candidates > 300,
     `3au: the sweep found slot candidates to check (${candidates}) — a sweep over nothing passes vacuously`);
-  const SLOT_GAP_CEILING = 9;   // may only shrink; see the adjudication above
+  const SLOT_GAP_CEILING = 8;   // may only shrink; see the adjudication above
   ok(gaps.length <= SLOT_GAP_CEILING,
     `3au: parsers leaving a canonical slot empty ${gaps.length} <= ceiling ${SLOT_GAP_CEILING} ` +
     `(new: ${gaps.slice(0, 4).join(", ")})`);
@@ -4661,7 +4661,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 333;    // may only grow
+  const FIXED_FLOOR = 339;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9087,6 +9087,119 @@ const covered = new Set<string>();
     details: "invoice_scan.exe sha256 7f83b165... flagged by 14 engines" }));
   ok(/invoice_scan\.exe/.test(String(orca?.message)),
     `3df: the record says WHAT was found (got ${orca?.message})`);
+}
+
+// ── 3dg. Vendors whose real records reach no vendor parser ──────────────────
+//
+// tests/parser-corpus.test.ts asserts that a record labelled with a vendor
+// reaches that vendor's parser. Its generic-parser list was an EXACT-match set
+// containing "kv", and the generic key-value parser reports itself as
+// "kv-generic" — so six labelled vendor cases fell through to it and the gate
+// passed for years. Fixed there; pinned here, because each of the three vendors
+// was gated on a product-name token its real records do not carry.
+{
+  // Zscaler's NSS web feed names no product and uses the flat NSS field names,
+  // so it reached the generic parser: source "kv", category "firewall", and
+  // `threatname` — the malware family on a blocked record — extracted nowhere.
+  const zia: any = parseLogLine(
+    'datetime="2026-07-02 14:23:11" user="jdoe@example.com" action="Blocked" reason="Malware" '
+    + 'url="http://malware.example.com/x.exe" urlcategory="Malware Sites" '
+    + 'urlsupercategory="Security Risk" appname="General Browsing" clientip="10.10.10.10" '
+    + 'serverip="203.0.113.9" requestmethod="GET" responsecode="403" useragent="Mozilla/5.0" '
+    + 'threatname="Win32.Trojan.Generic" department="IT"');
+  ok(zia?.parserUsed === "parseZscalerZIASyslog",
+    `3dg: the ZIA web feed reaches the ZIA parser (got ${zia?.parserUsed})`);
+  ok(zia?.category === "web-security" && zia?.fields?.threatName === "Win32.Trojan.Generic",
+    `3dg: …with the malware family it named (got ${zia?.category}/${JSON.stringify(zia?.fields)})`);
+  // Zscaler writes the literal "None" when there is no threat; that is not one.
+  const ziaClean: any = parseLogLine(
+    'datetime="2026-07-02 14:26:40" user="asmith@example.com" action="Allowed" reason="Allowed" '
+    + 'url="https://www.example.com/" urlcategory="Professional Services" '
+    + 'urlsupercategory="Business and Economy" appname="General Browsing" clientip="10.10.10.11" '
+    + 'serverip="93.184.216.34" threatname="None" department="Sales"');
+  ok(!ziaClean?.fields?.threatName && ziaClean?.level === "info",
+    `3dg: threatname="None" is not a threat (got ${JSON.stringify(ziaClean?.fields)})`);
+
+  // FortiWeb identifies itself by device_id=FV- (its model prefix) and log_id=,
+  // and spells the event type=/subtype=, not main_type=/sub_type=.
+  const fweb: any = parseLogLine(
+    'date=2026-07-02 time=14:23:11 device_id=FV-1KD3R16800012 log_id=20000010 type=attack '
+    + 'subtype="waf_signature_detection" pri=alert severity_level=High proto=tcp service=https '
+    + 'action=Alert_Deny policy="prod_web" src=203.0.113.44 src_port=51022 dst=10.0.0.80 '
+    + 'dst_port=443 http_method=post http_url="/index.php" msg="SQL Injection detected in parameter"');
+  ok(fweb?.parserUsed === "fortiweb-syslog",
+    `3dg: a FortiWeb attack log reaches FortiWeb (got ${fweb?.parserUsed})`);
+  // Routing a record to its own parser must not COST detections: the generic
+  // dump exposed the vendor's msg=, the protocol and the port, and the first
+  // version of this fix dropped all three and lost four rule matches.
+  ok(/SQL Injection detected in parameter/.test(String(fweb?.message)),
+    `3dg: FortiWeb's own description of the attack survives (got ${fweb?.message})`);
+  ok(/dport=443/.test(String(fweb?.message)) && /proto=tcp/i.test(String(fweb?.message)),
+    `3dg: …and the port and protocol a firewall rule pivots on (got ${fweb?.message})`);
+  ok(fweb?.destinationIp === "10.0.0.80" && fweb?.port === 443
+     && fweb?.fields?.findingType === "waf_signature_detection",
+    `3dg: …as columns (got ${fweb?.destinationIp}/${fweb?.port}/${JSON.stringify(fweb?.fields)})`);
+  // …and one match this record SHOULD lose. While it was being dumped raw, the
+  // "Log Injection Attack" rule matched it through `log.*inject` — because the
+  // dump contained `log_id=20000010` and, much later, the word "Injection". A
+  // device field named log_id followed by an unrelated SQLi finding is not a
+  // log-injection attack; the unbounded `.*` simply spanned the gap. Writing a
+  // purposeful message instead of echoing the line removed the false positive,
+  // and it must stay removed.
+  {
+    const li = (OUT_OF_BOX_RULES as any[]).find((r) => r?.name === "Log Injection Attack");
+    const tests = (li?.conditions ?? []).filter((c: any) => c?.field === "message").map((c: any) => {
+      const v = String(c.value); const b = v.replace(/^\(\?i\)/, "");
+      const re = new RegExp(b, "i");
+      return c.operator === "not_regex" ? (m: string) => !re.test(m) : (m: string) => re.test(m);
+    });
+    ok(tests.length > 0 && !tests.every((t: any) => t(String(fweb?.message))),
+      `3dg: a SQLi WAF record is not a log-injection attack (got ${fweb?.message})`);
+  }
+
+  // Proofpoint PPS had no parser at all. The nearest Proofpoint syslog parsers
+  // are for OTHER products (TAP, Security Awareness, Essentials), and widening
+  // one of those would be a wrong-product claim.
+  const pps: any = parseLogLine(
+    "2026-07-02T15:07:11.220110+00:00 mx2 pfilter[24990]: rprt s=xyz9988 mod=session cmd=rcpt "
+    + 'connection=aabbccdd hops-ip=193.29.13.44 module=access rule=reject action=reject '
+    + 'reason="Recipient rejected: user unknown"');
+  ok(pps?.parserUsed === "parseProofpointPpsSyslog",
+    `3dg: a PPS filter log reaches its own parser (got ${pps?.parserUsed})`);
+  ok(pps?.sourceIp === "193.29.13.44" && pps?.action === "block",
+    `3dg: the connecting MTA and PPS's own verdict (got ${pps?.sourceIp}/${pps?.action})`);
+  ok(pps?.fields?.failureReason === "Recipient rejected: user unknown",
+    `3dg: …and why it refused (got ${JSON.stringify(pps?.fields)})`);
+  // A message PPS let through is not a refusal.
+  const ppsOk: any = parseLogLine(
+    "2026-07-02T14:22:31.481920+00:00 mx1 filter_instance1[24815]: rprt s=abcd1234 mod=session "
+    + "cmd=data connection=e5f6a1b2 hops-ip=203.0.113.45 msg=1of1 fromorg=example.net "
+    + "routes=default,acl-known-open module=access rule=allowed action=continue");
+  ok(ppsOk?.action === "allow" && ppsOk?.level === "info",
+    `3dg: action=continue is not a block (got ${ppsOk?.action}/${ppsOk?.level})`);
+
+  // Confluence reads author/page/content as OBJECTS; the audit shape sends
+  // strings. `obj.author?.accountId` on a string is undefined, so the chain fell
+  // through to `userId` — a NUMBER — and the record reported `author=1` with an
+  // empty user column, because a numeric id is not a user.
+  const conf: any = parseLogLine(JSON.stringify({
+    type: "page", eventType: "page_viewed", event: "page_viewed", author: "jdoe",
+    userId: 1, spaceKey: "FIN", space: "Finance", page: "Q3 Forecast",
+    content: "…", ip: "10.0.0.5" }));
+  ok(conf?.user === "jdoe",
+    `3dg: the record names the person, not a row number (got ${conf?.user})`);
+  ok(/page="Q3 Forecast"/.test(String(conf?.message)),
+    `3dg: …and the page an audit record exists to identify (got ${conf?.message})`);
+  ok(!/author=1\b/.test(String(conf?.message)) && !/page=""/.test(String(conf?.message)),
+    `3dg: no numeric author and no empty page (got ${conf?.message})`);
+
+  // Zscaler ZIA JSON: `deviceName` is in the parser's own guard and reached no
+  // column, so every ZIA web record arrived with no host attribution.
+  const ziaJson: any = parseLogLine(JSON.stringify({
+    url: "http://malware-c2.example/beacon", action: "Blocked", time: "2026-08-01T10:00:00Z",
+    user: "jdoe@acme.example", clientip: "203.0.113.5", deviceName: "WKS-4412" }));
+  ok(ziaJson?.hostname === "WKS-4412",
+    `3dg: the device a ZIA record names is the host (got ${ziaJson?.hostname})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

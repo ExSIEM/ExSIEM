@@ -3,21 +3,94 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1198.0] - 2026-08-31
+## [2.1199.0] - 2026-08-31
 
 ### Fixed
-- **DEF-81-001 — process-wide telemetry readable by non-administrators.** Eight routes (nine paths) returned node-, host- or cluster-scope counters to any authenticated user: `/api/system-status` (+ `/api/system/status`), `/api/dashboard/live-stats`, `/api/metrics/sources`, `/api/system/performance`, `/api/file-watch-stats`, plus three the v81 report did not name — `/api/storage/stats`, `/api/siem/metrics/realtime` and `/api/siem/metrics/performance` (which also exposed the process PID, Node version and host platform).
-- Pure-platform routes now require `admin`/`superadmin`: `/api/system/performance`, `/api/file-watch-stats`, `/api/siem/metrics/performance`, `/api/system/gate-stats`.
-- Mixed routes keep their tenant-derived fields for every authenticated user and omit the platform fields for non-admins: `/api/system-status`, `/api/dashboard/live-stats`, `/api/metrics/sources`, `/api/storage/stats`, `/api/siem/dashboard/summary`, `/api/siem/metrics/realtime`.
-- `/api/siem/metrics/realtime` applied the scope on its cache-miss path only; its 15-second cache-hit path refreshed and returned live platform EPS unredacted.
-- `/api/system/gate-stats` replaced a hand-rolled `["admin","superadmin"].includes(role)` check with the shared `requireAdmin` middleware.
 
-### Changed
-- Withheld platform fields are omitted rather than zeroed, and responses carry `telemetryScope: "platform" | "tenant"`. `ProcessingPipeline` renders an explicit administrator-required state, and the dashboard's Ingest Queue tile no longer reports a green "Empty" from a field the server declined to send.
-- New `server/platformTelemetryScope.ts` holds the policy; `docs/API.md` documents it.
+- **A test that had stopped testing.** The corpus audit asserts that a log line labelled with a vendor reaches that vendor's parser, and it recognised generic fallbacks from an exact-name list containing `kv`. The generic key-value parser calls itself `kv-generic`, so the check silently exempted it — and six real vendor records had been falling through to it. The matcher now recognises any generic parser regardless of suffix, and is itself verified.
+- **Zscaler ZIA web logs reached the generic parser.** Zscaler's feed names no product and uses its own flat field names, which the ZIA parser's guards rejected. Records arrived attributed to "kv" rather than Zscaler, categorised as firewall rather than web security, and with the malware family on a blocked page extracted into nothing. The literal `threatname="None"` is also no longer read as the name of a threat.
+- **FortiWeb attack logs reached the generic parser.** A FortiWeb record identifies itself by its device model prefix rather than by naming the product, so a WAF signature detection and a cross-site-scripting block were parsed as anonymous key-value pairs, losing the attack subtype, the policy and the destination.
+- **Proofpoint Protection Server mail logs had no parser at all.** Its filter log — which records the mail server's own accept or reject decision, and why — now has one, rather than being adopted by a parser written for a different Proofpoint product.
+- **A Confluence audit record named the person and reported a row number.** The parser expected structured objects for the author and the page; when the record supplies plain strings it fell back to a numeric user id, so the user column was empty and the page an audit record exists to identify came out blank.
+- **Zscaler ZIA records carried no device.** The device name was required for the parser to claim the record and then recorded nowhere, leaving every blocked URL with no machine to attribute it to.
 
-### Added
-- `tests/platform-telemetry-scope.test.ts` (83 checks) enumerates every route reading a platform-scope value from source and requires each to be admin-gated or redacted, including every telemetry-bearing exit within a handler.
+## [2.1198.0] - 2026-08-31
+
+### Detection rules — cron and the Startup folder
+
+Seven rules retired as duplicates, six rewritten. Both clusters were found by
+listing the library's rule names for one technique instead of reading rules one
+at a time — the same method that found the persistence pairs last release, run
+wider.
+
+**Cron: five rules, one technique.** All T1053.003, all threshold 1, all matching
+a single crontab edit. Four were prose chains — hijack, malicious,
+unauthori[sz]ed, backdoor, suspicious — and one of those wanted `wget` AND `curl`
+AND `exec` in that order, which no command line has. `Cron Job Added by Non-Root
+User` had exactly the defect `SSH Authorized Keys Added to Root` had last
+release: the name promises a user check that nothing in the pattern performs.
+
+- `Cron Job Added by Non-Root User` → `Linux Cron Persistence - Crontab Modified`
+- `Linux Cron Job Persistence Added` → same
+- `Linux Cron Job Hijacking` → same
+- `Cron Job Created for Persistence` → same
+
+The survivor was the only one built as cron-surface AND write-evidence rather
+than as a chain. The branches worth keeping from the retired four were carried
+across first: auditd's `key=cron_modify` and its `PATH` record, and crontab's own
+`BEGIN EDIT`. Syscall numbers were added to the write condition because an auditd
+FIM record names the file and never uses any of the English verbs it was reading.
+
+**Startup folder: three rules, one technique.** The same prose chain
+(`AppData.*Roaming.*Microsoft.*Windows.*Start.*Menu.*Programs.*Startup`) written
+out three times, differing only in which words sat between `AppData` and
+`Startup`.
+
+- `Startup Folder Backdoor Placed` → `Windows Startup Folder Persistence`
+- `Startup Folder Persistence Item Added` → `Windows Startup Folder Persistence`
+
+Raised to high on merge, where the other two already were.
+
+**Two bugs in this batch's own first draft**, both caught by running the drafts
+through the pipeline before writing gates:
+
+- The Startup rule also read the reverse direction, extension-then-path, for log
+  shapes that name the file first. It fired on `Teams.lnk` and on `notes.txt` —
+  because a Sysmon `FileCreate` names the WRITING process first, so
+  `Image: …\Update.exe TargetFilename: …\Startup\Teams.lnk` puts an `.exe` within
+  90 characters of the Startup path on every record, benign or not. Forward
+  direction only now.
+- `Office Application Startup Add-in` and `Office Template Macro Persistence` both
+  claimed `\XLSTART\` and double-alerted on one `.xll`. The template rule keeps
+  the template FILES — `Normal.dotm`, `PERSONAL.XLSB` — which is what T1137.001
+  is about; the directory belongs to the add-in rule.
+
+**A cron rule that fired on configuration management.** Puppet creating
+`/etc/cron.d/monitoring` satisfied both of the survivor's conditions, and an
+estate running puppet, chef or ansible writes `cron.d` on every run. The rule now
+carries a third condition excluding config-management provenance.
+
+**`Office Application Startup Add-in`** dropped its bare `HKCU…Addins` branch:
+Adobe, Zoom and Grammarly all write that key with `LoadBehavior 3` on a normal
+install, so at threshold 1 and high severity it was reading software deployment.
+What remains is the technique — a WLL, XLL or macro-enabled add-in landing in an
+Office `STARTUP`/`AddIns` directory, or an add-in registry entry pointing into a
+user-writable path, which an MSI-installed add-in never does.
+
+**`User Accessing Unusual Number of Distinct Resources`** dropped `\bgetobject`.
+The counter it feeds is 50 distinct resources per user, and `GetObject` is a COM
+instantiation, not a resource access — its dominant real-world appearance is a
+scriptlet payload, `mshta javascript:a=GetObject('script:http://…')`, which was
+caught feeding this counter while the analyst was looking at a LOLBin alert.
+
+### Gates
+
+- Detection efficacy **1,077 → 1,086 scenarios**, all detected (floor 636).
+- Benign corpus **+7 decoys**; false-positive rate **0.00%**. Shown to fail:
+  restoring the Startup reverse branch and dropping the cron config-management
+  guard takes the rate to **0.45%**, with all three decoys firing 100/100.
+- **Prose-chain ratchet 681 → 674**, shown to fail at 673.
+- Alert multiplicity holds at **1.46** with coverage **992 → 1,001**.
 
 ## [2.1197.0] - 2026-08-31
 

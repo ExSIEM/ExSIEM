@@ -810,20 +810,58 @@ export function parseNetskopeSSESyslog(line: string): NormalizedLog | null {
 // Zscaler ZIA internet access syslog
 export function parseZscalerZIASyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(line)) return null;
-  if (!/\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(line)) return null;
+  // Zscaler's actual NSS web feed carries NO product token and uses the flat NSS
+  // field names — `urlcategory=`, `urlsupercategory=`, `threatname=`, `appname=`
+  // — not the snake_case spellings this parser was written for. So the guards
+  // below rejected the real thing, and two labelled corpus records reached the
+  // GENERIC key-value parser instead: `source` came out as "kv", the category as
+  // "firewall" rather than web security, and `threatname` — the malware family
+  // on a blocked record — landed in no field at all.
+  //
+  // `urlsupercategory` is Zscaler's own field and belongs to no other vendor in
+  // this tree; the three-key alternative is there for feeds configured without
+  // it. This claims the NSS shape and nothing else.
+  const ziaNss = /\burlsupercategory\s*=/i.test(line)
+    || (/\burlcategory\s*=/i.test(line) && /\bappname\s*=/i.test(line) && /\bclientip\s*=/i.test(line));
+  if (!ziaNss && !/\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(line)) return null;
+  if (!ziaNss && !/\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(line)) return null;
+  const kv = (k: string) => line.match(new RegExp(`\\b${k}\\s*=\\s*"([^"]*)"`, "i"))?.[1]
+    ?? line.match(new RegExp(`\\b${k}\\s*=\\s*([^\\s,"]+)`, "i"))?.[1];
+  const urlCat = kv("url_category") ?? kv("urlcategory");
+  // "None" is Zscaler's literal for "no threat", not the name of one.
+  const rawThreat = kv("threat_name") ?? kv("threatname");
+  const threatName = rawThreat && !/^(none|n\/a|-)$/i.test(rawThreat) ? rawThreat : undefined;
+  const action = kv("action");
+  const user = kv("user");
+  const srcIp = kv("src_ip") ?? kv("clientip");
+  const dstIp = kv("serverip") ?? kv("dst_ip");
+  const url = kv("url");
+  const reason = kv("reason");
+  const isBlock = /block|deny|drop|quarantin/i.test(action ?? "");
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const urlCat = line.match(/url_category=(\S+)/i)?.[1];
-  const threatName = line.match(/threat_name=(\S+)/i)?.[1];
-  const action = line.match(/action=(\S+)/i)?.[1];
-  const user = line.match(/user=(\S+)/i)?.[1];
-  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
-  const level = /block|malware|botnet/i.test(action ?? "") || threatName ? "warn" : "info";
+  const level = isBlock || threatName ? "warn" : "info";
   return {
-    timestamp: ts, source: "zscaler-zia", level, category: "network",
-    message: `ZscalerZIA: category=${urlCat ?? "?"} action=${action ?? "?"}${threatName ? ` threat=${threatName}` : ""}`,
-    hostname: host, user, sourceIp: safeIp(srcIp), rawLine: line, parserUsed: "parseZscalerZIASyslog",
+    timestamp: ts, source: "zscaler-zia", level,
+    category: ziaNss ? "web-security" : "network",
+    message: ["ZscalerZIA:",
+              urlCat ? `category=${urlCat}` : "",
+              action ? `action=${action}` : "",
+              url ? `url=${url.slice(0, 200)}` : "",
+              user ? `user=${user}` : "",
+              threatName ? `threat=${threatName}` : "",
+              reason && reason !== action ? `reason=${reason}` : "",
+             ].filter(Boolean).join(" ").slice(0, 500),
+    hostname: host, user: safeUser(user),
+    sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp),
+    action: isBlock ? "block" : action ? "allow" : undefined,
+    fields: {
+      ...(threatName ? { threatName: threatName.slice(0, 128) } : {}),
+      ...(urlCat ? { findingType: urlCat.slice(0, 96) } : {}),
+      ...(url ? { requestUrl: url.slice(0, 400) } : {}),
+      ...(isBlock ? { outcome: "blocked" } : {}),
+    },
+    rawLine: line, parserUsed: "parseZscalerZIASyslog",
   };
 }
 

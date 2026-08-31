@@ -791,11 +791,24 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects files dropped in Windows Startup folders for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Startup.*folder.*new.*file.*drop|AppData.*Roaming.*Microsoft.*Windows.*Start.*Menu.*Programs.*Startup|All.*Users.*Startup.*new.*exe|startup.*folder.*persist.*add|Windows.*Startup.*drop.*malicious)" },
+      // Absorbs `Startup Folder Backdoor Placed` and `Startup Folder
+      // Persistence Item Added` -- three rules, one technique, one threshold,
+      // and the same prose chain written out three times. Raised from medium to
+      // high on merge, where the other two already were. Only the FORWARD
+      // direction is read, and the [^\n.\\] run forces the match to be the file
+      // dropped INTO the Startup folder. A first draft also read the reverse
+      // direction, extension-then-path, for log shapes that name the file first
+      // -- and it fired on Teams.lnk and on notes.txt, because a Sysmon
+      // FileCreate names the WRITING process first: `Image: ...\Update.exe
+      // TargetFilename: ...\Startup\Teams.lnk` puts an .exe within 90
+      // characters of the Startup path on every record, benign or not. .lnk and
+      // .url are absent for a separate reason: a shortcut in Startup is how
+      // Teams, OneDrive and half the corporate estate persist.
+      { field: "message", operator: "regex", value: "(?i)(Start[\\s_]?Menu\\\\Programs\\\\Startup\\\\[^\\n.\\\\]{0,60}\\.(?:exe|dll|scr|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|pif|jar|com)\\b|shell:startup\\\\?[^\\n.\\\\]{0,50}\\.(?:exe|dll|scr|bat|cmd|ps1|vbs|js|hta|pif)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "medium",
+    outputSeverity: "high",
     outputCategory: "Persistence",
     alertTitle: "File Dropped in Windows Startup Folder",
     mitreTactics: ["TA0003"],

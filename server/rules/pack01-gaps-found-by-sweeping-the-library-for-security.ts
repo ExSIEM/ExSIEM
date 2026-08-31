@@ -252,13 +252,21 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "A crontab was installed/replaced or a cron directory file was written with a downloader or shell payload — a standard Linux persistence foothold.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bcrontab|cron\\.d|cron\\.daily|cron\\.hourly|/etc/cron|/var/spool/cron)" },
-      // `nc ` had no left boundary, so it matched the TAIL of any word ending
-      // in "nc" before a space — maintenance, instance, sync, since, balance,
-      // performance — all of which appear routinely in cron output. Paired with
-      // a first condition that any line mentioning crontab satisfies, that made
-      // a HIGH-severity persistence alert fire on ordinary scheduled jobs.
-      { field: "message", operator: "regex", value: "(?i)(\\breplace|\\binstalled|\\bwritten|\\bcreated|\\bmodified|curl |wget |/bin/sh|/bin/bash|\\bbase64|python -c|perl -e|\\bnc )" },
+      // Absorbs four rules, all T1053.003, all threshold 1: `Cron Job Added by
+      // Non-Root User`, `Linux Cron Job Persistence Added`, `Linux Cron Job
+      // Hijacking` and `Cron Job Created for Persistence`. Five rules matched
+      // one crontab edit. This one survived because it was the only one built
+      // as cron-surface AND write-evidence rather than as a prose chain; the
+      // branches carried across are the ones that were real -- auditd's
+      // key=cron_modify and its PATH record, and crontab's own BEGIN EDIT.
+      // syscall numbers are in the second condition because an auditd FIM
+      // record names the file and never uses any of the English verbs. The
+      // third condition is the config-management guard: puppet creating
+      // /etc/cron.d/monitoring satisfied both of the others, and an estate
+      // running puppet, chef or ansible writes cron.d on every run.
+      { field: "message", operator: "regex", value: "(?i)(\\bcrontab|cron\\.d\\b|cron\\.(?:daily|hourly|weekly|monthly)|/etc/cron|/var/spool/cron|\\bkey=\"?[a-z_]{0,12}cron)" },
+      { field: "message", operator: "regex", value: "(?i)(\\breplace|\\binstalled|\\bwritten|\\bcreated|\\bmodif|BEGIN\\s+EDIT|new\\s+entry|curl\\s|wget\\s|/bin/sh|/bin/bash|\\bbase64|python\\s+-c|perl\\s+-e|\\bnc\\s|\\btee\\b|>>|syscall=(?:82|87|257|263|316))" },
+      { field: "message", operator: "not_regex", value: "(?i)(/Stage\\[[a-z]{2,12}\\]/|\\bensure:\\s|TASK\\s\\[|\\bansible\\b|\\bpuppet\\b|chef-client|Chef\\s+Client|salt-minion|saltstack|\\bterraform\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

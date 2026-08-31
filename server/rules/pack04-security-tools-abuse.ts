@@ -358,21 +358,6 @@ export const RULES_PACK04: SeedRule[] = [
 
   // ── Persistence via Startup Items ──────────────────────────────────────────
   {
-    name: "Startup Folder Persistence Item Added",
-    description: "Detects addition of executable files to Windows startup folders for user or all-users persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Startup.*folder.*new.*file|AppData.*Roaming.*Microsoft.*Windows.*Start.*Menu.*Programs.*Startup|ProgramData.*Microsoft.*Windows.*Start.*Menu.*Programs.*Startup.*\\.exe)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Executable Added to Startup Folder",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
-  {
     name: "Screensaver Hijacked for Persistence",
     description: "Detects modification of screensaver registry settings to point to malicious executables for persistence.",
     ruleType: "pattern_match",
@@ -401,7 +386,17 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects registration of malicious Office add-ins or templates for persistence executed when Office applications start.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Microsoft.*Office.*Excel.*Addins|office.*addin.*suspicious|xlstart.*malicious|\\.xlam.*new.*file|word.*startup.*new.*dotm|outlook.*addin.*new)" },
+      // Three of six branches were prose (office.*addin.*suspicious,
+      // xlstart.*malicious, word.*startup.*new.*dotm) and overlapped `Office
+      // Template Macro Persistence`, so the pair double-alerted on one file
+      // write. The bare HKCU...Addins branch is dropped too, for a different
+      // reason: Adobe, Zoom and Grammarly all write that key on a normal
+      // install, so at threshold 1 and high severity it was reading software
+      // deployment. What is left is the technique itself -- a WLL, XLL or
+      // macro-enabled add-in file landing in an Office STARTUP or AddIns
+      // directory, or an add-in registry entry pointing into a user-writable
+      // path, which an MSI-installed add-in never does.
+      { field: "message", operator: "regex", value: "(?i)(\\\\Microsoft\\\\(?:Word|Excel|PowerPoint|Office)\\\\(?:STARTUP|AddIns|XLSTART)\\\\[^\\n.\\\\]{0,60}\\.(?:wll|xll|dotm|xlam|ppam|xla|dll)\\b|\\\\Office\\\\[^\\n]{0,24}\\\\(?:Excel|Word|PowerPoint|Outlook|Access)\\\\Addins\\\\[^\\n]{0,90}(?:\\\\Temp\\\\|\\\\AppData\\\\|\\\\ProgramData\\\\|\\\\Users\\\\Public|%temp%|%appdata%|%public%))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

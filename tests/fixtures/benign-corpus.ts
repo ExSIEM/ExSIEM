@@ -1751,4 +1751,23 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: Process Create CommandLine: msiexec /i "C:\\Program Files\\Corp\\agent{i}.msi" /qn` },
   { id: "openssl-backup-decrypt", bucket: "clean", why: "A backup job decrypting last night's archive runs openssl enc -d. The base64 rule's openssl branch requires the output to be piped onward into something, because decrypting to a file is what backups do.",
     line: `<134>Aug 31 11:0{i}:00 lin0{i} backup: openssl enc -aes-256-cbc -d -in nightly{i}.tar.gz.enc -out /var/backups/nightly{i}.tar.gz` },
+
+  // ── 2.1198.0 — cron and the Startup folder ────────────────────────────
+  // The first four are the reason the cron survivor carries a third,
+  // config-management condition; the next two are why the Startup rule reads
+  // only the FORWARD direction.
+  { id: "cron-daily-anacron", bucket: "clean", why: "This runs on every Linux host in the estate, several times a day. It names /etc/cron.daily and nothing else — the surface without the write.",
+    line: `<134>Aug 31 12:0{i}:00 lin0{i} CRON: (root) CMD (test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.daily ))` },
+  { id: "cron-runparts-logrotate", bucket: "clean", why: "run-parts executing a stock daily job. Executing what cron.d holds is not modifying it.",
+    line: `<134>Aug 31 12:0{i}:00 lin0{i} run-parts: executing /etc/cron.daily/logrotate` },
+  { id: "cron-backup-append", bucket: "clean", why: "A nightly backup job redirecting with >>. The append operator is in the write condition, so this decoy checks that the cron SURFACE condition is what keeps it quiet — CRON[nnn] is not the crontab command.",
+    line: `<134>Aug 31 12:0{i}:00 lin0{i} CRON: (backup) CMD (/usr/local/bin/nightly{i}.sh >> /var/log/backup.log 2>&1)` },
+  { id: "puppet-creates-cron-d", bucket: "clean", why: "Configuration management writes /etc/cron.d on every run, and this line satisfies BOTH the cron-surface and the write-evidence conditions. It is the whole reason the rule carries a third condition excluding puppet, chef, ansible, salt and terraform provenance.",
+    line: `<134>Aug 31 12:0{i}:00 lin0{i} puppet: /Stage[main]/Cron::Config/File[/etc/cron.d/monitoring{i}]/ensure: created` },
+  { id: "startup-teams-shortcut", bucket: "clean", why: "Teams, OneDrive and half the corporate estate persist with a .lnk in Startup, which is why .lnk is not in the extension list. It also caught a worse bug: a first draft read the reverse direction too, and `Image: ...\\Update.exe TargetFilename: ...\\Startup\\Teams.lnk` puts an .exe within 90 characters of the Startup path on EVERY Sysmon FileCreate.",
+    line: `<134>Aug 31 12:0{i}:00 win1{i} sysmon: FileCreate Image: C:\\Program Files\\Teams\\Update.exe TargetFilename: C:\\Users\\user{i}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Teams.lnk` },
+  { id: "startup-plain-textfile", bucket: "clean", why: "A text file in Startup is not persistence — Windows will not run it. The dot-free run forces the matched extension to belong to the file dropped INTO Startup rather than to explorer.exe further along the record.",
+    line: `<134>Aug 31 12:0{i}:00 win1{i} sysmon: FileCreate Image: C:\\Windows\\explorer.exe TargetFilename: C:\\Users\\user{i}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\notes{i}.txt` },
+  { id: "office-addin-vendor-install", bucket: "clean", why: "Adobe, Zoom and Grammarly all write an Addins registry key with LoadBehavior 3 on a normal install. The bare HKCU...Addins branch was dropped because at threshold 1 and high severity it was reading software deployment; what remains requires the add-in to point into a user-writable path.",
+    line: `<134>Aug 31 12:0{i}:00 win1{i} sysmon: RegistryEvent (Value Set) TargetObject: HKCU\\Software\\Microsoft\\Office\\16.0\\Excel\\Addins\\AdobeAcrobat\\LoadBehavior Details: DWORD (0x00000003) Image: C:\\Program Files\\Adobe\\setup.exe` },
 ];
