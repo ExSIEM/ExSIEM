@@ -1580,21 +1580,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     mitreTechniqueIds: ["T1574.006"],
   },
   {
-    name: "Cron Job Added by Non-Root User",
-    description: "Detects creation or modification of cron jobs by non-privileged users, a common persistence technique.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(crontab.*-e|/var/spool/cron.*modified|/etc/cron\\.d/.*created|/etc/crontab.*modified)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "Suspicious Cron Job Created",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.003"],
-  },
-  {
     name: "SUID Binary Created or Modified",
     description: "Detects creation or modification of SUID/SGID binaries which can allow privilege escalation to root.",
     ruleType: "pattern_match",

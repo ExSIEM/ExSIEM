@@ -278,21 +278,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1548.001"],
   },
   {
-    name: "Linux Cron Job Hijacking",
-    description: "Detects modification of cron jobs or crontab files to establish persistence or execute malicious code.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cron.*job.*hijack|crontab.*malicious.*entry|/etc/cron.*unauthori[sz]ed.*modify|cron.*persistence.*add|crontab.*backdoor|cron.*job.*add.*suspicious|/etc/cron\\.d.*new.*file.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Linux Cron Job Hijacking Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.003"],
-  },
-  {
     name: "Linux Shared Memory Exploitation",
     description: "Detects exploitation of Linux shared memory (shmem/tmpfs) for inter-process communication in malware.",
     ruleType: "pattern_match",

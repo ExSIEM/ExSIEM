@@ -1034,16 +1034,13 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects a user accessing far more distinct resources than their historical baseline.",
     ruleType: "aggregation",
     conditions: [
-      // Was `event_type equals resource_access` — event_type isn't a field the
-      // engine populates, so this never fired. Match resource-access markers in
-      // the message instead. (The compiled engine doesn't implement `uniqueField`,
-      // so this is a per-user VOLUME threshold — 50 access events/60m — rather than
-      // a distinct-resource count; still a meaningful bulk-collection signal.)
-      // Same path-vs-action confusion as "High Volume File Download Before
-      // Resignation": a bare `download` matched `\Downloads\` in any endpoint
-      // file path, inflating this per-user access count with events that are not
-      // resource accesses at all.
-      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|\\bgetobject|\\breadfile|(?<![\\\\/])\\bdownload(?:ed|ing|s)?\\b(?![\\\\/])|\\bretrieve|\\bfile (\\bread|\\bopened|\\baccessed)\\b)" },
+      // Dropped `\bgetobject`. The counter this feeds is 50 distinct resources
+      // per user, and GetObject is a COM instantiation, not a resource access
+      // -- its dominant real-world appearance is a scriptlet payload, `mshta
+      // javascript:a=GetObject('script:http://...')`, which was caught feeding
+      // this rule's counter while the analyst was looking at a LOLBin alert.
+      // The remaining tokens all describe a read of a named thing.
+      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|\\breadfile|(?<![\\\\/])\\bdownload(?:ed|ing|s)?\\b(?![\\\\/])|\\bretrieve|\\bfile (\\bread|\\bopened|\\baccessed)\\b)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user", uniqueField: "resource" },
     timeWindowMinutes: 60,

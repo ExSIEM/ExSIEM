@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1197.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,386 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1198.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,380 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,884 log parsers · 1,386 detection rules mapped to MITRE ATT&CK
-(1,306 out-of-box · 49 cloud · 31 AI/MCP), of which **1,365 are enabled on a fresh
+**In the box:** 3,884 log parsers · 1,380 detection rules mapped to MITRE ATT&CK
+(1,300 out-of-box · 49 cloud · 31 AI/MCP), of which **1,359 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
@@ -168,7 +168,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1197.0):** The persistence cluster shipped five techniques under two names each — SSH authorized_keys, sshd_config, AppInit DLLs, screensaver hijacking, scheduled-task-via-COM — so one event raised two alerts that said the same thing. Six duplicates retired into their survivors, and thirteen rules rewritten off prose (`systemd.*service.*persist.*malware`) onto the artefact the technique actually leaves. `SSH Authorized Keys Added to Root` was paging at **critical** for any user's key, not root's. `Living-Off-the-Land Binary Execution Chain` counted a bare `rundll32` at a threshold of 3 per host — which a healthy desktop reaches inside an hour — and was caught firing on a legitimate screensaver change.
+> **Latest (2.1198.0):** Two TRIPLICATE clusters, found by listing every rule name for one technique rather than reading rules one at a time. **Five** cron rules matched one crontab edit; **three** Startup-folder rules shared a single prose chain written out three times. Seven retired into two survivors, and the survivors rewritten to read the artefact — auditd's `key=cron_modify`, crontab's own `BEGIN EDIT`, a payload extension in the Startup path. `Cron Job Added by Non-Root User` had last release's defect again: the name promises a user check the pattern never performs. Two of the fixes are for bugs in this batch's own first draft, both caught by running the drafts through the pipeline: the Startup rule fired on `Teams.lnk` and on `notes.txt`, because a Sysmon `FileCreate` names the WRITING process first and puts an `.exe` within 90 characters of the Startup path on every record.
+
+> **2.1197.0**: The persistence cluster shipped five techniques under two names each — SSH authorized_keys, sshd_config, AppInit DLLs, screensaver hijacking, scheduled-task-via-COM — so one event raised two alerts that said the same thing. Six duplicates retired into their survivors, and thirteen rules rewritten off prose (`systemd.*service.*persist.*malware`) onto the artefact the technique actually leaves. `SSH Authorized Keys Added to Root` was paging at **critical** for any user's key, not root's. `Living-Off-the-Land Binary Execution Chain` counted a bare `rundll32` at a threshold of 3 per host — which a healthy desktop reaches inside an hour — and was caught firing on a legitimate screensaver change.
 
 > **2.1196.0** — **The sentence the product wrote to say what happened.** An alert's title is usually a category; the description is the finding. A Defender XDR credential-dumping alert now names the tool its evidence points to, a Sentinel alert says what behaviour it saw, a Talos indicator finally reaches the indicator list, and an Orca finding says which file was malicious. Separately: Dragos was filing the monitored PLC as the source of the traffic that attacked it.
 
@@ -6684,7 +6686,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,306 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,300 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6812,7 +6814,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,306 out-of-box correlation rules, 3,884 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,300 out-of-box correlation rules, 3,884 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6989,7 +6991,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,306 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,300 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **49 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

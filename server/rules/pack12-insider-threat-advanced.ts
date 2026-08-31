@@ -354,21 +354,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Specific Persistence Techniques ──────────────────────────────────────────
   {
-    name: "Startup Folder Backdoor Placed",
-    description: "Detects files placed in Windows startup folders for automatic execution persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(startup.*folder.*new.*file|%APPDATA%.*Microsoft.*Windows.*Start.*Menu.*Programs.*Startup|shell:startup.*new.*file|startup.*folder.*exe.*dropped|ProgramData.*Microsoft.*Windows.*Start.*Menu.*Startup.*file)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Backdoor File Placed in Startup Folder",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
-  {
     name: "Windows NetSh Helper DLL Persistence",
     description: "Detects netsh helper DLL additions used for persistence in the Windows network shell.",
     ruleType: "pattern_match",
@@ -1586,11 +1571,15 @@ export const RULES_PACK12: SeedRule[] = [
     conditions: [
       // Was six prose chains ending in persist, backdoor, malicious or modify.
       // Word rewrites Normal.dotm on nearly every clean exit, so the template
-      // path alone is not evidence of anything — what makes it persistence is a
-      // script host or LOLBin on the same record as the template write. Both
-      // directions are covered because process-creation logs put the writer
-      // first and file-write logs put the path first.
-      { field: "message", operator: "regex", value: "(?i)((?:powershell|pwsh\\.exe|wscript|cscript|mshta|rundll32|regsvr32|certutil|curl\\b|wget\\b|cmd\\.exe|python\\w{0,3}\\.exe)[^\\n]{0,140}(?:Normal\\.dotm|PERSONAL\\.XLSB|\\\\XLSTART\\\\|\\\\STARTUP\\\\[^\\n]{0,30}\\.(?:dotm|xlam|ppam))|(?:Normal\\.dotm|PERSONAL\\.XLSB|\\\\XLSTART\\\\[^\\n]{0,40}\\.(?:xlam|xlsb|xlsm|xltm))[^\\n]{0,140}(?:powershell|wscript|cscript|mshta|rundll32|certutil|FromBase64String|\\bdropped\\b))" },
+      // path alone is not evidence -- what makes it persistence is a script
+      // host or LOLBin on the same record. Both directions are covered because
+      // process-creation logs put the writer first and file-write logs put the
+      // path first. The bare \XLSTART\ directory was removed after `Office
+      // Application Startup Add-in` was rewritten to own it: the two rules
+      // double-alerted on one .xll dropped there. This rule keeps the TEMPLATE
+      // files -- Normal.dotm and PERSONAL.XLSB -- which are what T1137.001 is
+      // about.
+      { field: "message", operator: "regex", value: "(?i)((?:powershell|pwsh\\.exe|wscript|cscript|mshta|rundll32|regsvr32|certutil|curl\\b|wget\\b|cmd\\.exe|python\\w{0,3}\\.exe)[^\\n]{0,140}(?:Normal\\.dotm|PERSONAL\\.XLSB|\\\\STARTUP\\\\[^\\n]{0,30}\\.dotm)|(?:Normal\\.dotm|PERSONAL\\.XLSB)[^\\n]{0,140}(?:powershell|wscript|cscript|mshta|rundll32|certutil|FromBase64String|\\bdropped\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

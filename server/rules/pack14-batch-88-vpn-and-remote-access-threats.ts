@@ -1578,21 +1578,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1548.001"],
   },
   {
-    name: "Cron Job Created for Persistence",
-    description: "Detects crontab modifications or /etc/crontab access used for persistent code execution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(key=cron_modify|crontab.*installing.*new|name=.*\\/etc\\/crontab|BEGIN EDIT.*crontab|cron.*modify.*persistence|crontab.*for.*user)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Cron Job Created or Modified",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.003"],
-  },
-  {
     name: "Execution from Temporary Directory",
     description: "Detects process execution from /tmp or /var/tmp which is suspicious on production systems.",
     ruleType: "pattern_match",

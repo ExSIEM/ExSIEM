@@ -136,7 +136,33 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
-  // ── 2.1196.0 ─────────────────────────────────────────────────────────────
+  // ── 2.1198.0 ─────────────────────────────────────────────────────────────
+  // Two TRIPLICATE clusters, found by listing the library's rule names for one
+  // technique instead of reading rules one at a time.
+  //
+  // Cron: FIVE rules, all T1053.003, all threshold 1, all matching one crontab
+  // edit. Four were prose — hijack, malicious, unauthori[sz]ed, backdoor,
+  // suspicious — and one of those wanted wget AND curl AND exec in that order,
+  // which no command line has. `Cron Job Added by Non-Root User` is the same
+  // defect `SSH Authorized Keys Added to Root` had last release: the name
+  // promises a user check that nothing in the pattern performs.
+  //
+  // Startup folder: THREE rules, one technique, one threshold, and the same
+  // prose chain written out three times, differing only in which words sat
+  // between `AppData` and `Startup`.
+  //
+  // The survivors were chosen by pattern, not name. The cron survivor was the
+  // only one built as surface AND write-evidence rather than as a chain; the
+  // branches worth keeping from the retired four — auditd's key=cron_modify and
+  // its PATH record, and crontab's own BEGIN EDIT — were carried across first.
+  "Cron Job Added by Non-Root User": "Linux Cron Persistence - Crontab Modified",
+  "Linux Cron Job Persistence Added": "Linux Cron Persistence - Crontab Modified",
+  "Linux Cron Job Hijacking": "Linux Cron Persistence - Crontab Modified",
+  "Cron Job Created for Persistence": "Linux Cron Persistence - Crontab Modified",
+  "Startup Folder Backdoor Placed": "Windows Startup Folder Persistence",
+  "Startup Folder Persistence Item Added": "Windows Startup Folder Persistence",
+
+  // ── 2.1197.0 ─────────────────────────────────────────────────────────────
   // The persistence cluster shipped the same technique under two names five
   // times over. In every pair the two rules had the same technique id, the same
   // category and the same severity, so a single event raised two alerts and an
