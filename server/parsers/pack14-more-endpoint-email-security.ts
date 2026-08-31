@@ -3201,7 +3201,18 @@ export function parseMSSentinelJson(obj: any): NormalizedLog | null {
     source: "microsoft-sentinel",
     level: lvl,
     category: "threat",
-    message: `Sentinel ${alertName} severity=${severity} tactics=${tactics} entities=${entityList.length || entities} status=${status}`,
+    // Sentinel's `Description` is the finding; the alert NAME is a category.
+    // "Suspicious authentication activity" says nothing a rule can key on, while
+    // the description reads "Multiple failed sign-ins followed by a success" —
+    // which is the behaviour, and the only place it is stated. `entities=0` was
+    // also printed on every record that carries no entity list, which is noise
+    // asserting a count nobody supplied.
+    message: [`Sentinel ${alertName}`, `severity=${severity}`, `tactics=${tactics}`,
+              (entityList.length || entities) ? `entities=${entityList.length || entities}` : "",
+              `status=${status}`,
+              obj.Description ?? obj.description
+                ? `— ${String(obj.Description ?? obj.description).slice(0, 400)}` : "",
+             ].filter(Boolean).join(" ").slice(0, 700),
     // Sentinel DETECTS; it does not enforce. The alert's NAME was being filed
     // here, which is neither a verdict nor a bounded vocabulary — an unbounded
     // free-text title in the outcome column means no canonical-verdict rule

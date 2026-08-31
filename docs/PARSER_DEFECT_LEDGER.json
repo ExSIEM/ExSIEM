@@ -2098,6 +2098,48 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "defender-xdr-message-named-neither-the-tool-nor-lsass",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sentinel-description-was-the-finding-and-was-dropped",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cisco-talos-indicator-reached-no-ioc-list",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cisco-talos-dropped-the-malware-family-in-tags-and-description",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "dragos-filed-the-monitored-asset-as-the-traffic-source",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "dragos-dropped-the-summary-and-rendered-a-bare-protocol",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "orca-said-malware-was-found-but-not-what",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

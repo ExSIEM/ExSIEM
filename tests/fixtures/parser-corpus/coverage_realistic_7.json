@@ -65,10 +65,11 @@
   {
     "label": "dragos",
     "line": "{\"asset\":{\"ip\":\"10.80.4.51\",\"name\":\"PLC-LINE4-07\"},\"alert\":{\"type\":\"Modbus Write to Coil from New Source\",\"severity\":\"high\",\"summary\":\"First-seen Modbus write to PLC-LINE4-07 from engineering workstation 10.80.4.19\"},\"detected_at\":\"2026-08-08T14:22:31Z\"}",
-    "wantSourceIp": "10.80.4.51",
     "wantFields": {
       "parserUsed": "dragos",
-      "category": "*"
+      "category": "*",
+      "destinationIp": "10.80.4.51",
+      "targetObject": "PLC-LINE4-07"
     }
   },
   {
