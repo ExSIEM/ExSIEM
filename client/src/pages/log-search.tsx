@@ -1593,10 +1593,36 @@ export default function LogSearchPage() {
                       // The raw line is exported alongside the parsed message —
                       // an export that carried only the parser's summary was
                       // useless as evidence to hand to anyone downstream.
+                      //
+                      // ONE ordered column spec drives both the header and every
+                      // row. Previously a literal 8-field header sat beside a
+                      // 9-value row mapper: the parser/agent value in third
+                      // position had no label, so `Level` labelled the parser,
+                      // `Category` labelled the level, and every column after
+                      // that was shifted by one. A spreadsheet reading that file
+                      // shows severity under the wrong heading and the raw
+                      // payload under `Message` — evidence that misleads
+                      // whoever it is handed to (v80 CODE-REVIEW-003).
+                      //
+                      // Tabs and newlines in a value would also split a row, so
+                      // every cell is escaped to keep the file rectangular.
+                      const cell = (v: unknown) =>
+                        String(v ?? "").replace(/\\/g, "\\\\").replace(/\t/g, "\\t").replace(/\r?\n/g, "\\n");
+                      const COLUMNS: Array<{ header: string; value: (log: any) => unknown }> = [
+                        { header: "Timestamp",          value: (l) => l.timestamp },
+                        { header: "Source",             value: (l) => l.source },
+                        { header: "Parser / Agent Type", value: (l) => l.rawPayload?.parserUsed ?? l.sourceAgentType ?? "" },
+                        { header: "Level",              value: (l) => l.level },
+                        { header: "Category",           value: (l) => l.category },
+                        { header: "Source IP",          value: (l) => l.sourceIp ?? "" },
+                        { header: "User",               value: (l) => l.user ?? "" },
+                        { header: "Message",            value: (l) => l.message },
+                        { header: "Raw",                value: (l) => l.rawPayload?.raw ?? "" },
+                      ];
                       const rows = (searchResults?.logs ?? []).map(log =>
-                        [log.timestamp, log.source, String(log.rawPayload?.parserUsed ?? log.sourceAgentType ?? ""), log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message), JSON.stringify(log.rawPayload?.raw ?? "")].join("\t")
+                        COLUMNS.map(c => cell(c.value(log))).join("\t")
                       );
-                      const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage\tRaw", ...rows].join("\n");
+                      const tsv = [COLUMNS.map(c => c.header).join("\t"), ...rows].join("\n");
                       const blob = new Blob([tsv], { type: "text/tab-separated-values" });
                       const a = document.createElement("a");
                       a.href = URL.createObjectURL(blob);

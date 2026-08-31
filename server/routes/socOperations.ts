@@ -601,7 +601,15 @@ router.get("/iocs/export", isAuthenticated, requireScope("read:ioc"), enforceTen
 // ══════════════════════════════════════════════════════════════════════════════
 
 // Pipeline stats (EPS, throughput, errors)
-router.get("/stats/pipeline", isAuthenticated, async (req: Request, res: Response) => {
+// Process-GLOBAL realtime pipeline counters (logs processed, correlation matches,
+// alerts, offenses, AI sample/analyze/error) — admin-gated for the same reason
+// /stats/ingestion below is: they are platform-wide totals, so in a multi-tenant
+// or MSSP deployment any authenticated viewer could infer estate-wide security
+// event, detection and AI activity outside their tenant (v80 CODE-REVIEW-002).
+// enforceTenantIsolation is deliberately NOT added: these counters are inherently
+// process-wide, and scoping the request would only make the response LOOK
+// tenant-filtered while returning the same global numbers.
+router.get("/stats/pipeline", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const stats = getPipelineStats();
     res.json(stats);
@@ -611,8 +619,15 @@ router.get("/stats/pipeline", isAuthenticated, async (req: Request, res: Respons
   }
 });
 
-// Engine health overview
-router.get("/stats/engines", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+// Engine health overview.
+//
+// Admin-gated for the SAME reason as /stats/pipeline, and this one is easy to
+// miss: the response embeds getPipelineStats() and batchLogWriter.getStats()
+// wholesale — the identical process-global counters — so gating only
+// /stats/pipeline would have left them reachable one route over.
+// enforceTenantIsolation scopes the threat-intel feed lookup; it does nothing to
+// the global blocks beside it.
+router.get("/stats/engines", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { DETECTORS, BLADE_CONFIG } = await import("../uebaEngine");
     const { getFeeds } = await import("../threatIntelHub");
