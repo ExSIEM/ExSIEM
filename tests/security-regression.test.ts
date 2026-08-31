@@ -9836,8 +9836,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const eula = read("client/src/components/EulaModal.tsx");
   ok(/\$\{brandCopyright\(\)\}\. \$\{BRAND_PRODUCT\} is published by \$\{BRAND_VENDOR\}\./.test(eula),
     "EulaModal.tsx: the Free Software Notice names the copyright holder");
-  ok(/export const EULA_VERSION = "2\.0"/.test(eula),
-    "…and EULA_VERSION is unchanged — acceptance is keyed on it, so attribution must not re-prompt every user");
+  // Bumped to 3.0 when the ULA landed. The pin's rule is unchanged and is the
+  // point: a COSMETIC edit must not re-prompt every user, so attribution did not
+  // bump it — but §4 of the notice introduces a second licensing track the
+  // reader was never told about, and that is a change of terms. Re-prompting is
+  // correct here. See tests/licensing-consistency.test.ts §F.
+  ok(/export const EULA_VERSION = "3\.0"/.test(eula),
+    "EULA_VERSION is 3.0 — bumped for the ULA section, which IS a change of terms");
 
   const pkg = JSON.parse(read("package.json"));
   ok(pkg.author === "Stump Industries, LLC" && pkg.license === "GPL-2.0-only",

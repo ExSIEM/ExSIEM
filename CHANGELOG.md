@@ -3,6 +3,68 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1193.0] - 2026-08-31
+
+### Added
+
+- **`ULA.md` — the ExSIEM Unified License Agreement.** A commercial
+  dual-licensing offer alongside the GPLv2, covering MSSP use, tenant scope and
+  support. Its structure is dictated by one constraint worth stating plainly:
+  **a paid multi-tenant term cannot be layered onto GPLv2 code.** GPLv2 §0 says
+  "the act of running the Program is not restricted" and §6 forbids imposing
+  further restrictions on recipients. So the ULA is a *second offer*, never an
+  overlay:
+
+  - **§2** sets out both tracks side by side, and says outright that multi-tenant
+    and MSSP use are *already free* under the GPLv2 and that this Agreement
+    cannot take that away.
+  - **§3** grants what the GPLv2 genuinely does not: MSSP operation free of the
+    copyleft conditions, so a Licensee may keep their own modifications private.
+  - **§4.1** makes the Default Tenant explicitly unrestricted — every feature, no
+    caps on users, agents, sources, EPS, retention or data, **no Support
+    requirement**, and no capacity to buy. A single-tenant operator needs nothing
+    from the document, and §0 tells them to stop reading.
+  - **§4.2–4.5** scope Additional Tenants to Licensed Tenant Capacity — the
+    Agreement's pricing basis — counted at peak, excluding non-production
+    tenants, with overage handled as a true-up rather than a breach.
+  - **§6** makes support part of the ULA, routed through the existing
+    short-lived, signed, audit-logged Support Access Grant. Stump Industries has
+    no standing access to any deployment.
+  - **§7** states that the Software polices none of this, and **§12** that
+    termination returns a Licensee to the GPLv2 with nothing switching off.
+
+- `tests/licensing-consistency.test.ts` (78), wired into CI beside the
+  no-license-wall gate. It holds the licensing story identical across `ULA.md`,
+  `LICENSING.md`, `README.md` and the in-app notice, forbids the sentence that
+  would be untrue ("multi-tenancy requires a licence"), requires every mention of
+  tenant scope to sit in the same passage as "nothing enforces it", and checks
+  the product still contains no tenant gate and answers no 402.
+
+### Changed
+
+- `LICENSING.md`, `README.md` and the in-app notice now describe both tracks. The
+  superseded claims are gone — hosting is no longer "the only paid offering", and
+  "no licence to obtain" has become the narrower statement that survived: you
+  never *need* a key.
+
+- The in-app notice gains a section 4 describing the ULA, and `EULA_VERSION` goes
+  **2.0 → 3.0**. Acceptance is keyed on that string, so the bump re-prompts every
+  existing user — which is correct here and was not correct for the attribution
+  edit that deliberately left it alone: someone who accepted 2.0 was told GPLv2
+  was the only way to get ExSIEM. Two pins that required `"2.0"` were updated
+  with that reasoning.
+
+- `tests/license-support-only.test.ts` required `LICENSING.md` to state there is
+  "no support subscription to buy". That stopped being true, so the assertion now
+  pins what did not change: buying support alters what you are *owed*, never what
+  the software *does*. Keeping the old pin would have forced the document to lie
+  to hold a test green.
+
+**No product behaviour changed.** There is still no licence check, no tenant
+gate, no activation step and no 402 anywhere; `no-license-wall`,
+`fresh-install-no-license` (including against the built bundle) and
+`license-support-only` all pass unchanged.
+
 ## [2.1192.0] - 2026-08-30
 
 ### Changed

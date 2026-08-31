@@ -6,11 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BRAND_PRODUCT, BRAND_VENDOR, brandCopyright } from "@shared/brand";
 
-// Deliberately NOT bumped for the copyright-holder line below. Acceptance is
-// keyed on this string alone (users.eula_version), so a bump re-prompts every
-// existing user — and naming the copyright holder adds no term, it supplies the
-// attribution GPLv2 §1 asks a distributed copy to carry.
-export const EULA_VERSION = "2.0";
+// Acceptance is keyed on this string alone (users.eula_version), so a bump
+// re-prompts every existing user. That bar was deliberately NOT met by the
+// copyright-holder line (attribution is not a change of terms) — but it IS met
+// here: §4 tells the reader a second licensing track now exists. Someone who
+// accepted 2.0 was told GPLv2 was the only way to get ExSIEM, and that is no
+// longer the whole picture. Re-prompting is the point of the mechanism.
+export const EULA_VERSION = "3.0";
 
 const EULA_TEXT = `EXSIEM — FREE SOFTWARE NOTICE
 Version ${EULA_VERSION}
@@ -33,9 +35,10 @@ At no charge, and without needing anyone's permission, you are free to:
   GPLv2 (keep them under the GPLv2 and make corresponding source available).
 
 There are no "enterprise-only" code modules and no feature gating in the license.
-The GPLv2 applies to the whole product. Optional paid services — managed hosting
-(ExSIEM Cloud) and support subscriptions — are available to fund development, but
-they are entirely optional and change nothing about your rights above.
+The GPLv2 applies to the whole product. Optional paid offerings — managed hosting
+(ExSIEM Cloud) and the ExSIEM ULA described in Section 4 — are available to fund
+development, but they are entirely optional and change nothing about your rights
+above.
 
 ──────────────────────────────────────────────────
 2. YOUR DATA
@@ -56,12 +59,37 @@ WARRANTED TO BE ERROR-FREE, UNINTERRUPTED, OR TO DETECT ALL SECURITY THREATS.
 THE ENTIRE RISK AS TO QUALITY AND PERFORMANCE IS WITH YOU. (See GPLv2 §§11–12.)
 
 ──────────────────────────────────────────────────
+4. OPTIONAL: THE EXSIEM ULA
+──────────────────────────────────────────────────
+Separately from this notice, Stump Industries, LLC offers a commercial Unified
+License Agreement (ULA.md). It is a SECOND OFFER, not a restriction on anything
+above, and you do not need it:
+
+• Running ExSIEM for your own organization — one tenant, at any scale — is free
+  under the GPLv2, with EVERY feature, no key, no support subscription and no
+  limit on users, agents, log sources, events per second, retention or data.
+  If that is you, the ULA has nothing you need.
+• Running ExSIEM for clients, and running as many tenants as you like, is ALSO
+  already free under the GPLv2. The ULA does not and cannot take that away.
+
+What the ULA sells is what the GPLv2 does not give you: the right to keep your
+own modifications private while operating ExSIEM for third parties, a support
+relationship with response commitments, and a limited warranty in place of the
+no-warranty disclaimer in Section 3. Under that agreement, the default tenant is
+included and each additional tenant requires licensed capacity — that is the
+ULA's own pricing scope, and nothing in this software enforces it. There is no
+licence check, no tenant gate, and no activation step, with or without a ULA.
+
+Accepting this notice does NOT enter you into the ULA.
+
+──────────────────────────────────────────────────
 ACKNOWLEDGMENT
 ──────────────────────────────────────────────────
 By continuing, you acknowledge that you have read this notice, that your use of
 ExSIEM is governed by the GPLv2 (which grants you the freedoms in Section 1),
 and that ExSIEM is provided without warranty as described in Section 3. This
-acknowledgment does not add any restriction beyond the GPLv2.`;
+acknowledgment does not add any restriction beyond the GPLv2, and does not enter
+you into the optional agreement described in Section 4.`;
 
 interface EulaModalProps {
   open: boolean;

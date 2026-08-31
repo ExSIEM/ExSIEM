@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1192.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,392 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1193.0** | Free & Open Source | Enterprise-Grade Security | **3,884 Log Parsers · 1,392 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -168,7 +168,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1192.0)** — **The fail-closed gate was pinning an argument expression.** `tests/ai-acl-fails-closed.test.ts` held "an unreadable ACL denies the task" as a regex demanding the literal `aclPermits(await getTaskAclState(userId), taskType)`; 2.1190.0's `taskType ?? ""` turned it red while the property was strictly stronger — the old short-circuit returned true for an *unnamed* task without consulting the tri-state at all, so an unreadable ACL allowed it. The pin now asserts the routing, and gained the regression guard that an absent task must not short-circuit. More importantly the claim is no longer a string match: a new section runs the real function in a child process pointed at a dead database port and checks that named, unnamed and empty tasks are all denied while a call with no user is still allowed. Restoring the v79 short-circuit fails 3 checks; making the lookup fail open fails 5. All 61 security-gate steps were run locally this time, not just the one that was red. No product code changed.
+> **Latest (2.1193.0)** — **A ULA that does not pretend the GPLv2 says something it does not.** New `ULA.md` adds a commercial dual-licensing track covering MSSP use, tenant scope and support. The shape is forced by one fact: a paid multi-tenant term cannot sit on top of GPLv2 code — §0 says running the Program is not restricted and §6 forbids adding restrictions on recipients — so the ULA is a second *offer*, and says so in §2: multi-tenant and MSSP use are already free to every GPLv2 user, and this Agreement cannot take that away. What it actually sells is what the GPLv2 withholds — freedom from copyleft for an operator keeping modifications private, a support relationship, and a limited warranty in place of §§11–12's none. §4.1 makes the default tenant explicitly unrestricted: every feature, no caps on users, agents, sources, EPS, retention or data, no support requirement, nothing to buy — one tenant needs none of this. Additional tenants are scoped by Licensed Tenant Capacity as the Agreement's pricing basis, counted at peak, with overage a true-up rather than a breach. **Nothing in the product enforces any of it** — no licence check, no tenant gate, no 402 — and `no-license-wall`, `fresh-install-no-license` and `license-support-only` all pass unchanged. New `tests/licensing-consistency.test.ts` (78) holds all four surfaces to the same story and was shown red five ways, including three weaknesses found and fixed in the gate itself. The in-app notice gains a ULA section and bumps to 3.0, which re-prompts every user — correct for a change of terms.
+
+> **2.1192.0** — **The fail-closed gate was pinning an argument expression.** `tests/ai-acl-fails-closed.test.ts` held "an unreadable ACL denies the task" as a regex demanding the literal `aclPermits(await getTaskAclState(userId), taskType)`; 2.1190.0's `taskType ?? ""` turned it red while the property was strictly stronger — the old short-circuit returned true for an *unnamed* task without consulting the tri-state at all, so an unreadable ACL allowed it. The pin now asserts the routing, and gained the regression guard that an absent task must not short-circuit. More importantly the claim is no longer a string match: a new section runs the real function in a child process pointed at a dead database port and checks that named, unnamed and empty tasks are all denied while a call with no user is still allowed. Restoring the v79 short-circuit fails 3 checks; making the lookup fail open fails 5. All 61 security-gate steps were run locally this time, not just the one that was red. No product code changed.
 
 > **2.1191.0** — **A gate that was red about its own regex.** `tests/dashboard-hub.test.ts` pinned the dashboard generator's model call as tenant- and user-scoped with `/tenantId,\s*\n\s*userId/`, which demanded the two properties be on adjacent lines; 2.1190.0's `taskType` and its comment landed between them, so the pin went red while the call was unchanged in every way it claimed to check. It now scopes to the chat() argument object and tests each property independently, and additionally asserts the call names its task — the thing that actually stops a `log_search`-only analyst reaching a model there. Shown red for a dropped `taskType` and a dropped `userId`, and green for pure reformatting. No product code changed.
 
@@ -5878,9 +5880,26 @@ install → use → uninstall cycle works straight through, and CI proves it on
 every push (the HTTP integration job boots the production bundle with no key
 and no bypass flags and exercises the core API).
 
-The only paid ExSIEM offering is **managed hosting on ExSIEM Cloud**, which is
-metered by that infrastructure rather than by anything in this repository. If
-you run it yourself, you pay nothing and there is nothing to activate.
+Two paid offerings exist alongside it: **managed hosting on ExSIEM Cloud**,
+metered by that infrastructure rather than by anything in this repository, and
+the **ExSIEM ULA** ([ULA.md](ULA.md)). If you run it yourself, you pay nothing
+and there is nothing to activate.
+
+**Running one tenant? None of this applies to you.** A single-tenant operator —
+your own organisation, at any scale — gets every feature, with no key, no support
+subscription, and no limit on users, agents, log sources, events per second,
+retention or data. Forever, for free. The ULA has nothing you need.
+
+The ULA matters most to MSSPs, and the honest version is worth stating plainly:
+**running ExSIEM for clients, with as many tenants as you like, is already free
+under the GPLv2** — GPLv2 §6 forbids adding restrictions on recipients, so no
+agreement could take that away. What the ULA sells is what the GPLv2 does not
+give you: keeping your own modifications private while operating for third
+parties, a support relationship with response commitments, and a limited warranty
+instead of the GPLv2's none. Within that agreement the default tenant is included
+and each additional tenant needs licensed capacity — its pricing scope, not a
+gate. **Nothing in the software checks it**, which is why the no-license-wall and
+fresh-install-no-license gates below still pass unchanged.
 
 #### The one key ExSIEM issues: optional support access
 
@@ -9419,13 +9438,16 @@ ExSIEM is **free and open source** under the **GNU General Public License v2.0**
 product under the GPLv2, with no "enterprise-only" code and no feature gating
 (see [LICENSING.md](LICENSING.md)).
 
-Development is funded through **optional** paid services — managed hosting
-(**ExSIEM Cloud**) and **support** subscriptions — which are services offered
+Development is funded through **optional** paid offerings — managed hosting
+(**ExSIEM Cloud**) and the **ExSIEM ULA** ([ULA.md](ULA.md)), a dual-licensing
+agreement carrying MSSP rights, support and a limited warranty. Both are offered
 alongside the software and never change or restrict the GPLv2 license of the
-code.
+code: multi-tenant and MSSP use remain free to every GPLv2 user, and no key is
+ever required. See [LICENSING.md](LICENSING.md) for the two tracks side by side.
 
 On first use the app shows a short **Free Software Notice** (GPLv2 + no-warranty
-disclaimer). Contributions are accepted under the GPLv2 — see
+disclaimer, plus a pointer to the optional ULA — accepting it does not enter you
+into that agreement). Contributions are accepted under the GPLv2 — see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
