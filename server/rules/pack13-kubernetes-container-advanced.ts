@@ -1328,21 +1328,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Batch 75: Windows Advanced Persistence ────────────────────────────────
   {
-    name: "Windows AppInit DLL Hijacking",
-    description: "Detects AppInit_DLLs registry modification for DLL hijacking persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AppInit_DLLs.*modify|HKLM.*AppInit.*DLL.*set|AppInit.*DLL.*persist|registry.*AppInit_DLL.*add.*unauth|appinit.*dll.*hijack.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "AppInit DLL Hijacking Persistence Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.010"],
-  },
-  {
     name: "Windows Image File Execution Options Injection",
     description: "Detects IFEO registry modification for debugger-based persistence or execution.",
     ruleType: "pattern_match",

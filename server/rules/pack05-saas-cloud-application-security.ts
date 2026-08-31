@@ -1482,13 +1482,13 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects scheduled task creation using COM APIs or direct WMI bypassing command-line logging.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `ITaskService.*RegisterTask.*API` — five phrasings that all needed the
-      // word "API" in the log. The distinction this rule exists for is real: a
-      // task registered through the COM interface leaves no schtasks.exe command
-      // line, so RegisterTaskDefinition and Schedule.Service are the evidence,
-      // alongside a 4698 whose task definition carries <Hidden>true</Hidden>. An
-      // ordinary schtasks /create belongs to the other scheduled-task rule.
-      { field: "message", operator: "regex", value: "(?i)(RegisterTaskDefinition|ITaskService[^\\n]{0,40}(RegisterTask|NewTask)|Schedule\\.Service[^\\n]{0,40}(CreateObject|RegisterTask)|(^|\\D)4698\\D[^\\n]{0,200}(<Hidden>true|Hidden[\\s:=]{1,3}true)|Task[\\s_-]?Scheduler[^\\n]{0,40}COM[^\\n]{0,30}(bypass|direct))" },
+      // Absorbs `Scheduled Task Created via API (No schtasks.exe)`, retired
+      // into this rule: same technique, same severity, same category, two
+      // names. The one branch the retired rule had that this one lacked was
+      // Schedule.Service...CreateTask, added here; its remaining branches were
+      // prose (`task.*created.*no.*schtasks`) or a bare product string
+      // (`StealthTask`).
+      { field: "message", operator: "regex", value: "(?i)(RegisterTaskDefinition|ITaskService[^\\n]{0,40}(RegisterTask|NewTask)|Schedule\\.Service[^\\n]{0,40}(CreateObject|RegisterTask|CreateTask)|(^|\\D)4698\\D[^\\n]{0,200}(<Hidden>true|Hidden[\\s:=]{1,3}true)|Task[\\s_-]?Scheduler[^\\n]{0,40}COM[^\\n]{0,30}(bypass|direct))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1692,11 +1692,16 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects chained execution of multiple LOLBins indicating hands-on-keyboard attacker activity.",
     ruleType: "sequence",
     conditions: [
-      // Was two conditions on process_name/parent_process — fields the engine
-      // never populates on the flat log (only `message` and the standard columns
-      // are readable), so this rule could NEVER fire. Match the LOLBin binaries in
-      // the message like the sibling rules; the sequence/threshold does the chain.
-      { field: "message", operator: "regex", value: "(?i)\\b(certutil|bitsadmin|regsvr32|mshta|wscript|cscript|rundll32|msiexec)\\b" },
+      // The condition was a bare alternation of LOLBin NAMES and the threshold
+      // is 3 per host, so three mentions of rundll32 in the window raised a
+      // high alert -- and a healthy Windows desktop runs rundll32 dozens of
+      // times an hour for control-panel applets and printer UI. It was caught
+      // firing on a legitimate screensaver change whose only sin was that the
+      // writing process was rundll32.exe. A LOLBin is not evidence; a LOLBin
+      // reaching the network or a user-writable path is. The counter now only
+      // advances on the second kind, so the threshold of 3 means three abuses
+      // rather than three boots.
+      { field: "message", operator: "regex", value: "(?i)\\b(?:certutil|bitsadmin|regsvr32|mshta|wscript|cscript|rundll32|msiexec|installutil|regasm|regsvcs|odbcconf|xwizard)\\b[^\\n]{0,160}(?:https?://|ftp://|\\\\\\\\[^\\n]{0,24}\\\\|\\\\Temp\\\\|\\\\AppData\\\\|\\\\ProgramData\\\\|\\\\Users\\\\Public|%temp%|%appdata%|%public%|-decode\\b|-urlcache\\b|javascript:|vbscript:|scrobj\\.dll|\\.hta\\b|\\.b64\\b|/i:)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 30,

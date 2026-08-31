@@ -377,7 +377,16 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects modification of screensaver registry settings to point to malicious executables for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SCRNSAVE\\.EXE.*modified|screensaver.*malicious|Control Panel.*Desktop.*SCRNSAVE|screensaver.*\\.scr.*suspicious|screen.*saver.*hijack)" },
+      // Absorbs `Screensaver Hijacking for Persistence`, retired into this rule
+      // — a one-word duplicate, same technique, same severity, both prose
+      // chains. Every branch of both read a verdict (screensaver.*malicious,
+      // screensaver.*persistence.*registry, screensaver.*replace.*malware). The
+      // real signal is what SCRNSAVE.EXE is pointed AT: a legitimate
+      // screensaver is a .scr, so the [^\n.] run forces the first extension
+      // after the path root to be the one matched, which lets
+      // `C:\Windows\system32\scrnsave.scr` through while catching a .exe or
+      // .dll in that value.
+      { field: "message", operator: "regex", value: "(?i)SCRNSAVE\\.EXE[^\\n]{0,30}(?:[A-Za-z]:\\\\|\\\\\\\\|%\\w{3,12}%)[^\\n.]{0,90}\\.(?:exe|dll|bat|cmd|ps1|vbs|js|hta|scf|jar)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -591,21 +600,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   },
 
   // ── Windows WMI & Task Scheduler ──────────────────────────────────────────
-  {
-    name: "Scheduled Task Created via API (No schtasks.exe)",
-    description: "Detects scheduled task creation directly via COM API (Task Scheduler API) without using schtasks.exe, evading command-line monitoring.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ITaskService.*RegisterTask|Schedule\\.Service.*CreateTask|task.*created.*no.*schtasks|StealthTask|scheduled.*task.*API.*direct)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Scheduled Task Created via API Without schtasks.exe",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.005"],
-  },
 
   // ── Cloud Workload Security ────────────────────────────────────────────────
   {

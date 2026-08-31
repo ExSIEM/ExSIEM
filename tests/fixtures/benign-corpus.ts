@@ -1721,4 +1721,34 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug 29 10:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/101 0 GET https://teams.microsoft.com/socket.io Upgrade: websocket - \"Mozilla/5.0 (Windows NT 10.0) Teams/1.6\"` },
   { id: "ci-s3-artifact-upload", bucket: "clean", why: "Copying a build artifact to a bucket is what every CI pipeline does. This decoy is why the aws s3 branch was qualified on its SOURCE: a pipeline copies from build/ or dist/, and an exfiltration copies from a home directory or a user profile.",
     line: `<134>Aug 29 10:0{i}:00 build01 jenkins: aws s3 cp build/artifact.tar s3://acme-artifacts/ci/412{i}.tar completed by deploy-role` },
+
+  // ── 2.1196.0 — the persistence cluster ────────────────────────────────
+  // Each of these was the reason a rewrite is shaped the way it is. The first
+  // two are why the screensaver rule uses a dot-free run: a legitimate
+  // screensaver IS a .scr, and the Sysmon record carries the writing process's
+  // own .exe a few dozen characters later.
+  { id: "screensaver-legit-scr", bucket: "clean", why: "Changing your screensaver writes SCRNSAVE.EXE, and the value it writes is a .scr in system32. The rule forces the FIRST extension after the path root to be the matched one, so scrnsave.scr wins and the trailing Image: explorer.exe never gets read as the value.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: RegistryEvent (Value Set) TargetObject: HKU\\S-1-5-21-{i}\\Control Panel\\Desktop\\SCRNSAVE.EXE Details: C:\\Windows\\system32\\scrnsave.scr Image: C:\\Windows\\explorer.exe` },
+  { id: "screensaver-gpo-bubbles", bucket: "clean", why: "A corporate screensaver push writes a stock .scr and the writer is rundll32. This decoy is why the LOLBin chain rule no longer counts a bare binary NAME: at threshold 3 per host, rundll32 alone fires on a healthy desktop inside an hour.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: RegistryEvent (Value Set) TargetObject: HKU\\S-1-5-21-{i}\\Control Panel\\Desktop\\SCRNSAVE.EXE Details: C:\\Windows\\SysWOW64\\Bubbles.scr Image: C:\\Windows\\System32\\rundll32.exe` },
+  { id: "word-writes-own-normal-dotm", bucket: "clean", why: "Word rewrites Normal.dotm on nearly every clean exit, so the template path alone is not evidence of anything. What makes it persistence is a script host or LOLBin on the same record — here the writer is WINWORD.EXE itself.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: FileCreate Image: C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE TargetFilename: C:\\Users\\user{i}\\AppData\\Roaming\\Microsoft\\Templates\\Normal.dotm` },
+  { id: "cis-sshd-config-finding", bucket: "clean", why: "A compliance scanner reports the sshd_config setting it found and names the weak value verbatim. Reading a directive out of a benchmark report is not the same as writing it, so the rule pairs PasswordAuthentication yes — a shipped default on several distributions — with an explicit write verb.",
+    line: `<134>Aug 31 11:0{i}:00 app0{i} compliance: CIS benchmark 5.2.8 sshd_config check: PasswordAuthentication yes (expected no) - finding recorded, remediation ticket OPS-441{i}` },
+  { id: "puppet-enforces-sshd-hardening", bucket: "clean", why: "Configuration management touching sshd_config is a nightly event, and the whole point of it here is that it enforces PermitRootLogin NO. A rule that read the file name plus the word changed would page on its own hardening.",
+    line: `<134>Aug 31 11:0{i}:00 lin0{i} puppet: /Stage[main]/Ssh::Server/File[/etc/ssh/sshd_config]/content: content changed - PermitRootLogin no enforced` },
+  { id: "edr-disables-appinit", bucket: "clean", why: "Hardening tools turn LoadAppInit_DLLs OFF. The rule reads the switch being set to 1 and the guard being set to 0, which is the direction that matters; this record is the opposite of both.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\LoadAppInit_DLLs Details: DWORD (0x00000000) Image: C:\\Program Files\\EDR\\hardening.exe` },
+  { id: "persistence-baseline-scan-report", bucket: "clean", why: "A baseline scanner names every key it checked, so a report about AppInit_DLLs, SCRNSAVE.EXE and Normal.dotm contains all three strings and zero findings. A rule that reads a NAME will read it in the report about the name.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} edr: Baseline scan complete - checked AppInit_DLLs, SCRNSAVE.EXE and Normal.dotm for tampering, 0 deviations found` },
+  { id: "sshd-accepted-publickey", bucket: "clean", why: "This is what sshd logs on an ORDINARY successful key login. A retired rule matched `Accepted publickey.*authorized_keys` and so alerted on every keyed SSH session in the estate; the branch was dropped rather than carried into the survivor.",
+    line: `<134>Aug 31 11:0{i}:00 web0{i} sshd: Accepted publickey for deploy from 10.2.3.{i} port 5512{i} ssh2: RSA SHA256:abcdefghijklmnopqrstuvwxyz012345678901234567` },
+  { id: "schtasks-query-inventory", bucket: "clean", why: "Inventory and support scripts list scheduled tasks constantly. The encoded-command rule reads a base64 run of real length in the task ACTION, not the word schtasks.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: Process Create CommandLine: schtasks /query /fo LIST /v` },
+  { id: "rundll32-control-panel", bucket: "clean", why: "Opening a control panel applet runs rundll32 with Control_RunDLL. No URL, no user-writable path, no scriptlet — which is exactly the line the LOLBin rule now draws.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: Process Create CommandLine: rundll32.exe shell32.dll,Control_RunDLL desk.cpl,,{i}` },
+  { id: "msiexec-corporate-install", bucket: "clean", why: "msiexec installing a signed package from Program Files is software deployment. It is in the LOLBin binary list, so the qualifier is what keeps this quiet.",
+    line: `<134>Aug 31 11:0{i}:00 win1{i} sysmon: Process Create CommandLine: msiexec /i "C:\\Program Files\\Corp\\agent{i}.msi" /qn` },
+  { id: "openssl-backup-decrypt", bucket: "clean", why: "A backup job decrypting last night's archive runs openssl enc -d. The base64 rule's openssl branch requires the output to be piped onward into something, because decrypting to a file is what backups do.",
+    line: `<134>Aug 31 11:0{i}:00 lin0{i} backup: openssl enc -aes-256-cbc -d -in nightly{i}.tar.gz.enc -out /var/backups/nightly{i}.tar.gz` },
 ];

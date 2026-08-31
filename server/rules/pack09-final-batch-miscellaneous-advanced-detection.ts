@@ -802,21 +802,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1547.001"],
   },
   {
-    name: "Screensaver Hijacking for Persistence",
-    description: "Detects modification of Windows screensaver settings for malware persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(screensaver.*SCRNSAVE\\.EXE.*malicious|screensaver.*persistence.*registry|HKCU.*Control.*Panel.*Desktop.*SCRNSAVE|screensaver.*replace.*malware|SCR.*file.*replace.*persist)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "Windows Screensaver Hijacked for Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.002"],
-  },
-  {
     name: "Browser Extension Persistence Installation",
     description: "Detects forced installation of browser extensions via enterprise policy for persistence.",
     ruleType: "pattern_match",
@@ -1686,12 +1671,13 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects addition of SSH authorized keys to root or privileged accounts.",
     ruleType: "pattern_match",
     conditions: [
-      // auditd names the PATH; a shell names the redirect. Neither writes "new
-      // key added to root", which is what all five branches were waiting for.
-      // Root's own authorized_keys is high-value enough to match on the path
-      // alone; for any other account the rule wants an append or a key blob, so
-      // a login that merely USES a key stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,120}(>>|tee\\s+-a|\\bappend)|(>>|tee\\s+-a)[^\\n]{0,120}authori[sz]ed_keys|ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,200}ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,20}AAAA|authori[sz]ed_keys2?[^\\n]{0,60}(\\bchmod|\\bchown)[^\\n]{0,40}(600|\\broot))" },
+      // The name says root and the severity is critical, but the pattern
+      // matched an append to ANY user's authorized_keys — so a developer adding
+      // their own laptop key paged someone at critical. Now actually scoped to
+      // root: the /root path, or an authorized_keys write carried by a root
+      // uid/user field. Non-root key additions are covered at high by `SSH
+      // Authorized Keys Modified`.
+      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,80}(?:\\buid=0\\b|\\beuid=0\\b|\\buser=[\"']?root\\b|\\bowner[=:\\s]{1,3}root\\b)|(?:\\buid=0\\b|\\beuid=0\\b|\\buser=[\"']?root\\b)[^\\n]{0,80}authori[sz]ed_keys|\\bchown\\s+root[^\\n]{0,60}authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,40}\\bchown[^\\n]{0,20}\\broot\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -305,7 +305,21 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects execution of base64-encoded commands in PowerShell or other shells.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell.*-enc.*[A-Za-z0-9+/]{100}|cmd.*base64.*decode.*exec|-EncodedCommand.*[A-Za-z0-9]{50}|bash.*echo.*base64.*-d.*exec|certutil.*-decode.*execute)" },
+      // Five branches: two duplicated `Encoded PowerShell Execution`, which is
+      // CRITICAL and matches the same -enc command line, so every hit here was
+      // a second alert carrying no new fact at a lower severity. The other
+      // three were prose chains needing the log to contain the literal word
+      // exec or execute next to base64 -- a shell does not narrate. This is now
+      // the lane the PowerShell rule does not cover: certutil -decode, a base64
+      // -d piped into an interpreter, and an in-script FromBase64String handed
+      // to IEX or Assembly.Load. certutil -urlcache is deliberately NOT here
+      // despite living on the same command line in practice: it is a download,
+      // not an encoding, and the LOLBAS rule already owns it. The
+      // FromBase64String branch reads BOTH directions because the sink is
+      // written first as often as last --
+      // [Reflection.Assembly]::Load([Convert]::FromBase64String($b)) puts it in
+      // front.
+      { field: "message", operator: "regex", value: "(?i)(certutil(?:\\.exe)?[^\\n]{0,80}-decode\\b|\\bbase64\\s+(?:-d|-D|--decode)[^\\n]{0,60}(?:\\||\\bsh\\b|\\bbash\\b|\\bpython|\\bperl\\b|>\\s{0,4}/)|\\becho\\b[^\\n]{0,200}\\|\\s{0,4}base64\\s+(?:-d|--decode)|FromBase64String[^\\n]{0,100}(?:IEX\\b|Invoke-Expression|Reflection\\.Assembly|::Load\\b|Start-Process)|(?:IEX\\b|Invoke-Expression|Reflection\\.Assembly|::Load\\b)[^\\n]{0,100}FromBase64String|\\bopenssl\\s+(?:base64|enc)[^\\n]{0,40}\\s-d\\b[^\\n]{0,60}\\|)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

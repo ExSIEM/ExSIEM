@@ -425,26 +425,6 @@ export const RULES_PACK02: SeedRule[] = [
 
   // ── Endpoint Security Rules ────────────────────────────────────────────────
   {
-    name: "Living-off-the-Land Binary (LOLBin) Abuse",
-    description: "Detects abuse of legitimate Windows binaries (LOLBins) for malicious purposes including certutil, regsvr32, mshta, and wmic downloads.",
-    ruleType: "pattern_match",
-    conditions: [
-      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
-      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
-      // matches phish1042. Found by embedding each rule's own shortest satisfying
-      // string mid-word in ordinary log lines — the alphanumeric counterpart to
-      // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(certutil[^\\n]{0,40}-urlcache|-decode[^\\n]{0,40}http|regsvr32[^\\n]{0,40}http|\\bmshta\\b[^\\n]{0,40}http|wmic[^\\n]{0,30}process[^\\n]{0,20}call[^\\n]{0,20}create|rundll32[^\\n]{0,40}javascript|InstallUtil[^\\n]{0,40}http)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LOLBin Abuse for Download or Execution",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218"],
-  },
-  {
     name: "Suspicious Scheduled Task Created",
     description: "Detects creation of scheduled tasks from unusual locations or with suspicious commands, commonly used for persistence.",
     ruleType: "pattern_match",
@@ -1634,7 +1614,15 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects modifications to ~/.ssh/authorized_keys files which could allow unauthori[sz]ed persistent SSH access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(authori[sz]ed_keys.*modified|authori[sz]ed_keys.*written|\\.ssh/authori[sz]ed_keys.*changed|echo.*>>.*authori[sz]ed_keys)" },
+      // Absorbs `SSH Authorized Key Added`, retired into this rule. Three rules
+      // matched the same authorized_keys event, so one key addition raised
+      // three alerts; this is now the any-user rule at high, and `SSH
+      // Authorized Keys Added to Root` is the root-scoped one at critical. The
+      // retired rule's `Accepted publickey.*authori[sz]ed_keys` branch is
+      // dropped outright: that is what sshd logs on an ORDINARY successful key
+      // login, not on a key being added. `.*modified` is replaced by the append
+      // itself, since a public key landing in the file is the observable event.
+      { field: "message", operator: "regex", value: "(?i)(authori[sz]ed_keys[^\\n]{0,120}(?:>>|\\btee\\s+-a|\\bappend|\\bmodif|\\bwritten|\\bcreated|\\bchanged|\\bupdated)|(?:>>|\\btee\\s+-a|\\bsyscall=(?:82|87|257|263|316))[^\\n]{0,120}authori[sz]ed_keys|ssh-(?:rsa|ed25519|dss|ecdsa)[^\\n]{0,30}AAAA[^\\n]{0,300}authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,160}ssh-(?:rsa|ed25519|dss|ecdsa)[^\\n]{0,20}AAAA)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1892,13 +1880,15 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects modification of AppInit_DLLs registry key to inject malicious DLLs into all user-mode processes.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(AppInit_DLLs.*modified|HKLM.*AppInit_DLLs|LoadAppInit_DLLs.*1|AppInit.*persistence))|(?:(AppInit_DLLs.*malicious.*add|HKLM.*AppInit_DLLs.*new.*entry|AppInit.*DLL.*persist.*registry|LoadAppInit_DLLs.*enable|AppInit_DLLs.*backdoor))" },
+      // Was a machine-made union of two prose chains whose branches read a
+      // verdict rather than an event: AppInit.*persistence,
+      // AppInit_DLLs.*backdoor and AppInit_DLLs.*malicious.*add all need the
+      // log to have already concluded what this rule exists to conclude.
+      // AppInit_DLLs is EMPTY on a healthy Windows box, so the evidence is
+      // simply a DLL path arriving in that value, the LoadAppInit_DLLs switch
+      // being turned on, or the RequireSignedAppInit_DLLs guard being turned
+      // off.
+      { field: "message", operator: "regex", value: "(?i)(AppInit_DLLs[^\\n]{0,60}(?:[A-Za-z]:\\\\|\\\\\\\\|%\\w{3,12}%)[^\\n]{0,90}\\.dll\\b|\\.dll\\b[^\\n]{0,60}\\bAppInit_DLLs\\b|LoadAppInit_DLLs[^\\n]{0,30}(?:0x0*1\\b|=\\s*1\\b|REG_DWORD[^\\n]{0,10}\\b1\\b)|RequireSignedAppInit_DLLs[^\\n]{0,30}(?:0x0*0\\b|=\\s*0\\b|REG_DWORD[^\\n]{0,10}\\b0\\b)|(?:reg(?:\\.exe)?\\s+add|RegSetValue\\w{0,12}|SetValueKey)[^\\n]{0,120}AppInit_DLLs)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -13081,6 +13081,77 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       "…and at least one shipped condition still names a malware family, so this check cannot pass vacuously");
   }
 
+  // A LOLBIN NAME IS NOT EVIDENCE. `Living-Off-the-Land Binary Execution Chain`
+  // shipped with a condition that was a bare alternation of binary names, and a
+  // threshold of 3 per host — so three appearances of rundll32 raised a high
+  // alert, and a healthy Windows desktop runs rundll32 dozens of times an hour
+  // for control-panel applets and printer UI. It was caught firing on a
+  // legitimate screensaver change whose only sin was that the writing process
+  // was rundll32.exe.
+  //
+  // The false-positive bench cannot protect this. It excludes threshold rules by
+  // design — one benign event has not fired them — so the decoys written for
+  // this fix score zero there and the fix would have shipped with no gate at
+  // all. This check works on the shipped conditions directly, which is the only
+  // level at which a threshold rule's precision is visible.
+  //
+  // Rules AND their conditions, so a rule only counts as firing when EVERY
+  // condition matches. Testing conditions independently reported four rules and
+  // all four were false: `Systemd Service Persistence on Linux` matched only on
+  // \bcreat, against the words "Process Create", in the second of two conditions
+  // it needs both of.
+  {
+    const ORDINARY = {
+      "rundll32 opening a control panel applet":
+        "Process Create CommandLine: rundll32.exe shell32.dll,Control_RunDLL desk.cpl,,1",
+      "msiexec installing a signed package from Program Files":
+        'Process Create CommandLine: msiexec /i "C:\\Program Files\\Corp\\agent.msi" /qn',
+      "wscript running a corporate logon script":
+        "Process Create CommandLine: wscript.exe C:\\Program Files\\Corp\\logon.vbs",
+    };
+    const LOLBIN_RULE = "Living-Off-the-Land Binary Execution Chain";
+    // String-aware, because a brace inside a regex value is not a block brace.
+    const closeBraceAt = (s: string, from: number) => {
+      let depth = 0, quote = "", i = from;
+      while (i < s.length) {
+        const c = s[i];
+        if (quote) {
+          if (c === "\\") { i += 2; continue; }
+          if (c === quote) quote = "";
+        } else if (c === '"' || c === "'" || c === "`") quote = c;
+        else if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) return i;
+        i++;
+      }
+      return -1;
+    };
+    const src = readRuleSource();
+    let ruleChecked = false;
+    // Newlines excluded from the value class for the same reason as the
+    // malware-family check above: an unbalanced quote otherwise lets one value
+    // swallow the rest of a line and JSON.parse throws on a control character.
+    for (const m of src.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = src.lastIndexOf("{", m.index!);
+      const end = closeBraceAt(src, start);
+      if (end < 0 || end < m.index!) continue;
+      const block = src.slice(start, end + 1);
+      const name = JSON.parse('"' + m[1] + '"') as string;
+      const conds: RegExp[] = [];
+      for (const c of block.matchAll(/operator: "regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { conds.push(new RegExp((JSON.parse(c[1]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* a value the shape gate already refuses is not this check's business */ }
+      }
+      if (!conds.length) continue;
+      if (name === LOLBIN_RULE) ruleChecked = true;
+      for (const [why, line] of Object.entries(ORDINARY)) {
+        ok(!conds.every(re => re.test(line)),
+          `853: no shipped rule fires on ${why}  [${name}]`);
+      }
+    }
+    // Without this the check passes vacuously the day the rule is renamed.
+    ok(ruleChecked, `853: ${LOLBIN_RULE} is still shipped and was actually examined`);
+  }
+
   // THIRD rule found firing on remediation, after an S3 rule that fired on making
   // a bucket private and an IAM rule on revoking admin: "ingress" also matched
   // RevokeSecurityGroupIngress, so CLOSING an exposed port raised a HIGH saying
@@ -17534,7 +17605,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 692;
+  const CEILING = 681;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

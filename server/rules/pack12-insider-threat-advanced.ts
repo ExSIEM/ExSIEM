@@ -1435,7 +1435,16 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects unauthorized modifications to SSH daemon configuration that could weaken authentication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sshd_config.*modify.*unauthori[sz]ed|PermitRootLogin.*yes.*set|PasswordAuthentication.*yes.*change|sshd.*config.*tamper|SSH.*config.*weakened|sshd_config.*unauthori[sz]ed.*write|AllowUsers.*sshd.*config.*change)" },
+      // Was seven prose chains, five of which needed the log to say the word
+      // unauthorised, tamper or weakened. The evidence is the directive itself.
+      // PermitRootLogin yes, PermitEmptyPasswords yes and StrictModes no are
+      // dangerous enough to alert on beside the config file;
+      // PasswordAuthentication yes is the shipped default on several
+      // distributions, so it only counts next to an explicit write. Kept out of
+      // a two-condition AND deliberately: an auditd FIM record names the file
+      // and never the directive, so an AND would have been unreachable on the
+      // commonest source.
+      { field: "message", operator: "regex", value: "(?i)((?:>>|\\btee\\s+-a|\\bsed\\s+-i|\\becho\\b|\\bprintf\\b)[^\\n]{0,140}(?:PermitRootLogin\\s+yes|PasswordAuthentication\\s+yes|PermitEmptyPasswords\\s+yes|StrictModes\\s+no|UsePAM\\s+no|PermitTunnel\\s+yes)|(?:PermitRootLogin\\s+yes|PermitEmptyPasswords\\s+yes|StrictModes\\s+no|UsePAM\\s+no)[^\\n]{0,140}sshd_config|sshd_config[^\\n]{0,140}(?:PermitRootLogin\\s+yes|PermitEmptyPasswords\\s+yes|StrictModes\\s+no|UsePAM\\s+no|AuthorizedKeysCommand\\s+/tmp))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1444,21 +1453,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "SSH Daemon Configuration Weakened",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1556.001"],
-  },
-  {
-    name: "Systemd Service Unit File Backdoor",
-    description: "Detects creation of malicious systemd service unit files for persistence on Linux systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(systemd.*service.*unit.*malicious|/etc/systemd/system.*new.*suspicious|systemctl.*enable.*new.*service.*suspicious|systemd.*unit.*backdoor|systemd.*service.*persist.*malware|/lib/systemd/system.*malicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Malicious Systemd Service Unit File Created",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1543.002"],
   },
 
   // ── Advanced C2 Communication Techniques ──────────────────────────────────────
@@ -1529,7 +1523,14 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects scheduled tasks running encoded PowerShell or other obfuscated commands.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(schtasks.*EncodedCommand|scheduled.*task.*powershell.*-enc|Task.*Scheduler.*base64.*command|schtasks.*powershell.*-e.*anomaly|scheduled.*task.*obfuscated.*command|schtasks.*-enc.*payload)" },
+      // Was six prose chains, three of which needed the log to volunteer the
+      // words anomaly, obfuscated or payload. An encoded command is
+      // self-evidencing: the flag and a base64 run of real length. Deliberately
+      // narrower than `Suspicious Scheduled Task Created`, which already covers
+      // an ordinary schtasks /create into a writable path; this fires only when
+      // the task action itself carries a blob, which is the higher-confidence
+      // half.
+      { field: "message", operator: "regex", value: "(?i)((?:schtasks|Register-ScheduledTask|New-ScheduledTask(?:Action)?|ITaskService|RegisterTaskDefinition|Task\\s?Scheduler|\\b4698\\b)[^\\n]{0,220}(?:-(?:e|ec|enc|encodedcommand)\\s+[A-Za-z0-9+/=]{40,400}|EncodedCommand[\\s:=]{1,3}[A-Za-z0-9+/=]{40,400}|FromBase64String)|(?:-(?:enc|encodedcommand)\\s+[A-Za-z0-9+/=]{40,400})[^\\n]{0,220}(?:schtasks|ScheduledTask|Task\\s?Scheduler))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1583,7 +1584,13 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects Office template files modified to contain macros for user-triggered persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(office.*template.*macro.*persist|Normal\\.dotm.*macro.*modify|excel.*Personal\\.xlsb.*macro|office.*startup.*template.*macro|word.*template.*macro.*backdoor|dotm.*template.*malicious.*macro)" },
+      // Was six prose chains ending in persist, backdoor, malicious or modify.
+      // Word rewrites Normal.dotm on nearly every clean exit, so the template
+      // path alone is not evidence of anything — what makes it persistence is a
+      // script host or LOLBin on the same record as the template write. Both
+      // directions are covered because process-creation logs put the writer
+      // first and file-write logs put the path first.
+      { field: "message", operator: "regex", value: "(?i)((?:powershell|pwsh\\.exe|wscript|cscript|mshta|rundll32|regsvr32|certutil|curl\\b|wget\\b|cmd\\.exe|python\\w{0,3}\\.exe)[^\\n]{0,140}(?:Normal\\.dotm|PERSONAL\\.XLSB|\\\\XLSTART\\\\|\\\\STARTUP\\\\[^\\n]{0,30}\\.(?:dotm|xlam|ppam))|(?:Normal\\.dotm|PERSONAL\\.XLSB|\\\\XLSTART\\\\[^\\n]{0,40}\\.(?:xlam|xlsb|xlsm|xltm))[^\\n]{0,140}(?:powershell|wscript|cscript|mshta|rundll32|certutil|FromBase64String|\\bdropped\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

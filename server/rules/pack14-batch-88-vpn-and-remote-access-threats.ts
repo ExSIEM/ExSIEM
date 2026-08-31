@@ -854,21 +854,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1548.003"],
   },
   {
-    name: "SSH Authorized Key Added",
-    description: "Detects addition of SSH authorized keys which may enable persistent backdoor access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(authori[sz]ed_keys.*SSH.*key.*added|sshd.*authori[sz]ed_keys.*added|SSH.*key.*added.*authori[sz]ed|authori[sz]ed_keys.*modif|Accepted publickey.*authori[sz]ed_keys)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "SSH Authorized Key Added",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1098.004"],
-  },
-  {
     name: "AppArmor Security Policy Violation",
     description: "Detects AppArmor profile violations where denied operations indicate policy bypass attempts.",
     ruleType: "pattern_match",

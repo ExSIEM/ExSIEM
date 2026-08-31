@@ -1305,24 +1305,14 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects LOLBin execution chains that subsequently make network connections.",
     ruleType: "sequence",
     conditions: [
-      // Rewritten from two conditions into one, which is the fix that matters.
-      // The second condition asked for "network .* connection .* C2" on the
-      // SAME event as the first -- a process-creation record does not carry a
-      // C2 verdict, so the pair could never both be true and the rule was
-      // unreachable in practice however good the first half was. What makes a
-      // living-off-the-land binary an attack is the URL on its own command
-      // line, so that is matched inline: regsvr32 fetching a scriptlet over
-      // HTTP, mshta running a remote HTA, certutil with -urlcache, bitsadmin
-      // transferring. Each of these ships with Windows and is signed by
-      // Microsoft, which is exactly why they are used -- application
-      // allow-listing lets them through. curl was in the first draft and is NOT
-      // in this one: it now ships with Windows too, but a signed Microsoft
-      // binary is only a LOLBin when using it for HTTP is surprising, and curl
-      // is the most ordinary HTTP client there is. The false-positive bench
-      // caught it on continuous integration posting a build result to a Slack
-      // webhook, which is a thing every engineering organisation does hundreds
-      // of times a day.
-      { field: "message", operator: "regex", value: "(?i)((regsvr32|mshta|rundll32|certutil|bitsadmin|msiexec|installutil|msbuild|cmstp|odbcconf|wmic|expand|forfiles|hh|ieexec|presentationhost|xwizard)(\\.exe)?[^\\n]{0,90}(https?://|\\\\\\\\[a-z0-9._-]{3,}\\\\|ftp://)|regsvr32[^\\n]{0,60}(/i:|scrobj\\.dll)|certutil[^\\n]{0,40}-(urlcache|decode|encode)\\b|bitsadmin[^\\n]{0,40}/transfer\\b|mshta[^\\n]{0,40}(vbscript:|javascript:))" },
+      // Absorbs `Living-off-the-Land Binary (LOLBin) Abuse`, retired into this
+      // rule: same technique, threshold 1 on both, and every network branch it
+      // had was already covered here at critical rather than high, so the pair
+      // raised two alerts about one command line. Its two branches that were
+      // NOT covered are carried across -- rundll32 driving a javascript: URI,
+      // and wmic process call create, which is execution without any URL at
+      // all.
+      { field: "message", operator: "regex", value: "(?i)((regsvr32|mshta|rundll32|certutil|bitsadmin|msiexec|installutil|msbuild|cmstp|odbcconf|wmic|expand|forfiles|hh|ieexec|presentationhost|xwizard)(\\.exe)?[^\\n]{0,90}(https?://|\\\\\\\\[a-z0-9._-]{3,}\\\\|ftp://)|regsvr32[^\\n]{0,60}(/i:|scrobj\\.dll)|certutil[^\\n]{0,40}-(urlcache|decode|encode)\\b|bitsadmin[^\\n]{0,40}/transfer\\b|(mshta|rundll32)[^\\n]{0,40}(vbscript:|javascript:)|wmic[^\\n]{0,30}process[^\\n]{0,20}call[^\\n]{0,20}create)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

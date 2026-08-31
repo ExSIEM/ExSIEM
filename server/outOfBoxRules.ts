@@ -136,6 +136,37 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1196.0 ─────────────────────────────────────────────────────────────
+  // The persistence cluster shipped the same technique under two names five
+  // times over. In every pair the two rules had the same technique id, the same
+  // category and the same severity, so a single event raised two alerts and an
+  // analyst had to read both to learn they said one thing.
+  //
+  // The pairs were not near-misses of naming. "Hijacked" and "Hijacking" differ
+  // by one inflection; "Scheduled Task Created via API" and "Scheduled Task
+  // Created via API (No schtasks.exe)" differ by a parenthetical that restates
+  // the first four words. What made them survive this long is that the name
+  // audit compares names and these ones look deliberate.
+  //
+  // Which of each pair survived was decided by the pattern, not the name. In
+  // four of the five the retired rule was the prose chain and the survivor
+  // already read evidence; the survivor was then rewritten anyway where it had
+  // prose branches of its own, and the one branch worth keeping from a retired
+  // rule (Schedule.Service…CreateTask) was carried across before deletion.
+  "Systemd Service Unit File Backdoor": "Systemd Service Persistence on Linux",
+  "Windows AppInit DLL Hijacking": "AppInit DLLs Persistence",
+  "Scheduled Task Created via API (No schtasks.exe)": "Scheduled Task Created via API",
+  "SSH Authorized Key Added": "SSH Authorized Keys Modified",
+  "Screensaver Hijacking for Persistence": "Screensaver Hijacked for Persistence",
+  // Found by running the persistence rewrites through the pipeline rather than
+  // by reading names: a single certutil download raised FIVE alerts, and three
+  // of them were generic LOLBin rules. This one was the weakest -- high where
+  // the survivor is critical, and every network branch it had was already
+  // covered there. Its two uncovered branches (rundll32 driving a javascript:
+  // URI, and wmic process call create, which has no URL at all) were carried
+  // into the survivor before this was deleted.
+  "Living-off-the-Land Binary (LOLBin) Abuse": "LOLBAS Binary Chain with Network Access",
+
   // ── 2.1186.0 ─────────────────────────────────────────────────────────────
   // C2 over legitimate web services: one rule per CARRIER, eight of them, and
   // the two that worked showed why the other six could not.
