@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1199.0] - 2026-08-31
+
+### Fixed
+
+- **A test that had stopped testing.** The corpus audit asserts that a log line labelled with a vendor reaches that vendor's parser, and it recognised generic fallbacks from an exact-name list containing `kv`. The generic key-value parser calls itself `kv-generic`, so the check silently exempted it — and six real vendor records had been falling through to it. The matcher now recognises any generic parser regardless of suffix, and is itself verified.
+- **Zscaler ZIA web logs reached the generic parser.** Zscaler's feed names no product and uses its own flat field names, which the ZIA parser's guards rejected. Records arrived attributed to "kv" rather than Zscaler, categorised as firewall rather than web security, and with the malware family on a blocked page extracted into nothing. The literal `threatname="None"` is also no longer read as the name of a threat.
+- **FortiWeb attack logs reached the generic parser.** A FortiWeb record identifies itself by its device model prefix rather than by naming the product, so a WAF signature detection and a cross-site-scripting block were parsed as anonymous key-value pairs, losing the attack subtype, the policy and the destination.
+- **Proofpoint Protection Server mail logs had no parser at all.** Its filter log — which records the mail server's own accept or reject decision, and why — now has one, rather than being adopted by a parser written for a different Proofpoint product.
+- **A Confluence audit record named the person and reported a row number.** The parser expected structured objects for the author and the page; when the record supplies plain strings it fell back to a numeric user id, so the user column was empty and the page an audit record exists to identify came out blank.
+- **Zscaler ZIA records carried no device.** The device name was required for the parser to claim the record and then recorded nowhere, leaving every blocked URL with no machine to attribute it to.
+
 ## [2.1198.0] - 2026-08-31
 
 ### Detection rules — cron and the Startup folder
