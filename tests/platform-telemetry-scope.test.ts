@@ -132,6 +132,17 @@ const files = execSync(
 
 ok(files.length > 0, "C: found at least one server file reading platform telemetry");
 
+/**
+ * Strip comments before matching. The scan looks for platform-source CALLS, and
+ * a comment that merely NAMES one is prose, not a read: annotating
+ * `/api/ai/stats` with "`live` is aiLoadBalancer.getStats()" made the unrelated
+ * route above it — `/api/ai-cache-stats`, which is tenant-filtered on
+ * aiQueryCache.tenantId — fail the gate. A gate that fires on documentation
+ * teaches people to delete the documentation.
+ */
+const stripComments = (src: string) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+
 type Found = { file: string; line: number; path: string; guarded: boolean; how: string };
 const found: Found[] = [];
 
@@ -147,19 +158,21 @@ for (const rel of files) {
       if (ROUTE_DECL.test(lines[j])) break;
       body += "\n" + lines[j];
     }
-    if (!PLATFORM_READ.test(body)) continue;
+    const code = stripComments(body);
+    if (!PLATFORM_READ.test(code)) continue;
 
     // The middleware chain is everything before the handler body begins. Slice at
     // the FIRST "=>": every middleware name sits ahead of it, and nothing in the
     // handler can then be mistaken for a guard. (Matching an arrow-function
     // pattern instead lands on `router.get(` and truncates the chain to nothing,
     // which reported every correctly-gated route as ungated.)
-    const arrow = body.indexOf("=>");
-    const chain = arrow > 0 ? body.slice(0, arrow) : body.slice(0, 400);
+    const arrow = code.indexOf("=>");
+    const chain = arrow > 0 ? code.slice(0, arrow) : code.slice(0, 400);
 
-    const adminGated = /requireAdmin|requireSuperAdmin/.test(chain);
+    // A comment saying "this is admin-gated" must never satisfy the gate either.
+    const adminGated = /requireAdmin|requireSuperAdmin|adminMw/.test(chain);
     const redacts =
-      /redactPlatformTelemetry\s*\(/.test(body) || /canViewPlatformTelemetry\s*\(/.test(body);
+      /redactPlatformTelemetry\s*\(/.test(code) || /canViewPlatformTelemetry\s*\(/.test(code);
 
     found.push({
       file: rel,
@@ -241,6 +254,43 @@ for (const p of MUST_BE_GUARDED) {
   ok(!!hit, `C: route ${p} must appear in the platform-telemetry enumeration`);
   if (hit) ok(hit.guarded, `C: route ${p} must be admin-gated or redacted (is: ${hit.how})`);
 }
+
+// ── v83: the host profile, and the widget that hammered an admin-only stream ──
+// getHardwareProfile() is deliberately not a blanket source (see the policy
+// module): /api/ai/harness/metrics reads it for a health verdict and never
+// returns it. The two routes that DO return it are asserted by name.
+const harness = stripComments(readFileSync(join(ROOT, "server/aiHarnessRoutes.ts"), "utf8"));
+for (const route of ["/hardware", "/config"]) {
+  const m = harness.match(new RegExp(`router\\.get\\(\\s*["'\`]${route}["'\`]([^)]*)\\)`));
+  ok(!!m, `C: aiHarnessRoutes ${route} route found`);
+  ok(
+    !!m && /adminMw|requireAdmin/.test(m[1]),
+    `C: ${route} returns the host profile (hostname, OS, CPU, GPU) and must be admin-gated (v83)`,
+  );
+}
+ok(
+  /const mw = \[apiLimiter, isAuthenticated, enforceTenantIsolation\]/.test(harness),
+  "C: aiHarnessRoutes still distinguishes mw from adminMw",
+);
+
+// exsiem-v83-002: the sidebar widget opened an EventSource to an admin-only
+// stream for EVERY role and retried forever on the 403. The gate is on the
+// component, not its three call sites, so a fourth mount inherits it.
+const eps = readFileSync(join(ROOT, "client/src/components/LiveEpsWidget.tsx"), "utf8");
+ok(/useAuth/.test(eps), "C: LiveEpsWidget reads the authenticated user's role");
+ok(/mayStream/.test(eps), "C: LiveEpsWidget computes whether it may open the stream");
+ok(
+  /if \(!mayStream\) return;/.test(eps),
+  "C: LiveEpsWidget must not open the EventSource without the role (v83-002)",
+);
+ok(
+  eps.indexOf("if (!mayStream) return;") < eps.indexOf("new EventSource"),
+  "C: the role check must run BEFORE the EventSource is constructed",
+);
+ok(
+  /\[compact, mayStream\]/.test(eps),
+  "C: the effect must re-run when the role resolves, or a real admin never connects",
+);
 
 // The policy module must not have been reduced to a pass-through.
 const helperSrc = readFileSync(join(ROOT, "server/platformTelemetryScope.ts"), "utf8");

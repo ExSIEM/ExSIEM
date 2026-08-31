@@ -7930,7 +7930,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // GET /api/logs/live/stats — how many active SSE subscribers
-  app.get("/api/logs/live/stats", isAuthenticated, apiLimiter, (req, res) => {
+  // PLATFORM scope: liveSubscriberCount() is every open live-tail subscriber on
+  // this node, across all tenants — a direct read on how many operators are
+  // watching the estate right now (v83).
+  app.get("/api/logs/live/stats", isAuthenticated, apiLimiter, requireAdmin, (req, res) => {
     try {
       res.json({ activeSubscribers: liveSubscriberCount() });
     } catch (e: any) {
@@ -13654,6 +13657,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── Comprehensive AI usage statistics ──────────────────────────────────────
+  // MIXED scope. Everything here is tenant-derived EXCEPT `live`, which is
+  // aiLoadBalancer.getStats() — node-wide request, token, latency, queue-depth
+  // and circuit-breaker counters, with no tenant partition. `cache` comes from
+  // aiCacheService.getCacheStats(tenantId, days), which filters on
+  // aiQueryCache.tenantId, so its topQueries are this tenant's own and it stays
+  // for every authenticated caller. Only `live` is dropped (v83).
   app.get("/api/ai/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
@@ -13790,7 +13799,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const totalTokensDb = byModel.reduce((s, m) => s + m.tokens, 0);
       const totalCostDb = byModel.reduce((s, m) => s + m.estimatedCostUsd, 0);
 
-      res.json({
+      res.json(redactPlatformTelemetry(req, {
         // Live in-memory load-balancer snapshot
         live: {
           totalRequests: lbStats.totalRequests,
@@ -13856,7 +13865,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Configured models summary
         modelsConfigured: models.length,
         modelsEnabled: models.filter((m: any) => m.isEnabled).length,
-      });
+      }, ["live"]));
     } catch (error: any) {
       routeLog.error(`Error fetching AI stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch AI statistics" });

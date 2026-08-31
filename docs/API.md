@@ -1847,11 +1847,21 @@ It is applied two ways, depending on what the route returns:
 | `GET /api/performance/regressions` | `403` — derived from node-wide analytics |
 | `GET /api/performance/analytics` | `403` — same tenant-ignoring source |
 | `GET /api/performance/system` | `403` — **superadmin** only |
+| `GET /api/logs/live/stats` | `403` — node-wide live-tail subscriber count |
+| `GET /api/ai/harness/hardware` | `403` — hostname, OS, CPU model, RAM, disk, GPU |
+| `GET /api/ai/harness/config` | `403` — embeds the same host profile |
+| `GET /api/ai/stats` | `200` without `live` (the AI load balancer's node-wide counters) |
 
 Withheld fields are **absent, never zero**. A zero is a measurement, and blanking
 `eps` to `0` would tell an analyst the platform ingested nothing. Every response
 carrying platform-scope fields is stamped `telemetryScope: "platform" | "tenant"`
 so a client can render "requires an administrator" rather than a false `0`.
+
+`GET /api/ai/harness/metrics` is deliberately **not** gated: it reads the host
+profile only to derive a health verdict and returns no host identity — verified
+against a live viewer session. `GET /api/ai-cache-stats` and the `cache` block of
+`GET /api/ai/stats` are tenant-scoped (`aiQueryCache.tenantId`), so their
+`topQueries` are the caller's own and stay.
 
 Several `PerformanceMonitor` methods accept a `tenantId` and **ignore it**
 (`getDashboardMetrics`, and `detectPerformanceRegressions`, which only stamps the

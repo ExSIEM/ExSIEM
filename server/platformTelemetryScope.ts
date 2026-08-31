@@ -64,9 +64,16 @@ import type { Request } from "express";
  * When a new platform-scope source appears, add it here — that is the one edit
  * that keeps the gate honest.
  *
+ * `getHardwareProfile()` is deliberately NOT listed. `/api/ai/harness/metrics`
+ * reads it to derive a health verdict and never returns the profile, so a
+ * blanket entry would fail a route that discloses nothing. The two routes that
+ * DO return it — `/hardware` and `/config` — are asserted individually in the
+ * gate instead. Matching reads is a proxy for what a response discloses, and
+ * this is where the proxy needs a hand.
+ *
  * A caveat worth stating plainly: this is still a list. It cannot know about a
  * source nobody has told it about, which is exactly how v82 found what v81
- * missed. It narrows the gap; it does not close it.
+ * missed, and v83 again after that. It narrows the gap; it does not close it.
  */
 export const PLATFORM_TELEMETRY_SOURCES: readonly string[] = [
   "getPipelineStats()",
@@ -78,6 +85,11 @@ export const PLATFORM_TELEMETRY_SOURCES: readonly string[] = [
   // tenant's traffic on this node. Several of its methods accept a tenantId and
   // ignore it, so a tenant-looking call site proves nothing.
   "PerformanceMonitor.",
+  // v83: node-wide live-tail subscriber count, and the AI load balancer's
+  // request/token/latency/queue counters plus the shared AI cache — whose
+  // topQueries carries other tenants' query text.
+  "liveSubscriberCount()",
+  "aiLoadBalancer.getStats()",
   "os.cpus()",
   "os.freemem()",
   "os.totalmem()",

@@ -46,7 +46,11 @@ export function registerAiHarnessRoutes(
   const writeMw = [apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation];
 
   // ── GET /api/ai/harness/hardware ──────────────────────────────────────────
-  router.get("/hardware", ...mw, async (req: any, res: any) => {
+  // HOST scope, not tenant scope. getHardwareProfile() returns the machine's
+  // hostname, OS name, CPU model, RAM, free disk and GPU vendor/model/VRAM —
+  // a fingerprint of the box the estate runs on, identical for every tenant.
+  // It was on `mw` (authenticated only), so any viewer could read it (v83).
+  router.get("/hardware", ...adminMw, async (req: any, res: any) => {
     try {
       const forceRefresh = req.query.refresh === "1";
       if (forceRefresh) invalidateHardwareCache();
@@ -59,7 +63,10 @@ export function registerAiHarnessRoutes(
   });
 
   // ── GET /api/ai/harness/config ────────────────────────────────────────────
-  router.get("/config", ...mw, async (req: any, res: any) => {
+  // Embeds the SAME hardware profile as /hardware above, so gating only the
+  // route the report named would have left the identical host fingerprint one
+  // route over — the mistake v80→v81→v82 each repeated (v83).
+  router.get("/config", ...adminMw, async (req: any, res: any) => {
     try {
       const [policies, profile] = await Promise.all([
         getAllTaskPolicies(),

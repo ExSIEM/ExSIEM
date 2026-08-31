@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1201.0] - 2026-08-31
+
+### Fixed
+- **v83 — viewer-readable host and node telemetry.** `/api/ai/harness/hardware` and `/api/ai/harness/config` (hostname, OS, CPU model, RAM, free disk, GPU vendor/model/VRAM) now require admin; `/api/logs/live/stats` (node-wide live-tail subscriber count) requires admin; `/api/ai/stats` withholds `live`, the AI load balancer's node-wide counters, from non-admins.
+- **exsiem-v83-002** — `LiveEpsWidget` opened an EventSource to the admin-only `/api/stream/ingest-metrics` for every role and reconnected indefinitely on the 403. The role check now lives in the component, ahead of the connection, so all three mount sites inherit it.
+
+### Changed
+- `/api/ai/stats` withholds `live` only. An earlier annotation in this branch claimed `cache` carried other tenants' query text; it does not — `aiCacheService.getCacheStats` filters on `aiQueryCache.tenantId`. `cache` is tenant-derived and stays.
+- `tests/platform-telemetry-scope.test.ts` strips comments before matching, so a comment naming a platform source can no longer fail an unrelated route (it had failed the tenant-scoped `/api/ai-cache-stats`). Guard detection also reads code only, so a comment cannot satisfy the gate either.
+- `PLATFORM_TELEMETRY_SOURCES` adds `liveSubscriberCount()` and `aiLoadBalancer.getStats()`. `getHardwareProfile()` is deliberately excluded — `/api/ai/harness/metrics` reads it for a health verdict without returning it — and the two routes that do return it are asserted by name.
+- Gate 91 → 104 checks; route enumeration 25 → 26.
+
 ## [2.1200.0] - 2026-08-31
 
 ### Fixed
