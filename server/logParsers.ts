@@ -408,7 +408,7 @@ import {
   parseNessusNetworkMonitorJson, parseNessusNetworkMonitorSyslog, parseNetskopeB237Json, parseNetskopeB237Syslog, parseNopSecB238Json, parseNopSecB238Syslog, parseObsidianSecurityExtJson, parseObsidianSecurityExtSyslog,
   parseOktaWorkflowsJson, parseOktaWorkflowsSyslog, parseOpenCtiB236Json, parseOpenCtiB236Syslog, parseOracleHcmJson, parseOracleHcmSyslog, parseOrcaB231Json, parseOrcaB231Syslog,
   parsePaloAltoCortexXdrCloudJson, parsePaloAltoCortexXdrCloudSyslog, parsePaloAltoNgfwIpsB239Json, parsePaloAltoNgfwIpsB239Syslog, parsePantherLabsJson, parsePantherLabsSyslog, parsePrismaCloudB231Json, parsePrismaCloudB231Syslog,
-  parsePrismaSaseB237Json, parsePrismaSaseB237Syslog, parseProofpointB233Json, parseProofpointB233Syslog, parsePulseSecureB228Json, parsePulseSecureB228Syslog, parseQualysPolicyComplianceJson, parseQualysPolicyComplianceSyslog,
+  parsePrismaSaseB237Json, parsePrismaSaseB237Syslog, parseProofpointB233Json, parseProofpointB233Syslog, parseProofpointPpsSyslog, parsePulseSecureB228Json, parsePulseSecureB228Syslog, parseQualysPolicyComplianceJson, parseQualysPolicyComplianceSyslog,
   parseRapid7NexposeJson, parseRapid7NexposeSyslog, parseRiskIqB240Json, parseRiskIqB240Syslog, parseRiskSenseB238Json, parseRiskSenseB238Syslog, parseSapSuccessFactorsJson, parseSapSuccessFactorsSyslog,
   parseSecuronixSnyprExtJson, parseSecuronixSnyprExtSyslog, parseSentinelOneSingularityCloudJson, parseSentinelOneSingularityCloudSyslog, parseSiemensSinecJson, parseSiemensSinecSyslog, parseSnortB239Json, parseSnortB239Syslog,
   parseSumoLogicCloudSiemExtJson, parseSumoLogicCloudSiemExtSyslog, parseSumoLogicCloudSiemForensicsJson, parseSumoLogicCloudSiemForensicsSyslog, parseSuricataB239Json, parseSuricataB239Syslog, parseTenableCloudSecJson, parseTenableCloudSecSyslog,
@@ -8355,7 +8355,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseNetskopeSSESyslog(trimmed); if (parsed) return _memoHit(parseNetskopeSSESyslog, parsed);
   }
   // 798. Zscaler ZIA internet access event
-  if ((NG.has(8024931)||NG.has(7562610)||NG.has(6909556)) && /*lit:zscaler,service,internet*/ /\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(trimmed) && /\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(trimmed)) {
+  // …and the NSS web feed, which carries NO product token and uses the flat NSS
+  // field names. Without this second arm the real Zscaler web log reached the
+  // generic key-value parser: source "kv", category "firewall", and the malware
+  // family in `threatname` extracted into nothing. `urlsupercategory` is
+  // Zscaler's own field; the three-key alternative covers feeds without it.
+  if (((NG.has(8024931)||NG.has(7562610)||NG.has(6909556)) && /*lit:zscaler,service,internet*/ /\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(trimmed) && /\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(trimmed))
+      || ((NG.has(7697004)||NG.has(6515817)) && /*lit:url,cli*/ (/\burlsupercategory\s*=/i.test(trimmed)
+          || (/\burlcategory\s*=/i.test(trimmed) && /\bappname\s*=/i.test(trimmed) && /\bclientip\s*=/i.test(trimmed))))) {
     const parsed = parseZscalerZIASyslog(trimmed); if (parsed) return _memoHit(parseZscalerZIASyslog, parsed);
   }
   // 799. McAfee MVISION Cloud CASB event
@@ -9730,7 +9737,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 566. Fortinet FortiWeb WAF
-  if ((NG.has(6713202)) && /*lit:fortiweb,fortinet,forti*/ /\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(trimmed) && /\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(trimmed)) {
+  // …plus the shape a real FortiWeb emits, which names no product: `device_id=FV-`
+  // (FortiWeb's model prefix, against FortiGate's FG) with FortiWeb's `log_id=`.
+  if (((NG.has(6713202)) && /*lit:fortiweb,fortinet,forti*/ /\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(trimmed) && /\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(trimmed))
+      || ((NG.has(6579574)) && /*lit:dev*/ /\bdevice_id\s*=\s*"?FV-/i.test(trimmed) && /\blog_id\s*=/i.test(trimmed))) {
     const parsed = parseFortiWebSyslog(trimmed);
     if (parsed) return _memoHit(parseFortiWebSyslog, parsed);
   }
@@ -11982,6 +11992,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7170413))) { /*lit:mimecastseg,mimecast_seg,mimecast.com/seg*/ const parsed = parseMimecastB233Syslog(trimmed); if (parsed) return _memoHit(parseMimecastB233Syslog, parsed); }
   if ((NG.has(7170413))) { /*lit:mimecast_message_id,mimecast_threat_feed,mimecast_seg_id*/ const parsed = parseMimecastB233Json(trimmed); if (parsed) return _memoHit(parseMimecastB233Json, parsed); }
   if ((NG.has(7369327))) { /*lit:proofpointesseg,proofpoint_esseg,proofpoint.com/esseg*/ const parsed = parseProofpointB233Syslog(trimmed); if (parsed) return _memoHit(parseProofpointB233Syslog, parsed); }
+  // Proofpoint Protection Server filter log — its own product, its own parser.
+  // `rprt s=` with `mod=`/`module=` is PPS's reporting vocabulary and no other
+  // vendor in this tree emits it; without this the record reached kv-generic.
+  if ((NG.has(7499890))) { /*lit:rprt*/ const parsed = parseProofpointPpsSyslog(trimmed); if (parsed) return _memoHit(parseProofpointPpsSyslog, parsed); }
   if ((NG.has(7369327)||NG.has(7366256))) { /*lit:proofpoint_esseg_id,proofpoint_threat_score,pfpt_message_id*/ const parsed = parseProofpointB233Json(trimmed); if (parsed) return _memoHit(parseProofpointB233Json, parsed); }
   if ((NG.has(6382190))) { /*lit:abnormalsec,abnormal_security_ext,abnormalsecurity.com/ext*/ const parsed = parseAbnormalB233Syslog(trimmed); if (parsed) return _memoHit(parseAbnormalB233Syslog, parsed); }
   if ((NG.has(6382190))) { /*lit:abnormal_threat_id,abnormal_analysis,abnormal_case_id*/ const parsed = parseAbnormalB233Json(trimmed); if (parsed) return _memoHit(parseAbnormalB233Json, parsed); }

@@ -33,9 +33,30 @@ interface CorpusCase {
   wantFields?: Record<string, string>;
 }
 
-const GENERIC = new Set(["raw", "json", "unknown", "empty", "syslog", "kv", "keyvalue"]);
+// Matched by PREFIX, not by exact name. The set used to be an exact-match
+// lookup, and the generic key-value parser reports itself as `kv-generic` — so
+// `GENERIC.has("kv-generic")` was false and six labelled VENDOR cases (two
+// Zscaler ZIA, two FortiWeb, two Proofpoint PPS) fell through to it and passed
+// this gate silently. The whole point of the check is that a record labelled
+// with a vendor must reach that vendor's parser; an exact-match list quietly
+// stopped enforcing it the moment a generic parser grew a suffix.
+const GENERIC_PREFIX =
+  /^(raw|json|unknown|empty|syslog|kv|keyvalue|generic|fallback)([-_].*)?$/i;
+const isGeneric = (p: string) => GENERIC_PREFIX.test(p.trim());
+
+// The exact-match version of this check passed for years while six vendor cases
+// fell through, so the matcher itself is now pinned: a suffixed generic name
+// must be recognised, and a real vendor parser must not be.
+function assertGenericMatcher(): void {
+  const mustMatch = ["kv", "kv-generic", "raw", "json", "syslog", "generic", "fallback-json"];
+  const mustNot = ["fortiweb-syslog", "zscaler-zia", "parseProofpointPpsSyslog", "cloudtrail", "kvstore-audit"];
+  const bad = [...mustMatch.filter(p => !isGeneric(p)).map(p => `${p} should be generic`),
+               ...mustNot.filter(p => isGeneric(p)).map(p => `${p} should NOT be generic`)];
+  if (bad.length) { console.log("\n❌ generic-parser matcher is wrong: " + bad.join(", ")); process.exit(1); }
+}
 
 async function main(): Promise<void> {
+  assertGenericMatcher();
   const { parseLogLine } = await import("../server/logParsers");
   const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "parser-corpus");
   const files = fs.readdirSync(dir).filter(f => f.endsWith(".json")).sort();
@@ -58,7 +79,7 @@ async function main(): Promise<void> {
         continue;
       }
       const parserUsed = String(r.parserUsed || "");
-      if (GENERIC.has(parserUsed.toLowerCase())) {
+      if (isGeneric(parserUsed)) {
         problems.push(`fell through to generic '${parserUsed}' parser`);
       }
       if (c.wantSourceIp && String(r.sourceIp || "") !== c.wantSourceIp) {

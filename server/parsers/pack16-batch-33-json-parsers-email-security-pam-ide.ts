@@ -3609,8 +3609,19 @@ export function parseZscalerZIA(obj: any): NormalizedLog | null {
     source: "zscaler-zia",
     level: isBlock ? "warn" : "info",
     category: "web-security",
-    message: `[ZIA] action=${obj.action} user=${obj.user || ""} url=${(obj.url || "").substring(0, 100)} cat=${obj.urlcategory || ""}`,
+    message: [`[ZIA] action=${obj.action}`,
+              obj.user ? `user=${obj.user}` : "",
+              obj.url ? `url=${String(obj.url).substring(0, 100)}` : "",
+              obj.urlcategory ? `cat=${obj.urlcategory}` : "",
+              obj.deviceName ? `device=${obj.deviceName}` : "",
+             ].filter(Boolean).join(" ").slice(0, 500),
     sourceIp: safeIp(obj.clientip),
+    // `deviceName` is in this parser's own guard three lines up — it recognises
+    // the field and then emitted it nowhere, so every ZIA web record arrived
+    // with no host attribution: nothing to isolate on a blocked malware URL, and
+    // no join to that machine's other telemetry.
+    hostname: typeof obj.deviceName === "string" && obj.deviceName.trim()
+      ? obj.deviceName.trim() : undefined,
     user: safeUser(obj.user),
     action: isBlock ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),

@@ -2140,6 +2140,42 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "corpus-gate-generic-list-was-exact-match-so-kv-generic-slipped-through",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-zia-nss-web-feed-reached-no-vendor-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "fortiweb-attack-log-reached-no-vendor-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-pps-filter-log-had-no-parser-at-all",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "confluence-read-author-and-page-as-objects-and-reported-a-row-number",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-zia-json-guarded-on-devicename-then-dropped-it",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

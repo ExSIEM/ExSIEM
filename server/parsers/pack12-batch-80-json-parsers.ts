@@ -2424,11 +2424,24 @@ export function parseConfluenceJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Confluence audit JSON: type/eventType + author + spaceKey + page.title/id
   const eventType = obj.type ?? obj.eventType ?? obj.event ?? "";
-  const author = obj.author?.accountId ?? obj.author?.username ?? obj.userId ?? "";
+  // `author`, `page`, `content` and `space` are read as OBJECTS, and Confluence
+  // sends them as plain strings on the audit shape. `obj.author?.accountId` on a
+  // string is undefined, so the chain fell through to `userId` — a NUMBER — and
+  // the record reported `author=1` while `user` stayed empty, because a numeric
+  // id is not a user. The record named the person and the parser reported a row
+  // number. `page` and `content` failed the same way, so the page an audit
+  // record exists to identify came out as `page=""`.
+  const _str1 = (v: any) => typeof v === "string" && v.trim() ? v.trim() : undefined;
+  const author = _str1(obj.author?.accountId) ?? _str1(obj.author?.username)
+    ?? _str1(obj.author?.displayName) ?? _str1(obj.author)
+    ?? _str1(obj.username) ?? (obj.userId != null ? String(obj.userId) : "");
+  const authorName = _str1(obj.author?.username) ?? _str1(obj.author?.displayName)
+    ?? _str1(obj.author) ?? _str1(obj.username);
   if (!eventType && !author) return null;
   if (!obj.spaceKey && !obj.space && !obj.page && !obj.content) return null;
-  const space = obj.spaceKey ?? obj.space?.key ?? "";
-  const pageTitle = obj.page?.title ?? obj.content?.title ?? "";
+  const space = _str1(obj.spaceKey) ?? _str1(obj.space?.key) ?? _str1(obj.space) ?? "";
+  const pageTitle = _str1(obj.page?.title) ?? _str1(obj.content?.title)
+    ?? _str1(obj.page) ?? _str1(obj.content) ?? "";
   const pageId = obj.page?.id ?? obj.content?.id ?? "";
   const srcIp = obj.remoteAddress ?? obj.ip ?? "";
   const lvl: "error" | "warn" | "info" = /Permission|Delete|Admin|Restrict/i.test(String(eventType)) ? "warn" : "info";
@@ -2437,8 +2450,16 @@ export function parseConfluenceJson(obj: any): NormalizedLog | null {
     source: "confluence",
     level: lvl,
     category: "security",
-    message: `Confluence ${eventType} space=${space} page="${pageTitle}" id=${pageId} author=${author} src=${srcIp}`,
-    user: safeUser(author),
+    message: [`Confluence ${eventType}`,
+              space ? `space=${space}` : "",
+              pageTitle ? `page="${pageTitle}"` : "",
+              pageId ? `id=${pageId}` : "",
+              author ? `author=${author}` : "",
+              srcIp ? `src=${srcIp}` : "",
+             ].filter(Boolean).join(" ").slice(0, 500),
+    // The NAME, never the numeric id — `safeUser` rejects a bare number, so the
+    // user column was empty on every record that carried a userId.
+    user: safeUser(authorName),
     sourceIp: safeIp(srcIp),
     action: String(eventType),
     rawLine: JSON.stringify(obj),
