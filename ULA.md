@@ -103,6 +103,21 @@ services delivered using it), or to remove or alter the attribution and copyrigh
 notices the Software displays. Redistribution remains available to Licensee under
 the GPLv2 track on the GPLv2's terms.
 
+**3.1 Provenance of the grant.** Stump Industries, LLC grants §3 only in respect
+of the Software as it publishes it, and represents that it holds or has been
+granted the rights necessary to do so. Every contribution to the Software carries
+an inbound grant permitting Stump Industries to license it on both tracks
+(`CONTRIBUTING.md` → *License of contributions*), and as at ULA 1.0 every commit
+in the repository was authored by Stump Industries or an agent acting on its
+behalf.
+
+The copyleft relief in §3(c) therefore covers **the Software as published by
+Stump Industries**. It does not, and cannot, extend to third-party components the
+Software depends on but does not include — those keep their own licences — nor to
+code a Licensee obtains from anywhere other than Stump Industries. A dual-license
+that grants relief in code its publisher does not own grants nothing; this clause
+exists so that this one does not pretend otherwise.
+
 ---
 
 ## 4. Tenant scope

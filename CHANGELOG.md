@@ -3,6 +3,63 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1194.0] - 2026-08-31
+
+### Fixed
+
+- **The ULA sold something Stump Industries had not secured the right to sell.**
+  `ULA.md` §3(c) grants an MSSP relief from the GPLv2's copyleft conditions —
+  the right to keep their own modifications private. `CONTRIBUTING.md` accepted
+  contributions under the **GPLv2 only**, with contributors keeping their
+  copyright.
+
+  Those two statements cannot both hold. A contribution arriving GPLv2-only
+  cannot be re-offered by the publisher on non-copyleft terms, because the
+  publisher does not own it and was never given permission. So 2.1193.0 shipped
+  a commercial agreement that, the moment a single outside contribution landed,
+  would have granted rights in code its publisher did not hold — the classic
+  dual-licensing hole, and a silent one: nothing in the repository said so, and
+  no gate looked.
+
+  This was flagged as a caveat when the ULA shipped. A caveat is not a fix.
+
+  **`CONTRIBUTING.md` now carries an inbound grant.** Contributors still keep
+  their copyright and their work is still licensed to the public under the
+  GPLv2 — both stated first, because neither changes. In addition, they grant
+  Stump Industries a perpetual, irrevocable, non-exclusive right to license that
+  contribution under its commercial terms as well. The clause explains *why* it
+  exists rather than burying it, says plainly that it takes nothing from the
+  commons (the GPLv2 grant stands independently and permanently), and tells a
+  contributor unwilling to give it to say so in the pull request instead of
+  signing off. Agreement is evidenced per commit with `Signed-off-by`
+  (`git commit -s`).
+
+  **`ULA.md` §3.1 stops the document over-claiming.** The §3 grant is now
+  expressly limited to the Software as Stump Industries publishes it, resting on
+  that inbound grant, and explicitly does not reach third-party components the
+  Software depends on but does not include, or code obtained from anyone else.
+
+  **The exposure was prospective, not existing.** Every commit in the repository
+  at ULA 1.0 was authored by Stump Industries or an agent acting on its behalf —
+  verified from `git log`, not assumed — so there was nothing outstanding to
+  relicense and the current codebase is offerable as-is. Both documents record
+  that, because it is the fact that makes ULA 1.0 sound and it will not stay true
+  by itself.
+
+### Changed
+
+- `LICENSING.md`'s contributing section explains the second grant in the same
+  terms, so a contributor meets the same explanation wherever they start.
+
+- `tests/licensing-consistency.test.ts` grows to **87 checks**, now reading
+  `CONTRIBUTING.md` too. The load-bearing one is a conditional: **if `ULA.md`
+  sells copyleft relief, `CONTRIBUTING.md` must grant the right to** — so
+  deleting either half turns the suite red rather than leaving a document that
+  quietly promises what it cannot deliver.
+
+  Shown red three ways: removing the commercial grant fails 3 checks (including
+  that conditional), dropping the sign-off fails 1, and deleting §3.1 fails 2.
+
 ## [2.1193.0] - 2026-08-31
 
 ### Added
