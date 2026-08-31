@@ -19,6 +19,12 @@ import { AlertTriangle, ArrowDownToLine, Brain, Check, Database, Flame, GitMerge
  */
 
 interface SystemStatus {
+  /**
+   * Which response this is. `"tenant"` means the server withheld the
+   * platform-scope counters because the viewer is not an admin — NOT that they
+   * are zero. Rendering them as 0 would state an ingest rate nobody measured.
+   */
+  telemetryScope?: "platform" | "tenant";
   pipeline?: {
     logsProcessed?: number;
     aiSampled?: number;
@@ -47,6 +53,11 @@ export default function ProcessingPipeline() {
     queryKey: ["/api/system-status"],
     refetchInterval: 15_000,
   });
+
+  // A non-admin gets no pipeline/ingestion at all (DEF-81-001). `num()` turns
+  // every absent field into 0, so without this check the whole panel would read
+  // as a live, totally idle pipeline instead of one the viewer may not see.
+  const withheld = data?.telemetryScope === "tenant";
 
   const p = data?.pipeline ?? {};
   const ing = data?.ingestion ?? {};
@@ -151,6 +162,13 @@ export default function ProcessingPipeline() {
         {isError ? (
           <p className="text-sm text-muted-foreground py-6 text-center">
             Pipeline status unavailable.
+          </p>
+        ) : withheld ? (
+          <p
+            className="text-sm text-muted-foreground py-6 text-center"
+            data-testid="pipeline-platform-scope-required"
+          >
+            Pipeline counters are platform-wide and require an administrator.
           </p>
         ) : isLoading ? (
           <div className="space-y-4" aria-busy="true">

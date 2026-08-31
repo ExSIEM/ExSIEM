@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1198.0] - 2026-08-31
+
+### Fixed
+- **DEF-81-001 — process-wide telemetry readable by non-administrators.** Eight routes (nine paths) returned node-, host- or cluster-scope counters to any authenticated user: `/api/system-status` (+ `/api/system/status`), `/api/dashboard/live-stats`, `/api/metrics/sources`, `/api/system/performance`, `/api/file-watch-stats`, plus three the v81 report did not name — `/api/storage/stats`, `/api/siem/metrics/realtime` and `/api/siem/metrics/performance` (which also exposed the process PID, Node version and host platform).
+- Pure-platform routes now require `admin`/`superadmin`: `/api/system/performance`, `/api/file-watch-stats`, `/api/siem/metrics/performance`, `/api/system/gate-stats`.
+- Mixed routes keep their tenant-derived fields for every authenticated user and omit the platform fields for non-admins: `/api/system-status`, `/api/dashboard/live-stats`, `/api/metrics/sources`, `/api/storage/stats`, `/api/siem/dashboard/summary`, `/api/siem/metrics/realtime`.
+- `/api/siem/metrics/realtime` applied the scope on its cache-miss path only; its 15-second cache-hit path refreshed and returned live platform EPS unredacted.
+- `/api/system/gate-stats` replaced a hand-rolled `["admin","superadmin"].includes(role)` check with the shared `requireAdmin` middleware.
+
+### Changed
+- Withheld platform fields are omitted rather than zeroed, and responses carry `telemetryScope: "platform" | "tenant"`. `ProcessingPipeline` renders an explicit administrator-required state, and the dashboard's Ingest Queue tile no longer reports a green "Empty" from a field the server declined to send.
+- New `server/platformTelemetryScope.ts` holds the policy; `docs/API.md` documents it.
+
+### Added
+- `tests/platform-telemetry-scope.test.ts` (83 checks) enumerates every route reading a platform-scope value from source and requires each to be admin-gated or redacted, including every telemetry-bearing exit within a handler.
+
 ## [2.1197.0] - 2026-08-31
 
 ### Detection rules — the persistence cluster

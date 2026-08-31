@@ -10,6 +10,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
+import { redactPlatformTelemetry } from "../platformTelemetryScope";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, exqlSearchLimiter, requestTenantId, auditLog } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
@@ -184,7 +185,10 @@ router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, asy
 
     const mem = process.memoryUsage();
 
-    res.json({
+    // openAlerts is the only tenant-derived figure here; everything else is the
+    // node's pipeline accumulator, its heap, and the host CPU count. Non-admins
+    // keep their alert count and lose the rest (DEF-81-001).
+    res.json(redactPlatformTelemetry(req, {
       eps: ingestion.eventsPerSecond || 0,
       totalLogsProcessed: pipeline.logsProcessed || 0,
       totalAlertsCreated: pipeline.alertsCreated || 0,
@@ -196,7 +200,9 @@ router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, asy
       memoryTotalMB: Math.round(mem.heapTotal / 1024 / 1024),
       cpuCount: os.cpus().length,
       uptimeSeconds: Math.floor(process.uptime()),
-    });
+    }, ["eps", "totalLogsProcessed", "totalAlertsCreated", "totalOffensesCreated",
+        "aiAnalysesRun", "correlationMatches", "memoryUsedMB", "memoryTotalMB",
+        "cpuCount", "uptimeSeconds"]));
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch live stats" });

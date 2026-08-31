@@ -30,6 +30,7 @@ export const AGENT_TELEMETRY_CATEGORIES = new Set([
   "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
 ]);
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole } from "./rbac";
+import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -7068,7 +7069,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }
 
       // System status - check database connectivity (if we got here, it's online)
-      res.json({
+      // systemStatus / aiModels* / recentAlerts / threatScore are tenant-derived
+      // and stay for every authenticated caller. `pipeline` and `ingestion` are
+      // the node- and cluster-wide accumulators — they are dropped for non-admins
+      // rather than zeroed, because a zero here reads as "the platform ingested
+      // nothing" (DEF-81-001). ProcessingPipeline.tsx renders the absence as an
+      // explicit admin-only state.
+      res.json(redactPlatformTelemetry(req, {
         systemStatus: 'online',
         aiModelsActive: dbStats.aiModelsActive,
         aiModelsTotal: dbStats.aiModelsTotal,
@@ -7101,7 +7108,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }),
         recentAlerts: dbStats.recentAlerts,
         threatScore: dbStats.threatScore
-      });
+      }, ["pipeline", "ingestion"]));
     } catch (error: any) {
       routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({
@@ -21872,14 +21879,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Returns ingest gate counters: how many logs were stored vs. dropped,
   // by reason (noise pattern / low security score / duplicate / AI verdict).
   // In cluster mode also returns aggregated stats across all workers.
-  app.get("/api/system/gate-stats", isAuthenticated, apiLimiter, (req: any, res) => {
-    // Authorization role comes ONLY from the DB-backed session field, never the
-    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
-    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
-    const callerRole = req.user?.role;
-    if (!["admin", "superadmin"].includes(callerRole)) {
-      return res.status(403).json({ error: "Admin access required" });
-    }
+  // Was a hand-rolled `["admin","superadmin"].includes(req.user.role)` check
+  // inside the handler. It was correct, but a duplicated role comparison is how
+  // policies drift, and an authorization test written in the body is invisible to
+  // any audit of middleware chains — which is exactly how DEF-81-001's routes went
+  // unnoticed. Same rule, expressed once, via the shared middleware.
+  app.get("/api/system/gate-stats", isAuthenticated, apiLimiter, requireAdmin, (req: any, res) => {
     const local = getGateStats();
     try {
       const cluster = getClusterStats();

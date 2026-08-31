@@ -412,7 +412,7 @@ GET|POST /api/azure-collectors                — Azure Monitor/Entra log collec
 GET|POST /api/cloudtrail-collectors           — AWS CloudTrail collectors (GET|PUT|DELETE /:id, POST /:id/test, POST /:id/poll, POST /test)
 GET|POST /api/firewall-connectors             — firewall integrations for log pull + IP blocking (GET|PATCH|DELETE /:id, POST /test, POST /block)
 GET|POST /api/file-watch-sources              — server-side file/directory tail sources (GET|PATCH|DELETE /:id)
-GET      /api/file-watch-stats                — file-watch runtime stats
+GET      /api/file-watch-stats                — file-watch runtime stats (admin only — node-wide, see Platform-scope telemetry)
 ```
 
 ---
@@ -1808,7 +1808,48 @@ GET /api/health/detailed    — full diagnostics (DB latency, replicas, heap, in
 GET /api/metrics            — latest stored system metrics, or live pipeline stats (EPS, drops, cluster totals)
 GET /api/meta/routes        — self-describing route inventory { "count", "groups", "routes": [...] } — feeds the OpenAPI generator
 GET /api/system-status      — overall system health (database, syslog, AI models, batch writer)
+                              non-admins receive the tenant fields only; `pipeline` and
+                              `ingestion` are omitted (see Platform-scope telemetry)
 ```
+
+### Platform-scope telemetry
+
+Some counters this API reports are **tenant** data — an alert count, a per-source
+breakdown, an offense aggregate — derived from the database with a `tenant_id`
+predicate. Every authenticated user gets their own.
+
+Others are **platform** data: `getPipelineStats()`, the batch writer, cluster
+totals, the file tailer, and host/process values (`os.*`, `process.*`). These are
+in-memory counters for the whole node or cluster. They have no tenant partition,
+so in a multi-tenant or MSSP deployment they would let any tenant read the
+estate's ingest volume, detection activity and host shape.
+
+**The rule: tenant-derived counts are available to any authenticated user;
+platform/node/process telemetry requires `admin` or `superadmin`.**
+
+It is applied two ways, depending on what the route returns:
+
+| Route | Non-admin result |
+|---|---|
+| `GET /api/system/performance` | `403` — response is entirely host/process telemetry |
+| `GET /api/file-watch-stats` | `403` — node-wide tailer counters |
+| `GET /api/siem/metrics/performance` | `403` — heap, uptime, PID, Node version, platform |
+| `GET /api/system/gate-stats` | `403` |
+| `GET /api/system-status` (and `/api/system/status`) | `200` without `pipeline` / `ingestion` |
+| `GET /api/dashboard/live-stats` | `200` with `openAlerts` only |
+| `GET /api/metrics/sources` | `200` without `processWide` |
+| `GET /api/storage/stats` | `200` without the writer counters and `used` |
+| `GET /api/siem/dashboard/summary` | `200` without the `eps` card and `health.uptime` |
+| `GET /api/siem/metrics/realtime` | `200` without `logIngestion.eventsPerSecond` |
+
+Withheld fields are **absent, never zero**. A zero is a measurement, and blanking
+`eps` to `0` would tell an analyst the platform ingested nothing. Every response
+carrying platform-scope fields is stamped `telemetryScope: "platform" | "tenant"`
+so a client can render "requires an administrator" rather than a false `0`.
+
+`server/platformTelemetryScope.ts` holds the policy;
+`tests/platform-telemetry-scope.test.ts` enumerates the routes from source, so a
+new endpoint reading a platform counter fails CI unless it is gated or redacted.
 
 ### Performance Monitoring
 
