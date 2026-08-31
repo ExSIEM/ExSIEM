@@ -29,7 +29,7 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set([
   "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
 ]);
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
@@ -7591,10 +7591,14 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // Enhanced performance monitoring endpoints
   
   // Get comprehensive performance dashboard metrics
-  app.get("/api/performance/dashboard", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // PLATFORM scope. getDashboardMetrics() accepts a tenantId and does not use
+  // it: the payload is collectSystemMetrics() (host CPU, load average, memory),
+  // getAPIPerformanceAnalytics() (every endpoint on the node, every tenant's
+  // traffic) and getRecentAlerts() (global). Passing the tenant made it read as
+  // scoped when nothing scoped it, so the argument is gone too (v82-auth-001).
+  app.get("/api/performance/dashboard", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
       res.json(dashboardMetrics);
     } catch (error: any) {
       routeLog.error(`GET /api/performance/dashboard failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -7602,8 +7606,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Get API performance analytics
-  app.get("/api/performance/api", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // Get API performance analytics — PLATFORM scope: per-endpoint timing for the
+  // whole node, across every tenant's traffic, with no tenant partition
+  // available (v82-auth-001).
+  app.get("/api/performance/api", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const apiAnalytics = PerformanceMonitor.getAPIPerformanceAnalytics();
       const analyticsArray = Array.from(apiAnalytics.entries()).map(([endpointKey, metrics]) => ({
@@ -7617,15 +7623,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Get system metrics with detailed performance information — superadmin only (leaks infra details)
-  app.get("/api/performance/system", isAuthenticated, apiLimiter, async (req: any, res) => {
-    // Authorization role comes ONLY from the DB-backed session field, never the
-    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
-    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
-    const callerRole = req.user?.role;
-    if (!["superadmin"].includes(callerRole)) {
-      return res.status(403).json({ message: "Superadmin access required" });
-    }
+  // Get system metrics with detailed performance information — superadmin only
+  // (leaks infra details). The inline role comparison this used to carry was
+  // correct, but a duplicated check is invisible to an audit of middleware
+  // chains; requireSuperAdmin reads the same DB-backed session role.
+  app.get("/api/performance/system", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
       res.json(systemMetrics);
@@ -7636,16 +7638,18 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   });
 
   // Get performance alerts
-  app.get("/api/performance/alerts", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // PLATFORM scope: `alerts` here is getRecentAlerts(), the node's global alert
+  // buffer. getDashboardMetrics ignores the tenant argument, so this was never
+  // tenant-filtered despite reading req.tenantId (v82-auth-001).
+  app.get("/api/performance/alerts", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
       const { timeWindow } = req.query;
       const rawTimeWindow = timeWindow ? parseInt(timeWindow as string) : NaN;
       // Clamp timeWindow to 1–10080 minutes (1 minute to 7 days); default 1440 minutes (24h)
       const timeWindowMin = (!isNaN(rawTimeWindow) && rawTimeWindow > 0) ? Math.min(rawTimeWindow, 10080) : 1440;
       const timeWindowMs = timeWindowMin * 60 * 1000;
       
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
       const alerts = dashboardMetrics.alerts;
       
       res.json({
@@ -7663,11 +7667,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Detect performance regressions
-  app.get("/api/performance/regressions", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // Detect performance regressions — PLATFORM scope. detectPerformanceRegressions
+  // walks getAPIPerformanceAnalytics(), the node-wide map, and STAMPS the
+  // caller's tenantId onto each result. Nothing filters by it, so the output was
+  // every tenant's slow endpoints labelled as this tenant's — worse than
+  // unfiltered, because it presented platform data as tenant data
+  // (v82-auth-001). Admin-only, and the tenant stamp is gone.
+  app.get("/api/performance/regressions", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
-      const regressions = PerformanceMonitor.detectPerformanceRegressions(tenantId);
+      const regressions = PerformanceMonitor.detectPerformanceRegressions();
       res.json({
         regressions,
         count: regressions.length,
@@ -7680,12 +7688,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   });
 
   // Performance analytics for specific time periods
-  app.get("/api/performance/analytics", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // PLATFORM scope: built from the same tenant-ignoring getDashboardMetrics()
+  // (host metrics + node-wide API analytics + global alerts) (v82-auth-001).
+  app.get("/api/performance/analytics", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
       const { period = '24h', component } = req.query;
       
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
       
       // Filter metrics based on period and component if specified
       let filteredMetrics = dashboardMetrics;

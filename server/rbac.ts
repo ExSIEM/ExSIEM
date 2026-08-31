@@ -61,6 +61,16 @@ export function requireRole(...allowedRoles: Role[]) {
 /** Shorthand: admin or superadmin only */
 export const requireAdmin = requireRole("admin", "superadmin");
 
+/**
+ * Shorthand: superadmin only. For platform telemetry that exposes host or
+ * infrastructure detail beyond what a tenant administrator needs
+ * (`/api/performance/system`). Exists so that policy is expressed with the same
+ * middleware as every other route rather than a hand-rolled role comparison —
+ * an inline `["superadmin"].includes(role)` is correct but invisible to any
+ * audit of middleware chains, which is how v81/v82's routes went unnoticed.
+ */
+export const requireSuperAdmin = requireRole("superadmin");
+
 /** Shorthand: content_developer, admin, or superadmin */
 export const requireContentDev = requireRole("content_developer", "admin", "superadmin");
 

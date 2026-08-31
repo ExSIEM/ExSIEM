@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1200.0] - 2026-08-31
+
+### Fixed
+- **v82-auth-001 — `/api/performance/*` returned node-wide telemetry to any authenticated user.** v82 reported `/api/performance/api`; a sweep of the same data source found six: `/api/performance/dashboard`, `/api/performance/api`, `/api/performance/alerts`, `/api/performance/regressions` and `/api/performance/analytics` now require `admin`, and `/api/performance/system` keeps its superadmin boundary.
+- `PerformanceMonitor.getDashboardMetrics()` accepts a `tenantId` and ignores it — the payload is host CPU/load/memory, node-wide per-endpoint timing and the global alert buffer. Call sites no longer pass a tenant they cannot honour.
+- `detectPerformanceRegressions()` stamped the caller's `tenantId` onto regressions computed from node-wide analytics, labelling platform data as tenant data. The stamp is gone and the route is admin-only.
+- `/api/performance/system` replaced a hand-rolled `["superadmin"].includes(role)` check with the new shared `requireSuperAdmin`.
+
+### Added
+- `requireSuperAdmin` in `server/rbac.ts`.
+- `PLATFORM_TELEMETRY_SOURCES` in `server/platformTelemetryScope.ts` — the platform-scope data sources, owned by the policy module and consumed by the gate, so adding a source widens both the file sweep and the per-route match. `PerformanceMonitor.` is listed as a class prefix.
+
+### Changed
+- `tests/platform-telemetry-scope.test.ts` (83 → 91 checks) enumerates from `PLATFORM_TELEMETRY_SOURCES` instead of its own copy of the list; route coverage 19 → 25.
+
 ## [2.1199.0] - 2026-08-31
 
 ### Fixed

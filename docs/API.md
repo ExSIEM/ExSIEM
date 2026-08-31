@@ -1841,13 +1841,26 @@ It is applied two ways, depending on what the route returns:
 | `GET /api/storage/stats` | `200` without the writer counters and `used` |
 | `GET /api/siem/dashboard/summary` | `200` without the `eps` card and `health.uptime` |
 | `GET /api/siem/metrics/realtime` | `200` without `logIngestion.eventsPerSecond` |
+| `GET /api/performance/dashboard` | `403` — host CPU/load/memory plus node-wide API analytics |
+| `GET /api/performance/api` | `403` — per-endpoint timing across every tenant's traffic |
+| `GET /api/performance/alerts` | `403` — the node's global alert buffer |
+| `GET /api/performance/regressions` | `403` — derived from node-wide analytics |
+| `GET /api/performance/analytics` | `403` — same tenant-ignoring source |
+| `GET /api/performance/system` | `403` — **superadmin** only |
 
 Withheld fields are **absent, never zero**. A zero is a measurement, and blanking
 `eps` to `0` would tell an analyst the platform ingested nothing. Every response
 carrying platform-scope fields is stamped `telemetryScope: "platform" | "tenant"`
 so a client can render "requires an administrator" rather than a false `0`.
 
-`server/platformTelemetryScope.ts` holds the policy;
+Several `PerformanceMonitor` methods accept a `tenantId` and **ignore it**
+(`getDashboardMetrics`, and `detectPerformanceRegressions`, which only stamps the
+value onto results computed from node-wide data). A tenant-looking call site is
+therefore not evidence of tenant scope in this family.
+
+`server/platformTelemetryScope.ts` holds the policy — including
+`PLATFORM_TELEMETRY_SOURCES`, the list of platform-scope data sources the gate
+enumerates from;
 `tests/platform-telemetry-scope.test.ts` enumerates the routes from source, so a
 new endpoint reading a platform counter fails CI unless it is gated or redacted.
 

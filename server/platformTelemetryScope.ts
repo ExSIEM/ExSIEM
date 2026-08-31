@@ -45,6 +45,47 @@
  */
 import type { Request } from "express";
 
+/**
+ * The platform-scope data sources, owned here rather than in the test.
+ *
+ * `tests/platform-telemetry-scope.test.ts` enumerates route handlers by matching
+ * these, so this list is the gate's source of truth: a route reading any of them
+ * must be admin-gated or redacted, or CI fails.
+ *
+ * v82 is why this moved out of the test. The v81 sweep matched a hand-written
+ * list of getters — `getPipelineStats`, the batch writer, the cluster, the file
+ * tailer, `os.*`, `process.*` — and `PerformanceMonitor` was not on it, so six
+ * `/api/performance/*` routes reading host CPU, load average, memory and
+ * node-wide per-endpoint timing never entered the enumeration at all. The gate
+ * was green and the routes were open.
+ *
+ * `PerformanceMonitor\.` is listed as a CLASS prefix, not as individual method
+ * names, so a method added to it later is covered without anyone editing this.
+ * When a new platform-scope source appears, add it here — that is the one edit
+ * that keeps the gate honest.
+ *
+ * A caveat worth stating plainly: this is still a list. It cannot know about a
+ * source nobody has told it about, which is exactly how v82 found what v81
+ * missed. It narrows the gap; it does not close it.
+ */
+export const PLATFORM_TELEMETRY_SOURCES: readonly string[] = [
+  "getPipelineStats()",
+  "batchLogWriter.getStats()",
+  "getClusterStats()",
+  "getFileTailerStats()",
+  "liveEventsPerSecond()",
+  // Whole class: host CPU/memory/load, and per-endpoint timing for every
+  // tenant's traffic on this node. Several of its methods accept a tenantId and
+  // ignore it, so a tenant-looking call site proves nothing.
+  "PerformanceMonitor.",
+  "os.cpus()",
+  "os.freemem()",
+  "os.totalmem()",
+  "os.loadavg()",
+  "process.memoryUsage()",
+  "process.uptime()",
+];
+
 /** What a response's platform-scope fields represent for this caller. */
 export type TelemetryScope = "platform" | "tenant";
 

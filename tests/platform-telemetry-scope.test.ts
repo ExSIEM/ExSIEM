@@ -32,6 +32,7 @@ import {
   canViewPlatformTelemetry,
   telemetryScopeFor,
   redactPlatformTelemetry,
+  PLATFORM_TELEMETRY_SOURCES,
 } from "../server/platformTelemetryScope";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -101,14 +102,28 @@ ok(
 ok(payload.eps === 1234, "B: redaction must not mutate the caller's payload");
 
 // ──────────────────── C. every platform-telemetry route ─────────────────────
-const PLATFORM_READ =
-  /getPipelineStats\(\)|batchLogWriter\.getStats\(\)|getClusterStats\(\)|getFileTailerStats\(\)|liveEventsPerSecond\(\)|os\.cpus\(\)|os\.freemem\(\)|os\.totalmem\(\)|os\.loadavg\(\)|process\.memoryUsage\(\)|process\.uptime\(\)/;
+// Built from the POLICY MODULE's list, not from a copy kept here. v82 found six
+// open /api/performance/* routes precisely because this test carried its own
+// hand-written getter list and PerformanceMonitor was not on it — the gate was
+// green while the routes were open. One list, owned where the policy lives.
+const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PLATFORM_READ = new RegExp(PLATFORM_TELEMETRY_SOURCES.map(esc).join("|"));
+ok(
+  PLATFORM_TELEMETRY_SOURCES.includes("PerformanceMonitor."),
+  "C: PerformanceMonitor must be a listed platform source (v82-auth-001)",
+);
+ok(
+  PLATFORM_TELEMETRY_SOURCES.length >= 12,
+  `C: platform-source list looks truncated (${PLATFORM_TELEMETRY_SOURCES.length})`,
+);
 // A route path is a string starting "/" or an array of them. `app.get("env")`
 // is Express's SETTINGS getter, not a route, and must not be enumerated.
 const ROUTE_DECL = /(?:app|router|r)\.(?:get|post)\(\s*(\[\s*["'`]\/[^\]]*\]|["'`]\/[^"'`]*["'`])/;
 
+// Candidate files also come from the same list, so a source added to the policy
+// module widens BOTH the file sweep and the per-route match.
 const files = execSync(
-  "grep -rl 'getPipelineStats\\|batchLogWriter.getStats\\|getClusterStats\\|getFileTailerStats\\|liveEventsPerSecond' server --include=*.ts",
+  `grep -rlF ${PLATFORM_TELEMETRY_SOURCES.map((x) => `-e ${JSON.stringify(x)}`).join(" ")} server --include=*.ts`,
   { cwd: ROOT, encoding: "utf8" },
 )
   .trim()
