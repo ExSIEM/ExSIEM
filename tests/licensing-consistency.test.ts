@@ -42,6 +42,7 @@ const licensing = read("LICENSING.md");
 const readme = read("README.md");
 const eula = read("client/src/components/EulaModal.tsx");
 const license = read("LICENSE");
+const contributing = read("CONTRIBUTING.md");
 
 /** Every surface that describes the licensing model to a human. */
 /**
@@ -148,6 +149,40 @@ function main() {
        `${name} says a single tenant needs no support subscription`);
     ok(/no (?:key|limit)/i.test(text), `${name} says no key / no limits for it`);
   }
+
+  // ── D3. the inbound grant that makes the ULA offerable at all ─────────────
+  //
+  // Dual licensing only works if the publisher can license EVERY line on both
+  // tracks. If CONTRIBUTING.md takes contributions GPLv2-only while ULA.md sells
+  // relief from copyleft, the ULA grants rights in code Stump Industries does
+  // not own — and nothing anywhere would say so. That is the classic
+  // dual-licensing hole, and it is silent, which is exactly why it needs a gate.
+  console.log("\n── D3. contributions carry a commercial-licensing grant ──");
+  const contribFlat = flat(contributing);
+  ok(/keep (?:the |your )?copyright/i.test(contribFlat),
+     "CONTRIBUTING.md still lets contributors keep their copyright");
+  ok(/GPLv2/.test(contribFlat), "…and still licenses contributions to the public under the GPLv2");
+  ok(/perpetual, worldwide, non-exclusive,\s*royalty-free, irrevocable right/i.test(contribFlat)
+     || /perpetual[^.]{0,120}irrevocable right/i.test(contribFlat),
+     "…and grants Stump Industries an irrevocable right to license them too");
+  ok(/under Stump Industries' commercial terms|including the ULA/i.test(contribFlat),
+     "…explicitly covering the commercial terms / the ULA");
+  ok(/Signed-off-by/.test(contributing), "…evidenced by a per-commit sign-off");
+
+  // The ULA must not claim more than that grant supports.
+  ok(/Provenance of the grant/i.test(flat(ula)),
+     "ULA.md carries a provenance clause for the §3 grant");
+  ok(/as it publishes it|as published by\s*Stump Industries/i.test(flat(ula)),
+     "…scoping the copyleft relief to the Software as Stump Industries publishes it");
+  ok(/CONTRIBUTING\.md/.test(ula),
+     "…and pointing at the inbound grant it depends on");
+
+  // The two documents must agree that the grant exists — a change to either
+  // alone is the drift this section exists to catch.
+  const ulaClaimsRelief = /retain those modifications privately/i.test(flat(ula));
+  const contribGrantsIt = /commercial terms|including the ULA/i.test(contribFlat);
+  ok(!ulaClaimsRelief || contribGrantsIt,
+     "the ULA does not sell copyleft relief without CONTRIBUTING.md granting the right to");
 
   // ── E. the decision: contract only, no code gate ──────────────────────────
   // The product must not have grown an enforcement path to match the document.

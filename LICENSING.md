@@ -129,9 +129,26 @@ ULA as an optional alternative. Accepting it is an acknowledgment of the
 no-warranty disclaimer — it does not add any restriction beyond the GPLv2, and it
 does not enter you into the ULA.
 
-## Contributing
+## Contributing, and what makes the ULA offerable
 
-Contributions are accepted under the **GPLv2** (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
+Contributions are accepted under the **GPLv2** — you keep your copyright — and
+carry one additional grant: permission for Stump Industries to also license your
+contribution commercially (see [`CONTRIBUTING.md`](CONTRIBUTING.md) →
+*License of contributions*).
+
+That second grant is not decoration. Dual licensing only works if the publisher
+can license **every line** on both tracks. Without it, a contribution arrives
+GPLv2-only, and any ULA that granted copyleft relief over it would be granting
+rights in code Stump Industries does not own — the standard way dual-licensing
+projects end up with an agreement that quietly promises what it cannot deliver.
+
+It takes nothing from the commons: the GPLv2 grant stands independently and
+permanently, so every contribution stays free software for everyone, including
+its author, whatever happens commercially.
+
+As at ULA 1.0 every commit in this repository was authored by Stump Industries or
+an agent acting on its behalf, so there was nothing outstanding to relicense. The
+grant is there to keep it that way.
 
 ## Questions
 

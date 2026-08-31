@@ -1,14 +1,18 @@
 # Contributing to ExSIEM
 
 ExSIEM is published by **Stump Industries, LLC** and licensed to everyone under the
-GNU GPL v2. Contributions are accepted under the same licence — you keep the
-copyright in what you write.
+GNU GPL v2. Contributions are accepted under the same licence — **you keep the
+copyright in what you write** — and you additionally grant Stump Industries the
+right to offer your contribution under the commercial ULA. See
+[License of contributions](#license-of-contributions); it is short, and it is the
+one thing that has to be right for the project's funding model to work.
 
 Thank you for your interest in contributing to ExSIEM! This guide will help you get started with contributing to our open source MSSP AI SIEM intelligence platform.
 
 ## Table of Contents
 
 - [Code of Conduct](#code-of-conduct)
+- [License of contributions](#license-of-contributions)
 - [Getting Started](#getting-started)
 - [Development Setup](#development-setup)
 - [How to Contribute](#how-to-contribute)
@@ -337,12 +341,77 @@ Contributors will be:
 - Compliance reporting suite
 - Partner ecosystem platform
 
-## License
+## License of contributions
 
 ExSIEM is free and open source under the **GNU General Public License v2.0**
-(see [LICENSING.md](LICENSING.md)). By submitting a contribution you agree that
-it is licensed under the **GPLv2**, and you represent that you have the right to
-make the contribution and that it does not infringe any third party's rights.
+(see [LICENSING.md](LICENSING.md)). It is also offered, by Stump Industries, LLC
+alone, under a commercial agreement — the [ULA](ULA.md) — which sells MSSP
+operators relief from the GPLv2's copyleft conditions, support, and a warranty.
+That is a **dual-licensing** model, and dual licensing only works if the
+publisher has the right to license *every line* on both tracks.
+
+So contributions carry two grants, not one.
+
+### 1. You keep your copyright
+
+You are not assigning anything. The copyright in what you write stays yours, and
+you may use your own contribution anywhere else, under any terms you like.
+
+### 2. Outbound to everyone: GPLv2
+
+Your contribution is licensed to the public under the **GPLv2**, the same as the
+rest of the Software. This is what keeps ExSIEM free software.
+
+### 3. To Stump Industries only: the right to also license it commercially
+
+You grant Stump Industries, LLC a perpetual, worldwide, non-exclusive,
+royalty-free, irrevocable right to reproduce, modify, distribute and sublicense
+your contribution **under the GPLv2 and under Stump Industries' commercial terms,
+including the ULA and any successor to it**.
+
+**Why this clause exists, plainly.** Without it, a contribution would reach the
+project GPLv2-only, and Stump Industries could not include it in a ULA that
+grants copyleft relief — because you would still hold the copyright and would not
+have permitted that use. The result is the standard dual-licensing failure: a
+commercial agreement that quietly grants rights in code its publisher does not own.
+This clause prevents that. It does not let Stump Industries take your contribution
+away from the commons: §2 stands independently and permanently, so your work
+remains GPLv2 for everyone, including you, whatever happens commercially.
+
+If you are not willing to give this grant, please say so in the pull request
+rather than signing off. A contribution can still be discussed, reworked, or
+reimplemented — it simply cannot be merged as-is.
+
+### 4. You have the right to give it
+
+You represent that you wrote the contribution or otherwise have the right to
+submit it under these terms, and that it does not infringe anyone else's rights.
+If your employer holds rights in your work, make sure you have their permission
+before submitting.
+
+### 5. Sign off on each commit
+
+Record your agreement to §§1–4 with a `Signed-off-by` line on every commit:
+
+```bash
+git commit -s -m "your message"
+```
+
+which appends:
+
+```
+Signed-off-by: Your Name <your@email>
+```
+
+Use your real name and an address you can be reached at. The sign-off is the
+evidence that the grant above was given for that specific change.
+
+### Provenance as of ULA 1.0
+
+At the time the ULA was published, **every commit in this repository was authored
+by Stump Industries, LLC or by an agent acting on its behalf** — there were no
+outside contributions to relicense. The grant above is therefore forward-looking:
+it exists so the position stays clean as soon as that is no longer true.
 
 ---
 
