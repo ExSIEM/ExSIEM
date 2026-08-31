@@ -3,6 +3,73 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1195.0] - 2026-08-31
+
+### Fixed
+
+- **A quoted newline in a CSV cell imported half a row and blamed the operator
+  for the other half.** Every CSV importer split the document on newlines
+  *before* handing lines to a quote-aware cell parser. A quoted cell may legally
+  contain a newline, so one valid record became two fragments: the first could
+  carry enough fields to pass schema validation and be **written**, while the
+  second was reported as an unrelated bad row. A file containing one correct
+  asset imported as *"1 success, 1 error"* and left a truncated row in the
+  operator's inventory (v80 CODE-REVIEW-001).
+
+  v80 found one importer. There were **three** — the remote-URL importer it
+  reported, plus the asset and segment multipart importers — all with the
+  identical bug, plus a second hand-rolled cell parser nobody had noticed was a
+  duplicate. They now share one RFC 4180 record parser, `shared/csvRecords.ts`,
+  and the line splitting is gone entirely: whether a newline ends a record is not
+  knowable without tracking quote state across the whole document, so no
+  per-line approach can ever be made correct.
+
+  The parser also handles what the old code got wrong or never saw — escaped
+  quotes (`""`), CRLF and mixed line endings including inside a quoted cell, a
+  UTF-8 BOM on the first column name, and an unmatched opening quote, which is
+  now a **named error that imports nothing** rather than a silent slurp of the
+  rest of the file into one field. Row labels count records, not physical lines,
+  so an error no longer points at the wrong row.
+
+- **Any authenticated viewer could read platform-wide security telemetry.**
+  `GET /stats/pipeline` carried `isAuthenticated` alone and returned the
+  process-global accumulator — logs processed, correlation matches, alerts,
+  offenses, AI sampled/analyzed/errors — so in a multi-tenant or MSSP deployment
+  a viewer could infer estate-wide activity outside their tenant (v80
+  CODE-REVIEW-002). Its own sibling `/stats/ingestion` was already
+  `requireAdmin`, with a comment explaining precisely why.
+
+  **`/stats/engines` had the same hole and was not reported.** It embeds
+  `getPipelineStats()` and `batchLogWriter.getStats()` wholesale, so gating only
+  the reported route would have left the identical numbers one route over. Both
+  are now admin-gated. `enforceTenantIsolation` was deliberately not added to the
+  counters: they are inherently process-wide, and scoping the request would only
+  make the response *look* tenant-filtered while returning the same globals.
+
+- **The Log Search TSV export shifted every column.** An 8-field header sat
+  beside a 9-value row mapper; the unlabelled third value (parser / agent type)
+  pushed everything after it out of alignment, so a spreadsheet showed severity
+  under `Level`'s neighbour and the raw payload under `Message` — evidence that
+  misleads whoever it is handed to (v80 CODE-REVIEW-003). Header and rows now
+  derive from **one ordered column spec**, so they cannot drift, and every cell
+  is escaped so a tab or newline in a value cannot split a row.
+
+### Added
+
+- `tests/v80-csv-records-and-telemetry-scope.test.ts` (41), wired into CI.
+  Sections A-B are behavioural — they run the real parser on the report's own
+  reproduction and execute the shipped column spec. Section C is structural and
+  says so: it proves no CSV document is split on newlines anywhere in
+  `routes.ts`, that all three importers reach the shared parser, that both
+  hand-rolled cell parsers are gone, and that all three `/stats/*` routes carry
+  `requireAdmin`.
+
+  Shown red four ways, including the two the report did not name: restoring the
+  split reproduces the exact reported symptom (`["web01","server","10.0.0.1",
+  "Building A"]` — the truncated fragment, three records where there should be
+  two), ungating either stats route fails, and dropping the column label puts
+  `Level` back in the third position.
+
 ## [2.1194.0] - 2026-08-31
 
 ### Fixed

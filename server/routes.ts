@@ -58,6 +58,7 @@ import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId } from "./security";
+import { parseCsvTable } from "@shared/csvRecords";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
@@ -353,25 +354,6 @@ function isLoopbackEndpoint(raw: string): boolean {
 }
 
 // CSV Processing function
-function parseCsvLine(line: string): string[] {
-  const fields: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') { current += '"'; i++; }
-      else if (ch === '"') { inQuotes = false; }
-      else { current += ch; }
-    } else {
-      if (ch === '"') { inQuotes = true; }
-      else if (ch === ',') { fields.push(current.trim()); current = ''; }
-      else { current += ch; }
-    }
-  }
-  fields.push(current.trim());
-  return fields;
-}
 
 async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments', tenantId: string) {
   try {
@@ -416,18 +398,19 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
       }
     }
     const csvContent = Buffer.concat(chunks).toString('utf-8');
-    const lines = csvContent.split('\n').filter((line: any) => line.trim());
-
-    if (lines.length < 2) {
-      throw new Error('CSV file must contain at least a header row and one data row');
+    // Parse whole RECORDS, never lines. `split('\n')` cut quoted cells in half,
+    // so one valid row containing a newline in a quoted field imported as a
+    // truncated asset PLUS an unrelated row error (v80 CODE-REVIEW-001).
+    const table = parseCsvTable(csvContent);
+    if (table.error) {
+      throw new Error(table.error);
     }
-
-    const headers = parseCsvLine(lines[0]);
+    const headers = table.headers;
     const results = { success: 0, errors: [] as string[] };
 
-    for (let i = 1; i < lines.length; i++) {
+    for (let i = 0; i < table.rows.length; i++) {
       try {
-        const values = parseCsvLine(lines[i]);
+        const values = table.rows[i];
         const data: any = {};
         
         headers.forEach((header, index) => {
@@ -450,7 +433,7 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
         
         results.success++;
       } catch (error: any) {
-        results.errors.push(`Line ${i + 1}: ${error instanceof Error ? error.message : String(error)}`);
+        results.errors.push(`${table.labelOf(i)}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
 
@@ -11028,13 +11011,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const csvContent = req.file.buffer.toString('utf-8');
-      const lines = csvContent.split(/\r?\n/).filter((line: string) => line.trim());
-      
-      if (lines.length < 2) {
-        return res.status(400).json({ message: "CSV file must have a header row and at least one data row" });
+      // Whole records, not lines — a quoted newline in `description` used to
+      // split one segment into two fragments (v80 CODE-REVIEW-001). The header
+      // also went through a naive `split(',')`, so a quoted comma in a column
+      // NAME shifted every index below.
+      const segTable = parseCsvTable(csvContent);
+      if (segTable.error) {
+        return res.status(400).json({ message: segTable.error });
       }
-
-      const headers = lines[0].toLowerCase().split(',').map((h: string) => h.trim());
+      const lines = segTable.rows;
+      const headers = segTable.headers.map((h: string) => h.toLowerCase());
       
       const nameIndex = headers.indexOf('name');
       const cidrIndex = headers.indexOf('cidr') !== -1 ? headers.indexOf('cidr') : headers.indexOf('network_range');
@@ -11055,38 +11041,23 @@ Be specific, actionable, and concise. Use security terminology.`;
       const results = { success: 0, failed: 0, errors: [] as string[] };
       const createdSegments: { name: string; id: string; parentName?: string }[] = [];
       
-      for (let i = 1; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-
-        const values: string[] = [];
-        let inQuotes = false;
-        let currentValue = '';
-        for (const char of line) {
-          if (char === '"') {
-            inQuotes = !inQuotes;
-          } else if (char === ',' && !inQuotes) {
-            values.push(currentValue.trim());
-            currentValue = '';
-          } else {
-            currentValue += char;
-          }
-        }
-        values.push(currentValue.trim());
+      for (let i = 0; i < lines.length; i++) {
+        const values = lines[i];
+        if (!values.some((v) => v !== "")) continue;
 
         try {
           const name = values[nameIndex];
           const cidr = values[cidrIndex];
           
           if (!name || !cidr) {
-            results.errors.push(`Row ${i + 1}: Missing required field (name or cidr)`);
+            results.errors.push(`${segTable.labelOf(i)}: Missing required field (name or cidr)`);
             results.failed++;
             continue;
           }
 
           const cidrPattern = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/;
           if (!cidrPattern.test(cidr)) {
-            results.errors.push(`Row ${i + 1}: Invalid CIDR format '${cidr}'`);
+            results.errors.push(`${segTable.labelOf(i)}: Invalid CIDR format '${cidr}'`);
             results.failed++;
             continue;
           }
@@ -11120,7 +11091,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           });
           if (!parsedRow.success) {
             const detail = parsedRow.error.errors.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
-            results.errors.push(`Row ${i + 1}: ${detail}`);
+            results.errors.push(`${segTable.labelOf(i)}: ${detail}`);
             results.failed++;
             continue;
           }
@@ -11129,7 +11100,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           createdSegments.push({ name, id: segment.id, parentName });
           results.success++;
         } catch (error: any) {
-          results.errors.push(`Row ${i + 1}: ${error.message || 'Unknown error'}`);
+          results.errors.push(`${segTable.labelOf(i)}: ${error.message || 'Unknown error'}`);
           results.failed++;
         }
       }
@@ -11299,11 +11270,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const csvContent = req.file.buffer.toString('utf-8');
-      const lines = csvContent.split('\n').filter((line: string) => line.trim());
-      
-      if (lines.length < 2) {
-        return res.status(400).json({ message: "CSV file must have a header row and at least one data row" });
+      // Whole records, not lines: a quoted newline in `location` used to import a
+      // truncated asset AND report the remainder as a separate bad row — one
+      // valid file, "1 success, 1 error" (v80 CODE-REVIEW-001).
+      const assetTable = parseCsvTable(csvContent);
+      if (assetTable.error) {
+        return res.status(400).json({ message: assetTable.error });
       }
+      const lines = assetTable.rows;
 
       // Quote-aware CSV line split (matches the network-segments importer). A
       // naive split(',') corrupted any quoted field containing a comma
@@ -11311,26 +11285,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       // sharded into extra columns, shifting every subsequent value so the wrong
       // string landed in ip_address/hostname, persisting bad inventory rows or
       // tripping the required-field check.
-      const splitCsvLine = (line: string): string[] => {
-        const out: string[] = [];
-        let inQuotes = false, cur = '';
-        for (const ch of line) {
-          if (ch === '"') inQuotes = !inQuotes;
-          else if (ch === ',' && !inQuotes) { out.push(cur.trim()); cur = ''; }
-          else cur += ch;
-        }
-        out.push(cur.trim());
-        return out.map((v) => v.replace(/^["']|["']$/g, ''));
-      };
-      const headers = splitCsvLine(lines[0]).map((h: string) => h.toLowerCase());
+      // The inline splitter that used to live here is gone: parseCsvRecords does
+      // the quote handling for every importer, and this copy could not see a
+      // record boundary at all. It also stripped stray leading/trailing quotes
+      // from each value, which a correct parser has already consumed.
+      const headers = assetTable.headers.map((h: string) => h.toLowerCase());
       const results = { success: 0, failed: 0, errors: [] as string[] };
 
       // Get existing segments for segment_name lookup
       const existingSegments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
       const segmentMap = new Map(existingSegments.map((s: any) => [s.name.toLowerCase(), s.id]));
 
-      for (let i = 1; i < lines.length; i++) {
-        const values = splitCsvLine(lines[i]);
+      for (let i = 0; i < lines.length; i++) {
+        const values = lines[i];
         const row: Record<string, string> = {};
         headers.forEach((header: string, index: number) => {
           row[header] = values[index] || '';
@@ -11343,7 +11310,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           const ipAddress = row['ip_address'] || row['ipaddress'] || row['ip'];
 
           if (!name || !assetType || !ipAddress) {
-            results.errors.push(`Row ${i + 1}: Missing required field (name, asset_type, or ip_address)`);
+            results.errors.push(`${assetTable.labelOf(i)}: Missing required field (name, asset_type, or ip_address)`);
             results.failed++;
             continue;
           }
@@ -11386,7 +11353,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           });
           if (!parsedRow.success) {
             const detail = parsedRow.error.errors.map((e: any) => `${e.path.join(".") || "row"}: ${e.message}`).join("; ");
-            results.errors.push(`Row ${i + 1}: ${detail}`);
+            results.errors.push(`${assetTable.labelOf(i)}: ${detail}`);
             results.failed++;
             continue;
           }
@@ -11394,7 +11361,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
           results.success++;
         } catch (error: any) {
-          results.errors.push(`Row ${i + 1}: ${error.message || 'Unknown error'}`);
+          results.errors.push(`${assetTable.labelOf(i)}: ${error.message || 'Unknown error'}`);
           results.failed++;
         }
       }
