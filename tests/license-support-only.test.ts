@@ -90,8 +90,20 @@ ok(/optional/i.test(page), "…and describes the key as optional");
 ok(!/unlock full UI access/.test(page), "the 'unlock full UI access' claim is gone");
 
 console.log("\n=== the docs match the code ===");
-ok(/There is \*\*no support subscription to buy\*\*/.test(licDoc),
-  "LICENSING.md states there is no support subscription");
+// This used to require LICENSING.md to say "no support subscription to buy".
+// That stopped being true when the ULA landed — support IS purchasable now
+// (ULA.md §6). What did NOT change, and is the invariant this suite actually
+// exists to hold, is that buying it alters what you are OWED and never what the
+// software DOES: no key gates anything, and you never need one to run ExSIEM.
+// Pinning the old sentence would have forced the document to lie to keep a test
+// green. See tests/licensing-consistency.test.ts for the cross-document checks.
+const licFlat = licDoc.replace(/\s+/g, " ");
+ok(/never need a key/i.test(licFlat),
+  "LICENSING.md still states you never need a key to run ExSIEM");
+ok(/changes what you are \*owed\*, not what the software will \*do\*/i.test(licFlat),
+  "…and that buying support changes what you are owed, not what the software does");
+ok(/no licence check, no tenant-count gate, no activation step/i.test(licFlat),
+  "…and that nothing in the software checks a licence, with or without a ULA");
 ok(/ExSIEM Cloud/.test(licDoc) && !/- \*\*Support subscriptions\*\*/.test(licDoc),
   "…and lists managed hosting as the only paid offering");
 ok(/\*\*Nothing in the product\s*\n?ever read those fields\*\*/.test(licDoc),

@@ -971,6 +971,8 @@ jobs:
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route
         run: npx tsx tests/no-license-wall.test.ts
+      - name: "Licensing consistency (GPLv2 and the ULA described the same way in ULA.md, LICENSING.md, README and the in-app notice; the default tenant is unrestricted; nothing in the product enforces any of it)"
+        run: npx tsx tests/licensing-consistency.test.ts
       - name: 'OTel resource attributes are searchable (every semconv key is dotted, and ExQL turns dots into JSONB path separators, so all of them were stored yet unqueryable)'
         run: npx tsx tests/otlp-resource-attributes-searchable.test.ts
       - name: 'Service worker cannot reload-loop (a controllerchange auto-reload made the whole UI a blank page: ~1.4 loads/sec, zero JS errors)'

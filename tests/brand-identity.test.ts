@@ -144,8 +144,13 @@ console.log("\n=== the operator-facing surfaces carry the publisher ===");
   const eula = read("client/src/components/EulaModal.tsx");
   ok(/\$\{brandCopyright\(\)\}/.test(eula) && /\$\{BRAND_VENDOR\}/.test(eula),
     "EulaModal: the notice names the copyright holder");
-  ok(/export const EULA_VERSION = "2\.0"/.test(eula),
-    "…without bumping EULA_VERSION — acceptance is keyed on it, and attribution is not a change of terms");
+  // Bumped to 3.0 when the ULA landed. The pin's rule is unchanged and is the
+  // point: a COSMETIC edit must not re-prompt every user, so attribution did not
+  // bump it — but §4 of the notice introduces a second licensing track the
+  // reader was never told about, and that is a change of terms. Re-prompting is
+  // correct here. See tests/licensing-consistency.test.ts §F.
+  ok(/export const EULA_VERSION = "3\.0"/.test(eula),
+    "EULA_VERSION is 3.0 — bumped for the ULA section, which IS a change of terms");
 
   const html = read("client/index.html");
   ok(html.includes(`content="${BRAND_VENDOR}"`), "index.html declares the author meta");
