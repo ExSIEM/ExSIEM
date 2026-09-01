@@ -2515,10 +2515,21 @@ export function parseNmapText(line: string): NormalizedLog | null {
     source: "nmap",
     level: "info",
     category: "network_discovery",
+    // The port branch interpolated `port` and `portState` unconditionally, so a
+    // line that names neither rendered the literal text "port undefined/undefined"
+    // — a message asserting a port whose number and state are both the word
+    // undefined. Only claim a port when the line states one.
     message: host
       ? `Nmap: scan report for ${host}${openPorts ? ` — ${openPorts} open ports` : ""}`
-      : `Nmap: port ${port}/${portState}${service ? ` (${service})` : ""} on ${ip ?? "host"}`,
-    sourceIp: safeIp(ip),
+      : port && portState
+        ? `Nmap: port ${port}/${portState}${service ? ` (${service})` : ""} on ${ip ?? "host"}`
+        : `Nmap: scan result${ip ? ` for ${ip}` : ""}`,
+    // The address on an nmap line is the host being SCANNED, not the scanner —
+    // filing it as the source inverts the direction and makes the target look
+    // like the origin. Same correction as the JSON shape of this scanner; the
+    // scanner's own address is not in the record, so it stays empty rather than
+    // being guessed.
+    destinationIp: safeIp(ip),
     rawLine: line,
     parserUsed: "nmap-text",
   };

@@ -2607,7 +2607,21 @@ export function parseVMwareNSXJson(obj: any): NormalizedLog | null {
     source: "vmware-nsx", level, category: "firewall",
     message: `VMware NSX: ${obj.action}${obj.src ? ` src=${obj.src}` : ""}${obj.dst ? ` dst=${obj.dst}` : ""}${obj.dport ? `:${obj.dport}` : ""}${obj.rule ? ` rule=${obj.rule}` : ""}`,
     sourceIp: safeIp(obj.src), destinationIp: safeIp(obj.dst), port: safePort(obj.dport ? Number(obj.dport) : undefined),
-    protocol: safeProto(obj.proto), rawLine: JSON.stringify(obj), parserUsed: "parseVMwareNSXJson",
+    protocol: safeProto(obj.proto),
+    // The record's guard on line 2603 REQUIRES `obj.action`, and the level on
+    // 2604 reads it — and then the verdict column was left empty. An NSX
+    // distributed-firewall DROP arrived with no action at all, so a query for
+    // blocked traffic missed every one of them while the message said "DROP"
+    // three characters away. Reported, not inferred: this is NSX's own word.
+    action: /^(DROP|REJECT|BLOCK)$/i.test(String(obj.action)) ? "block"
+      : /^(ACCEPT|ALLOW|PASS)$/i.test(String(obj.action)) ? "allow"
+      : undefined,
+    fields: {
+      ...(obj.rule || obj.rule_id || obj.firewall_rule_id
+        ? { ruleName: String(obj.rule ?? obj.rule_id ?? obj.firewall_rule_id).slice(0, 64) } : {}),
+      ...(/^(DROP|REJECT|BLOCK)$/i.test(String(obj.action)) ? { outcome: "blocked" } : {}),
+    },
+    rawLine: JSON.stringify(obj), parserUsed: "parseVMwareNSXJson",
   };
 }
 
