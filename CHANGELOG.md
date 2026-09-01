@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1202.0] - 2026-09-01
+
+### Fixed
+
+- **Three vendor parsers would read other vendors' records if anything ever called them directly.** Parsers are reached through a dispatch pre-filter that repeats each parser's own checks, and the codebase already warns that widening a parser without widening its pre-filter is dead code. The reverse had never been checked: a parser whose *vendor* test lives only in the pre-filter is safe only for as long as the current call path is the only one.
+
+  Probed directly against every labelled sample record, the Claroty/Dragos OT parser accepted records from 241 unrelated vendors — its own comment claimed a vendor check that was not there, and its real guard was "does this line contain the word alert, threat, policy or asset". Barracuda accepted the generic mail-pipeline words every mail server emits, so it claimed Postfix, Exim, Exchange and Proofpoint records. Sophos accepted a bare source-address field, which belongs to no vendor, so it claimed FortiGate traffic logs. Each parser now enforces what its own pre-filter already required.
+
+  No record is routed differently as a result: dispatch order was already preventing every one of these. The change removes the dependence on that ordering, and a new check holds each parser to both halves — it must refuse the other vendors' records and still claim its own.
+
 ## [2.1201.0] - 2026-08-31
 
 ### Fixed
