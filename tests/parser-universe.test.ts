@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 345;    // may only grow
+  const FIXED_FLOOR = 348;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6425,16 +6425,22 @@ const covered = new Set<string>();
   const firesOn = (ruleName: string, message: string): boolean | string => {
     const rule = byName.get(ruleName);
     if (!rule) return `rule "${ruleName}" is not in the library`;
+    // Honour `not_regex` too. Filtering to `operator === "regex"` treated a
+    // rule's EXCLUSIONS as if they were absent, so this helper reported a rule
+    // as firing on a message its own guard blocks — the same blindness the
+    // noise script carried until it was corrected.
     const conds = (rule.conditions ?? []).filter(
-      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
-    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+      (c: any) => c?.field === "message" && typeof c?.value === "string"
+        && (c?.operator === "regex" || c?.operator === "not_regex"));
+    if (!conds.some((c: any) => c.operator === "regex")) return `rule "${ruleName}" has no message regex`;
     for (const c of conds) {
       let re: RegExp;
       // The engine's own (?i) prefix convention.
       const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
       const flags = c.value.startsWith("(?i)") ? "i" : "";
       try { re = new RegExp(body, flags); } catch (e: any) { return `bad regex: ${e?.message}`; }
-      if (!re.test(message)) return false;
+      const hit = re.test(message);
+      if (c.operator === "regex" ? !hit : hit) return false;
     }
     return true;
   };
@@ -6453,14 +6459,19 @@ const covered = new Set<string>();
     Status: "0xc000006d", SubStatus: "0xc0000064", WorkstationName: "KALI" }));
   ok(/keyLength=0/.test(pth) && /auth=NTLM/.test(pth),
     `3cd: the logon parser states the key length (got ${pth})`);
-  ok(firesOn("Pass-the-Hash - NTLM Network Logon with Zero Key Length", pth) === true,
+  // Upstream merged `Pass-the-Hash - NTLM Network Logon with Zero Key Length`
+  // into `Pass-the-Hash Detected` in 2.1208.0 — the old name is gone, and this
+  // assertion started failing with "rule is not in the library" rather than
+  // passing vacuously, which is what `firesOn` returning a STRING for a missing
+  // rule is for. The behaviour it pins is unchanged: a zero key length fires.
+  ok(firesOn("Pass-the-Hash Detected", pth) === true,
     `3cd: …and the pass-the-hash rule fires on it`);
   // An ordinary NTLM logon that negotiated a real key must NOT fire.
   const pthOk = parsedMessage(JSON.stringify({ EventTime: "2026-08-06 14:23:00",
     Hostname: "WKS-FIN-015", EventID: 4624, Channel: "Security",
     TargetUserName: "dana.whitfield", TargetDomainName: "CONTOSO", LogonType: 3,
     AuthenticationPackageName: "NTLM", KeyLength: 128, IpAddress: "10.44.12.62" }));
-  ok(firesOn("Pass-the-Hash - NTLM Network Logon with Zero Key Length", pthOk) === false,
+  ok(firesOn("Pass-the-Hash Detected", pthOk) === false,
     `3cd: a negotiated key length is not a pass-the-hash (got ${pthOk})`);
 
   // Sysmon Event 1 never put the COMMAND LINE in the message, so every
@@ -7536,15 +7547,21 @@ const covered = new Set<string>();
   const firesOn = (ruleName: string, message: string): boolean | string => {
     const rule = byName.get(ruleName);
     if (!rule) return `rule "${ruleName}" is not in the library`;
+    // Honour `not_regex` too. Filtering to `operator === "regex"` treated a
+    // rule's EXCLUSIONS as if they were absent, so this helper reported a rule
+    // as firing on a message its own guard blocks — the same blindness the
+    // noise script carried until it was corrected.
     const conds = (rule.conditions ?? []).filter(
-      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
-    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+      (c: any) => c?.field === "message" && typeof c?.value === "string"
+        && (c?.operator === "regex" || c?.operator === "not_regex"));
+    if (!conds.some((c: any) => c.operator === "regex")) return `rule "${ruleName}" has no message regex`;
     for (const c of conds) {
       const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
       const flags = c.value.startsWith("(?i)") ? "i" : "";
       let re: RegExp;
       try { re = new RegExp(body, flags); } catch (e: any) { return `bad regex: ${e?.message}`; }
-      if (!re.test(message)) return false;
+      const hit = re.test(message);
+      if (c.operator === "regex" ? !hit : hit) return false;
     }
     return true;
   };
@@ -7676,15 +7693,21 @@ const covered = new Set<string>();
   const firesOn = (ruleName: string, message: string): boolean | string => {
     const rule = byName.get(ruleName);
     if (!rule) return `rule "${ruleName}" is not in the library`;
+    // Honour `not_regex` too. Filtering to `operator === "regex"` treated a
+    // rule's EXCLUSIONS as if they were absent, so this helper reported a rule
+    // as firing on a message its own guard blocks — the same blindness the
+    // noise script carried until it was corrected.
     const conds = (rule.conditions ?? []).filter(
-      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
-    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+      (c: any) => c?.field === "message" && typeof c?.value === "string"
+        && (c?.operator === "regex" || c?.operator === "not_regex"));
+    if (!conds.some((c: any) => c.operator === "regex")) return `rule "${ruleName}" has no message regex`;
     for (const c of conds) {
       const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
       let re: RegExp;
       try { re = new RegExp(body, c.value.startsWith("(?i)") ? "i" : ""); }
       catch (e: any) { return `bad regex: ${e?.message}`; }
-      if (!re.test(message)) return false;
+      const hit = re.test(message);
+      if (c.operator === "regex" ? !hit : hit) return false;
     }
     return true;
   };
@@ -7844,15 +7867,21 @@ const covered = new Set<string>();
   const firesOn = (ruleName: string, message: string): boolean | string => {
     const rule = byName.get(ruleName);
     if (!rule) return `rule "${ruleName}" is not in the library`;
+    // Honour `not_regex` too. Filtering to `operator === "regex"` treated a
+    // rule's EXCLUSIONS as if they were absent, so this helper reported a rule
+    // as firing on a message its own guard blocks — the same blindness the
+    // noise script carried until it was corrected.
     const conds = (rule.conditions ?? []).filter(
-      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
-    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+      (c: any) => c?.field === "message" && typeof c?.value === "string"
+        && (c?.operator === "regex" || c?.operator === "not_regex"));
+    if (!conds.some((c: any) => c.operator === "regex")) return `rule "${ruleName}" has no message regex`;
     for (const c of conds) {
       const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
       let re: RegExp;
       try { re = new RegExp(body, c.value.startsWith("(?i)") ? "i" : ""); }
       catch (e: any) { return `bad regex: ${e?.message}`; }
-      if (!re.test(message)) return false;
+      const hit = re.test(message);
+      if (c.operator === "regex" ? !hit : hit) return false;
     }
     return true;
   };
@@ -7946,15 +7975,21 @@ const covered = new Set<string>();
   const firesOn = (ruleName: string, message: string): boolean | string => {
     const rule = byName.get(ruleName);
     if (!rule) return `rule "${ruleName}" is not in the library`;
+    // Honour `not_regex` too. Filtering to `operator === "regex"` treated a
+    // rule's EXCLUSIONS as if they were absent, so this helper reported a rule
+    // as firing on a message its own guard blocks — the same blindness the
+    // noise script carried until it was corrected.
     const conds = (rule.conditions ?? []).filter(
-      (c: any) => c?.field === "message" && c?.operator === "regex" && typeof c?.value === "string");
-    if (!conds.length) return `rule "${ruleName}" has no message regex`;
+      (c: any) => c?.field === "message" && typeof c?.value === "string"
+        && (c?.operator === "regex" || c?.operator === "not_regex"));
+    if (!conds.some((c: any) => c.operator === "regex")) return `rule "${ruleName}" has no message regex`;
     for (const c of conds) {
       const body = c.value.startsWith("(?i)") ? c.value.slice(4) : c.value;
       let re: RegExp;
       try { re = new RegExp(body, c.value.startsWith("(?i)") ? "i" : ""); }
       catch (e: any) { return `bad regex: ${e?.message}`; }
-      if (!re.test(message)) return false;
+      const hit = re.test(message);
+      if (c.operator === "regex" ? !hit : hit) return false;
     }
     return true;
   };
@@ -9355,6 +9390,63 @@ const covered = new Set<string>();
     `3dj: …and the message is not cut at 60 characters (got ${imp?.message})`);
   ok(imp?.fields?.findingType === "SQLi" && imp?.fields?.vendorSeverity === "critical",
     `3dj: the attack class and severity are columns (got ${JSON.stringify(imp?.fields)})`);
+}
+
+// ── 3dk. One person, stored as two ──────────────────────────────────────────
+{
+  // A Windows domain name cannot contain a backslash, so `CORP\\jdoe` is never a
+  // principal — it is an escaping artifact from transport. But it is a DIFFERENT
+  // STRING from `CORP\jdoe`, so the same person lands in storage twice: a rule
+  // grouped by user counts one principal as two and neither half reaches its
+  // threshold, and a search for the account returns half its activity.
+  //
+  // Eight parsers across unrelated vendors produced it on the corpus — Cortex
+  // XDR over CEF and over LEEF, SentinelOne, McAfee ePO, McAfee ENS, ESET,
+  // Windows Defender and Cisco ISE — so it is not one source's quirk. Fixed in
+  // `safeUser`, the chokepoint every parser's user column already goes through.
+  const cef: any = parseLogLine(
+    "CEF:0|Palo Alto Networks|Cortex XDR|3.0|Behavioral Threat|Behavioral Threat detected|9|"
+    + "externalId=305122 rt=1687900000000 shost=WIN10-ENG-05 suser=acme\\\\rgreen "
+    + "deviceProcessName=excel.exe cs1Label=action cs1=Blocked");
+  ok(cef?.user === "acme\\rgreen",
+    `3dk: one backslash, one principal (got ${JSON.stringify(cef?.user)})`);
+  // A single backslash is untouched — this collapses runs, it does not rewrite
+  // a valid name.
+  const single: any = parseLogLine(
+    "CEF:0|Palo Alto Networks|Cortex XDR|3.0|Behavioral Threat|Behavioral Threat detected|9|"
+    + "externalId=305123 shost=WIN10-ENG-06 suser=acme\\rgreen cs1Label=action cs1=Blocked");
+  ok(single?.user === "acme\\rgreen",
+    `3dk: a valid DOMAIN\\user is unchanged (got ${JSON.stringify(single?.user)})`);
+
+  // RADIUS extracted the user three ways and sent only the FIRST through
+  // safeUser, so the two fallbacks were exempt from both the placeholder filter
+  // and this normalisation.
+  const rad: any = parseLogLine(
+    "Jul  2 14:44:00 ise-psn01 CISE_Passed_Authentications 0000012345 1 0 2026-07-02 "
+    + "14:44:00.221 +00:00 8891234567 5200 NOTICE Passed-Authentication: "
+    + "Authentication succeeded, UserName=corp\\\\rphillips NAS-IP-Address=10.4.1.1");
+  ok(rad?.user === "corp\\rphillips",
+    `3dk: RADIUS normalises too (got ${JSON.stringify(rad?.user)})`);
+  // …and the fallback branch must now reject a placeholder rather than file it.
+  const radPlaceholder: any = parseLogLine(
+    "Jul  2 14:45:00 radius-01 radiusd[1122]: Login incorrect: [-] (from client wlc01 port 0)");
+  ok(!radPlaceholder?.user,
+    `3dk: a placeholder is not a user on the fallback branch either (got ${JSON.stringify(radPlaceholder?.user)})`);
+
+  // Trend Micro serves two products from one parser, and the fields read were
+  // Apex One's. DEEP SECURITY names the finding `MalwareName`, which reached
+  // nothing — an AntiMalwareEvent reduced to the two words "AntiMalwareEvent",
+  // with the malware family, the only thing distinguishing one detection from
+  // another, in no message and no column.
+  const ds: any = parseLogLine(JSON.stringify({
+    ProductName: "Trend Micro Deep Security", HostAgentVersion: "20.0.0-3445",
+    ManagerHostName: "dsm-prod-01", EventType: "AntiMalwareEvent", RiskLevel: "High",
+    ScanType: "Real Time", HostName: "FIN-WS-014", MalwareName: "Eicar_test_file",
+    LogDate: "2026-08-08T09:14:02Z" }));
+  ok(/Eicar_test_file/.test(String(ds?.message)),
+    `3dk: Deep Security names the malware it found (got ${ds?.message})`);
+  ok(ds?.fields?.threatName === "Eicar_test_file",
+    `3dk: …as a column to pivot on (got ${JSON.stringify(ds?.fields)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -2603,9 +2603,13 @@ export function parseRADIUS(line: string): NormalizedLog | null {
     // FreeRADIUS radiusd syslog puts the user in brackets:
     //   'Login OK: [kmartin] (from client wlc01 port 0 ...)'
     // ISE/ClearPass RADIUS events use UserName=/user= kv fields.
-    user: safeUser(line.match(/User-Name\s*=?\s*"?([^",\s]+)/)?.[1])
+    // Only the FIRST of the three went through `safeUser`; the two fallbacks
+    // bypassed it, so they were exempt from both the placeholder filter (a
+    // `Login incorrect: [-]` would be filed as a user named "-") and from
+    // backslash normalisation. Wrap the whole chain, not its first branch.
+    user: safeUser(line.match(/User-Name\s*=?\s*"?([^",\s]+)/)?.[1]
        ?? line.match(/Login (?:OK|incorrect)[^[]*\[([^\]]+)\]/i)?.[1]
-       ?? line.match(/\buser(?:name)?=([^\s,;]+)/i)?.[1],
+       ?? line.match(/\buser(?:name)?=([^\s,;]+)/i)?.[1]),
     action: isReject ? "login_failed" : isAccept ? "login_success" : undefined,
     rawLine: line, parserUsed: "radius",
   };
@@ -3212,13 +3216,28 @@ export function parseTrendMicro(obj: any): NormalizedLog | null {
     // detection. Apex One puts the evidence in the process, the target it
     // acted on, and the rule that fired — "Suspicious Process Injection" said
     // nothing about winword.exe reaching into lsass.exe.
+    // …and the fields above are Apex One's vocabulary. DEEP SECURITY, the other
+    // product this parser serves, names the finding `MalwareName` and the scan
+    // `ScanType` — neither of which was read, so an AntiMalwareEvent reduced to
+    // the two words "AntiMalwareEvent": the malware family, which is the pivot
+    // for "where else did this land" and the only thing distinguishing one
+    // detection from another, reached no message and no column. The CEF form of
+    // the same product carries it.
     message: [obj.EventName || obj.Description || obj.EventType || "",
+              obj.MalwareName ? `threat=${obj.MalwareName}` : "",
               obj.ProcessName ? `process=${obj.ProcessName}` : "",
               obj.ProcessCmd ? `cmd=${String(obj.ProcessCmd).slice(0, 200)}` : "",
               obj.TargetProcess ? `target=${obj.TargetProcess}` : "",
               obj.RuleName ? `rule=${obj.RuleName}` : "",
+              obj.ScanType ? `scan=${obj.ScanType}` : "",
               obj.Action ? `action=${obj.Action}` : ""].filter(Boolean).join(" ")
       || JSON.stringify(obj).substring(0, 300),
+    fields: {
+      ...(obj.MalwareName ? { threatName: String(obj.MalwareName).slice(0, 128) } : {}),
+      ...(obj.RiskLevel ? { vendorSeverity: String(obj.RiskLevel).slice(0, 16) } : {}),
+      ...(obj.ScanType ? { detectionSource: String(obj.ScanType).slice(0, 64) } : {}),
+      ...(obj.RuleName ? { policyName: String(obj.RuleName).slice(0, 96) } : {}),
+    },
     // Apex One names the endpoint `EndpointHostName`/`EndpointIP`; only the
     // generic spellings were read, so a critical detection arrived with no
     // host and no address — nothing to group on and nothing to act on.
