@@ -2525,12 +2525,26 @@ export function parseUniFi(obj: any): NormalizedLog | null {
     || obj.ap_mac || obj.essid || obj.unifi_device || obj.controller_version;
   if (!uniMarker) return null;
   if (!obj.sw && !obj.ap && !obj.site_id && !obj.mac && !uniSubsystem) return null;
+  // The verdict list had `block` but not `drop`, and a UniFi gateway writes
+  // DROP: `msg="WAN_LOCAL rule DROP"` came out `level: info` with NO `action` at
+  // all. Both sibling shapes of the same event get it right — parseUniFiSyslog
+  // sets action deny/allow, and the same drop shipped as an iptables kernel line
+  // gives action=block, level=warn — so the JSON path was the one shape of three
+  // that reported a firewall drop as routine and stated no verdict. A filter on
+  // action=block returns the estates that ship syslog and silently omits the
+  // ones that ship controller JSON.
+  const uniVerdict = String(obj.msg || obj.key || "");
+  const uniDrop = /\b(?:drop|dropped|block|blocked|deny|denied|reject|rejected)\b/i.test(uniVerdict);
+  const uniAlert = /\b(?:alert|threat|error)\b/i.test(uniVerdict);
   return {
     timestamp: obj.datetime || obj.time ? new Date(obj.datetime || obj.time) : new Date(),
-    source: "unifi", level: /alert|threat|block|error/i.test(obj.msg || obj.key || "") ? "warn" : "info",
+    source: "unifi", level: uniDrop || uniAlert ? "warn" : "info",
     category: /IPS|IDS|threat/i.test(obj.subsystem || obj.key || "") ? "ids" : "network",
     message: obj.msg || `${obj.key || ""} ${obj.subsystem || ""}`,
     sourceIp: safeIp(obj.src_ip || obj.client_ip), hostname: obj.sw || obj.ap,
+    // Reported, not inferred: the verdict is the gateway's own word in `msg`.
+    action: uniDrop ? "block" : undefined,
+    fields: uniDrop ? { outcome: "blocked" } : undefined,
     rawLine: JSON.stringify(obj), parserUsed: "unifi",
   };
 }

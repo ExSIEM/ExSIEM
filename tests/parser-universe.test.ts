@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 343;    // may only grow
+  const FIXED_FLOOR = 345;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9304,6 +9304,57 @@ const covered = new Set<string>();
     + 'HTTP/2.0" "Mozilla/5.0 (X11; Linux x86_64)"');
   ok(bad?.port === 8080 && bad?.fields?.statusCode === "502" && bad?.level === "error",
     `3di: the target port and the status it answered (got ${bad?.port}/${JSON.stringify(bad?.fields)}/${bad?.level})`);
+}
+
+// ── 3dj. One vendor, two shapes, two different answers ──────────────────────
+//
+// Swept every vendor family that appears in the corpus BOTH as JSON and as text
+// and compared which typed columns each shape fills. Most differences are
+// legitimate — the two shapes often carry different events — but where they
+// describe the SAME event the thinner one is a gap: a filter returns the estates
+// that happen to ship the richer format and silently omits the rest. This is the
+// third and fourth instance of the pattern, after Defender and Juniper SRX.
+{
+  // A UniFi gateway writes DROP; the verdict list had `block` and not `drop`,
+  // so `msg="WAN_LOCAL rule DROP"` came out level=info with NO action at all.
+  // Both sibling shapes of the same event get it right — the syslog parser sets
+  // deny/allow, and the same drop shipped as an iptables kernel line gives
+  // action=block, level=warn.
+  const uniJson: any = parseLogLine(JSON.stringify({
+    sw: "UDM-Pro", subsystem: "wan", src_ip: "203.0.113.77",
+    msg: "WAN_LOCAL rule DROP", key: "EVT_GW_WANTransition",
+    datetime: "2026-07-22T10:30:00Z" }));
+  ok(uniJson?.action === "block" && uniJson?.level === "warn",
+    `3dj: a UniFi drop is a drop in the JSON shape too (got ${uniJson?.action}/${uniJson?.level})`);
+  // …and the text shape of the same event still agrees.
+  const uniText: any = parseLogLine(
+    'Aug  8 14:22:31 USG-Pro-4 kernel: [WAN_LOCAL-D-4001] DESCR="Drop invalid state" IN=eth0 '
+    + "OUT= MAC=38:f9:d3:4b:a2:11 SRC=203.0.113.99 DST=198.51.100.2 LEN=60 TTL=64 "
+    + "PROTO=TCP SPT=55123 DPT=22");
+  ok(uniText?.action === "block" && uniText?.level === "warn",
+    `3dj: …as it always did (got ${uniText?.action}/${uniText?.level})`);
+  // A UniFi event that is NOT a drop must not gain a verdict.
+  const uniOk: any = parseLogLine(JSON.stringify({
+    sw: "UDM-Pro", subsystem: "wlan", msg: "Client connected to SSID corp",
+    key: "EVT_WU_Connected", datetime: "2026-07-22T10:31:00Z" }));
+  ok(!uniOk?.action && uniOk?.level === "info",
+    `3dj: a routine association invents no verdict (got ${uniOk?.action}/${uniOk?.level})`);
+
+  // Imperva's JSON parser emitted NO fields at all, so the post-parse extractor
+  // was left to guess them out of the SERIALISED JSON — and it reads `url=` only
+  // as far as the first space. On a WAF record the URL is the attack, and
+  // `/search?q=1' OR '1'='1` was filed as `/search?q=1'`: the injection payload,
+  // which is the entire content of the alert, cut off at the quote.
+  const imp: any = parseLogLine(JSON.stringify({
+    product: "Imperva SecureSphere", attack_type: "SQLi", client_ip: "198.51.100.77",
+    url: "/search?q=1' OR '1'='1", action: "block", severity: "critical",
+    country: "US", timestamp: "2026-07-21T17:00:00Z" }));
+  ok(imp?.fields?.requestUrl === "/search?q=1' OR '1'='1",
+    `3dj: the payload survives, not just the part before the space (got ${JSON.stringify(imp?.fields?.requestUrl)})`);
+  ok(/OR '1'='1/.test(String(imp?.message)),
+    `3dj: …and the message is not cut at 60 characters (got ${imp?.message})`);
+  ok(imp?.fields?.findingType === "SQLi" && imp?.fields?.vendorSeverity === "critical",
+    `3dj: the attack class and severity are columns (got ${JSON.stringify(imp?.fields)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

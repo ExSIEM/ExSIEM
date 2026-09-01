@@ -3077,9 +3077,25 @@ export function parseImpervaJson(obj: any): NormalizedLog | null {
     source: "imperva-waf",
     level: lvl,
     category: "network",
-    message: `Imperva ${attackType} ${action} src=${clientIp} country=${country} url=${String(url).slice(0, 60)}`,
+    // 60 characters is not a URL budget on a WAF feed: the URL IS the attack,
+    // and a SQLi or XSS payload routinely runs past that. Cutting it discards
+    // the evidence the record exists to carry.
+    message: `Imperva ${attackType} ${action} src=${clientIp}${country ? ` country=${country}` : ""} url=${String(url).slice(0, 400)}`,
     sourceIp: safeIp(clientIp),
     action,
+    // This parser emitted NO fields, so the post-parse extractor was left to
+    // guess them out of the serialised JSON — and it reads `url=` up to the
+    // first space, so `/search?q=1' OR '1'='1` was filed as `/search?q=1'`. The
+    // injection payload, which is the entire content of a WAF alert, was cut off
+    // at the quote. The parser has the value as a proper JSON string; taking it
+    // whole is both correct and stops the guess.
+    fields: {
+      ...(url ? { requestUrl: String(url).slice(0, 400) } : {}),
+      ...(attackType ? { findingType: String(attackType).slice(0, 64) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+      ...(country ? { country: String(country).slice(0, 32) } : {}),
+      ...(/block|deny|drop/i.test(String(action)) ? { outcome: "blocked" } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseImpervaJson",
   };
