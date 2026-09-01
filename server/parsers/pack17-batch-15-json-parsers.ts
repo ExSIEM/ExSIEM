@@ -1401,8 +1401,18 @@ export function parseClarotyDragosSyslog(line: string): NormalizedLog | null {
   // Dragos detection carrying `severity=critical` matched the vendor gate,
   // failed this one, and fell through to the generic key=value parser, which
   // filed a critical OT detection as `info`/`general`. Widened with Dragos's
-  // and Claroty's own record-shape keys; still ANDed with the vendor test
-  // above, so nothing else can reach this parser.
+  // and Claroty's own record-shape keys.
+  //
+  // The line above used to say this was "ANDed with the vendor test above, so
+  // nothing else can reach this parser" — and there was no vendor test above.
+  // It lived only in the dispatch pre-filter in logParsers.ts, so the parser's
+  // own guard was nothing more than "does the line contain the word alert,
+  // threat, policy or asset". Probed directly, it claimed records from 241 other
+  // labelled vendors in the corpus: GCP Cloud Armor, F5 ASM, Defender, Cisco
+  // ESA, Trellix ePO. Dispatch order was the only thing keeping it off them, and
+  // this tree has already had an Orca finding claimed by exactly this parser.
+  // A guard that exists in one of the two places is a landmine, not a guard.
+  if (!/claroty|dragos/i.test(line)) return null;
   if (!/alert|threat|anomaly|policy|detection|\bquad=|\balert.?type=|\basset=/i.test(line)) return null;
   const asset = line.match(/\basset[=:]\s*([^\s,]+)/i)?.[1] || line.match(/\bdevice[=:]\s*([^\s,]+)/i)?.[1];
   const proto = line.match(/\bprotocol[=:]\s*([^\s,]+)/i)?.[1];

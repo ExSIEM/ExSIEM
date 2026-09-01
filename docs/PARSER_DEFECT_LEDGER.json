@@ -2176,6 +2176,24 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "claroty-dragos-vendor-guard-existed-only-in-the-dispatch-prefilter",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "barracuda-guard-accepted-generic-mail-pipeline-words",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sophos-guard-accepted-srcip-alone-which-belongs-to-no-vendor",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
