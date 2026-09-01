@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1207.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,373 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1208.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,373 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -168,7 +168,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1207.0)** — **One vendor, two shapes, two different answers.** A UniFi firewall drop shipped as controller JSON was recorded as routine with no verdict, while the same drop shipped as syslog was recorded correctly. And an Imperva WAF alert was storing its URL cut off at the first space — which is where the SQL injection payload begins.
+> **Latest (2.1208.0):** Kerberoasting shipped **three** times and Pass-the-Hash twice — and two of the duplicates fired at **threshold 1** on a single RC4 service ticket, which any AD estate with one legacy service account issues all day. One did it at **critical**, under a name promising a ticket-lifetime check it never performed, filed as Golden Ticket while reading Kerberoasting evidence. Kerberoasting is a volume attack; the survivor is the only one of the three built that way. Plus the cloud seeder's refresh guard, which compared `conditions::text` against `JSON.stringify` — Postgres renders jsonb with its own spacing and key order, so the two **always** differed and all 49 cloud rules were rewritten on every boot, per tenant, while a severity or description fix could never reach an install at all. A guard that never matches looks like a guard.
+
+> **2.1207.0** — **One vendor, two shapes, two different answers.** A UniFi firewall drop shipped as controller JSON was recorded as routine with no verdict, while the same drop shipped as syslog was recorded correctly. And an Imperva WAF alert was storing its URL cut off at the first space — which is where the SQL injection payload begins.
 
 > **2.1206.0**: A shipped fix that never reached anybody. The upgrade refresh in `seedOutOfBoxRules` decides a built-in rule is "already current" by comparing its **conditions** — while the UPDATE beside it writes **nine** fields. So a change that did not touch a regex never reached an installation that already had the rule: adding `uniqueField: "user"` to turn *"3 password retrievals"* into *"3 distinct users"* altered only `ruleLogic`, and shipped inert. It hid itself twice over — a fix that *does* touch conditions carries its `ruleLogic` across as a passenger and looks like proof the mechanism works, and the SELECT feeding the comparison fetched only `conditions`, so widening the test without widening the select makes it strictly **worse**: 1,297 rows rewritten with identical bytes on every boot, which is what the first attempt at this fix did. Plus five rules from the `rules:promises` audit whose names made a check their conditions never performed.
 

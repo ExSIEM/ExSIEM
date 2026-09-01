@@ -3,6 +3,97 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1208.0] - 2026-09-01
+
+### The cloud seeder's refresh guard never matched
+
+Last release fixed the main library's upgrade refresh. The cloud seeder had the
+same defect in a different shape, and both halves of it at once — which
+cancelled into a silent write amplifier rather than an obvious failure.
+
+Its `SET` wrote five columns and its `WHERE` guard named two, so a change to
+`is_enabled`, `output_severity` or `description` could not reach an installation
+that already had the rule. And the guard compared `conditions::text` against
+`JSON.stringify`: Postgres renders jsonb with spaces after the colons and in its
+own canonical key order (`field`, `value`, `operator`), while `JSON.stringify`
+emits neither. **The two therefore always differed**, and all 49 cloud rules
+were re-`UPDATE`d on every boot, per tenant, with identical content.
+
+Fixed by comparing as jsonb — semantic and key-order-independent, the same
+problem the main library's `canon()` helper solves in TypeScript — and by
+extending the guard to every column the `SET` writes. Verified against a live
+database: drifting one rule's severity and description and reseeding refreshes
+**exactly that rule**, and the next run refreshes **zero**.
+
+**Invariant 854 now covers both seeders**, shown to fail on each half.
+
+### Detection rules — credential access
+
+**Kerberoasting shipped three times, Pass-the-Hash twice**, and the duplicates
+were not merely redundant — they were wrong about when to fire.
+
+Two of the three Kerberoasting rules matched a single 4769 with encryption type
+`0x17` at **threshold 1**. Any AD estate with one legacy service account issues
+RC4 service tickets all day, so both fired on ordinary Kerberos traffic — and
+`Kerberos Ticket Anomaly - Unusual Lifetime` did it at **critical**, under a name
+promising a lifetime check it never performed, filed as T1558.001 (Golden Ticket)
+while reading T1558.003 (Kerberoasting) evidence. Wrong name, wrong technique,
+wrong severity, duplicate pattern.
+
+Kerberoasting is a **volume** attack: one RC4 ticket is Tuesday, five for one
+principal inside the window is somebody walking the SPN list. The survivor is the
+only one of the three built that way.
+
+- `Kerberoastable Service Account Targeted` → `Kerberoasting Attack Detected`
+- `Kerberoasting - RC4 Service Ticket Request (Event 4769)` → same
+- `Kerberos Ticket Anomaly - Unusual Lifetime` → same
+- `Pass-the-Hash - NTLM Network Logon with Zero Key Length` → `Pass-the-Hash Detected`
+
+The precise field spellings the retired rules carried — the JSON
+`TicketEncryptionType` form, `enc=RC4-HMAC`, `AuthenticationPackageName` with
+`KeyLength` 0 — went into the survivors first, because they match vendors the
+survivors' looser Windows-prose branches did not.
+
+Two branches were dropped from `Pass-the-Hash Detected` as wrong rather than
+redundant: `NTLM` followed by relay or forward is `NTLM Relay Attack Detected`, a
+different technique with its own rule, and it was pulling relay alerts under a
+pass-the-hash title; and a bare `:<32 hex><space>` is the LM:NT pair but equally
+every md5 that happens to follow a colon.
+
+### A rule that reads a name reads it in the report about the name
+
+This class has now been found by hand five times. A quarterly threat briefing
+naming kerberoasting and pass-the-hash — with **zero detections** — raised both
+survivors in testing. Chasing it down surfaced a sixth:
+`Phishing Link / Malicious URL Clicked` is named **Clicked** and its first branch
+was the bare word `\bphish(ing|ed|er|es)?\b`, with no click in it anywhere. A
+security-awareness training module called *Recognising Phishing and Ransomware*
+raised a high alert; so would a briefing, or an Exchange policy named
+Anti-Phishing.
+
+**New invariant 855** runs the whole library against three report shapes,
+evaluated the way the pipeline evaluates a rule — every positive condition must
+match and no `not_regex` may, because an exclusion is what makes several of these
+rules correct rather than lucky. Shown to fail on the restored bare-word branch.
+
+**And a robustness fix to invariant 853**, shipped two releases ago. Its brace
+walker treats `'` as a string delimiter — correct for code, wrong for prose. The
+rule comments in this library are English, and an apostrophe in *"this rule's own
+last branch"* opens a string that closes only at the next apostrophe in some
+later comment; everything between desynchronises, so the block boundary lands in
+the wrong place. Stripping line comments first took the walk from **1,270 to
+1,292 rules** — 22 rules the check had been silently mis-scoping.
+
+### Gates
+
+- Detection efficacy **1,103 → 1,110 scenarios**, all detected (floor 636).
+- Benign corpus **+5 decoys**; false-positive rate **0.00%**. Shown to fail:
+  removing the pass-the-hash report guard takes it to 0.15%, the briefing decoy
+  firing 100/100.
+- **New invariant 855**; **854 extended to the cloud seeder**; **853 hardened**.
+- **Prose-chain ratchet 665 → 664**, shown to fail at 663.
+- Alert multiplicity holds at **1.44**, coverage **1,018 → 1,020**.
+
 ## [2.1207.0] - 2026-09-01
 
 ### Fixed
