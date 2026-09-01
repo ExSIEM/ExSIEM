@@ -1627,10 +1627,26 @@ export function parseSysmon(line: string): NormalizedLog | null {
   // Command line still wins when present — process creation is unchanged. The
   // object is appended after the image for the events that have one, so nothing
   // that matched the old image-only message stops matching.
-  const sysmonMessage = cmdLine
-    || (subjectParts ? `${image ? `${image} ` : ""}${subjectParts}` : "")
-    || image
-    || `Sysmon EventID ${eventId ?? "?"}`;
+  // `ParentImage` was never extracted at all — not into the message, not into a
+  // column, not into a field. On a process-create record the parent IS the
+  // finding: "explorer.exe spawned invoice_scan.exe out of Downloads" and "a
+  // build agent spawned it" are the same child and different events, and every
+  // process-chain rule is written on the pair. The NXLog/JSON shape of the very
+  // same Sysmon event carries it as `parent=` and in `fields.parentProcess`;
+  // native EVTX/XML — the canonical Sysmon format — carried it nowhere, so a
+  // parent-process query returned the JSON-shipped hosts and silently omitted
+  // every host forwarding Windows' own event XML.
+  //
+  // Appended, never substituted: the command line still leads, so nothing that
+  // matched the old message stops matching.
+  const parentImage = xField("ParentImage");
+  const sysmonMessage = [
+    cmdLine
+      || (subjectParts ? `${image ? `${image} ` : ""}${subjectParts}` : "")
+      || image
+      || `Sysmon EventID ${eventId ?? "?"}`,
+    parentImage ? `parent=${parentImage}` : "",
+  ].filter(Boolean).join(" ");
 
   return {
     timestamp: time ? new Date(time) : new Date(),
@@ -1650,6 +1666,15 @@ export function parseSysmon(line: string): NormalizedLog | null {
     // Hash extracted from the Sysmon Hashes field already — surface it as
     // an IOC so detection rules and threat-intel enrichment can pivot on it.
     iocs: hash ? [`${hash.length === 64 ? "sha256" : hash.length === 40 ? "sha1" : "md5"}:${hash.toLowerCase()}`] : undefined,
+    // …and this shape emitted NO fields at all, while its JSON sibling emits
+    // eventId / processName / commandLine / parentProcess. Same product, same
+    // event, two shapes, and a filter on processName saw only one of them.
+    fields: (eventId || image || cmdLine || parentImage) ? {
+      ...(eventId ? { eventId: Number(eventId) } : {}),
+      ...(image ? { processName: String(image).slice(0, 500) } : {}),
+      ...(cmdLine ? { commandLine: String(cmdLine).slice(0, 500) } : {}),
+      ...(parentImage ? { parentProcess: String(parentImage).slice(0, 500) } : {}),
+    } : undefined,
     rawLine: line, parserUsed: "sysmon",
   };
 }

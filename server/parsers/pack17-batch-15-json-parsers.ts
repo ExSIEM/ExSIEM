@@ -2282,8 +2282,14 @@ export function parseDarktrace(obj: any): NormalizedLog | null {
     // or suppression rule keys on — so without it Darktrace contributed a score
     // and a device and nothing else.
     message: [`[Score ${score}]`,
-              obj.model?.then?.name || obj.model?.now?.name || obj.threat?.name
-                || obj.modelName || obj.model_name || "anomaly",
+              // …and `model.name` — the plain spelling, which is what the API
+              // returns for a breach that is not a then/now transition — was
+              // missing from this chain, so a record carrying
+              // model.name="Compromise / SMB Session Bruteforce" still fell
+              // through to the literal "anomaly" this comment was written
+              // about. Fixed for `then`/`now`, missed for the direct form.
+              obj.model?.then?.name || obj.model?.now?.name || obj.model?.name
+                || obj.threat?.name || obj.modelName || obj.model_name || "anomaly",
               `— device ${obj.device?.hostname || obj.device?.ip || ""}`,
               obj.destinationIp || obj.destination_ip || obj.destination
                 ? `dst=${obj.destinationIp || obj.destination_ip || obj.destination}` : "",
@@ -2303,7 +2309,17 @@ export function parseDarktrace(obj: any): NormalizedLog | null {
     // block could not see Darktrace's own enforcement.
     action: (typeof obj.action === "string" && /block|quarantin|terminat|enforc/i.test(obj.action))
       ? obj.action
-      : obj.model?.then?.name || obj.model?.now?.name || obj.modelName || obj.model_name,
+      : obj.model?.then?.name || obj.model?.now?.name || obj.model?.name
+        || obj.modelName || obj.model_name,
+    fields: {
+      ...((obj.model?.then?.name || obj.model?.now?.name || obj.model?.name
+           || obj.modelName || obj.model_name)
+        ? { findingType: String(obj.model?.then?.name || obj.model?.now?.name
+              || obj.model?.name || obj.modelName || obj.model_name).slice(0, 128) } : {}),
+      ...(typeof obj.score === "number" ? { riskScore: obj.score } : {}),
+      ...(Array.isArray(obj.triggeredComponents) && obj.triggeredComponents[0]?.metric?.name
+        ? { detectionSource: String(obj.triggeredComponents[0].metric.name).slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "darktrace",
   };

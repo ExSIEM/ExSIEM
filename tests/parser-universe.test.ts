@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 348;    // may only grow
+  const FIXED_FLOOR = 351;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9447,6 +9447,76 @@ const covered = new Set<string>();
     `3dk: Deep Security names the malware it found (got ${ds?.message})`);
   ok(ds?.fields?.threatName === "Eicar_test_file",
     `3dk: …as a column to pivot on (got ${JSON.stringify(ds?.fields)})`);
+}
+
+// ── 3dl. The parent process, and the model that fired ───────────────────────
+//
+// Same shape-asymmetry sweep, two more families.
+{
+  // Sysmon's NATIVE format is Windows event XML, and that shape emitted no
+  // `fields` at all while its NXLog/JSON sibling emits four. Worse, ParentImage
+  // was never extracted anywhere — not the message, not a column, not a field.
+  // On a process-create record the parent IS the finding: "explorer.exe spawned
+  // invoice_scan.exe out of Downloads" and "a build agent spawned it" are the
+  // same child and different events, and every process-chain rule is written on
+  // the pair.
+  const sysXml: any = parseLogLine(
+    "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+    + "<Provider Name='Microsoft-Windows-Sysmon' Guid='{5770385f-c22a-43e0-bf4c-06f5698ffbd9}'/>"
+    + "<EventID>1</EventID><TimeCreated SystemTime='2026-08-08T14:22:31.847Z'/>"
+    + "<Computer>FIN-WS-2214.corp.example</Computer></System><EventData>"
+    + "<Data Name='Image'>C:\\Users\\amcguire\\Downloads\\invoice_scan.exe</Data>"
+    + "<Data Name='CommandLine'>invoice_scan.exe /S</Data>"
+    + "<Data Name='User'>CORP\\amcguire</Data>"
+    + "<Data Name='Hashes'>SHA256=7F83B1657FF1FC53B92DC18148A1D65DFC2D4B1FA3D677284ADDD200126D9069</Data>"
+    + "<Data Name='ParentImage'>C:\\Windows\\explorer.exe</Data></EventData></Event>");
+  ok(sysXml?.parserUsed === "sysmon",
+    `3dl: the XML still routes to sysmon (got ${sysXml?.parserUsed})`);
+  ok(/parent=C:\\Windows\\explorer\.exe/.test(String(sysXml?.message)),
+    `3dl: the parent reaches the message (got ${sysXml?.message})`);
+  ok(sysXml?.fields?.parentProcess === "C:\\Windows\\explorer.exe"
+     && sysXml?.fields?.processName === "C:\\Users\\amcguire\\Downloads\\invoice_scan.exe"
+     && sysXml?.fields?.commandLine === "invoice_scan.exe /S"
+     && sysXml?.fields?.eventId === 1,
+    `3dl: …and the same four columns its JSON sibling fills (got ${JSON.stringify(sysXml?.fields)})`);
+  // The command line still LEADS the message — the change is additive, so
+  // nothing that matched the old image-only text stops matching.
+  ok(String(sysXml?.message).startsWith("invoice_scan.exe /S"),
+    `3dl: the command line still leads (got ${sysXml?.message})`);
+  // A Sysmon event with no parent must not gain an empty one.
+  const sysNoParent: any = parseLogLine(
+    "<Event><System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>3</EventID>"
+    + "<Computer>WKS-01</Computer></System><EventData>"
+    + "<Data Name='Image'>C:\\Windows\\System32\\svchost.exe</Data>"
+    + "<Data Name='DestinationIp'>10.0.0.5</Data></EventData></Event>");
+  ok(!/parent=/.test(String(sysNoParent?.message)) && !sysNoParent?.fields?.parentProcess,
+    `3dl: no parent is invented where the record has none (got ${sysNoParent?.message})`);
+
+  // Darktrace: the model name IS the detection identity. The chain read
+  // `model.then.name` and `model.now.name` — added when this exact "anomaly"
+  // fallback was last fixed — but not the plain `model.name` the API returns
+  // for a breach that is not a then/now transition, so that record still fell
+  // through to the literal "anomaly" and every breach produced an identical
+  // message.
+  const dt: any = parseLogLine(JSON.stringify({
+    pbid: 123456, time: 1751465000000,
+    model: { name: "Compromise / SMB Session Bruteforce", phid: 789 },
+    score: 0.85, device: { ip: "192.168.5.20", hostname: "workstation05", did: 4521 },
+    triggeredComponents: [{ cbid: 1, metric: { name: "smbwriteshare" } }],
+    commentCount: 0, acknowledged: false }));
+  ok(/Compromise \/ SMB Session Bruteforce/.test(String(dt?.message)),
+    `3dl: the model that fired is named (got ${dt?.message})`);
+  ok(!/anomaly/.test(String(dt?.message)),
+    `3dl: …not the fallback literal (got ${dt?.message})`);
+  ok(dt?.fields?.findingType === "Compromise / SMB Session Bruteforce",
+    `3dl: …and it is a column (got ${JSON.stringify(dt?.fields)})`);
+  // A breach that genuinely names no model still gets the fallback rather than
+  // an empty gap.
+  const dtBare: any = parseLogLine(JSON.stringify({
+    pbid: 7, time: 1751465000000, score: 0.4,
+    device: { ip: "10.0.0.9", hostname: "wks-9", did: 9 } }));
+  ok(/anomaly/.test(String(dtBare?.message)),
+    `3dl: a model-less breach still says something (got ${dtBare?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

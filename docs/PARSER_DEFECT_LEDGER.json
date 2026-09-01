@@ -2230,6 +2230,24 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-xml-never-extracted-the-parent-process",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-xml-emitted-no-fields-while-its-json-sibling-emitted-four",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "darktrace-missed-the-plain-model-name-and-fell-back-to-anomaly",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
