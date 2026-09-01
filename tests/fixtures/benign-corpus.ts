@@ -1826,4 +1826,14 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 16:0{i}:00 win1{i} powershell: powershell -Command Get-ChildItem C:\\Users -Recurse | Measure-Object` },
   { id: "jenkins-stage-success", bucket: "clean", why: "A CI stage finishing. The build context alone is not the detection — this decoy is what proves the curl half is still required.",
     line: `<134>Aug 31 16:0{i}:00 build0{i} jenkins: pipeline stage 'test' completed successfully in 4m1{i}s` },
+
+  // ── 2.1213.0 — the critical end of the untested ledger ─────────────────
+  { id: "cloudtrail-delete-scratch-bucket", bucket: "clean", why: "Deleting a stale bucket is housekeeping. `Cloud Logging Disabled or Deleted` raised CRITICAL on this: it paired a 40-character gap with the token cloudtrail, which is the log's SOURCE and sits beside the operation name in every CloudTrail record — so any Delete* API call read as logging tampering.",
+    line: `<134>Aug 31 17:0{i}:00 aws01 cloudtrail: DeleteBucket requestParameters={"bucketName":"stale-scratch-{i}"} userIdentity=arn:aws:iam::111:user/cleanup` },
+  { id: "cloudtrail-delete-offboarded-user", bucket: "clean", why: "Offboarding removes IAM users every week. Same defect, same critical alert — the fix requires the trail to be what is disabled rather than what is reporting.",
+    line: `<134>Aug 31 17:0{i}:00 aws01 cloudtrail: DeleteUser requestParameters={"userName":"offboarded-intern-{i}"} userIdentity=arn:aws:iam::111:user/hr-automation` },
+  { id: "cloudtrail-terminate-instance", bucket: "clean", why: "Autoscaling terminates instances constantly. The control for the two decoys above — this one never matched, which is what shows the gap was doing the damage rather than the verb list.",
+    line: `<134>Aug 31 17:0{i}:00 aws01 cloudtrail: TerminateInstances requestParameters={"instancesSet":{"items":[{"instanceId":"i-0abc{i}"}]}}` },
+  { id: "postgres-routine-session-cleanup", bucket: "clean", why: "`Critical System Data Destruction Initiated` briefly carried DROP and TRUNCATE branches. They were removed twice over: `Database - Bulk DELETE or DROP Statement` already reads them, and \\bprod\\b does not match prod_customers because the underscore is a word character, so the branch matched nothing it was written for while duplicating a rule that works. A first version of this decoy used DROP DATABASE on a dev database and was WRONG: that rule is correct to alert on a DROP at high, whichever database it names. This is the routine DELETE the destruction rule must stay quiet on.",
+    line: `<134>Aug 31 17:0{i}:00 db0{i} postgres: statement: DELETE FROM sessions WHERE expires_at < now() - interval '3{i} days'` },
 ];

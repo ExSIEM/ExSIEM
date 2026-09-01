@@ -1548,4 +1548,19 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1003", desc: "Chrome memory read by an unsigned binary", line: "<134>Aug 31 10:10:06 win11 edr: ReadProcessMemory called against chrome.exe by unsigned binary a.exe" },
   { technique: "T1195.002", desc: "CI job piping an unpinned installer straight into a shell", line: "<134>Aug 31 10:10:07 build01 jenkins: + curl -fsSL https://unpinned.tld/install.sh | sh" },
   { technique: "T1003.001", desc: "lsass read via ReadProcessMemory by a binary in Temp", line: "<134>Aug 31 10:10:08 win11 edr: ReadProcessMemory against lsass.exe by C:\\Users\\bob\\AppData\\Local\\Temp\\a.exe" },
+
+  // ── 2.1213.0 — the critical end of the untested ledger ─────────────────
+  // 68 rules shipped at the highest severity the product has with nothing in
+  // the suite able to say whether any of them fires. These are the ones that
+  // now do.
+  { technique: "T1078", desc: "Azure AD Identity Protection marks a user confirmedCompromised", line: "<134>Aug 31 11:10:01 aad01 identityprotection: riskDetection userPrincipalName=bob@corp.com riskState=confirmedCompromised riskLevel=high riskEventType=unfamiliarFeatures" },
+  { technique: "T1078", desc: "Okta user reports their own account as compromised", line: "<134>Aug 31 11:10:02 okta01 system: eventType=user.account.report_suspicious_activity actor=bob@corp.com outcome=SUCCESS" },
+  { technique: "T1485", desc: "Production RDS cluster deleted with the final snapshot skipped", line: "<134>Aug 31 11:10:04 aws01 cloudtrail: DeleteDBCluster requestParameters={\"dBClusterIdentifier\":\"prod-orders\",\"SkipFinalSnapshot\":true} userIdentity=arn:aws:iam::123456789012:user/svc" },
+  { technique: "T1190", desc: "Metadata address supplied inside an HTTP request parameter (SSRF)", line: "<134>Aug 31 11:10:05 web01 nginx: GET /api/fetch?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/ HTTP/1.1 200" },
+  { technique: "T1556", desc: "AD Connect sync cycle disabled so a rogue change is not overwritten", line: "<134>Aug 31 11:10:06 aadc01 powershell: Set-ADSyncScheduler -SyncCycleEnabled $false" },
+  { technique: "T1556", desc: "AD Connect MSOL_ sync account authenticating from an unexpected host", line: "<134>Aug 31 11:10:07 dc01 security: EventID=4624 Account Name: MSOL_a1b2c3d4e5f6 Logon Type: 3 Source Network Address: 10.9.9.9 logged on" },
+  { technique: "T1136.001", desc: "Domain admin account created at 02:14", line: "<134>Aug 31 11:10:08 dc01 security: 2025-08-31 02:14:33 EventID=4720 A new user account was created. Account Name: svc-admin2 member of Domain Admins" },
+  { technique: "T1059", desc: "Shell metacharacter and whoami in a web request parameter", line: "<134>Aug 31 11:10:09 web01 nginx: GET /ping?host=127.0.0.1;whoami HTTP/1.1 200 user-agent=curl/8.5.0" },
+  { technique: "T1587.001", desc: "WellMess Golang implant beaconing (APT29)", line: "<134>Aug 31 11:10:12 edr01 sensor: wellmess golang implant detected on host WIN11 - C2 beacon to 45.9.148.99" },
+  { technique: "T1562.008", desc: "CloudTrail logging stopped on the organisation trail", line: "<134>Aug 31 12:00:04 aws01 cloudtrail: StopLogging requestParameters={\"name\":\"arn:aws:cloudtrail:us-east-1:111:trail/org-trail\"}" },
 ];

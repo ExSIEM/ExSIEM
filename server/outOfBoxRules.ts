@@ -136,6 +136,37 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1213.0 ─────────────────────────────────────────────────────────────
+  // Worked the CRITICAL end of the untested ledger rather than a technique
+  // cluster: 68 rules shipped at the highest severity the product has, with
+  // nothing in the suite able to say whether any of them fires.
+  //
+  // `Active Intrusion Confirmed Multi-Stage` is withdrawn with NO SURVIVOR, and
+  // that is the honest outcome rather than a gap. Its branches read
+  // `initial.*access.*confirmed.*AND.*lateral.*movement` — with AND as a literal
+  // string the log would have to contain. But the deeper problem is not the
+  // regex: a multi-stage intrusion is a conclusion drawn ACROSS events, which is
+  // what the offense engine is for. No single log line says it, so no
+  // pattern_match rule can detect it, and a critical rule that cannot fire is
+  // worse than an absent one — it occupies the enabled count and reassures.
+  //
+  // `Cl0p Ransomware / MOVEit Campaign Indicators` was a plain duplicate of a
+  // rule that already reads the campaign's actual artefacts (human2.aspx,
+  // LEMURLOOT, CVE-2023-0669) while this one waited for the words cl0p and
+  // ransomware to appear side by side.
+  "Active Intrusion Confirmed Multi-Stage": null,
+  "Cl0p Ransomware / MOVEit Campaign Indicators": "Cl0p Ransomware Data Exfiltration Before Encryption",
+  // Not from the ledger — from running the batch through the pipeline, which is
+  // still the only thing that finds these. A DeleteDBCluster raised BOTH cloud
+  // logging rules, and chasing that turned up a critical false positive on
+  // routine AWS housekeeping: the surviving rule paired a 40-character gap with
+  // the token `cloudtrail`, which is the log's SOURCE and sits beside the
+  // operation name in every CloudTrail record. DeleteBucket on a scratch bucket
+  // and DeleteUser for an offboarded intern both raised CRITICAL "Cloud Logging
+  // Disabled". This pair also co-fired on StopLogging; the survivor covers three
+  // clouds, and the AWS-specific UpdateTrail form went across before deletion.
+  "AWS CloudTrail Disabled": "Cloud Logging Disabled or Deleted",
+
   // ── 2.1207.0 ─────────────────────────────────────────────────────────────
   // Kerberoasting shipped THREE times and Pass-the-Hash twice, and in both
   // clusters the duplicates were not just redundant — they were wrong about

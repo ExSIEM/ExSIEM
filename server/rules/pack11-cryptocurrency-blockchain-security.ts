@@ -534,21 +534,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1486"],
   },
   {
-    name: "Cl0p Ransomware / MOVEit Campaign Indicators",
-    description: "Detects Cl0p ransomware indicators including the GoAnywhere and MOVEit exploit-based mass exfiltration campaign.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cl0p.*ransomware|clop.*ransomware.*indicator|cl0p.*MOVEit.*campaign|clop.*GoAnywhere.*exploit|cl0p.*data.*exfil.*leak|\\.cl0p.*file.*extension|clop.*mass.*exfil)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Ransomware",
-    alertTitle: "Cl0p Ransomware Campaign Indicators",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1657"],
-  },
-  {
     name: "Play Ransomware Indicators",
     description: "Detects Play ransomware indicators targeting Exchange servers and using custom exfiltration tools.",
     ruleType: "pattern_match",
@@ -682,7 +667,19 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects initiation of destructive operations against critical business systems requiring immediate IR response.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(critical.*system.*delete.*bulk|production.*database.*drop.*all|core.*system.*wipe.*initiated|business.*critical.*data.*destroy|production.*data.*delete.*unauthori[sz]ed|DR.*failover.*triggered.*attack)" },
+      // Six prose chains, one of which -- DR.*failover.*triggered.*attack --
+      // needed a disaster-recovery system to name the attack that caused it.
+      // The SQL branches a first draft added are gone again for two reasons.
+      // `Database - Bulk DELETE or DROP Statement` already reads DROP and
+      // TRUNCATE, so they would have double-alerted; and they carried the
+      // boundary bug this session keeps producing -- \bprod\b does not match
+      // prod_customers, because the underscore after prod is a word character,
+      // so `DROP DATABASE prod_customers` matched nothing. What is left is the
+      // infrastructure destruction nothing else covers, and
+      // SkipFinalSnapshot=true is the best branch in the rule: it is the flag
+      // that turns a recoverable teardown into an unrecoverable one, and nobody
+      // sets it by accident on a production cluster.
+      { field: "message", operator: "regex", value: "(?i)(SkipFinalSnapshot[\"'\\s:=]{1,4}true|\\brm\\s+-[rf]{1,2}\\s+/(?:var/lib/(?:mysql|postgresql|mongodb)|data|srv|opt/\\w{1,20}/data)\\b|(?:DeleteDBCluster|DeleteDBInstance|DeleteFileSystem|DeleteBackupVault|DeleteRecoveryPoint|DeleteBucket)\\b[^\\n]{0,90}(?:\\bprod|production)|(?:\\bprod|production)[^\\n]{0,90}(?:DeleteDBCluster|DeleteDBInstance|DeleteFileSystem|DeleteBackupVault|DeleteRecoveryPoint)\\b|(?:DisableKey|ScheduleKeyDeletion)\\b[^\\n]{0,80}(?:\\bprod|PendingWindowInDays))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 2,
@@ -691,21 +688,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "CRITICAL: Business Data Destruction Initiated",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1485"],
-  },
-  {
-    name: "Active Intrusion Confirmed Multi-Stage",
-    description: "Detects confirmed active intrusion based on multi-stage attack progression across multiple MITRE tactics.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(initial.*access.*confirmed.*AND.*lateral.*movement|credential.*dump.*AND.*persistence.*establish|privilege.*escalation.*confirmed.*AND.*C2.*active|multi.*stage.*attack.*confirmed|APT.*chain.*confirmed.*active)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "CONFIRMED: Active Multi-Stage Intrusion",
-    mitreTactics: ["TA0001", "TA0004", "TA0006", "TA0011"],
-    mitreTechniqueIds: ["T1078"],
   },
   {
     name: "Ransomware Deployment Kill Switch",
@@ -759,7 +741,16 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Triggers SOAR account remediation playbook for confirmed account compromises.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(account.*compromise.*confirmed|credential.*theft.*confirmed.*user|account.*takeover.*confirmed|user.*account.*breach.*confirmed|ATO.*confirmed.*credential|compromised.*account.*activity.*confirmed)" },
+      // All six branches ended in the word confirmed, so the rule asked the log
+      // to have already reached the conclusion it exists to reach. Relaying a
+      // VERDICT is not always wrong -- it is wrong when no product emits it.
+      // These ones do: Azure AD Identity Protection writes riskState
+      // confirmedCompromised as a literal field value, Okta writes
+      // user.account.report_suspicious_activity and its ThreatInsight
+      // decisions, and both are authoritative about their own tenant. So the
+      // rule now reads those fields rather than an English sentence nothing
+      // writes.
+      { field: "message", operator: "regex", value: "(?i)(riskState[\"'\\s:=]{1,4}confirmedCompromised|riskDetail[\"'\\s:=]{1,4}adminConfirmedUserCompromised|riskLevel\\w{0,12}[\"'\\s:=]{1,4}high[^\\n]{0,100}riskState[\"'\\s:=]{1,4}(?:atRisk|confirmedCompromised)|user\\.account\\.report_suspicious_activity|security\\.threat\\.detected|ThreatInsight[^\\n]{0,60}(?:\\bblock|\\bdeny|malicious)|(?:account[\\s_-]?takeover|\\bATO\\b)[^\\n]{0,50}(?:confirm|verified)\\w{0,4})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 15,

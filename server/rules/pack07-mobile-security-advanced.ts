@@ -182,7 +182,17 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects modifications to Azure AD Connect sync service used for on-premise to cloud bridge.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AADConnect.*sync.*tamper|Azure.*AD.*Connect.*modify|ADSync.*service.*change|AADC.*password.*hash.*sync.*change|Azure.*AD.*Connect.*backdoor)" },
+      // Five prose chains needing the words tamper, modify, change or backdoor.
+      // The AD Connect server holds a credential that can write to the whole
+      // directory, so what matters is its service and its sync account being
+      // touched: the ADSync service stopping or being reconfigured, the
+      // scheduler being disabled so a rogue change is not overwritten, the
+      // MSOL_ account authenticating from somewhere that is not the sync
+      // server, and password-hash sync being switched off.
+      // Get-ADSyncAADCompanyFeature was dropped in trimming and deserved to be:
+      // it is a READ cmdlet, so it is enumeration rather than the tampering
+      // this rule is named for.
+      { field: "message", operator: "regex", value: "(?i)((?:ADSync|AADConnect|Azure\\s?AD\\s?Connect|Microsoft\\s?Azure\\s?AD\\s?Sync)[^\\n]{0,90}(?:\\bstopp?ed|\\bdisabl|uninstall|\\bremov|reconfigur|export\\w{0,3}[\\s_-]?config|\\bcredential)|Set-ADSyncScheduler[^\\n]{0,60}(?:SyncCycleEnabled[\\s:=]{1,3}\\$?false|-SyncCycleEnabled\\s+\\$?false)|(?:Add-ADSyncAADServiceAccount|Set-ADSyncAADPasswordResetConfiguration)|MSOL_[a-f0-9]{8,16}[^\\n]{0,90}(?:logon|logged\\s?on|4624|authenticat)|password[\\s_-]?hash[\\s_-]?sync[^\\n]{0,50}(?:\\bdisabl|\\boff\\b|\\bfalse\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

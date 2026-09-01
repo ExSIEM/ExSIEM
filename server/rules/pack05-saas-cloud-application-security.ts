@@ -1187,7 +1187,17 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects SSRF exploitation through cloud function HTTP triggers to access internal metadata services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*function.*169\\.254\\.169\\.254|lambda.*trigger.*metadata.*ssrf|http.*function.*169\\.254|serverless.*SSRF.*internal)" },
+      // Four prose chains needing the words cloud function or serverless SSRF
+      // beside the metadata IP. Two problems with that shape, not one. The
+      // words are not in the log -- and if they were, the rule would be wrong
+      // anyway, because a Lambda reads 169.254.169.254 on EVERY invocation to
+      // fetch its own role credentials; that is how the AWS SDK works, and
+      // `Cloud Instance Metadata Service (IMDS) Abuse` already owns the
+      // client-reaches-IMDS lane. What makes it SSRF is the metadata address
+      // arriving inside a request PARAMETER, which is user-controlled input, so
+      // that is what this reads -- including the percent-encoded form attackers
+      // use to get past naive filters.
+      { field: "message", operator: "regex", value: "(?i)([?&][a-z0-9_]{1,24}=[^\\n&]{0,50}169\\.254\\.169\\.254|(?:\\burl|\\buri|target|dest|redirect|callback|fetch|image|proxy|webhook)[\"'\\s:=]{1,4}[^\\n]{0,24}169\\.254\\.169\\.254|http%3[aA]%2[fF]%2[fF]169\\.254|%31%36%39%2[eE]%32%35%34|[?&][a-z0-9_]{1,24}=[^\\n&]{0,50}metadata\\.google\\.internal|169\\.254\\.170\\.2/v2/credentials)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

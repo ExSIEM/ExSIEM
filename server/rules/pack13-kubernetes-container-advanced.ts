@@ -1591,25 +1591,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Batch 83: AWS Advanced Threats ───────────────────────────────────────────
   {
-    name: "AWS CloudTrail Disabled",
-    description: "Detects disabling of AWS CloudTrail logging to evade detection",
-    ruleType: "pattern_match",
-    conditions: [
-      // Survivor of THREE out-of-box CloudTrail rules (the cloud pack has its own,
-      // which is left alone). Adds the quietest way to blind a trail, which none
-      // of the three read: PutEventSelectors with ReadWriteType None leaves the
-      // trail enabled and recording nothing.
-      { field: "message", operator: "regex", value: "(?i)(StopLogging|DeleteTrail|UpdateTrail[^\\n]{0,200}(\\bIsLogging|IncludeGlobalServiceEvents)[^\\n]{0,20}false|PutEventSelectors[^\\n]{0,200}\"?ReadWriteType\"?[^\\n]{0,20}None|cloudtrail[^\\n]{0,30}(\\bstop|\\bdisabled|\\bdeleted)|(audit[^\\n]{0,10})?trail[^\\n]{0,20}logging[^\\n]{0,20}(\\bstop|\\bdisab))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AWS CloudTrail Logging Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.008"],
-  },
-  {
     name: "AWS Lambda Backdoor Created",
     description: "Detects Lambda functions created or modified for persistence or backdoor access",
     ruleType: "pattern_match",

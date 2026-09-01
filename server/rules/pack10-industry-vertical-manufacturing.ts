@@ -1031,13 +1031,23 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects disabling or deletion of cloud audit logging, which violates CIS benchmarks and impairs security monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      // Rewritten on real evidence. "cloudtrail.*stopped" needed AWS to narrate itself;
-      // CloudTrail records the API NAME, and there are only a handful that blind it --
-      // StopLogging, DeleteTrail, and PutEventSelectors, which quietly narrows what a
-      // trail records while leaving it enabled. The Azure and GCP equivalents are
-      // their resource-provider operation strings, which is likewise what those
-      // audit logs carry.
-      { field: "message", operator: "regex", value: "(?i)(\\b(StopLogging|DeleteTrail|PutEventSelectors|DeleteLogGroup|DeleteLogStream|DeleteFlowLogs|StopConfigurationRecorder|DeleteConfigurationRecorder|DeleteDeliveryChannel)\\b|Microsoft\\.Insights\\/diagnosticSettings\\/delete|google\\.logging\\.v2\\.ConfigServiceV2\\.(DeleteSink|UpdateSink)|logging\\.(sinks|buckets)\\.(delete|update)|(cloudtrail|audit[\\s_-]?log\\w{0,4}|diagnostic[\\s_-]?setting|log[\\s_-]?sink)[^\\n]{0,40}(disabl|delet|stopp|turned[\\s_-]?off))" },
+      // Absorbs `AWS CloudTrail Disabled` -- same technique T1562.008, same
+      // critical severity, same threshold, and both fired on one StopLogging.
+      // The AWS-specific forms it carried are here now: UpdateTrail with
+      // IsLogging false, and PutEventSelectors setting ReadWriteType to None,
+      // which is how a trail is neutered without being deleted. AND A CRITICAL
+      // FALSE POSITIVE IS FIXED. The last branch paired a 40-character gap with
+      // the token `cloudtrail` -- but cloudtrail is the log's SOURCE, not the
+      // object of the action, and it sits next to the operation name in every
+      // CloudTrail record. So DeleteBucket on a scratch bucket and DeleteUser
+      // for an offboarded intern both raised CRITICAL 'Cloud Logging Disabled'.
+      // The gap is now a few words rather than 40 characters, so the trail has
+      // to be what is being disabled rather than merely what is reporting it.
+      // Trimmed to fit the 500-character shape cap by dropping two redundant
+      // spellings: PutEventSelectors is already in the API-name list, and the
+      // full google.logging.v2.ConfigServiceV2 method name is covered by the
+      // shorter logging.sinks/buckets form beside it.
+      { field: "message", operator: "regex", value: "(?i)(\\b(StopLogging|DeleteTrail|PutEventSelectors|DeleteLogGroup|DeleteLogStream|DeleteFlowLogs|StopConfigurationRecorder|DeleteConfigurationRecorder|DeleteDeliveryChannel)\\b|UpdateTrail[^\\n]{0,200}IsLogging[^\\n]{0,20}false|Microsoft\\.Insights/diagnosticSettings/delete|logging\\.(sinks|buckets)\\.(delete|update)|(cloud\\s?trail|audit[\\s_-]?log\\w{0,4}|diagnostic[\\s_-]?setting\\w{0,2}|log[\\s_-]?sink)[\\s_-]{0,4}(\\w{1,6}\\s){0,3}(disabl|delet|stopp|turned[\\s_-]?off))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
