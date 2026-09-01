@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1212.0] - 2026-09-01
+
+### Fixed
+
+- **A Sysmon process-creation event recorded no parent process when it arrived as Windows event XML.** The parent is the finding on such a record — "the file manager launched this from the Downloads folder" and "a build agent launched it" are the same program and entirely different events — and every process-chain rule is written on the pair. The same event shipped as JSON carried it correctly, so a search by parent process returned the hosts using one forwarder and silently omitted every host using Windows' own native format. The XML shape also filled none of the four detail fields its JSON counterpart fills. The parent is appended to the existing text rather than replacing it, so nothing that matched before stops matching.
+- **A Darktrace breach was reported as a generic "anomaly".** The model name is Darktrace's detection identity — without it, two entirely different breaches produce identical text. The parser read two of the three ways the API can express that name and fell back to the placeholder for the third, which is the form returned for an ordinary breach.
+
+No detection changed: measured against the same baseline, rule matches are identical.
+
 ## [2.1211.0] - 2026-09-01
 
 ### Detection rules — the Hypothesis family

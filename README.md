@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1211.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,373 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1212.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,373 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -168,7 +168,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1211.0):** The `Hypothesis:` hunting family — four rules whose every branch needed the log to volunteer the word *anomaly*, *unusual* or *hunt*. A KDC writes none of them, so three of the four could not fire on anything. Rewritten to the evidence each was named for: a Kerberos ticket issued with **DES** (disabled in Windows since 7, so its presence is the anomaly), PowerShell whose **parent** is a browser or PDF reader, and a **VM_READ handle onto a password manager or browser** — the half of cross-process reads that `LSASS Process Memory Accessed` does not own. And `Software Build Pipeline Tampering` raised **critical** on any `curl … | sh` anywhere in the estate; it was caught firing on a macOS launchctl command, where the title actively misled triage.
+> **Latest (2.1212.0)** — **The parent process, and the model that fired.** Sysmon shipped as Windows event XML — what a default deployment produces — recorded no parent process anywhere, while the same event shipped as JSON did. And a Darktrace breach was reported as a generic "anomaly" because the parser read two spellings of the model name and not the one the API actually returns.
+
+> **2.1211.0**: The `Hypothesis:` hunting family — four rules whose every branch needed the log to volunteer the word *anomaly*, *unusual* or *hunt*. A KDC writes none of them, so three of the four could not fire on anything. Rewritten to the evidence each was named for: a Kerberos ticket issued with **DES** (disabled in Windows since 7, so its presence is the anomaly), PowerShell whose **parent** is a browser or PDF reader, and a **VM_READ handle onto a password manager or browser** — the half of cross-process reads that `LSASS Process Memory Accessed` does not own. And `Software Build Pipeline Tampering` raised **critical** on any `curl … | sh` anywhere in the estate; it was caught firing on a macOS launchctl command, where the title actively misled triage.
 
 > **2.1210.0** — **One person, stored as two.** A domain-qualified username arriving with a doubled backslash is a different string from the same name with one, so eight products' records were splitting a single account across two identities — and a rule counting failures per user counted one person as two, with neither half reaching its threshold.
 
