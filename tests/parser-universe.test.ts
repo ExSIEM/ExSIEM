@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 342;    // may only grow
+  const FIXED_FLOOR = 343;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9263,6 +9263,47 @@ const covered = new Set<string>();
       + 'log_subtype="Denied" srcip=10.44.9.71 dstip=203.0.113.45 dst_port=443 protocol="TCP"'),
       "3dh: …while still claiming a Sophos XG firewall record");
   }
+}
+
+// ── 3di. `port` holding the client's ephemeral port ─────────────────────────
+//
+// A previous round swept for this and reported ZERO — but that sweep matched
+// only explicit `src_port=` / `dst_port=` keys, and AWS load-balancer logs
+// encode the pair POSITIONALLY as `client:port target:port`. The shape was
+// invisible to it. Re-swept over the positional form, one parser was filing the
+// client's ephemeral port as the service port on every record.
+//
+// This is worse than an empty column: it looks populated, so a port pivot or a
+// port-based rule gets a confident wrong answer, and no two requests agree
+// because the client picks a new number every time.
+{
+  const alb: any = parseLogLine(
+    "https 2026-06-30T14:00:00.123456Z app/my-alb/50dc6c495c0c9188 203.0.113.99:52134 "
+    + '10.0.1.20:443 0.001 0.045 0.000 200 200 512 1024 "GET https://api.example.com:443/v1/users '
+    + 'HTTP/2.0" "Mozilla/5.0" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2');
+  ok(alb?.port === 443,
+    `3di: an ALB record reports the SERVICE port, not the browser's (got ${alb?.port})`);
+  ok(alb?.sourceIp === "203.0.113.99" && alb?.destinationIp === "10.0.1.20",
+    `3di: …with the two ends the right way round (got ${alb?.sourceIp}/${alb?.destinationIp})`);
+  // The client port is a real fact, just not the service port — keep it, in a
+  // field that says what it is.
+  ok(alb?.fields?.sourcePort === "52134",
+    `3di: the client port is kept, correctly named (got ${JSON.stringify(alb?.fields)})`);
+
+  // Classic ELB omits the leading type token and must work the same way.
+  const elb: any = parseLogLine(
+    "2026-06-30T14:05:11.111111Z my-loadbalancer 192.0.2.44:2817 10.0.0.5:80 0.000073 0.001048 "
+    + '0.000057 200 200 0 29 "GET http://www.example.com:80/ HTTP/1.1" "curl/7.88.1" - -');
+  ok(elb?.port === 80,
+    `3di: a Classic ELB record too (got ${elb?.port})`);
+
+  // A 5xx must still be readable as one — the status code is the verdict here.
+  const bad: any = parseLogLine(
+    "https 2026-08-08T14:22:31.847292Z app/pay-prod-alb/9f3c1b2d8e7a44c1 203.0.113.72:51844 "
+    + '10.244.3.17:8080 0.002 0.083 0.001 502 502 412 87 "POST https://shop.acme.example:443/api/v1/orders '
+    + 'HTTP/2.0" "Mozilla/5.0 (X11; Linux x86_64)"');
+  ok(bad?.port === 8080 && bad?.fields?.statusCode === "502" && bad?.level === "error",
+    `3di: the target port and the status it answered (got ${bad?.port}/${JSON.stringify(bad?.fields)}/${bad?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

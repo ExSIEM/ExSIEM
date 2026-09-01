@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1205.0] - 2026-09-01
+
+### Fixed
+
+- **AWS load-balancer records reported the wrong port.** ALB and Classic ELB access logs write the client and target as `address:port address:port`, and the parser read the first of the pair — the ephemeral port the browser happened to pick — into the port column. A request served on 443 was recorded on 52134, and the next identical request on a different number, so grouping or filtering by port gave a confidently wrong answer rather than an obviously missing one. The client's own port is kept, under a name that says what it is, and the load balancer's status code now reaches a field of its own instead of appearing only in the message text.
+
+  No detection changes: no shipped rule matches on the port column. This corrects a pivot and a stored field.
+
+## [2.1204.0] - 2026-09-01
+
+### Fixed
+- **`main` red since 2.1199.0.** `tests/verdict-fidelity.test.ts` pinned the `fortiweb-attack` corpus record to the `kv-generic` fallback parser. A dedicated `fortiweb-syslog` parser now claims it and produces the same `action: "block"` plus `sourceIp` and `category: waf`, so the pin — not the behaviour — was stale. Updated to the dedicated parser; the action assertion is unchanged.
+
+### Changed
+- This unblocks `typecheck-and-tests`, which aborted at that step (line 427 of the job) and so never reached the ~400 lines of later gates — among them `tests/platform-telemetry-scope.test.ts`, which had not executed in CI since it was introduced.
+
 ## [2.1203.0] - 2026-09-01
 
 ### Detection rules — the macOS family

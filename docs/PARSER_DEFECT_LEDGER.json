@@ -2194,6 +2194,12 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "aws-elb-filed-the-clients-ephemeral-port-as-the-service-port",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
