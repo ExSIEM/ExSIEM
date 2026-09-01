@@ -2939,10 +2939,23 @@ export function parseAwsELBAccess(line: string): NormalizedLog | null {
     category: "web",
     message: `${m[10]} ${m[11]} → ${m[8]}`,
     sourceIp: safeIp(m[1]),
-    port: safePort(m[2]),
+    // `m[2]` is the CLIENT's port — the ephemeral number the browser picked —
+    // and `m[4]` is the target's, which is the service. Filing the ephemeral one
+    // meant every ALB and Classic ELB record reported a random high port as
+    // though it were the thing being served: port=52134 on a request to :443.
+    // Worse than empty, because it looks populated — a port-based pivot or rule
+    // gets a confident wrong answer, and no two requests agree. The FTD parser
+    // in this tree already states the rule: "Destination port only — SrcPort is
+    // the ephemeral client port, and the service port is what every detection
+    // rule pivots on."
+    port: safePort(m[4] === "-" ? undefined : m[4]),
     destinationIp: safeIp(target),
     protocol: "http",
     action: Number.isFinite(elbCode) && elbCode >= 400 ? "deny" : "allow",
+    fields: {
+      ...(Number.isFinite(elbCode) ? { statusCode: String(elbCode) } : {}),
+      ...(m[2] ? { sourcePort: m[2] } : {}),
+    },
     rawLine: line,
     parserUsed: "aws-elb",
   };
