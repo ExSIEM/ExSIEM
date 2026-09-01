@@ -392,19 +392,24 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects Kerberoasting attacks where service ticket requests (TGS-REQ) target service accounts with SPNs for offline password cracking.",
     ruleType: "threshold",
     conditions: [
-      // Bare `rubeus` now requires a Kerberos subcommand. The tool name alone
-      // says a red-team binary ran, which "Red Team Tool Execution Detected"
-      // reports; it takes `kerberoast`, `asreproast`, `tgtdeleg` or an SPN
-      // mention to say THIS attack ran. Absorbed the one branch worth keeping
-      // from "Kerberoasting - SPN Service Ticket Request Anomaly" (bulk service
-      // ticket requests across many SPNs) with bounds instead of its `.*`.
-      // This rule now OWNS the RC4 service-ticket evidence that three other rules
-      // were also claiming under different attack names. The event-ID branch is
-      // bound to the word Kerberos rather than to a line prefix, because a
-      // collector renders the same event as "…Security-Auditing: 4769 A Kerberos
-      // service ticket was requested" and the old `(?:^|Event\s?ID…)` anchor
-      // matched neither the start of that line nor an "Event ID" literal.
-      { field: "message", operator: "regex", value: "(?i)(\\bkerberoast|GetUserSPNs|Invoke-Kerberoast|rubeus[^\\n]{0,40}(\\bkerberoast|\\basreproast|\\btgtdeleg|\\bspn)|TGS[^\\n]{0,24}request[^\\n]{0,24}RC4|\\b4769\\b[^\\n]{0,60}Kerberos[^\\n]{0,240}(\\b0x17|\\b0x1f|\\bRC4\\b)|SPN[^\\n]{0,24}(\\brequest|\\broast)[^\\n]{0,24}(\\bbulk|\\bmass|\\bRC4)|(service|TGS)[^\\n]{0,20}ticket[^\\n]{0,24}request[^\\n]{0,24}(\\bbulk|\\bmass|multiple)[^\\n]{0,24}SPN)" },
+      // Absorbs THREE rules, all T1558.003 in substance. `Kerberoastable
+      // Service Account Targeted` was prose that needed the log to say
+      // kerberoasting. `Kerberoasting - RC4 Service Ticket Request (Event
+      // 4769)` and `Kerberos Ticket Anomaly - Unusual Lifetime` both read a
+      // single 4769 with encryption type 0x17 at THRESHOLD 1 -- and an AD
+      // estate with any legacy service account issues RC4 service tickets all
+      // day, so both fired on ordinary Kerberos traffic, the second at
+      // CRITICAL. Kerberoasting is a VOLUME attack: one RC4 ticket is Tuesday,
+      // five for one principal inside the window is somebody walking the SPN
+      // list, which is why this rule keeps threshold 5 grouped by user. The
+      // precise field forms the retired pair carried are carried across,
+      // because they match vendors the looser 4769 branch did not. The second
+      // condition is the report guard: a rule that reads a NAME reads it in the
+      // report ABOUT the name, and a quarterly threat briefing saying
+      // kerberoasting remains a top AD technique -- with zero detections in the
+      // estate -- raised this rule in testing.
+      { field: "message", operator: "regex", value: "(?i)(\\bkerberoast|GetUserSPNs|Invoke-Kerberoast|rubeus[^\\n]{0,40}(\\bkerberoast|\\basreproast|\\btgtdeleg|\\bspn)|TGS[^\\n]{0,24}request[^\\n]{0,24}RC4|(?:^|\\D)4769\\D[^\\n]{0,240}(?:Ticket[\\s_-]?Encryption[\\s_-]?Type[\\s:=\"']{1,4}0x17\\b|enc=RC4-HMAC|\\(0x17\\)|\\bRC4\\b|\\b0x1f\\b)|(?:Ticket[\\s_-]?Encryption[\\s_-]?Type[\\s:=\"']{1,4}0x17\\b|enc=RC4-HMAC)[^\\n]{0,200}(?:^|\\D)4769\\D|SPN[^\\n]{0,24}(\\brequest|\\broast)[^\\n]{0,24}(\\bbulk|\\bmass|\\bRC4))" },
+      { field: "message", operator: "not_regex", value: "(?i)(threat[\\s_-]?(briefing|bulletin|advisory|report|intel\\w{0,7}[\\s_-]?(report|brief))|\\bnewsletter\\b|\\bwebinar\\b|\\bdigest\\b|\\b(?:0|no)\\s+(?:detections?|matches|findings|results|hits)\\b|remain\\w{0,3}\\s+the\\s+top\\b|training\\s+(?:module|course|material)|security\\s+awareness)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,

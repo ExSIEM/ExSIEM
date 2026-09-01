@@ -1525,4 +1525,15 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1484.001", desc: "GPO edit rights granted to a helpdesk group", line: "<134>Aug 31 08:10:05 dc01 powershell: Set-GPPermission -Name 'Default Domain Policy' -TargetName 'helpdesk' -PermissionLevel GpoEditDeleteModifySecurity" },
   { technique: "T1071.001", desc: "rundll32 dialling a Metasploit default port", line: "<134>Aug 31 08:10:06 win11 sysmon: EventID=3 Network connection Image=C:\\Windows\\System32\\rundll32.exe DestinationIp=45.9.148.99 DestinationPort=4444 Protocol=tcp" },
   { technique: "T1071.001", desc: "explorer.exe reaching a Cobalt Strike team-server port", line: "<134>Aug 31 08:10:07 win11 sysmon: EventID=3 Network connection Image=C:\\Windows\\explorer.exe DestinationIp=45.9.148.99 DestinationPort=50050 Protocol=tcp" },
+
+  // ── 2.1207.0 — credential access ──────────────────────────────────────
+  // Kerberoasting shipped three times and Pass-the-Hash twice; two of the
+  // duplicates fired at threshold 1 on a single RC4 service ticket.
+  { technique: "T1558.003", desc: "4769 for an SPN with RC4 encryption type", line: "<134>Aug 31 09:10:01 dc01 security: EventID=4769 Kerberos service ticket requested ServiceName=MSSQLSvc TicketEncryptionType=0x17 TicketOptions=0x40810000 Account=svc_sql" },
+  { technique: "T1558.003", desc: "4769 with RC4 encryption in a JSON-shaped record", line: "<134>Aug 31 09:10:02 dc01 security: {\"EventID\": 4769, \"ServiceName\": \"HTTP/web01\", \"TicketEncryptionType\": \"0x17\", \"TargetUserName\": \"bob\"}" },
+  { technique: "T1558.003", desc: "Invoke-Kerberoast writing hashcat-format output", line: "<134>Aug 31 09:10:03 win11 powershell: Invoke-Kerberoast -OutputFormat Hashcat | Out-File spns.txt" },
+  { technique: "T1558.003", desc: "Rubeus kerberoast dumping SPN hashes", line: "<134>Aug 31 09:10:04 win11 powershell: rubeus.exe kerberoast /nowrap /outfile:hashes.txt" },
+  { technique: "T1550.002", desc: "NTLM network logon with a zero key length", line: "<134>Aug 31 09:10:05 dc01 security: EventID=4624 Logon Type: 3 AuthenticationPackageName: NTLM Key Length: 0 Account Name: administrator Source Network Address: 10.2.3.4" },
+  { technique: "T1550.002", desc: "Zero-key-length NTLM logon in a JSON-shaped record", line: "<134>Aug 31 09:10:06 dc01 security: {\"EventID\":4624,\"AuthenticationPackageName\":\"NTLM\",\"KeyLength\":\"0\",\"LogonType\":3,\"TargetUserName\":\"admin\"}" },
+  { technique: "T1550.002", desc: "crackmapexec spraying an empty-LM hash pair across a subnet", line: "<134>Aug 31 09:10:07 win11 shell: crackmapexec smb 10.2.3.0/24 -u admin --hashes aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0" },
 ];

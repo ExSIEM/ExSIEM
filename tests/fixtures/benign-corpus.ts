@@ -1800,4 +1800,16 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 14:0{i}:00 esxi0{i} hostd: User root@127.0.0.1 logged in as VMware vim-java 8.0.2` },
   { id: "vcenter-vm-power-on", bucket: "clean", why: "Ordinary vCenter traffic that satisfies the hypervisor surface condition and nothing else — the decoy that proves the surface condition alone is not the detection.",
     line: `<134>Aug 31 14:0{i}:00 vcsa0{i} vpxd: Event [VmPoweredOnEvent] - VM web-prod-0{i} powered on by CORP\\svc-backup` },
+
+  // ── 2.1207.0 — credential access ──────────────────────────────────────
+  { id: "kerberos-aes-service-ticket", bucket: "clean", why: "An AES service ticket (0x12) is the healthy modern case. Two retired rules matched a single 4769 with RC4 at threshold 1, which any estate with one legacy service account issues all day; the survivor needs five for one principal, because kerberoasting is a volume attack.",
+    line: `<134>Aug 31 15:0{i}:00 dc0{i} security: EventID=4769 Kerberos service ticket requested ServiceName=krbtgt TicketEncryptionType=0x12 TicketOptions=0x40810000 Account=user{i}` },
+  { id: "kerberos-package-zero-keylen", bucket: "clean", why: "Kerberos logons legitimately report Key Length 0. The pass-the-hash signal is that pairing with the NTLM package specifically, not the zero on its own.",
+    line: `<134>Aug 31 15:0{i}:00 dc0{i} security: EventID=4624 Logon Type: 3 AuthenticationPackageName: Kerberos Key Length: 0 Account Name: user{i}` },
+  { id: "ntlm-logon-full-keylength", bucket: "clean", why: "A legacy application authenticating over NTLM with a real 128-bit key. NTLM alone is not the detection.",
+    line: `<134>Aug 31 15:0{i}:00 dc0{i} security: EventID=4624 Logon Type: 3 AuthenticationPackageName: NTLM Key Length: 128 Account Name: legacyapp{i}` },
+  { id: "md5-checksum-in-log", bucket: "clean", why: "A 32-hex string after a colon is an md5 checksum far more often than it is an LM:NT pair. That branch was dropped from the pass-the-hash rule for exactly this reason; --hashes and the empty-LM constant cover the lane precisely.",
+    line: `<134>Aug 31 15:0{i}:00 web0{i} app: computed md5 checksum for upload: 9e107d9d372bb6826bd81d3542a419d{i} verified` },
+  { id: "threat-briefing-names-techniques", bucket: "clean", why: "A quarterly briefing names the techniques it is about, and reports zero detections. Both survivors raised on this in testing — a rule that reads a NAME reads it in the report ABOUT the name — which is why both carry a report guard.",
+    line: `<134>Aug 31 15:0{i}:00 soc01 recordedfuture: threat briefing - Kerberoasting and pass-the-hash remain the top AD techniques this quarter, 0 detections in your estate` },
 ];

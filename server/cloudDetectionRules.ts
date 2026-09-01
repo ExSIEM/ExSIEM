@@ -1268,8 +1268,31 @@ export async function seedCloudDetectionRules(
                updated_at = created_at
          WHERE tenant_id = ${tenantId}
            AND rule_logic->>'sigmaId' = ${rule.ruleLogic.sigmaId}
-           AND (conditions::text IS DISTINCT FROM ${JSON.stringify(rule.conditions)}
-                OR name IS DISTINCT FROM ${rule.name})
+           -- Compared as JSONB, not as text, and covering every column the SET
+           -- above writes. Both halves were wrong and they cancelled into a
+           -- silent write amplifier.
+           --
+           -- conditions::text is Postgres's own rendering: spaces after the
+           -- colons and jsonb's canonical key order (shortest key first, then
+           -- bytewise), so a row comes back as {"field": …, "value": …,
+           -- "operator": …}. JSON.stringify emits neither the spaces nor that
+           -- order. The two therefore ALWAYS differed, and every cloud rule was
+           -- re-UPDATEd on every boot with identical content — 49 rows here,
+           -- multiplied by tenant count in the field. Casting the parameter to
+           -- jsonb makes the comparison semantic and key-order-independent,
+           -- which is the same problem the main library's canon() helper solves
+           -- in TypeScript.
+           --
+           -- And the guard listed only conditions and name while the SET writes
+           -- five columns, so a change to is_enabled, output_severity or
+           -- description could never reach an install that already had the rule
+           -- unless a condition happened to change beside it. That is invariant
+           -- 854's rule, applied to the seeder it was not written against.
+           AND (conditions IS DISTINCT FROM ${JSON.stringify(rule.conditions)}::jsonb
+                OR name IS DISTINCT FROM ${rule.name}
+                OR is_enabled IS DISTINCT FROM ${rule.enabled ?? true}
+                OR output_severity IS DISTINCT FROM ${rule.outputSeverity}
+                OR description IS DISTINCT FROM ${rule.description})
            AND EXTRACT(EPOCH FROM (COALESCE(updated_at, created_at) - created_at)) <= 2
       `);
       refreshed += res?.rowCount ?? 0;

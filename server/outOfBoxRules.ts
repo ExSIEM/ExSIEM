@@ -136,6 +136,32 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1207.0 ─────────────────────────────────────────────────────────────
+  // Kerberoasting shipped THREE times and Pass-the-Hash twice, and in both
+  // clusters the duplicates were not just redundant — they were wrong about
+  // when to fire.
+  //
+  // Two of the three Kerberoasting rules matched a single 4769 with encryption
+  // type 0x17 at THRESHOLD 1. Any AD estate with one legacy service account
+  // issues RC4 service tickets all day, so both fired on ordinary Kerberos
+  // traffic — and `Kerberos Ticket Anomaly - Unusual Lifetime` did it at
+  // CRITICAL, under a name promising a lifetime check it never performed, filed
+  // as T1558.001 (Golden Ticket) while reading T1558.003 (Kerberoasting)
+  // evidence. Wrong name, wrong technique, wrong severity, duplicate pattern.
+  //
+  // Kerberoasting is a VOLUME attack: one RC4 ticket is Tuesday, five for one
+  // principal inside the window is somebody walking the SPN list. The survivor
+  // is the only one of the three that was built that way.
+  //
+  // The precise field spellings the retired rules carried — the JSON
+  // TicketEncryptionType form, enc=RC4-HMAC, AuthenticationPackageName with
+  // KeyLength 0 — went into the survivors first, because they match vendors the
+  // survivors' looser Windows-prose branches did not.
+  "Kerberoastable Service Account Targeted": "Kerberoasting Attack Detected",
+  "Kerberoasting - RC4 Service Ticket Request (Event 4769)": "Kerberoasting Attack Detected",
+  "Kerberos Ticket Anomaly - Unusual Lifetime": "Kerberoasting Attack Detected",
+  "Pass-the-Hash - NTLM Network Logon with Zero Key Length": "Pass-the-Hash Detected",
+
   // ── 2.1204.0 ─────────────────────────────────────────────────────────────
   // Worked from `rules:promises` rather than by reading rules. That audit has
   // been in the tree the whole time, printing leads nobody had cleared; three

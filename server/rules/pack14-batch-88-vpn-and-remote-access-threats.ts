@@ -2075,27 +2075,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1110.003"],
   },
   {
-    name: "Kerberoasting - RC4 Service Ticket Request (Event 4769)",
-    description:
-      "Detects a Kerberos TGS (Event 4769) service-ticket request using weak RC4 (0x17) encryption for an SPN — the hallmark of a Kerberoasting attack that cracks the extracted ticket offline. Matches both the RAW JSON field names and the NORMALIZED message: a 4769 record does not reach a rule as JSON, because parseWindowsKerberosJson rewrites it to `[EID 4769] ... enc=RC4-HMAC(weak)(0x17)` and conditions read log.message with no access to the raw payload. The original pattern required the literal strings `EventID` and `TicketEncryptionType`, so it matched a hand-written JSON fixture and never fired on a single parsed event.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Two ANDed conditions rather than one `A.{0,200}B` sandwich: the meaning
-      // is identical, each half stays linear, and neither depends on the two
-      // fields landing within 200 characters of each other in whichever
-      // vocabulary the record arrived in.
-      { field: "message", operator: "regex", value: "(?i)(?:\"?EventID\"?\\s*[:=]\\s*\"?4769\\b|\\bEID 4769\\b)" },
-      { field: "message", operator: "regex", value: "(?i)(?:TicketEncryptionType\"?\\s*[:=]\\s*\"?0x17|enc=RC4-HMAC|\\(0x17\\))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Kerberoasting RC4 Ticket Request",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.003"],
-  },
-  {
     name: "SUID Binary Privilege Escalation to Root (euid=0)",
     description: "Detects a Linux auditd SYSCALL in which a non-root user (uid>0) obtains an effective root context (euid=0), indicating abuse of a misconfigured SUID/setuid binary to escalate to root.",
     ruleType: "pattern_match",
@@ -2139,26 +2118,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "Process Injection (CreateRemoteThread)",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1055.001"],
-  },
-  {
-    name: "Pass-the-Hash - NTLM Network Logon with Zero Key Length",
-    description: "Detects an NTLM network logon (Event 4624, LogonType 3) reporting KeyLength 0 — the signature of a pass-the-hash authentication that reuses a stolen NTLM hash rather than the plaintext password.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Both spellings. The first is the RAW Windows JSON, which is the only
-      // thing this rule matched — and conditions resolve `log.message`, so on
-      // parsed telemetry (which is all a SIEM ever stores) it was inert. The
-      // second is what the Windows logon parser writes: `auth=NTLM keyLength=0`.
-      // Either order, because a future field ordering must not silence it again.
-      { field: "message", operator: "regex", value: "(?i)(\"?AuthenticationPackageName\"?\\s*[:=]\\s*\"?NTLM\"?.{0,200}\"?KeyLength\"?\\s*[:=]\\s*\"?0\"?|\\bauth=NTLM\\b[^\\n]{0,120}\\bkeyLength=0\\b|\\bkeyLength=0\\b[^\\n]{0,120}\\bauth=NTLM\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Pass-the-Hash NTLM Logon",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1550.002"],
   },
   {
     name: "Data Exfiltration - Outbound File Upload via curl/wget",

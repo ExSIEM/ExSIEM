@@ -13125,7 +13125,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       }
       return -1;
     };
-    const src = readRuleSource();
+    // LINE COMMENTS ARE STRIPPED BEFORE THE BRACE WALK. The walker treats `'`
+    // as a string delimiter, which is correct for code and wrong for prose: the
+    // rule comments in this library are English, and an apostrophe in "this
+    // rule's own last branch" opens a string that only closes at the NEXT
+    // apostrophe somewhere in a later comment. Everything between desynchronises
+    // — braces inside it stop counting, so the block boundary lands in the wrong
+    // place and the check silently examines a neighbouring rule's conditions, or
+    // truncates before the not_regex guard that would have excluded the line.
+    // This was found when the same walker, in a scratch probe, reported a rule
+    // as firing on a threat briefing that its guard demonstrably excluded.
+    const src = readRuleSource().replace(/^[ \t]*\/\/[^\n]*$/gm, "");
     let ruleChecked = false;
     // Newlines excluded from the value class for the same reason as the
     // malware-family check above: an unbalanced quote otherwise lets one value
@@ -13214,6 +13224,104 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       ok(new RegExp(`\\b${f}\\b`).test(predicate),
         `854: the currency test compares ${f}, which the refresh writes — otherwise a change to it never reaches an existing install`);
     }
+
+    // THE SAME RULE, FOR THE CLOUD SEEDER. It refreshes in raw SQL rather than
+    // through Drizzle, and it had both halves of the defect at once — which
+    // cancelled into a silent write amplifier rather than an obvious failure.
+    //
+    // Its SET wrote five columns and its WHERE guard named two, so a change to
+    // is_enabled, output_severity or description could not reach an existing
+    // install. And the guard compared `conditions::text` against
+    // JSON.stringify: Postgres renders jsonb with spaces after the colons and in
+    // its own canonical key order, so the two ALWAYS differed and all 49 cloud
+    // rules were re-UPDATEd on every boot, per tenant, with identical content.
+    // A guard that never matches looks like a guard.
+    const cloud = read("server/cloudDetectionRules.ts");
+    const upd = cloud.slice(cloud.indexOf("UPDATE correlation_rules"));
+    // SQL line comments are stripped before anything is matched. Without that
+    // the check reads its OWN prose: the comment above this guard names
+    // is_enabled, output_severity and description while explaining why they must
+    // be tested, so reverting the guard to its two-column form left those three
+    // assertions green — a gate passing on the strength of a comment about the
+    // bug it is meant to catch.
+    const nocomments = (t: string) => t.replace(/--[^\n]*/g, "");
+    const setSql = nocomments(upd.slice(0, upd.indexOf("WHERE")));
+    const whereSql = nocomments(upd.slice(upd.indexOf("WHERE"), upd.indexOf("`", upd.indexOf("WHERE"))));
+    ok(setSql.includes("SET conditions") && whereSql.includes("sigmaId"),
+      "854: the cloud refresh UPDATE is still recognisable in cloudDetectionRules.ts");
+    // `updated_at = created_at` is an output of the refresh, never an input.
+    const cloudWritten = [...setSql.matchAll(/^\s+(?:SET\s+)?([a-z_]+)\s*=/gm)].map((m) => m[1])
+      .filter((c) => c !== "updated_at");
+    ok(cloudWritten.length >= 4,
+      `854: the cloud refresh still writes a recognisable column list  [found ${cloudWritten.length}]`);
+    for (const c of cloudWritten) {
+      ok(new RegExp(`\\b${c}\\b`).test(whereSql),
+        `854: the cloud refresh guard tests ${c}, which it writes — otherwise a change to it never reaches an existing install`);
+    }
+    ok(!/conditions::text\s+IS\s+DISTINCT/i.test(whereSql),
+      "854: the cloud guard compares conditions as JSONB, not as ::text — Postgres's text rendering has its own spacing and key order, so a ::text comparison against JSON.stringify never matches and refreshes every row on every boot");
+  }
+
+  // A RULE THAT READS A NAME WILL READ IT IN THE REPORT ABOUT THE NAME.
+  //
+  // This class has now been found by hand five times: a SpyCloud weekly digest
+  // saying "no new breach records" raised the dark-web rule; a threat feed
+  // reporting "0 matches" raised the C2 rule; an intel briefing ABOUT Volt
+  // Typhoon raised the Volt Typhoon rule; a quarterly briefing naming
+  // kerberoasting and pass-the-hash raised both; and a security-awareness
+  // training module called "Recognising Phishing and Ransomware" raised
+  // `Phishing Link / Malicious URL Clicked` — which is named Clicked and whose
+  // first branch was the bare word, with no click in it anywhere.
+  //
+  // Security tooling narrates itself constantly, and every one of those lines is
+  // a product doing its job. So the check is the whole library against three
+  // report shapes, evaluated as the pipeline evaluates a rule: every positive
+  // condition must match AND no not_regex may, because an exclusion is what
+  // makes several of these rules correct rather than lucky.
+  {
+    const REPORTS: Record<string, string> = {
+      "a quarterly threat briefing naming techniques, with zero detections":
+        "threat briefing - Kerberoasting and pass-the-hash remain the top AD techniques this quarter, 0 detections in your estate",
+      "a threat-intel feed sync reporting no matches":
+        "threat intel feed sync complete - 41204 indicators loaded, 0 matches against your estate",
+      "a security-awareness training completion record":
+        "security awareness training module 'Recognising Phishing and Ransomware' completed by 412 staff",
+    };
+    // Same comment strip and brace walk as 853, for the same reason.
+    const src2 = readRuleSource().replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const closeBrace2 = (s: string, from: number) => {
+      let depth = 0, quote = "", i = from;
+      while (i < s.length) {
+        const c = s[i];
+        if (quote) { if (c === "\\") { i += 2; continue; } if (c === quote) quote = ""; }
+        else if (c === '"' || c === "'" || c === "`") quote = c;
+        else if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) return i;
+        i++;
+      }
+      return -1;
+    };
+    let examined = 0;
+    for (const m of src2.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = src2.lastIndexOf("{", m.index!);
+      const end = closeBrace2(src2, start);
+      if (end < 0 || end < m.index!) continue;
+      const block = src2.slice(start, end + 1);
+      const name = JSON.parse('"' + m[1] + '"') as string;
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of block.matchAll(/operator: "(regex|not_regex)", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] === "regex" ? pos : neg).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* a value the shape gate already refuses is not this check's business */ }
+      }
+      if (!pos.length) continue;
+      examined++;
+      for (const [why, line] of Object.entries(REPORTS)) {
+        ok(!(pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line))),
+          `855: no shipped rule fires on ${why}  [${name}]`);
+      }
+    }
+    ok(examined > 1200,
+      `855: the whole rule library was walked, not a truncated slice of it  [${examined} rules]`);
   }
 
   // THIRD rule found firing on remediation, after an S3 rule that fired on making
@@ -17669,7 +17777,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 665;
+  const CEILING = 664;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

@@ -581,16 +581,23 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "NTLM hash relay or pass-the-hash authentication pattern detected",
     ruleType: "pattern_match",
     conditions: [
-      // Absorbs "Pass-the-Hash Authentication Detected", which fired on the same
-      // events for the same technique under the same alert title — two criticals
-      // for one attack. The union keeps this rule's tool-side branches
-      // (crackmapexec -H, --hashes, the empty-LM constant) and adds the 4624
-      // SHAPES Windows actually writes: Logon Type 9 via seclogo is `runas
-      // /netonly`, and Type 3 NTLM with Key Length 0 is the classic signature.
-      // Ordinary NTLM file-share logons carry a key length, so they stay quiet —
-      // which matters, because a bare "Type 3 + NTLM" rule would alert on half
-      // the logons in a Windows estate.
-      { field: "message", operator: "regex", value: "(?i)(pass.the.hash|pth-winexe|sekurlsa::pth|invoke-thehash|\\bpth\\b[^\\n]{0,30}(\\bntlm|\\bhash|\\battack)|-H\\s+[a-f0-9]{32}|--hashes\\s|:[a-f0-9]{32}\\s|aad3b435b51404eeaad3b435b51404ee|NTLM[^\\n]{0,10}(\\brelay|\\bforward)|NTLM[^\\n]{0,30}hash[^\\n]{0,30}auth|Logon Type:?\\s*9\\b[^\\n]{0,200}seclogo|seclogo[^\\n]{0,200}Logon Type:?\\s*9\\b|Logon Type:?\\s*3\\b[^\\n]{0,300}Authentication Package:?\\s*NTLM[^\\n]{0,200}Key Length:?\\s*0\\b|Impacket[^\\n]{0,20}(\\bsmbexec|\\bwmiexec|\\batexec|\\bpsexec)|invoke-?(smbexec|wmiexec))" },
+      // Absorbs `Pass-the-Hash - NTLM Network Logon with Zero Key Length`,
+      // which was this rule's own last branch written for JSON logs: an NTLM
+      // network logon with a zero key length, spelled
+      // AuthenticationPackageName/KeyLength rather than Windows Security-log
+      // prose. Both fired on the same 4624, one critical and one high. Dropped:
+      // NTLM followed by relay or forward -- that is `NTLM Relay Attack
+      // Detected`, a different technique with its own rule, and it was pulling
+      // relay alerts into a pass-the-hash title. The optional Logon-Type-3
+      // prefix went too: NTLM beside a zero key length is the signal on its
+      // own, and requiring the Windows prose first is what excluded the JSON
+      // vendors. A bare `:<32 hex><space>` branch was dropped as well -- it is
+      // the LM:NT pair, but equally every md5 that follows a colon. The second
+      // condition is the report guard: a quarterly threat briefing naming
+      // pass-the-hash as a top AD technique, with zero detections in the
+      // estate, raised this rule in testing.
+      { field: "message", operator: "regex", value: "(?i)(pass.the.hash|pth-winexe|sekurlsa::pth|invoke-thehash|\\bpth\\b[^\\n]{0,30}(\\bntlm|\\bhash|\\battack)|-H\\s+[a-f0-9]{32}|--hashes\\s|aad3b435b51404eeaad3b435b51404ee|Logon Type:?\\s*9\\b[^\\n]{0,200}seclogo|seclogo[^\\n]{0,200}Logon Type:?\\s*9\\b|Auth\\w{0,12}Package\\w{0,4}[\"'\\s:=]{1,4}NTLM[^\\n]{0,220}Key ?Length[\"'\\s:=]{1,4}\"?0\\b|\\bauth=NTLM\\b[^\\n]{0,120}\\bkeyLength=0\\b|\\bkeyLength=0\\b[^\\n]{0,120}\\bauth=NTLM\\b|Impacket[^\\n]{0,20}(\\bsmbexec|\\bwmiexec|\\batexec|\\bpsexec)|invoke-?(smbexec|wmiexec))" },
+      { field: "message", operator: "not_regex", value: "(?i)(threat[\\s_-]?(briefing|bulletin|advisory|report|intel\\w{0,7}[\\s_-]?(report|brief))|\\bnewsletter\\b|\\bwebinar\\b|\\bdigest\\b|\\b(?:0|no)\\s+(?:detections?|matches|findings|results|hits)\\b|remain\\w{0,3}\\s+the\\s+top\\b|training\\s+(?:module|course|material)|security\\s+awareness)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -964,12 +971,16 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "User followed a phishing link or accessed a flagged malicious URL",
     ruleType: "pattern_match",
     conditions: [
-      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
-      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
-      // matches phish1042. Found by embedding each rule's own shortest satisfying
-      // string mid-word in ordinary log lines — the alphanumeric counterpart to
-      // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(\\bphish(ing|ed|er|es)?\\b|malicious[^\\n]{0,20}url|blocked[^\\n]{0,20}url[^\\n]{0,20}click|safelinks[^\\n]{0,20}detonation|url[^\\n]{0,20}reputation[^\\n]{0,20}malicious|email[^\\n]{0,20}link[^\\n]{0,20}clicked[^\\n]{0,20}threat)" },
+      // The rule is named Clicked and its first branch was a bare
+      // \bphish(ing|ed|er|es)?\b -- the word alone, no click anywhere in it. So
+      // a security-awareness training module called Recognising Phishing raised
+      // a high alert, and so would a quarterly briefing, or an Exchange policy
+      // named Anti-Phishing. The verdict and the CLICK are now required
+      // together, in either order, because gateways write both orders. The
+      // report guard is the second condition: a rule that reads a NAME reads it
+      // in the report ABOUT the name, which is how this one was caught.
+      { field: "message", operator: "regex", value: "(?i)((?:\\bphish\\w{0,4}|\\bmalicious|\\bmalware|\\bcredential[\\s_-]?harvest)[^\\n]{0,70}(?:\\burl\\b|\\blink\\b|\\bsite\\b|\\bdomain\\b)[^\\n]{0,70}(?:\\bclick|\\bvisit|\\bopened|\\bfollowed|\\bnavigat|detonat|\\bbrowsed)|(?:\\bclick|\\bvisit|\\bopened|\\bfollowed|\\bnavigat|\\bbrowsed)\\w{0,4}[^\\n]{0,70}(?:\\bphish\\w{0,4}|\\bmalicious[^\\n]{0,14}(?:\\burl|\\blink)|blocked[^\\n]{0,14}\\burl)|safelinks[^\\n]{0,40}(?:detonat|\\bblock|\\bclick)|\\burl\\b[^\\n]{0,24}reputation[^\\n]{0,24}malicious[^\\n]{0,50}(?:\\bclick|\\bvisit|\\ballow))" },
+      { field: "message", operator: "not_regex", value: "(?i)(threat[\\s_-]?(briefing|bulletin|advisory|report|intel\\w{0,7}[\\s_-]?(report|brief))|\\bnewsletter\\b|\\bwebinar\\b|\\bdigest\\b|\\b(?:0|no)\\s+(?:detections?|matches|findings|results|hits)\\b|remain\\w{0,3}\\s+the\\s+top\\b|training\\s+(?:module|course|material|campaign)|security\\s+awareness|simulat\\w{0,3}[\\s_-]?phish)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

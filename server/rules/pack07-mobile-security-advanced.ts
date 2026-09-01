@@ -130,21 +130,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Credential Phishing & Harvesting ─────────────────────────────────────
-  {
-    name: "Kerberoastable Service Account Targeted",
-    description: "Detects Kerberoasting attacks requesting TGS tickets for service accounts.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Kerberoast.*TGS.*request|GetSPN.*service.*ticket|(?:^|Event\\s?ID\\D{0,4})4769\\b.*RC4.*encryption|TGS.*request.*service.*account.*multiple|kerberoasting.*attempt)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Kerberoasting Attack - TGS Ticket Harvesting",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.003"],
-  },
 
   // ── Office 365 & Microsoft 365 Threats ───────────────────────────────────
   {
