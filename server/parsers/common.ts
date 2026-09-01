@@ -239,7 +239,18 @@ export function safeUser(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
   const s = val.trim();
   if (!s || _USER_PLACEHOLDER.test(s)) return undefined;
-  return s;
+  // A Windows domain name cannot contain a backslash, so `CORP\\jdoe` is never
+  // a principal — it is an escaping artifact picked up somewhere in transport.
+  // But it is a DIFFERENT STRING from `CORP\jdoe`, so the same person lands in
+  // storage under two identities: a rule grouped by user counts one principal
+  // as two and neither half reaches its threshold, and a search for the account
+  // returns half its activity.
+  //
+  // Eight parsers across unrelated vendors produce it on the corpus — Cortex XDR
+  // over CEF and over LEEF, SentinelOne, McAfee ePO, McAfee ENS, ESET, Windows
+  // Defender and Cisco ISE — so it is not one source's quirk. Collapsing runs of
+  // backslashes to one cannot lose a valid user, because no valid user has two.
+  return s.replace(/\\{2,}/g, "\\");
 }
 
 // Coerce a JSON field to a clean string for our normalized fields. Used by

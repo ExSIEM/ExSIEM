@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1210.0] - 2026-09-01
+
+### Fixed
+
+- **A doubled backslash split one account into two identities.** A Windows domain name cannot contain a backslash, so `CORP\\jdoe` is never a real principal — it is an escaping artifact picked up somewhere in transport. But it is a different string from `CORP\jdoe`, so the same person reached storage under two names: a rule counting failed logins per user counted one principal as two and neither half reached its threshold, and searching for the account returned half its activity. Eight products were affected — Cortex XDR, SentinelOne, McAfee ePO and ENS, ESET, Windows Defender and Cisco ISE — so it is fixed once, where every parser's username already passes through.
+- **A RADIUS username could be recorded as "-".** The parser read the username three different ways and only the first was checked against the placeholder filter, so the two fallback paths could file a literal dash or an empty marker as though it were a person.
+- **A Trend Micro Deep Security detection never named the malware it found.** One parser serves two Trend Micro products and read only the other one's field names, so an anti-malware event recorded the words "AntiMalwareEvent" and nothing else — no malware family, which is the only thing distinguishing one detection from another and the pivot for finding where else it landed.
+
+### Changed
+
+- An internal check that asks whether a given rule matches a given record now respects that rule's exclusions. It had been treating them as absent, so it could report a rule as matching text the rule itself is written to ignore. Thirty-one shipped rules carry such an exclusion.
+
 ## [2.1209.0] - 2026-09-01
 
 ### Fixed
