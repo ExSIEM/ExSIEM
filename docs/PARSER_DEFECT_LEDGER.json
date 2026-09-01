@@ -2248,6 +2248,24 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "vmware-nsx-guarded-on-action-and-then-emitted-no-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "nmap-filed-the-scanned-host-as-the-source",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "nmap-text-rendered-the-literal-word-undefined-as-a-port",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

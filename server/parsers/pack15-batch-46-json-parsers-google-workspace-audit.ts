@@ -3219,7 +3219,20 @@ export function parseNmapJson(obj: any): NormalizedLog | null {
     level: "info",
     category: "network_discovery",
     message: `Nmap: ${ip || "host"} — ${openPorts} open port(s) of ${portList.length} scanned${hosts.length > 1 ? ` (${hosts.length} hosts total)` : ""}`,
-    sourceIp: safeIp(ip || undefined),
+    // The address in an nmap host block is the SCAN TARGET — the machine being
+    // scanned — and it was filed as `sourceIp`, which says that host originated
+    // the traffic. It did not; it received it. That inverts the direction and
+    // makes the victim look like the attacker, the same error this tree already
+    // refuses to make in the PowerShell 4104 parser ("never sourceIp, which
+    // would invert the direction") and corrected for Dragos. Gate 3au's own
+    // header adjudicates this exact shape — "`ip` naming a SCAN TARGET (Nuclei,
+    // Censys) which belongs in destinationIp" — so nmap was doing the one thing
+    // that header says is wrong.
+    //
+    // `sourceIp` is left EMPTY rather than guessed: an nmap XML report does not
+    // record which machine ran the scan, and inventing a scanner would be worse
+    // than admitting the record does not say.
+    destinationIp: safeIp(ip || undefined),
     // The PTR name nmap resolved was dropped, so a scan result could not be
     // joined to any host-named source (EDR, Windows events, agent inventory) —
     // asset correlation is most of what a discovery scan is FOR.

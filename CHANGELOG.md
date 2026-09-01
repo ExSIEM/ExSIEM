@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1213.0] - 2026-09-01
+
+### Fixed
+
+- **An nmap scan result named the scanned host as the origin of the traffic.** The address in a scan report is the machine being scanned; recording it as the source asserts the opposite and makes a target look like an attacker. It is now recorded as the destination, and the source is left empty rather than guessed — an nmap report does not say which machine ran the scan, and inventing one would be worse than leaving it blank. Both the JSON and text forms are corrected.
+- **A VMware NSX firewall drop recorded no verdict.** The parser requires the action field to claim the record at all, and reads it to decide severity, and then left the verdict column empty — so a search for blocked traffic missed every NSX drop while the message said "DROP" a few characters away.
+- **An nmap line that named no port reported one anyway.** The text form built its message by filling in the port number and state unconditionally, so a line carrying neither produced the words "port undefined/undefined".
+
+### Known and unchanged
+
+- A bare `Nmap scan report for <host>` line, with no other structure, reaches no parser: a deliberate fast path skips the parser chain for short unstructured lines. Recorded here rather than changed, because the line demonstrating it was constructed rather than captured, and widening that path on invented evidence is the wrong trade.
+
 ## [2.1212.0] - 2026-09-01
 
 ### Fixed

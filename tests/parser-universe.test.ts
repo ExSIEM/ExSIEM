@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 351;    // may only grow
+  const FIXED_FLOOR = 354;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9517,6 +9517,62 @@ const covered = new Set<string>();
     device: { ip: "10.0.0.9", hostname: "wks-9", did: 9 } }));
   ok(/anomaly/.test(String(dtBare?.message)),
     `3dl: a model-less breach still says something (got ${dtBare?.message})`);
+}
+
+// ── 3dm. The scanned host is not the scanner ────────────────────────────────
+{
+  // NSX's guard REQUIRES `action` and its level READS it — and then the verdict
+  // column was left empty. A distributed-firewall DROP arrived with no action at
+  // all, so a query for blocked traffic missed every one while the message said
+  // "DROP" three characters away.
+  const nsx: any = parseLogLine(JSON.stringify({
+    source: "vmware-nsx", action: "DROP", src: "10.5.5.5", dst: "10.5.6.6",
+    dport: "445", proto: "TCP", rule: "1099" }));
+  ok(nsx?.action === "block",
+    `3dm: an NSX DROP states its verdict (got ${nsx?.action})`);
+  ok(nsx?.fields?.ruleName === "1099",
+    `3dm: …and which rule dropped it (got ${JSON.stringify(nsx?.fields)})`);
+  // An ACCEPT is not a block.
+  const nsxOk: any = parseLogLine(JSON.stringify({
+    source: "vmware-nsx", action: "ACCEPT", src: "10.5.5.5", dst: "10.5.6.6",
+    dport: "443", proto: "TCP", rule: "1000" }));
+  ok(nsxOk?.action === "allow" && nsxOk?.level === "info",
+    `3dm: …and an ACCEPT is not (got ${nsxOk?.action}/${nsxOk?.level})`);
+
+  // The address in an nmap report is the host being SCANNED. Filing it as
+  // `sourceIp` says that host originated the traffic; it received it. Gate 3au's
+  // own header adjudicates this exact shape — "`ip` naming a SCAN TARGET
+  // (Nuclei, Censys) which belongs in destinationIp" — so nmap was doing the one
+  // thing that header calls wrong, and it is the same inversion this tree
+  // already refuses in the PowerShell 4104 parser and corrected for Dragos.
+  const nm: any = parseLogLine(JSON.stringify({ nmaprun: {
+    "@scanner": "nmap", "@args": "nmap -sV -T4 -oX - 10.20.4.15", "@start": "1786104000",
+    host: { address: { "@addr": "10.20.4.15", "@addrtype": "ipv4" },
+      hostnames: { hostname: { "@name": "app-prod-04.corp.example.com", "@type": "PTR" } },
+      ports: { port: [
+        { "@portid": "22", "@protocol": "tcp", state: { "@state": "open" } },
+        { "@portid": "443", "@protocol": "tcp", state: { "@state": "open" } },
+        { "@portid": "3306", "@protocol": "tcp", state: { "@state": "filtered" } }] } } } }));
+  ok(nm?.destinationIp === "10.20.4.15",
+    `3dm: the scanned host is the destination (got ${nm?.destinationIp})`);
+  ok(!nm?.sourceIp,
+    `3dm: …and the scanner, which the report does not name, is not invented (got ${nm?.sourceIp})`);
+  // The port set still goes to fields rather than occupying the single `port`
+  // column — a scan reports many, and picking one asserts something untrue.
+  ok(!nm?.port && nm?.fields?.openPorts === "22/tcp,443/tcp",
+    `3dm: the open set stays a set (got ${nm?.port}/${JSON.stringify(nm?.fields)})`);
+
+  // The text shape interpolated port and state unconditionally, so a line
+  // naming neither rendered the literal words "port undefined/undefined".
+  const nmText: any = parseLogLine(
+    "2026-08-01T10:00:00 host1 nmap Nmap scan report severity=high msg=\"probe\" "
+    + "src_ip=203.0.113.5 status=200");
+  ok(!/undefined/.test(String(nmText?.message)),
+    `3dm: no literal "undefined" in a message (got ${nmText?.message})`);
+  // …and a line that DOES name a port still reports it.
+  const nmPort: any = parseLogLine("nmap 22/tcp open ssh OpenSSH 8.9p1 on 10.20.4.15");
+  ok(/22\/(tcp|open)/.test(String(nmPort?.message)),
+    `3dm: a stated port is still reported (got ${nmPort?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

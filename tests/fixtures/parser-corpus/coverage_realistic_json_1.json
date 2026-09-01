@@ -159,9 +159,10 @@
     "label": "nmap-json",
     "line": "{\"nmaprun\":{\"@scanner\":\"nmap\",\"@args\":\"nmap -sV -T4 -oX - 10.20.4.15\",\"@start\":\"1786104000\",\"@startstr\":\"Fri Aug  7 12:00:00 2026\",\"@version\":\"7.94\",\"@xmloutputversion\":\"1.05\",\"scaninfo\":{\"@type\":\"syn\",\"@protocol\":\"tcp\",\"@numservices\":\"1000\",\"@services\":\"1-1024,1080,1433,3306,3389,8080,8443\"},\"host\":{\"@starttime\":\"1786104001\",\"@endtime\":\"1786104038\",\"status\":{\"@state\":\"up\",\"@reason\":\"echo-reply\",\"@reason_ttl\":\"63\"},\"address\":{\"@addr\":\"10.20.4.15\",\"@addrtype\":\"ipv4\"},\"hostnames\":{\"hostname\":{\"@name\":\"app-prod-04.corp.example.com\",\"@type\":\"PTR\"}},\"ports\":{\"port\":[{\"@protocol\":\"tcp\",\"@portid\":\"22\",\"state\":{\"@state\":\"open\",\"@reason\":\"syn-ack\",\"@reason_ttl\":\"63\"},\"service\":{\"@name\":\"ssh\",\"@product\":\"OpenSSH\",\"@version\":\"9.6p1 Ubuntu 3ubuntu13\",\"@method\":\"probed\",\"@conf\":\"10\"}},{\"@protocol\":\"tcp\",\"@portid\":\"443\",\"state\":{\"@state\":\"open\",\"@reason\":\"syn-ack\",\"@reason_ttl\":\"63\"},\"service\":{\"@name\":\"https\",\"@product\":\"nginx\",\"@version\":\"1.24.0\",\"@method\":\"probed\",\"@conf\":\"10\"}},{\"@protocol\":\"tcp\",\"@portid\":\"3306\",\"state\":{\"@state\":\"filtered\",\"@reason\":\"no-response\",\"@reason_ttl\":\"0\"},\"service\":{\"@name\":\"mysql\",\"@method\":\"table\",\"@conf\":\"3\"}}]},\"times\":{\"@srtt\":\"1173\",\"@rttvar\":\"412\",\"@to\":\"100000\"}},\"runstats\":{\"finished\":{\"@time\":\"1786104038\",\"@elapsed\":\"38.12\",\"@exit\":\"success\"},\"hosts\":{\"@up\":\"1\",\"@down\":\"0\",\"@total\":\"1\"}}}}",
     "wantFields": {
-      "category": "*"
-    },
-    "wantSourceIp": "10.20.4.15"
+      "category": "*",
+      "destinationIp": "10.20.4.15",
+      "openPorts": "*"
+    }
   },
   {
     "label": "stackrox-acs-json",
