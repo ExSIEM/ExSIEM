@@ -470,21 +470,6 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1484.001"],
   },
-  {
-    name: "Group Policy Object Modified by Non-Admin",
-    description: "Detects when Group Policy Objects are modified by accounts that are not expected to have GPO edit rights.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Group Policy Object.*modified|GPO.*modified|Set-GPOPermission|New-GPO.*Link)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Group Policy Object Modified",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1484.001"],
-  },
 
   // ── Ransomware Detection Rules ─────────────────────────────────────────────
   {
@@ -1280,7 +1265,13 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // googleapis.com guards turned out to be.
       { field: "message", operator: "regex", value: "(?i)(password[\\s_-]{0,3}(retriev|checked?[\\s_-]{0,3}out|request)|(\\bretriev|checked?[\\s_-]{0,3}out|\\brequest)\\w{0,3}[\\s_-]{0,3}(the[\\s_-]{0,3})?(password|credential|secret)|credential[\\s_-]{0,3}(checked?[\\s_-]{0,3}out|retriev)|account[\\s_-]{0,3}password[\\s_-]{0,3}request)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "account_name" },
+    // `uniqueField` added: the name says Multiple USERS and the rule counted
+    // three RETRIEVALS, so one person checking the same shared password out
+    // three times satisfied it — the exact defect the promise audit was
+    // written for. `user` is a real security_logs column, so this is a
+    // COUNT(DISTINCT "user"); `account_name` is not, and falls back to
+    // count-all, which is why the grouping was not restricting anything either.
+    ruleLogic: { threshold: 3, groupBy: "account_name", uniqueField: "user" },
     timeWindowMinutes: 30,
     outputSeverity: "medium",
     outputCategory: "Credential Access",
@@ -1429,11 +1420,23 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     mitreTechniqueIds: ["T1611"],
   },
   {
-    name: "Hypervisor Admin Console Access from Unexpected IP",
+    name: "Hypervisor Shell or SSH Access Enabled",
     description: "Detects access to vSphere, Hyper-V, or other hypervisor management consoles from IPs outside the approved admin range.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vsphere.*login.*unexpected|vcenter.*access.*anomaly|esxi.*ssh.*unauthori[sz]ed|hyper-v.*manager.*unexpected.*ip|prox.*mox.*login.*new.*ip)" },
+      // Renamed and rewritten. The old name promised an IP judgement the rule
+      // never made, and no regex can make it -- which IP is unexpected is a
+      // baseline question. All five branches were also prose, each needing the
+      // hypervisor to volunteer the adjective. What IS a pattern question, and
+      // is what ransomware crews do to an ESXi estate, is turning on the shell:
+      // SSH and the ESXi Shell are off by default and stay off. The surface
+      // condition keeps ordinary Linux sshd out -- `session was opened for` is
+      // a pam_unix message every Linux host emits all day. ESXi carries a [\w-]
+      // tail because hosts are named esxi01 and esxi-prod-02, and a bare
+      // \bESXi\b fails on both: the first draft missed `vim-cmd
+      // hostsvc/enable_ssh` on esxi01 for exactly that reason.
+      { field: "message", operator: "regex", value: "(?i)(\\bESXi[\\w-]{0,14}|\\bvCenter\\b|\\bvSphere\\b|\\bhostd\\b|\\bvpxa\\b|\\bvpxd\\b|\\bvmkernel\\b|\\bProxmox\\b|\\bpvedaemon\\b|\\bpveproxy\\b|Hyper-V|\\bXenServer\\b|\\bNutanix\\b|\\bAHV\\b)" },
+      { field: "message", operator: "regex", value: "(?i)((?:TSM-)?SSH\\b[^\\n]{0,70}(?:\\benabl|\\bstarted|\\bturned\\s+on|session\\s+was\\s+opened)|vim-cmd\\s+hostsvc/(?:enable|start)_(?:ssh|esx_shell)|esxcli\\s+system[^\\n]{0,60}(?:TSM|shell)|ESXi\\s?Shell[^\\n]{0,50}(?:\\benabl|\\bstarted|\\baccess)|\\bDCUI\\b[^\\n]{0,50}\\benabl|Shell[\\s_-]?access[^\\n]{0,40}\\benabl|lockdown[\\s_-]?mode[^\\n]{0,40}(?:\\bdisabl|\\bexit|\\bnormal))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

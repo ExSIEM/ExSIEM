@@ -1336,7 +1336,17 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects suspicious outbound TCP connections to known C2 ports or suspicious TLDs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DestinationPort=4444|DestinationHostname.*\\.ru|DestinationHostname.*c2\\.|DestinationPort.*4444.*svchost|EventID=3.*DestinationPort=4444)" },
+      // Two branches were wrong rather than weak. `DestinationHostname.*\.ru`
+      // alerted on an entire country's top-level domain, which is a nationality
+      // test and not a detection -- .ru resolves for banks, news sites and npm
+      // mirrors. And `DestinationHostname.*c2\.` had no left boundary, so it
+      // matched the c2. inside svc2.example.com, mysvc2.corp and anything else
+      // ending c2 before a dot; the substring audit did not catch it because c2
+      // is not in its token list. What is left reads offensive-tooling default
+      // ports -- 4444 for Metasploit, 50050 for a Cobalt Strike team server --
+      // and the ports that only matter when a Windows system binary is the one
+      // dialling out.
+      { field: "message", operator: "regex", value: "(?i)(DestinationPort[\\s=:]{1,3}50050\\b|DestinationPort[\\s=:]{1,3}(?:4444|4445|1337|31337)\\b[^\\n]{0,180}(?:svchost|rundll32|regsvr32|powershell|cmd|wscript|cscript|mshta|notepad|explorer|dllhost)\\.exe|(?:svchost|rundll32|regsvr32|powershell|mshta|notepad)\\.exe[^\\n]{0,180}DestinationPort[\\s=:]{1,3}(?:4444|4445|1337|31337|50050)\\b|DestinationHostname[\\s=:\"']{1,3}[^\\n\\s]{0,40}\\bc2\\b[^\\n\\s]{0,40}\\.)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1515,4 +1515,14 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.001", desc: "XProtect scan daemon unloaded", line: "<134>Aug 31 07:10:08 mac01 shell: launchctl unload -w /Library/Apple/System/Library/LaunchDaemons/com.apple.XProtect.daemon.scan.plist" },
   { technique: "T1562.001", desc: "TCC database written directly with sqlite, bypassing the privacy UI", line: "<134>Aug 31 07:10:09 mac01 shell: sqlite3 /Library/Application Support/com.apple.TCC/TCC.db \"INSERT INTO access VALUES('kTCCServiceScreenCapture','com.evil',0,2,4,1)\"" },
   { technique: "T1548.003", desc: "sudo timestamp file forged with touch", line: "<134>Aug 31 07:10:10 mac01 shell: touch /var/db/sudo/bob" },
+
+  // ── 2.1204.0 — worked from the rules:promises audit ───────────────────
+  // Rules whose NAMES made a check their conditions never performed.
+  { technique: "T1078.003", desc: "ESXi SSH access switched on from the DCUI", line: "<134>Aug 31 08:10:01 esxi01 hostd: SSH access has been enabled on host esxi01.corp.local by user dcui" },
+  { technique: "T1078.003", desc: "ESXi SSH started with vim-cmd", line: "<134>Aug 31 08:10:02 esxi01 shell: vim-cmd hostsvc/enable_ssh" },
+  { technique: "T1078.003", desc: "ESXi Shell enabled and lockdown mode dropped", line: "<134>Aug 31 08:10:03 esxi01 hostd: ESXi Shell has been enabled - lockdown mode disabled for host" },
+  { technique: "T1484.001", desc: "5136 against a groupPolicyContainer writing a SYSVOL script path", line: "<134>Aug 31 08:10:04 dc01 security: EventID=5136 Directory Service Changes - Object Class: groupPolicyContainer Attribute: gPCFileSysPath Value: \\\\corp.local\\SysVOL\\corp.local\\Policies\\{31B2F340}\\Machine\\Scripts" },
+  { technique: "T1484.001", desc: "GPO edit rights granted to a helpdesk group", line: "<134>Aug 31 08:10:05 dc01 powershell: Set-GPPermission -Name 'Default Domain Policy' -TargetName 'helpdesk' -PermissionLevel GpoEditDeleteModifySecurity" },
+  { technique: "T1071.001", desc: "rundll32 dialling a Metasploit default port", line: "<134>Aug 31 08:10:06 win11 sysmon: EventID=3 Network connection Image=C:\\Windows\\System32\\rundll32.exe DestinationIp=45.9.148.99 DestinationPort=4444 Protocol=tcp" },
+  { technique: "T1071.001", desc: "explorer.exe reaching a Cobalt Strike team-server port", line: "<134>Aug 31 08:10:07 win11 sysmon: EventID=3 Network connection Image=C:\\Windows\\explorer.exe DestinationIp=45.9.148.99 DestinationPort=50050 Protocol=tcp" },
 ];

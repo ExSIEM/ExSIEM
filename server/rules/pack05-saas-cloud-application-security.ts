@@ -1404,33 +1404,6 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── Active Directory & Identity Attacks ───────────────────────────────────
   {
-    name: "AD Group Policy Object Hijacking",
-    description: "Detects modification of GPOs linked to high-value OUs for lateral movement or persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Required the word "hijack" or "unauthorized" to be IN the log. Active
-      // Directory does not editorialise: a GPO takeover is event 5136 naming the
-      // attribute `gPCFileSysPath`, or a file appearing under SYSVOL. Measured
-      // SILENT on a real 5136 repointing a GPO at attacker-controlled SYSVOL —
-      // and 5136, the event behind every AD object modification, appeared in NO
-      // rule in the library at all.
-      //
-      // gPCFileSysPath is the precise choice: it is set once at GPO creation and
-      // essentially never changed afterwards, so it is near-zero-noise. The
-      // attributes a LEGITIMATE policy edit touches — versionNumber,
-      // gPCMachineExtensionNames — are deliberately NOT matched, because an admin
-      // editing a policy is the most ordinary thing in a Windows domain.
-      { field: "message", operator: "regex", value: "(?i)(gPCFileSysPath|\\bSYSVOL[^\\n]{0,120}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|\\\\Scripts\\\\)|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|GPO[^\\n]{0,20}(\\bhijack|\\bunauthori[sz]))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Active Directory GPO Hijacking Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1484.001"],
-  },
-  {
     name: "AD Schema Modification",
     description: "Detects unauthorized modifications to Active Directory schema, which can be used for persistence.",
     ruleType: "pattern_match",

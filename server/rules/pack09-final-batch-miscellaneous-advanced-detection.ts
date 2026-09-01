@@ -1737,12 +1737,13 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects deletion of critical configuration files that would disrupt services.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `config.*file.*delete.*critical` — a verdict, and one that needed the
-      // word "critical" in the log. Now reads the deletion itself: rm -rf, shred,
-      // truncate or Remove-Item against a config path, an auditd DELETE under
-      // /etc, or a Group Policy Object unlinked. Ansible rendering a template to
-      // the same path stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((rm\\s{1,3}-rf?|shred|truncate|Remove-Item)[^\\n]{0,60}(\\/etc\\/|nginx\\.conf|httpd\\.conf|my\\.cnf|postgresql\\.conf|web\\.config|appsettings\\.json)|nametype=DELETE[^\\n]{0,80}\\/etc\\/|(gpo|group policy object)[^\\n]{0,40}(delet|unlink)|(config|configuration)[^\\n]{0,30}(file|store|backup)[^\\n]{0,30}(delet|wip|destroy|truncat))" },
+      // `(gpo|group policy object)[^\n]{0,40}(delet|unlink)` had no left
+      // boundary on gpo, so it read the Delete inside a PowerShell permission
+      // level: `Set-GPPermission -PermissionLevel GpoEditDeleteModifySecurity`
+      // is GRANTING somebody edit rights, and this counted it toward a
+      // destruction threshold. \bGPO\b does not match the Gpo in GpoEditDelete,
+      // because the E that follows is a word character.
+      { field: "message", operator: "regex", value: "(?i)((rm\\s{1,3}-rf?|shred|truncate|Remove-Item)[^\\n]{0,60}(\\/etc\\/|nginx\\.conf|httpd\\.conf|my\\.cnf|postgresql\\.conf|web\\.config|appsettings\\.json)|nametype=DELETE[^\\n]{0,80}\\/etc\\/|(\\bGPO\\b|group policy object)[^\\n]{0,40}(\\bdelet|\\bunlink)|(config|configuration)[^\\n]{0,30}(file|store|backup)[^\\n]{0,30}(delet|wip|destroy|truncat))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,

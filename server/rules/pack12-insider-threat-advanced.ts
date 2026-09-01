@@ -1145,7 +1145,7 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Extended SOAR Integration Triggers ───────────────────────────────────────
   {
-    name: "Critical Vulnerability Exploited in Production",
+    name: "Actively Exploited Critical Vulnerability",
     description: "Triggers SOAR emergency patching playbook when critical vulnerabilities are actively exploited in production.",
     ruleType: "pattern_match",
     conditions: [
@@ -1530,12 +1530,19 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects unauthorized GPO modifications used to push malicious configurations or scripts across a domain.",
     ruleType: "pattern_match",
     conditions: [
-      // Group Policy is edited through the DIRECTORY. Windows logs 5136 against
-      // the GPO's own object, and the policy itself lands in SYSVOL as scripts and
-      // Registry.pol. None of that carries the word "malicious", which is what all
-      // seven branches were waiting for — so the single most durable domain
-      // persistence there is had no working detection.
-      { field: "message", operator: "regex", value: "(?i)((?:^|[^\\d])5136\\b[^\\n]{0,200}(groupPolicyContainer|gPCFileSysPath|gPCMachineExtensionNames)|SYSVOL[^\\n]{0,160}(\\bMachine|\\bUser)\\\\{1,2}(Scripts|Preferences|Registry\\.pol)|gPCFileSysPath|Registry\\.pol\\b|(New-GPO|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|Backup-GPO)\\b|(?:^|[^\\d])(4739|5137|5141)\\b[^\\n]{0,160}(groupPolicyContainer|Group Policy))" },
+      // Absorbs TWO rules. `Group Policy Object Modified by Non-Admin` promised
+      // a principal check nothing in it performed, and its whole pattern was
+      // already read here at critical rather than high; its one uncovered
+      // branch, Set-GPOPermission, is not a cmdlet -- the real name is
+      // Set-GPPermission, so it had never matched anything, and the correct
+      // spelling is here now. `AD Group Policy Object Hijacking` was a plain
+      // duplicate: same technique, same critical severity, same threshold, and
+      // six of its branches were already in this one word for word. Its GPP
+      // filenames -- ScheduledTasks.xml, Groups.xml, psscripts.ini -- were the
+      // part worth keeping, and are carried across. Group Policy is edited
+      // through the DIRECTORY: Windows logs 5136 against the GPO's own object,
+      // and the policy lands in SYSVOL as scripts and Registry.pol.
+      { field: "message", operator: "regex", value: "(?i)((?:^|[^\\d])5136\\b[^\\n]{0,200}(groupPolicyContainer|gPCFileSysPath|gPCMachineExtensionNames)|SYSVOL[^\\n]{0,160}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|(\\bMachine|\\bUser)\\\\{1,2}(Scripts|Preferences|Registry\\.pol))|gPCFileSysPath|Registry\\.pol\\b|(New-GPO|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|Set-GPPermission|Backup-GPO)\\b|(?:^|[^\\d])(4739|5137|5141)\\b[^\\n]{0,160}(groupPolicyContainer|Group Policy))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

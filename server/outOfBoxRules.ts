@@ -136,6 +136,33 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1204.0 ─────────────────────────────────────────────────────────────
+  // Worked from `rules:promises` rather than by reading rules. That audit has
+  // been in the tree the whole time, printing leads nobody had cleared; three
+  // of the fifteen it names were the same defect found by hand in the macOS
+  // family last release, and one was a rule whose name had lied since it was
+  // written.
+  //
+  // `Group Policy Object Modified by Non-Admin` promised a principal check that
+  // nothing in it performed, and every branch it had was already read — at
+  // critical rather than high — by the rule it retires into. Its one uncovered
+  // branch, Set-GPOPermission, is not a cmdlet at all: the real name is
+  // Set-GPPermission, so that branch had never matched anything in its life.
+  // The correct spelling went into the survivor first.
+  //
+  // Two more were renamed rather than retired, because the detections are real
+  // and only the labels were wrong; the old names map here so existing
+  // references still resolve.
+  "Group Policy Object Modified by Non-Admin": "Group Policy Object Modification for Persistence",
+  // Not from the audit — from running the fixes through the pipeline, which is
+  // what has caught a duplicate in every batch. One 5136 event raised both this
+  // and its survivor: same technique, same critical severity, same threshold,
+  // and six branches identical word for word. Its GPP filenames were the part
+  // worth keeping and went across first.
+  "AD Group Policy Object Hijacking": "Group Policy Object Modification for Persistence",
+  "Hypervisor Admin Console Access from Unexpected IP": "Hypervisor Shell or SSH Access Enabled",
+  "Critical Vulnerability Exploited in Production": "Actively Exploited Critical Vulnerability",
+
   // ── 2.1200.0 ─────────────────────────────────────────────────────────────
   // The macOS family. One duplicate pair, and two rules whose NAMES described
   // something their patterns never looked at — a class the name audit cannot
@@ -2208,19 +2235,47 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // full ~1,800-rule library — the "I only see 50 rules" gap. Now we insert
       // only the rules each tenant is MISSING (matched by name): partially
       // seeded tenants are completed, fully seeded tenants are a no-op.
+      // Every column the refresh below WRITES is selected here, because that pass
+      // has to decide whether the row already matches. It used to select
+      // `conditions` alone — so the currency test could only ever compare
+      // conditions, and a change to ruleLogic, severity, alertTitle or a MITRE id
+      // never reached an installation that already had the rule. Widening the
+      // comparison without widening this select is worse than leaving it: the
+      // eight missing fields read `undefined` on every row, nothing ever matches,
+      // and the pass re-UPDATEs the whole library on every boot. That is not
+      // hypothetical — it is what this change did on its first attempt, 1,297
+      // rows rewritten per start with identical bytes.
+      //
+      // The extra columns are affordable because the fingerprint above means this
+      // pass runs only when the library actually changed; steady state is still
+      // one aggregate count for the whole database.
       const existing = await db
         .select({
           id: correlationRules.id,
           tenantId: correlationRules.tenantId,
           name: correlationRules.name,
           conditions: correlationRules.conditions,
+          ruleLogic: correlationRules.ruleLogic,
+          timeWindowMinutes: correlationRules.timeWindowMinutes,
+          outputSeverity: correlationRules.outputSeverity,
+          outputCategory: correlationRules.outputCategory,
+          alertTitle: correlationRules.alertTitle,
+          description: correlationRules.description,
+          mitreTactics: correlationRules.mitreTactics,
+          mitreTechniqueIds: correlationRules.mitreTechniqueIds,
           createdAt: correlationRules.createdAt,
           updatedAt: correlationRules.updatedAt,
         })
         .from(correlationRules)
         .where(inArray(correlationRules.tenantId, tenantIds));
       const existingByTenant = new Map<string, Set<string>>();
-      type ExistingRow = { id: string; tenantId: string | null; name: string; conditions: any; createdAt: Date | null; updatedAt: Date | null };
+      type ExistingRow = {
+        id: string; tenantId: string | null; name: string; conditions: any;
+        ruleLogic: any; timeWindowMinutes: number | null; outputSeverity: string | null;
+        outputCategory: string | null; alertTitle: string | null; description: string | null;
+        mitreTactics: string[] | null; mitreTechniqueIds: string[] | null;
+        createdAt: Date | null; updatedAt: Date | null;
+      };
       const existingRows = existing as ExistingRow[];
       for (const r of existingRows) {
         if (!r.tenantId) continue;
@@ -2256,11 +2311,40 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
           : v;
       const sameConditions = (a: any, b: any) =>
         JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+      // The currency test must cover EVERY field the UPDATE below writes. It used
+      // to read `conditions` alone, and the update has always written nine — so a
+      // change that did not touch a regex could never reach an installation that
+      // already had the rule. Adding `uniqueField: "user"` to a threshold rule
+      // (the fix that turns "3 retrievals" into "3 distinct users") altered only
+      // ruleLogic, so the row was judged already current and skipped, and the fix
+      // shipped inert. The same hole silently swallowed a severity correction, a
+      // MITRE id, an alertTitle or a description whenever the conditions beside
+      // it happened to be unchanged — and hid itself, because a fix that DOES
+      // touch conditions carries its ruleLogic across as a passenger and looks
+      // like proof the mechanism works.
+      //
+      // Field-by-field rather than one blob comparison: `conditions` is jsonb and
+      // round-trips through Postgres in canonical key order, the text columns
+      // round-trip verbatim, and the two mitre columns are text[] where order is
+      // meaningful. Getting this wrong in the other direction is not free — a
+      // comparison that reports "differs" on identical data re-UPDATEs every
+      // built-in row on every startup, which is what the canon() helper above
+      // exists to prevent.
+      const sameDefinition = (row: any, b: any) =>
+        sameConditions(row.conditions, b.conditions)
+        && sameConditions(row.ruleLogic, b.ruleLogic)
+        && sameConditions(row.mitreTactics, b.mitreTactics)
+        && sameConditions(row.mitreTechniqueIds, b.mitreTechniqueIds)
+        && (row.timeWindowMinutes ?? null) === (b.timeWindowMinutes ?? null)
+        && (row.outputSeverity ?? null) === (b.outputSeverity ?? null)
+        && (row.outputCategory ?? null) === (b.outputCategory ?? null)
+        && (row.alertTitle ?? null) === (b.alertTitle ?? null)
+        && (row.description ?? null) === (b.description ?? null);
       let refreshed = 0, skippedUserEdited = 0;
       for (const row of existingRows) {
         const builtin = BUILTIN_BY_NAME.get(row.name);
         if (!builtin) continue;                                   // user-authored rule
-        if (sameConditions(row.conditions, builtin.conditions)) continue; // already current
+        if (sameDefinition(row, builtin)) continue;               // already current
         const created = row.createdAt ? new Date(row.createdAt).getTime() : 0;
         const updated = row.updatedAt ? new Date(row.updatedAt).getTime() : created;
         if (updated - created > 2000) { skippedUserEdited++; continue; } // customer-tuned — leave alone

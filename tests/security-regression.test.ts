@@ -13152,6 +13152,70 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(ruleChecked, `853: ${LOLBIN_RULE} is still shipped and was actually examined`);
   }
 
+  // THE UPGRADE REFRESH MUST COMPARE EVERY FIELD IT WRITES.
+  //
+  // seedOutOfBoxRules refreshes a built-in rule that has drifted from the
+  // shipped definition, and decides "already current" with one predicate. That
+  // predicate read `conditions` alone while the UPDATE beside it wrote nine
+  // fields — so any change that did not touch a regex never reached an
+  // installation that already had the rule. Adding `uniqueField: "user"` to a
+  // threshold rule, to turn "3 password retrievals" into "3 distinct users",
+  // altered only ruleLogic: the row was judged current, skipped, and the fix
+  // shipped inert. A severity correction, a MITRE id or an alertTitle would go
+  // the same way whenever the conditions beside them happened to be unchanged.
+  //
+  // It hid itself for two reasons. A fix that DOES touch conditions carries its
+  // ruleLogic across as a passenger, so the mechanism looks like it works. And
+  // the SELECT feeding the comparison fetched only `conditions`, so widening
+  // the predicate without widening the select makes it strictly worse: eight
+  // fields read `undefined` on every row, nothing matches, and the pass
+  // re-UPDATEs the whole library on every boot — 1,297 rows of identical bytes,
+  // which is exactly what the first attempt at this fix did.
+  //
+  // So the invariant is three-sided: every field the UPDATE writes must also be
+  // SELECTED and COMPARED. Fail any one and the refresh is either inert or
+  // churning.
+  {
+    const src = read("server/outOfBoxRules.ts");
+    const cut = (from: string, open: string) => {
+      const i = src.indexOf(from);
+      ok(i > 0, `854: the refresh's ${from.trim()} block is still recognisable in outOfBoxRules.ts`);
+      const s = src.indexOf(open, i);
+      let depth = 0, k = s;
+      for (; k < src.length; k++) {
+        if (src[k] === "{") depth++;
+        else if (src[k] === "}" && --depth === 0) break;
+      }
+      return src.slice(s, k + 1);
+    };
+    const setBlock = cut(".set({", "{");
+    const selectBlock = cut("const existing = await db", "{");
+    // The predicate is sliced BETWEEN two anchors, not brace-walked. An arrow
+    // body is an expression, not a block, so it has no braces of its own to walk
+    // — and the first draft of this check walked to the next `{` anywhere in the
+    // file, which was a different object that happened to mention every field
+    // name. Collapsing the predicate back to `conditions` alone then left the
+    // check GREEN. A gate that cannot fail is not protection, so it is anchored.
+    const pStart = src.indexOf("const sameDefinition =");
+    const pEnd = src.indexOf("let refreshed = 0", pStart);
+    ok(pStart > 0 && pEnd > pStart,
+      "854: the currency predicate is still recognisable between its anchors");
+    const predicate = src.slice(pStart, pEnd);
+    // `updatedAt` is deliberately excluded: the refresh rewrites it to createdAt
+    // to keep the row "untouched" for the next upgrade, so it is an output of
+    // the refresh and never an input to the decision to run one.
+    const written = [...setBlock.matchAll(/^\s{6,}(\w+):/gm)].map((m) => m[1])
+      .filter((f) => f !== "updatedAt");
+    ok(written.length >= 8,
+      `854: the refresh UPDATE still writes a recognisable field list  [found ${written.length}]`);
+    for (const f of written) {
+      ok(new RegExp(`\\b${f}\\b`).test(selectBlock),
+        `854: the refresh SELECTs ${f}, which it writes — otherwise it reads undefined and nothing ever matches`);
+      ok(new RegExp(`\\b${f}\\b`).test(predicate),
+        `854: the currency test compares ${f}, which the refresh writes — otherwise a change to it never reaches an existing install`);
+    }
+  }
+
   // THIRD rule found firing on remediation, after an S3 rule that fired on making
   // a bucket private and an IAM rule on revoking admin: "ingress" also matched
   // RevokeSecurityGroupIngress, so CLOSING an exposed port raised a HIGH saying
@@ -17605,7 +17669,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 666;
+  const CEILING = 665;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

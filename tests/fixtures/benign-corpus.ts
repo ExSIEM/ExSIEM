@@ -1786,4 +1786,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 13:0{i}:00 mac0{i} shell: security find-generic-password -s 'ci-deploy-token-{i}' -w` },
   { id: "macos-xprotect-definition-update", bucket: "clean", why: "XProtect updates itself constantly and says so. The rule reads the service being unloaded or removed, not the word XProtect next to a version number.",
     line: `<134>Aug 31 13:0{i}:00 mac0{i} softwareupdate: XProtect updated to version 218{i} - configuration data installed` },
+
+  // ── 2.1204.0 — worked from the rules:promises audit ───────────────────
+  { id: "linux-sshd-session-opened", bucket: "clean", why: "Every Linux host emits this pam_unix line all day. The hypervisor rule's SSH branch would have matched it outright, which is why the rule carries a surface condition naming ESXi, vCenter, Proxmox and the rest — the technique is the hypervisor's shell being switched on, not SSH existing.",
+    line: `<134>Aug 31 14:0{i}:00 web0{i} sshd: pam_unix(sshd:session): session opened for user deploy by (uid=0)` },
+  { id: "linux-sshd-started-at-boot", bucket: "clean", why: "systemd starting sshd at boot says 'SSH enabled'. Same guard, and the reason 'enabled' alone is not evidence of anything.",
+    line: `<134>Aug 31 14:0{i}:00 lin0{i} systemd: Started OpenBSD Secure Shell server - SSH enabled at boot` },
+  { id: "browse-russian-domain", bucket: "clean", why: "A .ru domain is a nationality, not a detection. The outbound rule matched DestinationHostname.*\\.ru outright, so every visit to a Russian bank, news site or npm mirror was a high alert.",
+    line: `<14>Aug 31 14:0{i}:00 proxy01 squid: 10.20.4.1{i} TCP_MISS/200 812{i} GET https://yandex.ru/search?q=weather - \"Mozilla/5.0 (Windows NT 10.0)\"` },
+  { id: "hostname-ending-c2", bucket: "clean", why: "The outbound rule's c2\\. branch had no left boundary, so it matched the c2. inside svc2.corp.local and anything else ending c2 before a dot. The substring audit did not catch it because c2 is not in its token list.",
+    line: `<134>Aug 31 14:0{i}:00 win1{i} sysmon: EventID=3 Network connection Image=C:\\Program Files\\App\\svc.exe DestinationHostname=svc2.corp.local DestinationPort=443 Protocol=tcp` },
+  { id: "esxi-normal-api-login", bucket: "clean", why: "vCenter and backup agents log into hostd constantly over the API. An interactive login is not the shell being turned on, and this rule reads only the latter.",
+    line: `<134>Aug 31 14:0{i}:00 esxi0{i} hostd: User root@127.0.0.1 logged in as VMware vim-java 8.0.2` },
+  { id: "vcenter-vm-power-on", bucket: "clean", why: "Ordinary vCenter traffic that satisfies the hypervisor surface condition and nothing else — the decoy that proves the surface condition alone is not the detection.",
+    line: `<134>Aug 31 14:0{i}:00 vcsa0{i} vpxd: Event [VmPoweredOnEvent] - VM web-prod-0{i} powered on by CORP\\svc-backup` },
 ];
