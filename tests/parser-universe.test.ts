@@ -43,6 +43,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { parseLogLine } from "../server/logParsers";
 import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
+import { parseClarotyDragosSyslog } from "../server/parsers/pack17-batch-15-json-parsers";
+import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4661,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 339;    // may only grow
+  const FIXED_FLOOR = 342;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9200,6 +9202,67 @@ const covered = new Set<string>();
     user: "jdoe@acme.example", clientip: "203.0.113.5", deviceName: "WKS-4412" }));
   ok(ziaJson?.hostname === "WKS-4412",
     `3dg: the device a ZIA record names is the host (got ${ziaJson?.hostname})`);
+}
+
+// ── 3dh. A guard that exists in only one of the two places ──────────────────
+//
+// Every parser here is called through a pre-filter in logParsers.ts that
+// repeats its guard, and the file says so: "widening the parser alone is dead
+// code, because this pre-filter decides whether it is ever called." The
+// converse is the danger, and it had no check: a parser whose vendor test lives
+// ONLY in the pre-filter is safe for exactly as long as nothing else calls it.
+//
+// Found by probing every exported parser directly against the 1961 labelled
+// corpus records and counting how many OTHER vendors each would claim. Broad
+// FORMAT parsers (CEF, RFC-3164, iptables, VPC flow) legitimately match many
+// vendors and dispatch order is the right answer for them. These three are
+// vendor parsers, and each was one call path away from claiming records it has
+// no business reading — this tree has already had an Orca finding claimed by
+// the Claroty parser.
+{
+  const claims = (fn: (l: string) => any, line: string) => { try { return !!fn(line); } catch { return false; } };
+
+  // Claroty/Dragos carried a comment saying it was "ANDed with the vendor test
+  // above" — and there was no vendor test above. Its own guard was "does the
+  // line contain the word alert, threat, policy or asset", which claimed 241
+  // other labelled vendors.
+  {
+    const claroty = parseClarotyDragosSyslog;
+    ok(!claims(claroty, "2026-07-20T07:00:00Z gcp cloud-armor securityPolicy=prod-waf-policy "
+      + "outcomeReason=DENY_403 srcIp=203.0.113.9 threat=sqli"),
+      "3dh: the OT parser does not claim a GCP Cloud Armor record");
+    ok(!claims(claroty, "2026-08-08T14:22:31Z epo TrellixePO: threat=Trojan.Generic action=deleted "
+      + "asset=WKS-01 policy=Standard"),
+      "3dh: …nor a Trellix ePO threat record");
+    // …and it must still claim its own.
+    ok(claims(claroty, "2026-08-08T14:22:31Z dragos DragosPlatform: detection_id=D-9001 quad=CONFIGURATION "
+      + "asset=PLC-LINE4-07 severity=critical alert_type=\"Modbus Write\""),
+      "3dh: …while still claiming a Dragos detection");
+  }
+
+  // Barracuda's guard accepted the generic mail-pipeline words RECV/SCAN/SEND/
+  // QUEUE, which every MTA emits, plus an `@` — which every mail log has.
+  {
+    const barracuda = parseBarracuda;
+    ok(!claims(barracuda, "Aug  8 14:22:31 mail-relay-01 postfix/smtpd[48221]: NOQUEUE: reject: "
+      + "RCPT from unknown[203.0.113.9]: 554 5.7.1 <spam@evil.example>: Relay access denied"),
+      "3dh: the Barracuda parser does not claim a Postfix record");
+    ok(claims(barracuda, "Aug  8 14:22:31 barracuda inbound/pass[9921]: 198.51.100.90 1720000000-abc123 "
+      + "- - 1/0.85 SCAN - 1 - Score 3.2 - - user@example.com sender@partner.example"),
+      "3dh: …while still claiming its own");
+  }
+
+  // Sophos accepted any ONE of device= / log_type= / srcip= — and `srcip=`
+  // alone belongs to no vendor.
+  {
+    const sophos = parseSophos;
+    ok(!claims(sophos, 'date=2026-07-02 time=10:15:42 devname="FGT-100F" devid="FGT100FTK20001234" '
+      + 'logid="0000000013" type="traffic" subtype="forward" level="notice" srcip=10.1.10.15 dstip=142.250.72.14'),
+      "3dh: the Sophos parser does not claim a FortiGate traffic log");
+    ok(claims(sophos, 'device="SFW" date=2026-08-08 time=14:22:31 log_type="Firewall" '
+      + 'log_subtype="Denied" srcip=10.44.9.71 dstip=203.0.113.45 dst_port=443 protocol="TCP"'),
+      "3dh: …while still claiming a Sophos XG firewall record");
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

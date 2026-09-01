@@ -117,7 +117,13 @@ export function parsePfSense(line: string): NormalizedLog | null {
 
 export function parseSophos(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!line.includes("device=") && !line.includes("log_type=") && !/srcip=|dstip=/.test(line)) return null;
+  // Any ONE of these was enough, and `srcip=`/`dstip=` alone belong to no
+  // vendor — FortiGate and half a dozen other firewalls emit them — so this
+  // claimed FortiGate traffic logs, Tufin change records and a BACnet OT line
+  // when called directly. The dispatch pre-filter already requires Sophos's
+  // record shape (`device=` WITH `srcip=`, or `log_type=` with it); mirror that
+  // here so the parser is safe on any call path, not just the one it has today.
+  if (!/\bdevice=[^]*\bsrcip=|\blog_type=[^]*\bsrcip=/.test(line)) return null;
   const fields: Record<string, string> = {};
   const kvRe = /(\w+)="?([^"\s]+)"?/g;
   let kv;
@@ -3524,7 +3530,13 @@ export function parseMimecast(obj: any): NormalizedLog | null {
 
 export function parseBarracuda(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/barracuda|bsf|RECV|SCAN|SEND|QUEUE/i.test(line) || !line.includes("@")) return null;
+  // `RECV|SCAN|SEND|QUEUE` are generic mail-pipeline words — Postfix, Sendmail,
+  // Exim, Exchange and every other MTA emit them, and every mail log contains an
+  // `@`. So this guard claimed 15 other mail vendors' records when called
+  // directly, including Proofpoint TAP and Sophos Email. The dispatch pre-filter
+  // in logParsers.ts already requires Barracuda's own token; the parser must
+  // require it too, or it is safe only for as long as nothing else calls it.
+  if (!/barracuda|bsf/i.test(line) || !line.includes("@")) return null;
   return {
     timestamp: new Date(), source: "barracuda",
     level: /block|quarantine|virus|spam|reject/i.test(line) ? "warn" : "info", category: "email",
