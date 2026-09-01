@@ -17,6 +17,7 @@ import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, requestTenantId } from "../security";
 import { requireAdmin, requireAnalyst, roleAtLeast, invalidatePermissionCache } from "../rbac";
+import { redactPlatformTelemetry } from "../platformTelemetryScope";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
 import { storage } from "../storage";
@@ -724,7 +725,10 @@ router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req
       usedBytes = null;
     }
 
-    res.json({
+    // logsStored is this tenant's row count and stays for everyone. The writer
+    // counters, and `used` (pg_total_relation_size covers the whole table, every
+    // tenant's rows), are platform scope (DEF-81-001).
+    res.json(redactPlatformTelemetry(req, {
       logsStored: totalInDb,
       totalWritten: stats.totalWritten,
       totalDropped: stats.totalDropped,
@@ -739,7 +743,7 @@ router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req
       capacityKnown: false,
       eps: stats.eventsPerSecond,
       peakEps: stats.peakEps,
-    });
+    }, ["totalWritten", "totalDropped", "used", "eps", "peakEps"]));
   } catch (err: any) {
     missingLog.error(`GET /storage/stats failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     // 503 with NULLS, not 200 with zeros. The success path above is careful not
@@ -869,7 +873,10 @@ router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Respo
       .orderBy(sql`count(*) DESC`)
       .limit(50);
 
-    res.json({
+    // `sources` is tenant-scoped and stays for every authenticated caller.
+    // `processWide` is the node's writer, with no tenant partition, so it is
+    // dropped for non-admins rather than zeroed (DEF-81-001).
+    res.json(redactPlatformTelemetry(_req, {
       sources: rows.map((r: any) => ({ source: r.source ?? "unknown", totalLogs: Number(r.totalLogs) })),
       // Process-wide, not per-source: the batch writer does not attribute EPS or
       // drops to a source, so they are reported at the level they are measured.
@@ -878,7 +885,7 @@ router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Respo
         totalWritten: stats.totalWritten,
         dropped: stats.totalDropped,
       },
-    });
+    }, ["processWide"]));
   } catch (err: any) {
     missingLog.error(`GET /metrics/sources failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
@@ -1030,7 +1037,7 @@ router.get("/entity-profiling/aggregate", isAuthenticated, enforceTenantIsolatio
 // SYSTEM PERFORMANCE
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/system/performance", isAuthenticated, async (_req: Request, res: Response) => {
+router.get("/system/performance", isAuthenticated, requireAdmin, async (_req: Request, res: Response) => {
   try {
     const cpus  = os.cpus();
     const freeMem = os.freemem();

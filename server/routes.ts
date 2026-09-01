@@ -29,7 +29,8 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set([
   "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
 ]);
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin } from "./rbac";
+import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -7068,7 +7069,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }
 
       // System status - check database connectivity (if we got here, it's online)
-      res.json({
+      // systemStatus / aiModels* / recentAlerts / threatScore are tenant-derived
+      // and stay for every authenticated caller. `pipeline` and `ingestion` are
+      // the node- and cluster-wide accumulators — they are dropped for non-admins
+      // rather than zeroed, because a zero here reads as "the platform ingested
+      // nothing" (DEF-81-001). ProcessingPipeline.tsx renders the absence as an
+      // explicit admin-only state.
+      res.json(redactPlatformTelemetry(req, {
         systemStatus: 'online',
         aiModelsActive: dbStats.aiModelsActive,
         aiModelsTotal: dbStats.aiModelsTotal,
@@ -7101,7 +7108,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }),
         recentAlerts: dbStats.recentAlerts,
         threatScore: dbStats.threatScore
-      });
+      }, ["pipeline", "ingestion"]));
     } catch (error: any) {
       routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({
@@ -7584,10 +7591,14 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // Enhanced performance monitoring endpoints
   
   // Get comprehensive performance dashboard metrics
-  app.get("/api/performance/dashboard", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // PLATFORM scope. getDashboardMetrics() accepts a tenantId and does not use
+  // it: the payload is collectSystemMetrics() (host CPU, load average, memory),
+  // getAPIPerformanceAnalytics() (every endpoint on the node, every tenant's
+  // traffic) and getRecentAlerts() (global). Passing the tenant made it read as
+  // scoped when nothing scoped it, so the argument is gone too (v82-auth-001).
+  app.get("/api/performance/dashboard", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
       res.json(dashboardMetrics);
     } catch (error: any) {
       routeLog.error(`GET /api/performance/dashboard failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -7595,8 +7606,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Get API performance analytics
-  app.get("/api/performance/api", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // Get API performance analytics — PLATFORM scope: per-endpoint timing for the
+  // whole node, across every tenant's traffic, with no tenant partition
+  // available (v82-auth-001).
+  app.get("/api/performance/api", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const apiAnalytics = PerformanceMonitor.getAPIPerformanceAnalytics();
       const analyticsArray = Array.from(apiAnalytics.entries()).map(([endpointKey, metrics]) => ({
@@ -7610,15 +7623,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Get system metrics with detailed performance information — superadmin only (leaks infra details)
-  app.get("/api/performance/system", isAuthenticated, apiLimiter, async (req: any, res) => {
-    // Authorization role comes ONLY from the DB-backed session field, never the
-    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
-    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
-    const callerRole = req.user?.role;
-    if (!["superadmin"].includes(callerRole)) {
-      return res.status(403).json({ message: "Superadmin access required" });
-    }
+  // Get system metrics with detailed performance information — superadmin only
+  // (leaks infra details). The inline role comparison this used to carry was
+  // correct, but a duplicated check is invisible to an audit of middleware
+  // chains; requireSuperAdmin reads the same DB-backed session role.
+  app.get("/api/performance/system", isAuthenticated, apiLimiter, requireSuperAdmin, async (req: any, res) => {
     try {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
       res.json(systemMetrics);
@@ -7629,16 +7638,18 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   });
 
   // Get performance alerts
-  app.get("/api/performance/alerts", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // PLATFORM scope: `alerts` here is getRecentAlerts(), the node's global alert
+  // buffer. getDashboardMetrics ignores the tenant argument, so this was never
+  // tenant-filtered despite reading req.tenantId (v82-auth-001).
+  app.get("/api/performance/alerts", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
       const { timeWindow } = req.query;
       const rawTimeWindow = timeWindow ? parseInt(timeWindow as string) : NaN;
       // Clamp timeWindow to 1–10080 minutes (1 minute to 7 days); default 1440 minutes (24h)
       const timeWindowMin = (!isNaN(rawTimeWindow) && rawTimeWindow > 0) ? Math.min(rawTimeWindow, 10080) : 1440;
       const timeWindowMs = timeWindowMin * 60 * 1000;
       
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
       const alerts = dashboardMetrics.alerts;
       
       res.json({
@@ -7656,11 +7667,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  // Detect performance regressions
-  app.get("/api/performance/regressions", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // Detect performance regressions — PLATFORM scope. detectPerformanceRegressions
+  // walks getAPIPerformanceAnalytics(), the node-wide map, and STAMPS the
+  // caller's tenantId onto each result. Nothing filters by it, so the output was
+  // every tenant's slow endpoints labelled as this tenant's — worse than
+  // unfiltered, because it presented platform data as tenant data
+  // (v82-auth-001). Admin-only, and the tenant stamp is gone.
+  app.get("/api/performance/regressions", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
-      const regressions = PerformanceMonitor.detectPerformanceRegressions(tenantId);
+      const regressions = PerformanceMonitor.detectPerformanceRegressions();
       res.json({
         regressions,
         count: regressions.length,
@@ -7673,12 +7688,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   });
 
   // Performance analytics for specific time periods
-  app.get("/api/performance/analytics", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // PLATFORM scope: built from the same tenant-ignoring getDashboardMetrics()
+  // (host metrics + node-wide API analytics + global alerts) (v82-auth-001).
+  app.get("/api/performance/analytics", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenantId = (req as any).tenantId;
       const { period = '24h', component } = req.query;
       
-      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics();
       
       // Filter metrics based on period and component if specified
       let filteredMetrics = dashboardMetrics;
@@ -7914,7 +7930,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // GET /api/logs/live/stats — how many active SSE subscribers
-  app.get("/api/logs/live/stats", isAuthenticated, apiLimiter, (req, res) => {
+  // PLATFORM scope: liveSubscriberCount() is every open live-tail subscriber on
+  // this node, across all tenants — a direct read on how many operators are
+  // watching the estate right now (v83).
+  app.get("/api/logs/live/stats", isAuthenticated, apiLimiter, requireAdmin, (req, res) => {
     try {
       res.json({ activeSubscribers: liveSubscriberCount() });
     } catch (e: any) {
@@ -13638,6 +13657,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── Comprehensive AI usage statistics ──────────────────────────────────────
+  // MIXED scope. Everything here is tenant-derived EXCEPT `live`, which is
+  // aiLoadBalancer.getStats() — node-wide request, token, latency, queue-depth
+  // and circuit-breaker counters, with no tenant partition. `cache` comes from
+  // aiCacheService.getCacheStats(tenantId, days), which filters on
+  // aiQueryCache.tenantId, so its topQueries are this tenant's own and it stays
+  // for every authenticated caller. Only `live` is dropped (v83).
   app.get("/api/ai/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
@@ -13774,7 +13799,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const totalTokensDb = byModel.reduce((s, m) => s + m.tokens, 0);
       const totalCostDb = byModel.reduce((s, m) => s + m.estimatedCostUsd, 0);
 
-      res.json({
+      res.json(redactPlatformTelemetry(req, {
         // Live in-memory load-balancer snapshot
         live: {
           totalRequests: lbStats.totalRequests,
@@ -13840,7 +13865,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Configured models summary
         modelsConfigured: models.length,
         modelsEnabled: models.filter((m: any) => m.isEnabled).length,
-      });
+      }, ["live"]));
     } catch (error: any) {
       routeLog.error(`Error fetching AI stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch AI statistics" });
@@ -21872,14 +21897,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Returns ingest gate counters: how many logs were stored vs. dropped,
   // by reason (noise pattern / low security score / duplicate / AI verdict).
   // In cluster mode also returns aggregated stats across all workers.
-  app.get("/api/system/gate-stats", isAuthenticated, apiLimiter, (req: any, res) => {
-    // Authorization role comes ONLY from the DB-backed session field, never the
-    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
-    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
-    const callerRole = req.user?.role;
-    if (!["admin", "superadmin"].includes(callerRole)) {
-      return res.status(403).json({ error: "Admin access required" });
-    }
+  // Was a hand-rolled `["admin","superadmin"].includes(req.user.role)` check
+  // inside the handler. It was correct, but a duplicated role comparison is how
+  // policies drift, and an authorization test written in the body is invisible to
+  // any audit of middleware chains — which is exactly how DEF-81-001's routes went
+  // unnoticed. Same rule, expressed once, via the shared middleware.
+  app.get("/api/system/gate-stats", isAuthenticated, apiLimiter, requireAdmin, (req: any, res) => {
     const local = getGateStats();
     try {
       const cluster = getClusterStats();

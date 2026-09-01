@@ -290,7 +290,11 @@ export function createIngestAdminRouter(): Router {
       } catch (e) { fail(res, "delete file-watch source", e); }
     });
 
-  r.get("/file-watch-stats", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation,
+  // getFileTailerStats() is the NODE's tailer, not this tenant's: sources loaded,
+  // files tracked, bytes read and events dropped across every watcher on the
+  // host. requireAnalyst let any analyst read it; there is no tenant projection
+  // of a global counter, so this is admin-only (DEF-81-001).
+  r.get("/file-watch-stats", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation,
     (_req, res) => {
       try { res.json(getFileTailerStats()); }
       catch (e) { fail(res, "file-watch stats", e); }

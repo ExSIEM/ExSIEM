@@ -820,6 +820,8 @@ jobs:
         run: npx tsx tests/v78-network-input-validation.test.ts
       - name: "CSV records and telemetry scope (v80 — a quoted newline is one record not two, in all three importers; process-global pipeline counters are admin-only; the Log Search TSV header and rows come from one column spec)"
         run: npx tsx tests/v80-csv-records-and-telemetry-scope.test.ts
+      - name: "Platform-telemetry scope (v81 DEF-81-001 — every route reading getPipelineStats/batchLogWriter/getClusterStats/getFileTailerStats/os/process is ENUMERATED from source and must be admin-gated or redacted; withheld counters are absent, never zeroed)"
+        run: npx tsx tests/platform-telemetry-scope.test.ts
       - name: 'Offense-detail hook order (v78 EXPANDED-001 — LinkedCaseButton rendered in a REAL browser across the linked-case loading→resolved transition, which used to throw React #310 and replace the whole investigation workspace with the error boundary; plus a rules-of-hooks analyzer over all of client/src)'
         run: |
           set -e

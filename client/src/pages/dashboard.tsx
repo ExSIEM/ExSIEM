@@ -996,6 +996,10 @@ export default function Dashboard() {
     const online = systemStatus.systemStatus === "online";
     const active = systemStatus.aiModelsActive ?? 0;
     const total = systemStatus.aiModelsTotal ?? 0;
+    // Non-admins get no `ingestion` block at all (DEF-81-001). Falling through
+    // to `?? {}` would render "Ingest Queue: Empty" in GREEN — a healthy-platform
+    // claim derived from a field the server declined to send.
+    const ingestionWithheld = (systemStatus as any).telemetryScope === "tenant";
     const ing = systemStatus.ingestion ?? {};
     const depth = Object.values(ing.queueDepths ?? {}).reduce<number>(
       (s, n) => s + (typeof n === "number" && Number.isFinite(n) ? n : 0),
@@ -1016,11 +1020,13 @@ export default function Dashboard() {
         detail: total === 0 ? "Not configured" : `${active} of ${total} active`,
         tone: total === 0 ? "unknown" : active > 0 ? "good" : "bad",
       },
-      {
-        label: "Ingest Queue",
-        detail: dropped > 0 ? `${dropped.toLocaleString()} dropped` : depth > 0 ? `${depth.toLocaleString()} queued` : "Empty",
-        tone: dropped > 0 ? "bad" : depth > 10_000 ? "warn" : "good",
-      },
+      ingestionWithheld
+        ? { label: "Ingest Queue", detail: "Requires administrator", tone: "unknown" as const }
+        : {
+            label: "Ingest Queue",
+            detail: dropped > 0 ? `${dropped.toLocaleString()} dropped` : depth > 0 ? `${depth.toLocaleString()} queued` : "Empty",
+            tone: dropped > 0 ? "bad" : depth > 10_000 ? "warn" : "good",
+          },
     ];
   }, [systemStatus, systemStatusError]);
 

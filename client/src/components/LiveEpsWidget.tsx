@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useAuth } from '@/hooks/useAuth';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Activity, Zap, Server } from 'lucide-react';
 import { motion } from 'framer-motion';
@@ -25,7 +26,21 @@ export function LiveEpsWidget({ compact = false }: Props) {
   const [connected, setConnected] = useState(false);
   const esRef = useRef<EventSource | null>(null);
 
+  // /api/stream/ingest-metrics is admin-only (node-wide ingest counters), but
+  // this widget mounted for EVERY role — the sidebar renders it on every page,
+  // plus the home and SOC pages. A viewer's EventSource was refused, onerror
+  // fired, and the capped-backoff reconnect below retried it forever: a denied
+  // request every few seconds for the whole session, on every navigation, for a
+  // stream that can never yield them anything (exsiem-v83-002).
+  //
+  // Gated HERE rather than at the three call sites, so a fourth mount added
+  // later inherits the check instead of reintroducing the loop.
+  const { user } = useAuth();
+  const role = (user as any)?.role;
+  const mayStream = role === 'admin' || role === 'superadmin';
+
   useEffect(() => {
+    if (!mayStream) return;
     let retryDelay = 1000;
     // The reconnect timer must be tracked and the whole loop gated on
     // `disposed`: an untracked setTimeout(connect) pending at unmount fired
@@ -75,7 +90,12 @@ export function LiveEpsWidget({ compact = false }: Props) {
       esRef.current?.close();
       esRef.current = null;
     };
-  }, [compact]);
+  }, [compact, mayStream]);
+
+  // Render nothing rather than a permanently disconnected widget: a "Live EPS"
+  // tile frozen at 0 with a dead indicator is a health claim nobody measured,
+  // the same reason the server omits withheld counters instead of zeroing them.
+  if (!mayStream) return null;
 
   const formatEps = (n: number) => {
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;

@@ -21,6 +21,7 @@ import { reattributeUnknownSources, countUnknownSources } from "../unknownSource
 import { isIpOrCidr, blankToUndefined, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
+import { canViewPlatformTelemetry, telemetryScopeFor } from "../platformTelemetryScope";
 import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
 import { isSafeRegex } from "../customParserEngine";
@@ -4438,6 +4439,26 @@ router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request,
 });
 
 // Real-time operational metrics
+/**
+ * Build the caller's view of the realtime payload. Never mutates the argument —
+ * it is the cached object, shared by every request for this tenant.
+ *
+ * Takes the decision as a boolean rather than the request so the authorization
+ * call stays visible in the route handler itself, where the telemetry-scope gate
+ * enumerates it.
+ */
+function realtimeForViewer(platformViewer: boolean, payload: any) {
+  if (platformViewer) {
+    return { ...payload, telemetryScope: "platform" as const };
+  }
+  const { eventsPerSecond, ...tenantSafeIngestion } = payload.logIngestion ?? {};
+  return {
+    ...payload,
+    logIngestion: tenantSafeIngestion,
+    telemetryScope: "tenant" as const,
+  };
+}
+
 router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = requestTenantId(req);
@@ -4457,13 +4478,17 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
     const cacheKey = `siem-metrics-realtime:${tenantId}`;
     const cached = cache.get<any>('query', cacheKey);
     if (cached) {
-      return res.json({
+      // The cache-hit path must apply the SAME scope policy as the miss path
+      // below. It refreshes eventsPerSecond from the live writer, so without this
+      // an analyst kept receiving platform EPS on every cached poll — which is
+      // most of them, the entry living 15s against a page that polls faster.
+      return res.json(realtimeForViewer(canViewPlatformTelemetry(req), {
         ...cached,
         logIngestion: {
           ...cached.logIngestion,
           eventsPerSecond: liveEventsPerSecond(),
         },
-      });
+      }));
     }
 
     // All counts done in SQL — never pull all rows into JS. Two grouped scans
@@ -4532,7 +4557,12 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       integrations: { active: Number((activeAgg as any)?.integrations) || 0 },
     };
     cache.set('query', cacheKey, payload, 15_000);
-    res.json(payload);
+    // Redact on SEND, never before caching: the cache is keyed by tenant, not by
+    // role, so a redacted entry stored by an analyst would then be served to an
+    // admin (and an admin's full entry to an analyst). `activeSources` is
+    // tenant-derived and stays; `eventsPerSecond` is the node's writer, so it is
+    // dropped for non-admins rather than zeroed (DEF-81-001).
+    res.json(realtimeForViewer(canViewPlatformTelemetry(req), payload));
   } catch (error: any) {
     siemLog.error(`Error fetching realtime metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch metrics" });
@@ -4615,8 +4645,11 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
   }
 });
 
-// System performance metrics
-router.get("/metrics/performance", isAuthenticated, async (req: Request, res: Response) => {
+// System performance metrics — NODE scope, not tenant scope. Besides heap and
+// uptime this returns the process PID, the Node version and the host platform,
+// which is fingerprinting material for anyone deciding what to try next; none
+// of it has a tenant projection (DEF-81-001).
+router.get("/metrics/performance", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const memUsage = process.memoryUsage();
     
@@ -5595,6 +5628,7 @@ router.post("/data-fields/seed", isAuthenticated, requireContentDev, enforceTena
 router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    const platformViewer = canViewPlatformTelemetry(req);
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -5646,7 +5680,12 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
         // clustered node (API workers never ingest) while the Events/sec panel
         // lower on the same page showed the true rate — the visible
         // contradiction that reads as "the dashboard is broken".
-        { id: "eps",             title: "Events/Sec",       value: liveEventsPerSecond(),     icon: "server",         color: "green"  },
+        // Fleet-wide EPS is platform scope: it is every tenant's ingest, not
+        // this one's. The card is omitted for non-admins rather than zeroed —
+        // an "Events/Sec 0" tile is a health claim nobody made (DEF-81-001).
+        ...(platformViewer
+          ? [{ id: "eps",             title: "Events/Sec",       value: liveEventsPerSecond(),     icon: "server",         color: "green"  }]
+          : []),
       ],
       alerts: {
         total:    alertTotal,
@@ -5674,7 +5713,15 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
       // `scope` says so explicitly, so no consumer may render it as an
       // "all systems" claim. The aggregate that has actually verified every
       // component is /api/siem/system-health's `status`.
-      health: { status: dbHealthy ? "healthy" : "degraded", scope: "database", dbReachable: dbHealthy, uptime: uptimeSec },
+      // dbReachable/status are a tenant-visible liveness answer; process uptime
+      // is node scope and is omitted for non-admins (DEF-81-001).
+      health: {
+        status: dbHealthy ? "healthy" : "degraded",
+        scope: "database",
+        dbReachable: dbHealthy,
+        ...(platformViewer ? { uptime: uptimeSec } : {}),
+      },
+      telemetryScope: telemetryScopeFor(req),
     });
   } catch (err: any) {
     siemLog.error(`dashboard/summary error: ${err?.message ?? String(err)}`, { stack: err?.stack });
