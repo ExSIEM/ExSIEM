@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1209.0] - 2026-09-01
+
+### Fixed
+- **An empty completion was recorded as a VALID inference.** `aiModelProvider.chat()` only marked empty content invalid when self-heal was on AND an attempt remained; a plain single-shot call — the common case — and the final self-heal attempt both fell through to `valid: true`. `ai_inference_events` therefore credited a model that returned nothing with a clean, non-escalated inference and a NULL `result_summary`, which is what the harness dashboard, the analyst feedback loop (`checkSmallModelExcellence` scores on `escalated=false`) and the "which model produced this" audit answer all read.
+- The model connection test and the inference path disagreed on what "empty" means — the test used `extractAssistantText(data).trim().length === 0`, the inference path a bare `!content`, so a model returning `"   "` was a broken model to one and a valid inference to the other. Both now use one exported `isUsableCompletion`.
+
+### Added
+- `tests/empty-completion-not-valid.test.ts` (30 checks) executes the shared predicate and pins both call sites.
+
 ## [2.1208.0] - 2026-09-01
 
 ### The cloud seeder's refresh guard never matched

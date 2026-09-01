@@ -199,6 +199,24 @@ export function extractOpenAIChatContent(
  * router's adaptive small-first events. Never throws — telemetry must not break
  * an inference.
  */
+/**
+ * Is this completion usable content?
+ *
+ * ONE definition, shared by the inference path and the model connection test.
+ * They disagreed: the test used `extractAssistantText(data).trim().length === 0`
+ * and reported an empty completion as `degraded` ("no usable content"), while
+ * the inference path used a bare `!content`, so a model returning `"   "` was
+ * recorded as a VALID inference by one and a broken model by the other.
+ *
+ * Whitespace is not content. A reasoning model that spends its whole budget
+ * before emitting a visible token, or a misconfigured deployment returning a
+ * blank string, has produced nothing an analyst can act on — and the audit
+ * trail must not record that as a model having answered.
+ */
+export function isUsableCompletion(content: string | null | undefined): boolean {
+  return typeof content === "string" && content.trim().length > 0;
+}
+
 async function recordChatInference(row: {
   tenantId?: string | null;
   userId?: string | null;
@@ -895,8 +913,27 @@ export class AIModelProvider {
       try {
         const content = await this.invokeOnce(config, messages, options);
 
-        // Empty response while self-healing with attempts remaining → escalate.
-        if (!content && options?.selfHeal && i < maxAttempts - 1) {
+        // An EMPTY completion is never a valid inference.
+        //
+        // This used to be the ONLY place empty content was recognised, and it
+        // required self-heal AND a remaining attempt. A plain single-shot chat()
+        // — the common case — and the LAST self-heal attempt both fell through
+        // to the `valid: true` record below, so the audit trail credited a model
+        // that returned nothing with a clean, non-escalated inference and a NULL
+        // resultSummary. That is the same defect V69-AI-002 fixed for the
+        // connection test (which reports empty as `degraded`, "no usable
+        // content") and that aiSmallFirstRouter already avoids by escalating on
+        // invalid output. Only this path disagreed, so ai_inference_events —
+        // which feeds the harness dashboard, the analyst feedback loop and the
+        // "which model produced this" audit answer — reported a broken model as
+        // working.
+        //
+        // Recorded invalid on EVERY empty completion. The escalate-and-continue
+        // behaviour is unchanged and still requires a remaining attempt; only
+        // the truthfulness of the record changes, never what the caller
+        // receives.
+        const emptyCompletion = !isUsableCompletion(content);
+        if (emptyCompletion && options?.selfHeal && i < maxAttempts - 1) {
           recordChatInference({
             tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
             selectedModel: config.modelName, valid: false, latencyMs: Date.now() - start,
@@ -911,13 +948,20 @@ export class AIModelProvider {
 
         recordChatInference({
           tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
-          selectedModel: config.modelName, valid: true, latencyMs: Date.now() - start,
+          selectedModel: config.modelName,
+          // Truthful even on the exhausted/no-self-heal path: content is what
+          // the model actually produced, and nothing is not a valid inference.
+          valid: !emptyCompletion,
+          latencyMs: Date.now() - start,
           inputHash: _inputHash, resultSummary: content,
+          error: emptyCompletion ? 'empty_response' : null,
           previousModels: [...previousModels], escalated,
           escalationReason: escalationReason ? String(escalationReason) : null,
-          routingReason: escalated
-            ? `self-heal recovered on attempt ${i + 1}/${maxAttempts} (${config.modelName})`
-            : 'single-shot (chat)',
+          routingReason: emptyCompletion
+            ? 'model returned an empty completion — no usable content'
+            : escalated
+              ? `self-heal recovered on attempt ${i + 1}/${maxAttempts} (${config.modelName})`
+              : 'single-shot (chat)',
         });
         if (escalated) {
           aiLog.warn(`AI self-heal: recovered on ${config.modelName} after ${previousModels.join(' → ')} failed`);

@@ -77,7 +77,7 @@ import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { claudeService } from './claudeService';
-import { aiModelProvider, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl } from './aiModelProvider';
+import { isUsableCompletion, aiModelProvider, buildOpenAIChatTokenParams, normalizeOpenAiCompatibleBaseUrl } from './aiModelProvider';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats, normalizeAiThreat, refreshIocCache } from './realtimePipeline';
@@ -752,8 +752,10 @@ async function testAiModel(model: any) {
         // correctly" while every real AI task got nothing. Require actual
         // assistant text via the strict extractor (no stringify fallback),
         // and report the empty case as a distinct degraded result.
-        const assistantText = extractAssistantText(data).trim();
-        if (assistantText.length === 0) {
+        // Same predicate the inference path uses, so "empty" cannot mean two
+        // different things in the test and in production (isUsableCompletion).
+        const assistantText = extractAssistantText(data);
+        if (!isUsableCompletion(assistantText)) {
           return {
             success: false,
             degraded: true,
