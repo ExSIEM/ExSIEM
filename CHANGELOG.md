@@ -3,6 +3,86 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1214.0] - 2026-09-01
+
+### A critical alert on routine AWS housekeeping
+
+`Cloud Logging Disabled or Deleted` matched
+`(cloudtrail|audit log|…)[^\n]{0,40}(disabl|delet|stopp|turned off)`. The token
+`cloudtrail` identifies the log's **source**, not the object of the action, and
+it sits beside the operation name in every CloudTrail record — so any `Delete*`
+API call read as logging tampering:
+
+- `DeleteBucket` on a stale scratch bucket → **critical**
+- `DeleteUser` for an offboarded intern → **critical**
+
+The gap is now a few words rather than 40 characters, so the trail has to be what
+is being disabled rather than merely what is reporting it. Found by running this
+batch's own rewrites through the pipeline — a `DeleteDBCluster` raised both cloud
+logging rules, and chasing that turned up the false positive.
+
+**`AWS CloudTrail Disabled` retired into it** — same technique, same critical
+severity, same threshold, and the two co-fired on one `StopLogging`. Its
+AWS-specific `UpdateTrail … IsLogging false` form went across first.
+
+### Detection rules — the critical end of the untested ledger
+
+68 rules shipped at the highest severity the product has with nothing in the
+suite able to say whether any of them fires. That is now **60**.
+
+**`Active Intrusion Confirmed Multi-Stage` is withdrawn with no survivor**, and
+that is the honest outcome rather than a gap. Its branches read
+`initial.*access.*confirmed.*AND.*lateral.*movement` — with `AND` as a literal
+string the log would have to contain. But the regex is not the real problem: a
+multi-stage intrusion is a conclusion drawn **across** events, which is what the
+offense engine is for. No single log line says it, so no `pattern_match` rule can
+detect it, and a critical rule that cannot fire is worse than an absent one — it
+occupies the enabled count and reassures.
+
+`Cl0p Ransomware / MOVEit Campaign Indicators` was a plain duplicate of a rule
+already reading the campaign's artefacts (`human2.aspx`, LEMURLOOT,
+CVE-2023-0669) while this one waited for the words *cl0p* and *ransomware* to
+appear side by side.
+
+Four rewritten off prose onto evidence:
+
+- **`Account Compromise Confirmed - Force Reset Trigger`** — all six branches
+  ended in *confirmed*. Relaying a verdict is not always wrong; it is wrong when
+  no product emits it. These do: Azure AD Identity Protection writes
+  `riskState=confirmedCompromised` as a literal field value, and Okta writes
+  `user.account.report_suspicious_activity`.
+- **`Critical System Data Destruction Initiated`** — one branch needed a
+  disaster-recovery system to name the attack that caused the failover.
+  `SkipFinalSnapshot=true` is the best branch in the rule now: it is the flag
+  that turns a recoverable teardown into an unrecoverable one.
+- **`Cloud Function SSRF via HTTP Trigger`** — the prose was the smaller problem.
+  A Lambda reads `169.254.169.254` on **every** invocation to fetch its own role
+  credentials, and `Cloud Instance Metadata Service (IMDS) Abuse` already owns
+  that lane. What makes it SSRF is the metadata address arriving inside a request
+  **parameter**, including the percent-encoded form used to slip past filters.
+- **`Azure AD Connect Sync Service Tampering`** — the AD Connect server holds a
+  credential that can write to the whole directory, so the rule now reads its
+  service stopping, its scheduler being disabled, and its `MSOL_` account
+  authenticating from somewhere that is not the sync server.
+
+### Gates
+
+- Detection efficacy **1,118 → 1,128 scenarios**, all detected (floor 636).
+- Benign corpus **+4 decoys**; false-positive rate **0.00%**. Shown to fail:
+  restoring the 40-character gap fires both CloudTrail housekeeping decoys
+  **100/100** at critical.
+- **Prose-chain ratchet 661 → 655**, shown to fail at 654.
+- Alert multiplicity holds at **1.43**, coverage **1,027 → 1,037**.
+- **PROVEN 676 → 682**; critical UNTESTED **68 → 60**.
+
+Two critical rules could not be given scenarios and are reported rather than
+papered over. `Credential or Key Material Pasted Into an AI Chat` reads
+`dlpDirection`/`dlp=` tokens that only `complianceApiIngest` emits — it is
+reachable, but through an ingest path the efficacy harness does not exercise.
+`Azure Storage Container Made Public` keys on an `action` field the raw-syslog
+path does not populate. Both need a scenario built on the ingest shape rather
+than a log line, which is work this release does not claim to have done.
+
 ## [2.1213.0] - 2026-09-01
 
 ### Fixed
