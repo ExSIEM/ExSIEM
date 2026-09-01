@@ -3,6 +3,76 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1203.0] - 2026-09-01
+
+### Detection rules — the macOS family
+
+Nine rules rewritten, one retired, two renamed.
+
+**A defect class the name audit cannot catch.** Three rules were named for
+something their patterns never examined. The name audit compares names to each
+other, never to behaviour, so each of these read as deliberate and specific:
+
+- `macOS Cron Job via Launchctl Abuse` promised cron and mentioned it nowhere —
+  every branch was `launchctl`, which is T1569.001 and not a crontab. Renamed
+  **`macOS Launchctl Service Execution Abuse`**.
+- `macOS Dock Persistence via Dylib Injection` contained no dock, no Dock plist,
+  nothing dock-specific — generic dylib injection filed under a name an analyst
+  hunting dock persistence would trust and an analyst hunting DYLD abuse would
+  never find. Renamed **`macOS Dylib Injection via DYLD Environment Variables`**.
+- `macOS Keychain Access by Unauthorized Process` checked no process. It raised
+  **critical** on a bare `security find-generic-password`, which is what every
+  macOS CI job runs to fetch its own deploy token.
+
+Both renames map their old names in the retirement ledger, so existing
+references still resolve. The detections are real; only the labels were wrong.
+
+**One duplicate retired.** `macOS Plist Persistence Mechanism` →
+`macOS LaunchAgent / LaunchDaemon Persistence`: same technique T1543.001, same
+severity, same threshold, and near-identical prose —
+`LaunchAgent.*plist.*created` beside `LaunchAgent.*plist.*new.*malicious`, and
+`/Library/LaunchDaemons/.*new.*file` beside `/Library/LaunchDaemons.*new.*file`.
+One plist raised two alerts.
+
+**Rules that fired on the healthy state.** `macOS TCC Database Modified` matched
+`privacy.*preferences.*modified` — a person granting an app the camera, which
+every Mac user does, at high severity on threshold 1. The technique is going
+*around* the privacy UI with sqlite, not using it. `macOS XProtect or MRT
+Disabled` matched `com.apple.security.*disable`, broad enough to catch a line
+about disabling almost anything under that prefix.
+
+**Two bugs in this batch's own drafts**, both caught before writing gates:
+
+- The LaunchAgent rule counted `launchctl load` as write evidence, so
+  `launchctl load -w /Library/LaunchAgents/com.zoom.updater.plist` fired at high.
+  Loading an agent that is already installed is what a Mac does at every login.
+  Creating the plist is the act; loading one from `/tmp` belongs to the launchctl
+  execution rule.
+- The first keychain tightening went one step too far and dropped a real shape
+  the suite already held: `-wa` by an unsigned binary running out of a hidden
+  directory. The rule now reads the two things that actually separate harvesting
+  from fetching — the ALL-matching form of the flag, and the caller being
+  unsigned or living in a dotted path.
+
+`OSX.KeyStealer` was dropped from the keychain rule: a bare malware product name
+detects the day the vendor names it and nothing after, and it was the one branch
+there that read a label rather than an act.
+
+**Installer provenance.** The LaunchAgent rule carries a third condition
+excluding `pkgutil`, `installer`, PackageKit, munki, jamf and MDM profiles.
+Docker, Zoom and every backup agent write a LaunchDaemon plist legitimately, so
+the guard keeps the detection rather than abandoning it — the same shape as the
+cron config-management guard shipped last release.
+
+### Gates
+
+- Detection efficacy **1,086 → 1,096 scenarios**, all detected (floor 636).
+- Benign corpus **+7 decoys**; false-positive rate **0.00%**. Shown to fail:
+  restoring the LaunchAgent load branch, the keychain prose and the TCC privacy
+  branch makes all four macOS decoys fire **100/100**.
+- **Prose-chain ratchet 674 → 666**, shown to fail at 665.
+- Alert multiplicity **1.46 → 1.45** with coverage **1,001 → 1,011**.
+
 ## [2.1202.0] - 2026-09-01
 
 ### Fixed
