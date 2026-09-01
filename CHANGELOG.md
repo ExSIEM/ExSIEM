@@ -3,6 +3,105 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1206.0] - 2026-09-01
+
+### The upgrade refresh compared one field and wrote nine
+
+`seedOutOfBoxRules` brings a drifted built-in rule back to its shipped
+definition, and decides "already current" with a single predicate. That
+predicate read `conditions` alone while the UPDATE beside it wrote nine fields.
+
+So **any change to a shipped rule that did not touch a regex never reached an
+installation that already had that rule.** A threshold, a `groupBy`, a
+`uniqueField`, a severity correction, a MITRE id, an `alertTitle`, a
+description — all skipped as "already current" whenever the conditions beside
+them happened to be unchanged.
+
+This release contains one such fix, and it is what exposed the hole.
+`Shared Account Password Retrieval - Multiple Users` counted three
+*retrievals*, so one person checking the same shared password out three times
+satisfied a rule whose name says **Multiple Users**. The fix is
+`uniqueField: "user"`, which makes it a `COUNT(DISTINCT "user")`. It changed
+only `ruleLogic` — and on a database that already had the rule, it did nothing
+at all.
+
+The defect hid itself two ways:
+
+- A fix that **does** touch conditions carries its `ruleLogic` across as a
+  passenger, so the mechanism looks like it works. Last release raised
+  `Windows Startup Folder Persistence` from medium to high and it propagated —
+  by luck, because its conditions changed in the same commit.
+- The SELECT feeding the comparison fetched only `conditions`. Widening the
+  predicate without widening the select is **worse than leaving it**: the eight
+  missing fields read `undefined` on every row, nothing ever matches, and the
+  pass re-UPDATEs the whole library on every boot. That is not hypothetical —
+  it is what the first attempt at this fix did, 1,297 rows of identical bytes
+  per start, and it is the exact churn the existing `canon()` helper was written
+  to prevent.
+
+Both halves are fixed and verified against a live database: resetting one row
+to its old `ruleLogic` and reseeding refreshes **exactly that one rule**, and
+the following run refreshes **zero**.
+
+**New invariant 854** pins all three sides — every field the UPDATE writes must
+also be SELECTed and COMPARED. Shown to fail on each half. The first draft of
+the invariant itself could pass vacuously: it brace-walked to find the
+predicate, an arrow body has no braces, and collapsing the predicate back to
+`conditions` alone left the check green. It is anchored between two literals
+now, and fails as it should.
+
+### Detection rules — worked from the rules:promises audit
+
+That audit has been in the tree the whole time, printing leads nobody had
+cleared. Three of its fifteen were the same defect found by hand in the macOS
+family last release.
+
+- `Group Policy Object Modified by Non-Admin` promised a principal check nothing
+  in it performed, and every branch was already read — at critical rather than
+  high — by `Group Policy Object Modification for Persistence`. Retired into it.
+  Its one uncovered branch, `Set-GPOPermission`, is not a cmdlet: the real name
+  is `Set-GPPermission`, so it had never matched anything. The correct spelling
+  went into the survivor.
+- `Hypervisor Admin Console Access from Unexpected IP` promised an IP judgement
+  no regex can make, and all five branches were prose. Renamed
+  **`Hypervisor Shell or SSH Access Enabled`** and rewritten to read what
+  ransomware crews actually do to an ESXi estate: SSH and the ESXi Shell are off
+  by default, so switching one on is an act with a log line.
+- `Critical Vulnerability Exploited in Production` read no environment. Its
+  pattern was already good, so it is renamed
+  **`Actively Exploited Critical Vulnerability`** rather than weakened.
+
+Two more, found by running the fixes through the pipeline rather than from the
+audit:
+
+- `AD Group Policy Object Hijacking` was a plain duplicate of the GPO survivor —
+  same technique, same critical severity, same threshold, six branches identical
+  word for word. Retired; its GPP filenames (`ScheduledTasks.xml`, `Groups.xml`,
+  `psscripts.ini`) carried across first.
+- `Configuration Data Destruction` read the `Delete` inside a PowerShell
+  permission level: `Set-GPPermission -PermissionLevel GpoEditDeleteModifySecurity`
+  is **granting** somebody edit rights, and it counted toward a destruction
+  threshold. `\bGPO\b` does not match the `Gpo` in `GpoEditDelete`.
+
+**`Suspicious Outbound Network Connection`** had two branches that were wrong
+rather than weak. `DestinationHostname.*\.ru` alerted on an entire country's
+top-level domain — a nationality test, not a detection; `.ru` resolves for
+banks, news sites and npm mirrors. And `DestinationHostname.*c2\.` had no left
+boundary, so it matched the `c2.` inside `svc2.corp.local`; the substring audit
+missed it because `c2` is not in its token list.
+
+### Gates
+
+- Detection efficacy **1,096 → 1,103 scenarios**, all detected (floor 636).
+- Benign corpus **+6 decoys**; false-positive rate **0.00%**.
+- **New invariant 854**, shown to fail on both halves of the refresh defect.
+- **Prose-chain ratchet 666 → 665**, shown to fail at 664.
+- Alert multiplicity **1.45 → 1.44** with coverage **1,011 → 1,018**.
+- The `rules:promises` backlog drops **15 → 12**; the remainder are the
+  heuristic's documented structural blind spots (an admin-share test expressed
+  as the name of a tool that only uses admin shares, an "external" test
+  expressed as `@gmail|@yahoo`).
+
 ## [2.1205.0] - 2026-09-01
 
 ### Fixed
