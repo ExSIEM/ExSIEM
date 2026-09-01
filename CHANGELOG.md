@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1207.0] - 2026-09-01
+
+### Fixed
+
+- **A UniFi firewall drop was recorded as routine when it arrived as controller JSON.** The parser looked for the word "block" and the gateway writes "DROP", so the record carried no verdict and an informational severity — while the identical event shipped as syslog was correctly recorded as a block. A search for blocked traffic returned the sites forwarding syslog and silently omitted the ones forwarding JSON.
+- **An Imperva WAF alert stored its URL truncated at the first space.** The parser filled in none of its own detail fields, so a generic fallback guessed them from the raw record and stopped reading the URL at the first space — which, on an injection attempt, is exactly where the payload starts: `/search?q=1' OR '1'='1` was stored as `/search?q=1'`. The URL is now taken whole, along with the attack type and severity, and the message no longer truncates it at 60 characters.
+
+No detection changed: measured against the same baseline, rule matches are identical. These fix stored fields and the verdict column.
+
 ## [2.1206.0] - 2026-09-01
 
 ### The upgrade refresh compared one field and wrote nine

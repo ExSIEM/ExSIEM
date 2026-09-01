@@ -2200,6 +2200,18 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "unifi-json-shape-reported-a-firewall-drop-as-routine",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "imperva-json-emitted-no-fields-so-the-url-was-guessed-and-truncated",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
