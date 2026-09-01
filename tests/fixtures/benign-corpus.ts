@@ -1770,4 +1770,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 12:0{i}:00 win1{i} sysmon: FileCreate Image: C:\\Windows\\explorer.exe TargetFilename: C:\\Users\\user{i}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\notes{i}.txt` },
   { id: "office-addin-vendor-install", bucket: "clean", why: "Adobe, Zoom and Grammarly all write an Addins registry key with LoadBehavior 3 on a normal install. The bare HKCU...Addins branch was dropped because at threshold 1 and high severity it was reading software deployment; what remains requires the add-in to point into a user-writable path.",
     line: `<134>Aug 31 12:0{i}:00 win1{i} sysmon: RegistryEvent (Value Set) TargetObject: HKCU\\Software\\Microsoft\\Office\\16.0\\Excel\\Addins\\AdobeAcrobat\\LoadBehavior Details: DWORD (0x00000003) Image: C:\\Program Files\\Adobe\\setup.exe` },
+
+  // ── 2.1200.0 — the macOS family ───────────────────────────────────────
+  { id: "macos-installer-writes-launchdaemon", bucket: "clean", why: "Docker, Zoom and every backup agent install a LaunchDaemon plist through the package installer. The technique is real and the path is right, so the rule excludes installer provenance rather than abandoning the detection.",
+    line: `<134>Aug 31 13:0{i}:00 mac0{i} installer: PackageKit: installed /Library/LaunchDaemons/com.docker.vmnetd{i}.plist from Docker.pkg` },
+  { id: "macos-mdm-writes-launchdaemon", bucket: "clean", why: "An MDM pushing its own management daemon writes exactly what an attacker would. Same guard, different vendor.",
+    line: `<134>Aug 31 13:0{i}:00 mac0{i} jamf: MDM profile deployed - created /Library/LaunchDaemons/com.jamf.management.daemon{i}.plist` },
+  { id: "macos-launchctl-load-installed-agent", bucket: "clean", why: "Loading an agent that is already installed is what a Mac does at every login. A first draft counted launchctl load as write evidence and this fired at high; creating the plist is the act, and loading one from /tmp belongs to the launchctl execution rule.",
+    line: `<134>Aug 31 13:0{i}:00 mac0{i} shell: launchctl load -w /Library/LaunchAgents/com.zoom.updater{i}.plist` },
+  { id: "macos-sip-status-enabled", bucket: "clean", why: "Inventory scripts run csrutil status on every Mac. Reporting that SIP is ENABLED is the healthy state, not a disable.",
+    line: `<134>Aug 31 13:0{i}:00 mac0{i} systemstats: csrutil status: System Integrity Protection status: enabled` },
+  { id: "macos-tcc-user-grants-camera", bucket: "clean", why: "A person granting Zoom the camera writes the TCC database through the privacy UI, and the log says 'privacy preferences modified'. That branch was dropped: the technique is going AROUND the UI with sqlite, not using it.",
+    line: `<134>Aug 31 13:0{i}:00 mac0{i} tccd: user granted kTCCServiceCamera to com.zoom.xos - privacy preferences modified` },
+  { id: "macos-ci-reads-own-token", bucket: "clean", why: "Every macOS CI job runs security find-generic-password to fetch its own deploy token, and this was raising CRITICAL. A single find now counts only when its output is piped, redirected or driven by a loop — the difference between fetching one credential and harvesting the store.",
+    line: `<134>Aug 31 13:0{i}:00 mac0{i} shell: security find-generic-password -s 'ci-deploy-token-{i}' -w` },
+  { id: "macos-xprotect-definition-update", bucket: "clean", why: "XProtect updates itself constantly and says so. The rule reads the service being unloaded or removed, not the word XProtect next to a version number.",
+    line: `<134>Aug 31 13:0{i}:00 mac0{i} softwareupdate: XProtect updated to version 218{i} - configuration data installed` },
 ];

@@ -991,7 +991,12 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects disabling of macOS built-in malware protection (XProtect) or Malware Removal Tool (MRT).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(XProtect.*disabled|MRT.*disabled|com\\.apple\\.security.*disable|malware.*removal.*tool.*stop|xprotect.*bypass)" },
+      // All five branches were prose, and `com.apple.security.*disable` was
+      // broad enough to match a log line about disabling almost anything under
+      // that reverse-DNS prefix. What turns XProtect or MRT off is a launchctl
+      // unload or bootout of the service, or its plist being disabled -- which
+      // is an act, and it is what this now reads.
+      { field: "message", operator: "regex", value: "(?i)((?:launchctl\\s+(?:unload|bootout|disable|remove)|defaults\\s+write|\\brm\\s+-\\w{0,3}f)[^\\n]{0,120}(?:com\\.apple\\.XProtect|com\\.apple\\.MRT|XProtect\\w{0,12}|\\bMRTd?\\b)|\\bXProtect\\w{0,12}\\b[^\\n]{0,60}(?:\\bunload|\\bdisabl|\\bstopped|\\bremoved|\\bkilled)|\\bMRTd?\\b[^\\n]{0,40}(?:\\bunload|\\bdisabl|\\bstopped|\\bremoved)|com\\.apple\\.XprotectFramework[^\\n]{0,80}(?:\\bdisabl|\\bunload|\\bremov))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1006,7 +1011,14 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects addition of login items via LSSharedFileList or SMJobBless for user-level persistence on macOS.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LSSharedFileList.*add|login.*item.*add.*suspicious|SMJobBless.*unauthori[sz]ed|com\\.apple\\.loginitems.*new.*entry|osascript.*login.*item.*add)" },
+      // Three of five branches were prose (login.*item.*add.*suspicious,
+      // SMJobBless.*unauthori[sz]ed, com.apple.loginitems.*new.*entry). The API
+      // names are the evidence and they did not need the adjective. SMJobBless
+      // is qualified rather than dropped: it is the supported way to install a
+      // privileged helper, so Docker and VMware both call it on a normal
+      // install -- what is not normal is calling it on a bundle staged in /tmp
+      // or Downloads.
+      { field: "message", operator: "regex", value: "(?i)(osascript[^\\n]{0,140}(?:make\\s+new\\s+login\\s+item|login\\s+item\\s+with\\s+properties)|LSSharedFileListInsertItemURL|SMLoginItemSetEnabled[^\\n]{0,60}(?:\\btrue\\b|\\bYES\\b|,\\s*1\\b)|\\bSMJobBless\\b[^\\n]{0,120}(?:/tmp/|/var/tmp/|/private/tmp/|/Users/Shared/|/Users/[^\\n/]{1,32}/Downloads/)|com\\.apple\\.backgroundtaskmanagement[^\\n]{0,80}(?:\\badded|\\bnew\\b|\\bmodif|\\bregister))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1017,11 +1029,20 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1547.015"],
   },
   {
-    name: "macOS Cron Job via Launchctl Abuse",
+    name: "macOS Launchctl Service Execution Abuse",
     description: "Detects use of launchctl to load malicious plists or manipulate launchd services on macOS.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(launchctl.*load.*suspicious|launchctl.*bootstrap.*malicious|launchctl.*submit.*exec|launchd.*plist.*exec.*http|launchctl.*load.*Temp)" },
+      // Renamed: the old name promised cron and the pattern never mentioned it
+      // -- every branch was about launchctl, which is T1569.001, a different
+      // thing from a crontab. All five branches were also prose
+      // (launchctl.*load.*suspicious, .*bootstrap.*malicious,
+      // launchd.*plist.*exec.*http), so the rule named a technique it could not
+      // detect. Loading a plist is what every Mac does at login, so the
+      // evidence is not the load: it is `launchctl submit` handing a shell or
+      // interpreter a command directly, or a load pointing at a world-writable
+      // staging directory.
+      { field: "message", operator: "regex", value: "(?i)(launchctl\\s+submit\\b[^\\n]{0,120}(?:/bin/sh|/bin/bash|/bin/zsh|\\bpython\\w{0,3}\\b|\\bcurl\\b|\\bosascript\\b|\\bruby\\b|\\bperl\\b|\\s-c\\s)|launchctl\\s+(?:load|bootstrap|enable|start)\\b[^\\n]{0,120}(?:/tmp/|/var/tmp/|/private/tmp/|/Users/Shared/|/Users/[^\\n/]{1,32}/(?:Downloads|Public)/))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

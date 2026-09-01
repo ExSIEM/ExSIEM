@@ -1033,7 +1033,21 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects creation of LaunchAgent or LaunchDaemon plist files used for persistence on macOS systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LaunchAgent.*plist.*created|LaunchDaemon.*plist.*created|~/Library/LaunchAgents/|/Library/LaunchDaemons/.*new.*file|com\\.apple\\..*plist.*modified.*unusual)" },
+      // Absorbs `macOS Plist Persistence Mechanism`: same technique T1543.001,
+      // same severity, same threshold, and near-identical prose --
+      // LaunchAgent.*plist.*created beside LaunchAgent.*plist.*new.*malicious.
+      // One plist raised two alerts. The path is read as a path now, with the
+      // [^\n/] run keeping the match to that directory's own entry. launchctl
+      // load is deliberately NOT write evidence: a first draft counted it, and
+      // `launchctl load -w /Library/LaunchAgents/com.zoom.updater.plist` then
+      // fired at high -- loading an agent that is already installed is what a
+      // Mac does at every login. Creating the plist is the act; loading one
+      // from /tmp belongs to `macOS Launchctl Service Execution Abuse`. The
+      // third condition excludes package-installer provenance, because Docker,
+      // Zoom, jamf and every backup agent write here legitimately.
+      { field: "message", operator: "regex", value: "(?i)/Library/(?:LaunchAgents|LaunchDaemons)/[^\\n/]{0,64}\\.plist\\b" },
+      { field: "message", operator: "regex", value: "(?i)(\\bcreated|\\bwritten|\\bnew\\s+file|\\bdropped|\\bmodif|\\bchmod|\\bchown|\\brenam|\\bplutil\\b|defaults\\s+write|\\btee\\b|>>|syscall=(?:82|87|257|263|316)|FileCreate|ES_EVENT_TYPE_NOTIFY_(?:CREATE|WRITE|RENAME|EXCHANGEDATA))" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bpkgutil\\b|\\bsoftwareupdate\\b|/usr/sbin/installer\\b|\\binstaller\\[|\\bPackageKit\\b|\\bmunki\\b|\\bjamf\\b|\\bMDM\\s+profile|\\bChef\\s+Client|\\bansible\\b|\\bpuppet\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1063,7 +1077,21 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects unexpected processes accessing the macOS Keychain, which stores passwords, certificates, and sensitive credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(security.*find-generic-password|security.*find-internet-password|keychain.*dump|chainbreaker|keychain.*unauthori[sz]ed.*access|OSX\\.KeyStealer)" },
+      // The name says unauthorized process and the pattern checked no process
+      // -- the third rule in this family whose label described something it
+      // never looked at. A bare `security find-generic-password` was raising
+      // CRITICAL, and that is what every macOS CI job runs to fetch its own
+      // deploy token. The first tightening then went one step too far and
+      // dropped a real shape the suite already held: `-wa` by an unsigned
+      // binary running out of a hidden directory. So the rule now reads the two
+      // things that actually separate harvesting from fetching -- the
+      // ALL-matching form of the flag, and the caller being unsigned or living
+      // in a dotted path -- alongside dump-keychain, chainbreaker, and the
+      // keychain file itself being copied or piped. OSX.KeyStealer is dropped:
+      // a bare malware product name detects the day the vendor names it and
+      // nothing after, and it was the one branch here that read a label rather
+      // than an act.
+      { field: "message", operator: "regex", value: "(?i)(security\\w{0,4}\\s+dump-keychain|\\bchainbreaker\\b|(?:login|System)\\.keychain(?:-db)?\\b[^\\n]{0,90}(?:\\bcp\\b|\\bcat\\b|\\bscp\\b|\\bcurl\\b|\\bbase64\\b|\\bxxd\\b|\\bzip\\b|\\bexfil)|find-(?:generic|internet)-password\\b[^\\n]{0,40}-(?:wa|aw)\\b|(?:keychain|find-(?:generic|internet)-password)[^\\n]{0,130}(?:\\bunsigned\\b|process=[^\\n]{0,40}/\\.[^\\n/ ]{1,24}/)|find-(?:generic|internet)-password[^\\n]{0,150}(?:\\|\\s{0,4}(?:base64|curl|nc\\b|mail|openssl)|>\\s{0,4}/|\\bfor\\s+\\w{1,12}\\s+in\\b|\\bwhile\\s+read\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1078,7 +1106,12 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects direct modification of the macOS Transparency, Consent, and Control (TCC) database to bypass privacy controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TCC\\.db.*modified|tcc.*database.*tampered|com\\.apple\\.TCC.*write|TCC.*bypass|privacy.*preferences.*modified)" },
+      // Dropped `privacy.*preferences.*modified`: that is a person granting an
+      // app the camera, which every Mac user does, and it was shipping at high
+      // on threshold 1. The technique is going AROUND the privacy UI -- writing
+      // TCC.db directly with sqlite, or resetting the whole database with
+      // tccutil -- so those are what is read now.
+      { field: "message", operator: "regex", value: "(?i)(TCC\\.db\\b[^\\n]{0,120}(?:\\bINSERT\\b|\\bUPDATE\\b|\\bDELETE\\b|\\bREPLACE\\s+INTO|\\bsqlite3?\\b|\\bwritten|\\bmodif|\\bchmod|\\bcp\\s)|\\bsqlite3?\\b[^\\n]{0,120}TCC\\.db\\b|tccutil\\s+reset\\b|com\\.apple\\.TCC/TCC\\.db[^\\n]{0,80}(?:\\bwrite|O_RDWR|\\bopen\\b[^\\n]{0,12}rw))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1089,11 +1122,19 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTechniqueIds: ["T1562.001"],
   },
   {
-    name: "macOS Dock Persistence via Dylib Injection",
+    name: "macOS Dylib Injection via DYLD Environment Variables",
     description: "Detects DYLIB injection into macOS applications or use of DYLD_INSERT_LIBRARIES for code injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DYLD_INSERT_LIBRARIES|dylib.*inject|OSX.*dylib.*hijack|@rpath.*malicious|install_name_tool.*suspicious|dylib.*sideload)" },
+      // Renamed: the old name said Dock and the pattern contained no dock, no
+      // Dock plist and nothing dock-specific -- it was generic dylib injection
+      // filed under a name an analyst searching for dock persistence would
+      // trust and an analyst searching for DYLD abuse would never find. Four of
+      // six branches were prose (dylib.*inject, OSX.*dylib.*hijack,
+      // @rpath.*malicious, install_name_tool.*suspicious).
+      // DYLD_INSERT_LIBRARIES with a dylib assigned to it is the one branch
+      // that was already evidence, and it stays.
+      { field: "message", operator: "regex", value: "(?i)(DYLD_INSERT_LIBRARIES[\\s:=]{1,3}[^\\n]{0,120}\\.dylib\\b|DYLD_(?:LIBRARY_PATH|FRAMEWORK_PATH|FALLBACK_LIBRARY_PATH)[\\s:=]{1,3}[^\\n]{0,100}(?:/tmp/|/var/tmp/|/private/tmp/|/Users/Shared/|/Users/[^\\n/]{1,32}/(?:Downloads|Public)/)|install_name_tool\\s+-change\\b[^\\n]{0,120}\\.dylib\\b|DYLD_INSERT_LIBRARIES\\b[^\\n]{0,80}(?:launchctl|osascript|\\bopen\\s+-a\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1108,7 +1149,12 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects manipulation of sudo timestamp files to maintain elevated privileges without re-authenticating.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sudo.*timestamp.*modified|/var/db/sudo.*touch|sudo.*-n.*exploit|sudo.*caching.*abuse|tty_tickets.*bypass)" },
+      // All five branches were prose -- sudo.*timestamp.*modified,
+      // sudo.*-n.*exploit, sudo.*caching.*abuse, tty_tickets.*bypass -- so the
+      // rule needed the log to have already named the abuse. The act is forging
+      // the timestamp file so a later sudo needs no password, or widening the
+      // window in sudoers so the ticket never expires.
+      { field: "message", operator: "regex", value: "(?i)((?:\\btouch\\b|\\bchmod\\b|\\bchown\\b|\\bcp\\s|\\bwrit|\\bcreated|\\bmodif)[^\\n]{0,80}/var/db/sudo\\b|/var/db/sudo(?:/ts)?/[^\\n]{0,48}(?:\\btouch|\\bmodif|\\bwritten|\\bcreated|syscall=(?:82|87|257|263|316))|/etc/sudoers[^\\n]{0,100}(?:timestamp_timeout\\s*=\\s*-1|!\\s*tty_tickets|tty_tickets\\s*=\\s*(?:false|off|0))|\\btty_tickets\\b[^\\n]{0,40}(?:\\bdisabl|\\bfalse\\b|\\boff\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

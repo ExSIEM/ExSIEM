@@ -136,6 +136,23 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1200.0 ─────────────────────────────────────────────────────────────
+  // The macOS family. One duplicate pair, and two rules whose NAMES described
+  // something their patterns never looked at — a class the name audit cannot
+  // catch, because it compares names to each other and never to behaviour.
+  //
+  // `macOS Cron Job via Launchctl Abuse` promised cron and mentioned it nowhere;
+  // every branch was launchctl, which is T1569.001 and not a crontab at all.
+  // `macOS Dock Persistence via Dylib Injection` promised the Dock and contained
+  // no dock, no Dock plist, nothing dock-specific — generic dylib injection
+  // filed under a name an analyst hunting dock persistence would trust and an
+  // analyst hunting DYLD abuse would never find. Both are renamed rather than
+  // retired: the detections are real, only the labels were wrong, and the old
+  // names map here so existing references still resolve.
+  "macOS Cron Job via Launchctl Abuse": "macOS Launchctl Service Execution Abuse",
+  "macOS Dock Persistence via Dylib Injection": "macOS Dylib Injection via DYLD Environment Variables",
+  "macOS Plist Persistence Mechanism": "macOS LaunchAgent / LaunchDaemon Persistence",
+
   // ── 2.1198.0 ─────────────────────────────────────────────────────────────
   // Two TRIPLICATE clusters, found by listing the library's rule names for one
   // technique instead of reading rules one at a time.

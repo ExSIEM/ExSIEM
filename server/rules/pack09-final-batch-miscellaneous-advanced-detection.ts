@@ -772,21 +772,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1543.002"],
   },
   {
-    name: "macOS Plist Persistence Mechanism",
-    description: "Detects malicious plist files added for macOS persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LaunchAgent.*plist.*new.*malicious|LaunchDaemon.*plist.*suspicious|~/Library/LaunchAgents.*new.*plist|/Library/LaunchDaemons.*new.*file|macOS.*plist.*persistence)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "macOS LaunchAgent/LaunchDaemon Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1543.001"],
-  },
-  {
     name: "Windows Startup Folder Persistence",
     description: "Detects files dropped in Windows Startup folders for persistence.",
     ruleType: "pattern_match",
