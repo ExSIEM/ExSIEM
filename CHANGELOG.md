@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1204.0] - 2026-09-01
+
+### Fixed
+- **`main` red since 2.1199.0.** `tests/verdict-fidelity.test.ts` pinned the `fortiweb-attack` corpus record to the `kv-generic` fallback parser. A dedicated `fortiweb-syslog` parser now claims it and produces the same `action: "block"` plus `sourceIp` and `category: waf`, so the pin — not the behaviour — was stale. Updated to the dedicated parser; the action assertion is unchanged.
+
+### Changed
+- This unblocks `typecheck-and-tests`, which aborted at that step (line 427 of the job) and so never reached the ~400 lines of later gates — among them `tests/platform-telemetry-scope.test.ts`, which had not executed in CI since it was introduced.
+
 ## [2.1203.0] - 2026-09-01
 
 ### Detection rules — the macOS family

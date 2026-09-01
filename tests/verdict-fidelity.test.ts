@@ -87,7 +87,14 @@ async function main() {
 
   console.log("\n=== each confirmed record now carries a canonical verdict ===");
   const CASES: Array<{ label: string; parser: string; action: string; why: string }> = [
-    { label: "fortiweb-attack", parser: "kv-generic", action: "block",
+    // The parser pin was `kv-generic`, the generic key=value fallback that used
+    // to claim this record. A purpose-built `fortiweb-syslog` parser now does,
+    // which is the right direction and not a regression: the ACTION this case
+    // exists to protect is still `block`, and the dedicated parser additionally
+    // recovers `sourceIp` and `category: waf` that the fallback dropped. Pinning
+    // the fallback made a better parser look like a defect and aborted the whole
+    // job at this step, masking every gate after it.
+    { label: "fortiweb-attack", parser: "fortiweb-syslog", action: "block",
       why: "FortiWeb's `Alert_Deny` means the WAF alerted AND denied — the request was refused, and a rule keying `block` could not see a single FortiWeb enforcement" },
     { label: "palo-alto-url", parser: "paloalto", action: "block",
       why: "PAN-OS URL filtering spells a block `block-url`, and the block matcher is anchored, so every blocked URL looked like an event with no outcome" },
