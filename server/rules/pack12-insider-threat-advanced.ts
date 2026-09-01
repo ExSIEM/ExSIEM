@@ -729,7 +729,16 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Threat hunting rule detecting anomalous Kerberos ticket patterns including unusual encryption types and lifetimes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kerberos.*RC4.*encrypt.*anomaly|TGT.*lifetime.*anomaly|Kerberos.*ticket.*unusual.*enctype|kerberos.*DES.*encrypt.*modern|Kerberos.*renewable.*anomaly.*lifetime|Kerberos.*forwardable.*TGT.*anomaly)" },
+      // All six branches needed the log to contain the word anomaly, unusual or
+      // modern -- a KDC writes none of them, so this hunting rule could not
+      // fire on anything. The anomaly it is named for has a concrete form: DES.
+      // Windows has shipped with DES disabled since 7 and Server 2008 R2, so a
+      // ticket issued with encryption type 0x1 or 0x3 in a live domain is
+      // either a deliberately downgraded account or somebody forcing a weaker
+      // ticket to crack offline. RC4 is deliberately NOT here -- it is common
+      // enough to be `Kerberoasting Attack Detected`'s volume problem, and
+      // duplicating it at medium would raise a second alert on the same event.
+      { field: "message", operator: "regex", value: "(?i)((?:^|\\D)476[89]\\D[^\\n]{0,240}(?:Ticket[\\s_-]?Encryption[\\s_-]?Type[\\s:=\"']{1,4}0x0?[13]\\b|enc(?:ryption)?[\\s_-]?type[\\s:=\"']{1,4}\"?(?:0x0?[13]\\b|DES))|Ticket[\\s_-]?Encryption[\\s_-]?Type[\\s:=\"']{1,4}0x0?[13]\\b[^\\n]{0,200}(?:^|\\D)476[89]\\D|\\bDES-CBC-(?:MD5|CRC)\\b|msDS-SupportedEncryptionTypes[^\\n]{0,40}[\\s:=]\\s*\"?(?:1|2|3)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 15,
@@ -744,7 +753,16 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Threat hunting rule detecting PowerShell executing from unusual parent processes or with unusual characteristics.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell.*unusual.*parent|powershell.*NoProfile.*hidden.*encode|powershell.*spawned.*from.*browser|powershell.*from.*word.*excel|powershell.*constrained.*language.*bypass|powershell.*execution.*policy.*bypass.*unusual)" },
+      // All six branches were prose ending in unusual, bypass or a product name
+      // joined by .* -- powershell.*from.*word.*excel needed those four tokens
+      // in that order. The context this rule is named for is the PARENT, and it
+      // is readable directly. Office parents are deliberately absent: `Office
+      // VBA Macro Runs External Command` owns that lane at critical, and
+      // repeating it here at high would double-alert one macro. What is left is
+      // the parents nothing else claims -- a browser, a mail client, a PDF
+      // reader, a Java runtime, an archiver -- plus the language-mode escape,
+      // which is the actual bypass rather than the word.
+      { field: "message", operator: "regex", value: "(?i)((?:chrome|msedge|iexplore|firefox|brave|outlook|acrord32|acrobat|javaw?|winrar|7zfm|winzip)\\.exe[^\\n]{0,150}(?:powershell|pwsh)(?:\\.exe)?\\b|(?:powershell|pwsh)\\.exe[^\\n]{0,150}(?:Parent\\w{0,8}|parent[\\s_-]?process)[\\s:=\"']{1,4}[^\\n]{0,70}(?:chrome|msedge|iexplore|firefox|outlook|acrord32|acrobat|javaw?|winrar)\\.exe|ConstrainedLanguage[^\\n]{0,70}(?:bypass|FullLanguage)|LanguageMode[\\s:=]{1,4}\\s*[\"']?FullLanguage)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -777,7 +795,16 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Threat hunting hypothesis for cross-process memory reads that could indicate credential dumping or code injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ReadProcessMemory.*lsass|cross.*process.*memory.*read.*anomaly|OpenProcess.*PROCESS_VM_READ.*lsass|ReadProcessMemory.*sensitive.*process|VirtualQueryEx.*foreign.*process|cross.*process.*read.*hunt)" },
+      // Two branches were real and four were prose ending in anomaly, sensitive
+      // or hunt. Both real ones named lsass -- which `LSASS Process Memory
+      // Accessed` already owns at critical, so this rule was a lower-severity
+      // echo of it. Rewritten to the cross-process reads that rule does NOT
+      // cover: a browser or password manager being read by another process.
+      // Chrome's cookie and login-data decryption keys live in its own memory,
+      // and a KeePass or ssh-agent process holds the vault unlocked, so a
+      // foreign handle asking for VM_READ against one of them is the same
+      // technique aimed somewhere no other rule looks.
+      { field: "message", operator: "regex", value: "(?i)((?:ReadProcessMemory|VirtualQueryEx|PROCESS_VM_READ|GrantedAccess[\\s:=\"']{1,4}0x1[04]1[08])[^\\n]{0,200}(?:chrome|msedge|firefox|brave|opera|keepass\\w{0,4}|1password|bitwarden|dashlane|lastpass|ssh-agent|pageant|putty)\\.exe|(?:chrome|msedge|firefox|brave|keepass\\w{0,4}|1password|bitwarden|ssh-agent|pageant)\\.exe[^\\n]{0,200}(?:ReadProcessMemory|VirtualQueryEx|PROCESS_VM_READ|GrantedAccess[\\s:=\"']{1,4}0x1[04]1[08]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

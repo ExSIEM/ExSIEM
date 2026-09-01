@@ -498,11 +498,19 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects modifications to CI/CD build pipelines that could indicate supply chain compromise.",
     ruleType: "pattern_match",
     conditions: [
-      // Nearly every branch waited for a product to state a conclusion, so the
-      // rule's real coverage was a sliver of what its name promised. What the
-      // system actually records is added; the verdict branches stay, because a
-      // product that genuinely does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)((\\.gitlab-ci\\.yml|Jenkinsfile|\\.github/workflows|azure-pipelines\\.yml|buildspec\\.yml|\\.circleci/config)[^\\n]{0,60}(modif|chang|updat|commit|push)|(build|pipeline|artifact)[^\\n]{0,30}(tamper|unsigned|signature[^\\n]{0,20}(fail|invalid|mismatch))|curl[^\\n]{0,60}\\|\\s*(ba)?sh|self-?hosted[\\s_-]?runner[^\\n]{0,30}(unregistered|unknown|new)|(cosign|in-toto|SLSA|provenance)[^\\n]{0,30}(fail|invalid|missing))" },
+      // The curl-pipe-shell branch was unscoped, so ANY `curl ... | sh`
+      // anywhere in the estate raised a CRITICAL titled Software Build Pipeline
+      // Tampering. It was caught firing on a macOS launchctl persistence
+      // command, where the title actively misled triage. Piping a fetch into a
+      // shell IS a supply-chain smell, so the branch stays -- it now requires a
+      // build context on the same record, and reads BOTH directions because the
+      // false-positive bench evaluates a message condition against a haystack
+      // that appends `application` and `hostname` AFTER the message, so a
+      // parsed Jenkins log puts its own name to the RIGHT of the command. Both
+      // directions fit only because the signature check folded into the
+      // provenance branch instead of being spelled twice; the shape gate caps a
+      // condition at 500 characters.
+      { field: "message", operator: "regex", value: "(?i)((gitlab-ci|Jenkinsfile|workflows|azure-pipelin|buildspec|circleci)[^\\n]{0,60}(modif|chang|updat|commit|push)|(build|pipeline|artifact)[^\\n]{0,30}(tamper|unsigned)|curl[^\\n]{0,50}\\|\\s{0,4}(ba)?sh\\b[^\\n]{0,160}(jenkins|gitlab|circleci|\\brunner|\\bpipeline\\b)|(jenkins|gitlab|circleci|\\brunner|\\bpipeline\\b)[^\\n]{0,60}curl[^\\n]{0,50}\\|\\s{0,4}(ba)?sh\\b|self-?hosted[\\s_-]?runner[^\\n]{0,30}(unregist|unknown|new)|(cosign|in-toto|SLSA|provenance|signature)[^\\n]{0,30}(fail|invalid|missing|mismatch))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

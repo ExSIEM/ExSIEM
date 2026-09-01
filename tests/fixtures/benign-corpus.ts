@@ -1812,4 +1812,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 15:0{i}:00 web0{i} app: computed md5 checksum for upload: 9e107d9d372bb6826bd81d3542a419d{i} verified` },
   { id: "threat-briefing-names-techniques", bucket: "clean", why: "A quarterly briefing names the techniques it is about, and reports zero detections. Both survivors raised on this in testing — a rule that reads a NAME reads it in the report ABOUT the name — which is why both carry a report guard.",
     line: `<134>Aug 31 15:0{i}:00 soc01 recordedfuture: threat briefing - Kerberoasting and pass-the-hash remain the top AD techniques this quarter, 0 detections in your estate` },
+
+  // ── 2.1209.0 — the Hypothesis family, and a mis-titled critical ────────
+  { id: "kerberos-aes-tgt", bucket: "clean", why: "An AES TGT (0x12) is the healthy modern case. The rewritten hunt reads DES specifically — Windows has shipped with DES disabled since 7 and Server 2008 R2 — and deliberately leaves RC4 alone, because that is the Kerberoasting rule's volume problem and duplicating it here would double-alert.",
+    line: `<134>Aug 31 16:0{i}:00 dc0{i} security: EventID=4768 Kerberos TGT requested Account=user{i} TicketEncryptionType=0x12 TicketOptions=0x40810010` },
+  { id: "powershell-from-explorer", bucket: "clean", why: "A person opening PowerShell from Explorer. The rewritten rule reads the PARENT, and explorer is not in the list — the list is the parents nothing else claims: browsers, mail, PDF readers, Java, archivers.",
+    line: `<134>Aug 31 16:0{i}:00 win1{i} sysmon: Process Create Image: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe ParentImage: C:\\Windows\\explorer.exe CommandLine: powershell Get-Process` },
+  { id: "edr-opens-chrome-query-only", bucket: "clean", why: "An EDR sensor opens browser processes constantly, but with a query-only access mask (0x1000). The rule reads the masks that include VM_READ, not the handle itself.",
+    line: `<134>Aug 31 16:0{i}:00 win1{i} sysmon: ProcessAccess SourceImage: C:\\Program Files\\EDR\\sensor.exe TargetImage: C:\\Program Files\\Google\\Chrome\\chrome.exe GrantedAccess: 0x1000` },
+  { id: "operator-curl-pipe-sh", bucket: "clean", why: "An operator installing Docker at a terminal. The curl-pipe-shell branch used to be unscoped, so this raised a CRITICAL titled Software Build Pipeline Tampering — it was caught firing on a macOS launchctl command, where the title actively misled triage. It now needs a build context on the same record.",
+    line: `<134>Aug 31 16:0{i}:00 mac0{i} shell: curl -fsSL https://get.docker.com | sh` },
+  { id: "powershell-pipe-measure", bucket: "clean", why: "An ordinary PowerShell pipeline. Nothing here is a parent, a language-mode escape, or a fetch into a shell.",
+    line: `<134>Aug 31 16:0{i}:00 win1{i} powershell: powershell -Command Get-ChildItem C:\\Users -Recurse | Measure-Object` },
+  { id: "jenkins-stage-success", bucket: "clean", why: "A CI stage finishing. The build context alone is not the detection — this decoy is what proves the curl half is still required.",
+    line: `<134>Aug 31 16:0{i}:00 build0{i} jenkins: pipeline stage 'test' completed successfully in 4m1{i}s` },
 ];

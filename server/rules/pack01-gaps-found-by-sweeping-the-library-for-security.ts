@@ -222,22 +222,13 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "A process opened a handle to lsass.exe with memory-read rights — the core credential-dumping primitive behind Mimikatz, procdump, comsvcs.dll and most infostealers, regardless of the tool name on disk.",
     ruleType: "pattern_match",
     conditions: [
-      // The second condition used to accept the bare tokens `process access` and
-      // `granted access`, so EVERY Sysmon event 10 naming lsass fired it -- and
-      // Windows opens a handle to lsass constantly: wininit, svchost, the AV engine,
-      // Task Manager drawing its process list. Measured on a benign wininit handle
-      // at GrantedAccess 0x1000, it alerted at critical.
-      //
-      // 0x1000 is PROCESS_QUERY_LIMITED_INFORMATION -- it cannot read a byte of
-      // memory. Dumping credentials requires PROCESS_VM_READ (0x0010), which is what
-      // makes 0x1010 / 0x1410 / 0x1438 the masks worth waking someone for. The
-      // access mask IS the discriminator, and the rule now reads it, along with the
-      // dump tooling and techniques that do not need one.
-      //
-      // `\bhandle\b` and `open process` also went: both appear in ordinary text
-      // beside the word lsass, and neither says anything about what was accessed.
+      // ReadProcessMemory added to the evidence condition. It was the one
+      // branch `Hypothesis: Cross-Process Memory Reads` carried that this rule
+      // did not, and lsass beside a ReadProcessMemory call is exactly what this
+      // rule exists for -- so it belongs here at critical rather than in a
+      // hunting rule at high.
       { field: "message", operator: "regex", value: "(?i)\\blsass" },
-      { field: "message", operator: "regex", value: "(?i)(\\b0x1010\\b|\\b0x1410\\b|\\b0x1418\\b|\\b0x1438\\b|\\b0x143a\\b|\\b0x1f[13]fff\\b|\\b0x1fffff\\b|granted\\s?access[^\\n]{0,6}0x[0-9a-f]{0,3}1[04]1[08]\\b|createremotethread|mini\\s?dump|MiniDumpWriteDump|\\bcomsvcs|\\bprocdump|\\bnanodump|\\bdumpert|\\bhandlekatz|\\bsekurlsa|\\bmimikatz|\\bwce\\b|\\bdump\\b|lsass\\.dmp|PROCESS_VM_READ|task\\s?manager)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b0x1010\\b|\\b0x1410\\b|\\b0x1418\\b|\\b0x1438\\b|\\b0x143a\\b|\\b0x1f[13]fff\\b|\\b0x1fffff\\b|granted\\s?access[^\\n]{0,6}0x[0-9a-f]{0,3}1[04]1[08]\\b|createremotethread|mini\\s?dump|MiniDumpWriteDump|ReadProcessMemory|\\bcomsvcs|\\bprocdump|\\bnanodump|\\bdumpert|\\bhandlekatz|\\bsekurlsa|\\bmimikatz|\\bwce\\b|\\bdump\\b|lsass\\.dmp|PROCESS_VM_READ|task\\s?manager)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
