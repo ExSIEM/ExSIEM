@@ -3,6 +3,73 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1211.0] - 2026-09-01
+
+### Detection rules — the Hypothesis family
+
+Four threat-hunting rules ship under a `Hypothesis:` prefix. Three of the four
+could not fire on anything: every branch needed the log to contain the word
+*anomaly*, *unusual*, *sensitive* or *hunt*, and no product writes those about
+itself. They are rewritten rather than retired — the family is deliberate, and
+each rule names a real hunt.
+
+- **`Hypothesis: Kerberos Ticket Anomaly Hunt`** wanted
+  `kerberos.*RC4.*encrypt.*anomaly`. The anomaly it is named for has a concrete
+  form: **DES**. Windows has shipped with DES disabled since 7 and Server 2008
+  R2, so a ticket issued with encryption type `0x1` or `0x3` in a live domain is
+  either a deliberately downgraded account or somebody forcing a weaker ticket to
+  crack offline. RC4 is deliberately *not* here — it is `Kerberoasting Attack
+  Detected`'s volume problem, and duplicating it at medium would raise a second
+  alert on the same event.
+- **`Hypothesis: Unusual PowerShell Execution Context`** wanted
+  `powershell.*from.*word.*excel` — four tokens in that order. The context it is
+  named for is the **parent**, and that is readable directly. Office parents are
+  deliberately absent: `Office VBA Macro Runs External Command` owns that lane at
+  critical. What is left is the parents nothing else claims — a browser, a mail
+  client, a PDF reader, a Java runtime, an archiver — plus the language-mode
+  escape, which is the actual bypass rather than the word "bypass".
+- **`Hypothesis: Cross-Process Memory Reads`** had two real branches and four
+  prose ones, and both real branches named `lsass` — which `LSASS Process Memory
+  Accessed` already owns at critical, so this rule was a lower-severity echo. It
+  now reads the cross-process half that rule does *not* cover: a VM_READ handle
+  onto a browser or a password manager. Chrome holds its cookie-decryption key in
+  its own memory, and a KeePass or ssh-agent process holds the vault unlocked.
+- **`Hypothesis: Lateral Movement via Trusted Binary`** was already evidence-based
+  and is unchanged.
+
+`ReadProcessMemory` was added to **`LSASS Process Memory Accessed`** — the one
+branch the Cross-Process rule carried that the LSASS rule lacked. It belongs
+there at critical rather than in a hunting rule at high.
+
+### A critical alert with the wrong title
+
+**`Software Build Pipeline Tampering`** matched `curl … | sh` with no scope at
+all, so *any* fetch piped into a shell anywhere in the estate raised a
+**critical** under a build-pipeline title. It was caught firing on a macOS
+launchctl persistence command, where the title actively misled triage.
+
+Piping a fetch into a shell is a real supply-chain smell, so the branch stays —
+it now requires a build context on the same record, and reads **both directions**
+because the false-positive bench evaluates a `message` condition against a
+haystack that appends `application` and `hostname` *after* the message, so a
+parsed Jenkins log puts its own name to the right of the command. Both directions
+fit under the shape gate's 500-character cap only because the signature check
+folded into the provenance branch instead of being spelled twice.
+
+The first scoping was too tight and broke a scenario the suite already held:
+a CI host is called `ci-runner01`, and `\brunner\b` fails on the trailing digits.
+
+### Gates
+
+- Detection efficacy **1,110 → 1,118 scenarios**, all detected (floor 636).
+- Benign corpus **+6 decoys**; false-positive rate **0.00%**. Shown to fail:
+  restoring the unscoped `curl | sh` fires the operator decoy **100/100** at
+  critical.
+- **Prose-chain ratchet 664 → 661**, shown to fail at 660.
+- Alert multiplicity **1.44 → 1.43** with coverage **1,020 → 1,027**.
+- **PROVEN crosses 50% for the first time** — 676 of 1,350 rules have a real
+  attack line that fires them and no clean traffic that does.
+
 ## [2.1210.0] - 2026-09-01
 
 ### Fixed
