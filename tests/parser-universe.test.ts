@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 354;    // may only grow
+  const FIXED_FLOOR = 358;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9573,6 +9573,93 @@ const covered = new Set<string>();
   const nmPort: any = parseLogLine("nmap 22/tcp open ssh OpenSSH 8.9p1 on 10.20.4.15");
   ok(/22\/(tcp|open)/.test(String(nmPort?.message)),
     `3dm: a stated port is still reported (got ${nmPort?.message})`);
+}
+
+// ── 3dn. A key asserted with no value ───────────────────────────────────────
+//
+// Swept every realistic record for a COMPOSED message — one the parser built,
+// not one it echoed — containing `key=` with nothing after it. Each is a
+// template interpolating a field the record does not carry, and the result
+// asserts a key while supplying no value: a reader cannot tell "the record had
+// no rule" from "the rule's name is empty", and a search for `rule=(\S+)` finds
+// a key that matches nothing. 18 across 17 parsers; the class is already in the
+// ledger and this clears the remainder.
+//
+// The sweep excludes the generator's probe lines, and requires the raw NOT to
+// contain the same empty assignment — otherwise the parser is echoing, not
+// composing, and the blank is the vendor's.
+{
+  // Azure Firewall's diagnostic shape puts the whole 5-tuple in prose. The
+  // protocol is stated there too ("TCP request from …") and only
+  // `props.protocol` was consulted, so the column was empty and the message
+  // rendered a doubled space where it belonged — the gap that led here. The
+  // shape also carries no rule name, and `rule=` was printed anyway.
+  const azfw: any = parseLogLine(JSON.stringify({
+    resourceId: "/SUBSCRIPTIONS/8F4A2C1D/RESOURCEGROUPS/RG-NET/PROVIDERS/MICROSOFT.NETWORK/AZUREFIREWALLS/FW-HUB",
+    category: "AzureFirewallNetworkRule", operationName: "AzureFirewallNetworkRuleLog",
+    time: "2026-08-08T09:14:02.0000000Z",
+    properties: { msg: "TCP request from 10.4.0.21:44122 to 203.0.113.90:443. Action: Deny." } }));
+  ok(azfw?.protocol === "tcp",
+    `3dn: the protocol the prose states (got ${azfw?.protocol})`);
+  ok(!/rule=(\s|$)/.test(String(azfw?.message)) && !/ {2,}/.test(String(azfw?.message)),
+    `3dn: no bare rule= and no gap (got ${JSON.stringify(azfw?.message)})`);
+  // …and the structured shape that DOES name a rule still prints it.
+  const azfwRule: any = parseLogLine(
+    "azfw-hub AzureFirewall rule_collection=Coll1 rule=DenyRDP action=Deny "
+    + "src_ip=10.0.1.5 dst_ip=10.0.2.9 port=3389 protocol=TCP");
+  ok(/rule=DenyRDP/.test(String(azfwRule?.message)) && /collection=Coll1/.test(String(azfwRule?.message)),
+    `3dn: a stated rule is still printed (got ${azfwRule?.message})`);
+
+  // Sophos states what the event IS in `name=` — "email passed", "Packet
+  // dropped" — and it reached nothing, while `dst=` printed empty on an email
+  // record, which has a sender and a recipient rather than a destination host.
+  const sophos: any = parseLogLine(
+    '2026-07-02T14:03:15+00:00 sophos-eg mail[3344]: id="1201" severity="info" sys="Email" '
+    + 'sub="smtp" name="email passed" srcip="203.0.113.150" from="noreply@service.example" '
+    + 'to="user@example.com"');
+  ok(/name="email passed"/.test(String(sophos?.message)),
+    `3dn: the gateway's own words for the event (got ${sophos?.message})`);
+  ok(!/dst=(\s|$)/.test(String(sophos?.message)),
+    `3dn: …and no empty destination (got ${JSON.stringify(sophos?.message)})`);
+
+  // HUMAN Security is a bot-mitigation product: it exists to say whether it
+  // blocked, and `action: "block"` sat in the record while the verdict column
+  // stayed empty.
+  const human: any = parseLogLine(JSON.stringify({
+    vendor: "human-security", product: "Bot Defender", timestamp: "2026-08-01T10:00:00Z",
+    event_type: "mitigation", severity: "high", action: "block",
+    bot_type: "automated_browser", src_ip: "203.0.113.44", host: "www.shop.example.com",
+    uri: "/api/v2/login", score: 98,
+    message: "Bot Defender blocked a credential-stuffing burst" }));
+  ok(human?.action === "block",
+    `3dn: a mitigated bot burst states its verdict (got ${human?.action})`);
+  ok(human?.fields?.findingType === "automated_browser" && human?.fields?.riskScore === 98,
+    `3dn: …with what it was and how sure (got ${JSON.stringify(human?.fields)})`);
+
+  // The class itself: no realistic record may produce a composed `key=` with
+  // nothing after it. This is the assertion that keeps the other 17 fixed.
+  {
+    const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+    const offenders: string[] = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+      for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+        const line = typeof c === "string" ? c : c?.line;
+        if (typeof line !== "string") continue;
+        if (/src_ip=203\.0\.113\.5[^\n]{0,40}dst_ip=10\.0\.0\.8/.test(line)) continue;
+        if (/"v1"|=v1\b|"x"/.test(line) || /^gen-/.test(String((c as any)?.label ?? ""))) continue;
+        let r: any; try { r = parseLogLine(line); } catch { continue; }
+        const m = String(r?.message ?? "");
+        for (const mm of m.matchAll(/\b([A-Za-z_][\w.-]{1,24})=(?=\s|$)/g)) {
+          if (new RegExp(`\\b${mm[1]}=(?=\\s|$)`).test(line)) continue;   // echoed, not composed
+          offenders.push(`${r?.parserUsed}: ${mm[1]}=`);
+        }
+      }
+    }
+    ok(offenders.length === 0,
+      `3dn: no composed message asserts a key with no value (${[...new Set(offenders)].slice(0, 8).join(", ")})`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

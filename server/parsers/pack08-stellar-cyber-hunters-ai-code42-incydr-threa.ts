@@ -138,7 +138,9 @@ export function parseCode42IncydrSyslog(line: string): NormalizedLog | null {
     source: "code42-incydr",
     level: sev >= 80 ? "error" : sev >= 50 ? "warn" : "info",
     category: "dlp",
-    message: `[Code42] ${evType || "event"} id=${eventId || ""} user=${user || ""} file=${file || ""} dest=${dest || ""}`,
+    message: [`[Code42] ${evType || "event"}`,
+              eventId ? `id=${eventId}` : "", user ? `user=${user}` : "",
+              file ? `file=${file}` : "", dest ? `dest=${dest}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     action: /exfiltration|upload|sync/i.test(evType || "") ? "deny" : "allow",
     rawLine: line,
@@ -1206,6 +1208,23 @@ export function parseHumanSecurityJson(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      // A bot-mitigation product exists to say whether it BLOCKED, and
+      // `action: "block"` sat in the record while the verdict column stayed
+      // empty — so a rule for blocked bot traffic could not see a mitigated
+      // credential-stuffing burst. Reported, not inferred: this is the
+      // product's own word.
+      action: /^(block|blocked|deny|denied|mitigat\w*|captcha|challenge)$/i.test(String(obj.action ?? ""))
+        ? "block"
+        : /^(allow|allowed|pass|passed|permit\w*)$/i.test(String(obj.action ?? ""))
+          ? "allow" : undefined,
+      fields: {
+        ...(obj.bot_type ? { findingType: String(obj.bot_type).slice(0, 64) } : {}),
+        ...(obj.uri ? { requestUrl: String(obj.uri).slice(0, 400) } : {}),
+        ...(typeof obj.score === "number" ? { riskScore: obj.score } : {}),
+        ...(obj.user_agent ? { userAgent: String(obj.user_agent).slice(0, 300) } : {}),
+        ...(/^(block|blocked|deny|denied|mitigat\w*)$/i.test(String(obj.action ?? ""))
+          ? { outcome: "blocked" } : {}),
+      },
       rawLine: line,
       parserUsed: "parseHumanSecurityJson",
     };

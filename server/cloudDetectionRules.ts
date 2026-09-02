@@ -922,7 +922,19 @@ const GCP_RULES: CloudRule[] = [
     outputCategory: "Data Exposure",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "storage.setIamPolicy" },
+      // GCP DOES NOT EMIT `storage.setIamPolicy`. A bucket IAM change is logged
+      // by Cloud Storage as methodName `storage.setIamPermissions` — so this
+      // rule, shipped at CRITICAL, could not fire on the event it is named for.
+      // Verified against the real audit shape: a line carrying
+      // request.policy.bindings[].members = ["allUsers"] parses to the message
+      // "storage.setIamPermissions  allUsers", which the old condition missed
+      // on its first token while the second matched.
+      //
+      // All three spellings are accepted rather than swapping one for another:
+      // the resource-manager and IAM services log setIamPolicy against buckets
+      // in some paths, and being right about which is which is not worth a
+      // critical detection.
+      { field: "message", operator: "regex", value: "(?i)storage\\.(?:setIamPermissions|setIamPolicy|buckets\\.setIamPolicy)" },
       { field: "message", operator: "contains", value: "allUsers" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-002", threshold: 1 },
