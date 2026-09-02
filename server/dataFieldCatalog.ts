@@ -1277,11 +1277,18 @@ export const BUILT_IN_DATA_FIELDS: BuiltInDataField[] = [
  * column (np.<path>), which makes every catalog field queryable in ExQL
  * without a per-field alias entry.
  */
-export const ECS_DOTTED_FIELD_FAMILIES: ReadonlySet<string> = new Set(
-  BUILT_IN_DATA_FIELDS
+export const ECS_DOTTED_FIELD_FAMILIES: ReadonlySet<string> = new Set([
+  ...BUILT_IN_DATA_FIELDS
     .filter((f) => f.fieldName.includes(".") && !f.fieldName.startsWith("@"))
     .map((f) => f.fieldName.split(".")[0].toLowerCase()),
-);
+  // Dotless object-typed fields are families too: `labels.<key>` is where the
+  // normalizer's residual harvest puts vendor pairs a parser matched but did
+  // not lift (see logNormalizer.ts), so `where labels.rule_id = ...` must
+  // route to np.labels.rule_id just like any catalogued family.
+  ...BUILT_IN_DATA_FIELDS
+    .filter((f) => f.dataType === "object" && !f.fieldName.includes("."))
+    .map((f) => f.fieldName.toLowerCase()),
+]);
 
 /** Catalog size — used by the seed route's response and the docs gate. */
 export const BUILT_IN_DATA_FIELD_COUNT = BUILT_IN_DATA_FIELDS.length;

@@ -3599,9 +3599,11 @@ export const dataFields = pgTable("data_fields", {
   usageCount: integer("usage_count").default(0), // How often used in rules
   lastSeenAt: timestamp("last_seen_at"), // Last time detected in logs
   
-  // Source tracking (for AI-detected fields)
-  detectedBy: text("detected_by", { 
-    enum: ["manual", "ai", "import", "system"] 
+  // Source tracking (for AI- and discovery-detected fields).
+  // "discovered" = registered by server/fieldDiscovery.ts from sampled
+  // normalized payloads (text enum — TypeScript-only, no migration).
+  detectedBy: text("detected_by", {
+    enum: ["manual", "ai", "import", "system", "discovered"]
   }).default("manual"),
   detectedFromSource: text("detected_from_source"), // Log source that first detected this field
   

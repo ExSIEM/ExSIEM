@@ -192,6 +192,15 @@ jobs:
       # client page's category rendering, and ExQL's dotted-path routing.
       - name: Data-field catalog (well-formed, seeded from source, renderable, ExQL-queryable, README count)
         run: npx tsx tests/data-fields-catalog.test.ts
+      # Source-aware discovery registers only ExQL-queryable, typed, capped
+      # fields; the extraction/inference machinery is pure and pinned here.
+      - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)
+        run: npx tsx tests/field-discovery.test.ts
+      # A rule naming a field nothing resolves is silent coverage: it seeds,
+      # shows active, and can never fire. Checked with the realtime engine's
+      # own resolver against a probe event carrying every catalog path.
+      - name: Rule fields resolve (every shipped rule's condition/groupBy/uniqueField)
+        run: npx tsx tests/rule-fields-resolve.test.ts
       # The page-walk's own verdict logic. It only runs with a built dist/, a
       # seeded database and a real browser, so its judgement is unexercised
       # everywhere else — and it has already been wrong in both directions on

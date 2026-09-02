@@ -66,6 +66,7 @@ import {
   DATA_FIELD_DATA_TYPES
 } from "@shared/schema";
 import { BUILT_IN_DATA_FIELDS } from "../dataFieldCatalog";
+import { discoverFieldsForTenant } from "../fieldDiscovery";
 import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 import { invalidateCaseSlaPolicyCache } from "../caseRoutes";
 
@@ -5300,7 +5301,7 @@ const dataFieldSchema = z.object({
   cimFieldName: z.string().max(255).optional(),
   isBuiltIn: z.boolean().optional().default(false),
   isEnabled: z.boolean().optional().default(true),
-  detectedBy: z.enum(['manual', 'ai', 'import', 'system']).optional().default('manual'),
+  detectedBy: z.enum(['manual', 'ai', 'import', 'system', 'discovered']).optional().default('manual'),
   detectedFromSource: z.string().max(255).optional(),
   sampleValues: z.array(z.unknown()).optional(),
   validationPattern: z.string().max(500).optional()
@@ -5536,6 +5537,28 @@ router.post("/data-fields/seed", isAuthenticated, requireContentDev, enforceTena
   } catch (error: any) {
     siemLog.error(`Error seeding data fields: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to seed data fields" });
+  }
+});
+
+// Source-aware field discovery (v85 assessment, workstream 2): sample the
+// tenant's recent normalized payloads and register non-catalog paths as
+// tenant-local `discovered` fields — typed, sampled, provenance-tagged, and
+// capped per tenant. Runs on demand; never on the ingest hot path.
+router.post("/data-fields/discover", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId ?? null;
+    const sampleSize = Number((req.body as any)?.sampleSize) || undefined;
+    const result = await discoverFieldsForTenant(tenantId, { sampleSize });
+    res.json({
+      success: true,
+      message: result.discovered > 0
+        ? `Discovered ${result.discovered} new fields from ${result.scanned} sampled logs`
+        : `No new fields found in ${result.scanned} sampled logs (${result.skippedExisting} already catalogued)`,
+      ...result,
+    });
+  } catch (error: any) {
+    siemLog.error(`Error discovering data fields: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to discover data fields" });
   }
 });
 

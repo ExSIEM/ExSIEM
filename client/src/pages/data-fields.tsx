@@ -297,6 +297,26 @@ export default function DataFields() {
     }
   });
 
+  const discoverMutation = useMutation({
+    mutationFn: async () => {
+      return apiJson("/api/siem/data-fields/discover", "POST", {});
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      toast({
+        title: "Discovery complete",
+        description: data.message || `Discovered ${data.discovered} fields`
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to discover data fields",
+        variant: "destructive"
+      });
+    }
+  });
+
   const resetForm = () => {
     setFormData({
       fieldName: "",
@@ -433,6 +453,22 @@ export default function DataFields() {
               )}
               {fields.some(f => f.isBuiltIn) ? "Update Standard Fields" : "Seed Standard Fields"}
             </Button>
+            {/* Source-aware discovery: samples recent logs and registers
+                normalized-payload paths the catalog doesn't cover. */}
+            <Button
+              variant="outline"
+              onClick={() => discoverMutation.mutate()}
+              disabled={discoverMutation.isPending}
+              className="border-orange-700 text-orange-400 hover:bg-orange-900/20"
+              data-testid="btn-discover-fields"
+            >
+              {discoverMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Search className="h-4 w-4 mr-2" />
+              )}
+              Discover From Logs
+            </Button>
             <Button 
               onClick={() => setIsCreateDialogOpen(true)}
               className="bg-blue-600 hover:bg-blue-700"
@@ -484,9 +520,9 @@ export default function DataFields() {
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-slate-400 text-sm">AI Detected</p>
+                  <p className="text-slate-400 text-sm">Auto-Detected</p>
                   <p className="text-2xl font-bold text-white">
-                    {fields.filter(f => f.detectedBy === 'ai').length}
+                    {fields.filter(f => f.detectedBy === 'ai' || f.detectedBy === 'discovered').length}
                   </p>
                 </div>
                 <Cpu className="h-8 w-8 text-orange-400" />
@@ -618,6 +654,11 @@ export default function DataFields() {
                             {field.detectedBy === 'ai' && (
                               <Badge variant="outline" className="text-xs border-orange-500/30 text-orange-400">
                                 AI Detected
+                              </Badge>
+                            )}
+                            {field.detectedBy === 'discovered' && (
+                              <Badge variant="outline" className="text-xs border-amber-500/30 text-amber-400">
+                                Discovered
                               </Badge>
                             )}
                           </div>
