@@ -166,6 +166,8 @@ jobs:
         run: npx tsx tests/dashboard-section-nav.test.ts
       - name: Fleet node-stats poll (every fleet poll target exists and answers the cluster-key credential; manager stats are in-process)
         run: npx tsx tests/fleet-node-stats-poll.test.ts
+      - name: Client routes resolve (every /api path the frontend/agent references is a registered route; widget dataSources served; ai-regenerate persists)
+        run: npx tsx tests/client-routes-resolve.test.ts
       - name: Syslog SO_RCVBUF clamp is visible (kernel drops are named, not silent)
         run: npx tsx tests/syslog-rcvbuf-clamp-visibility.test.ts
       - name: Unknown-source recovery (PRI-less headers, body hostnames and the sender fallback replace source='unknown')

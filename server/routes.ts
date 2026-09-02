@@ -210,7 +210,6 @@ import { getAllThreatActors, getThreatActorById, attributeThreatActors } from '.
 import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { isPrivateHost, isMetadataHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch, privateOutboundAllowed } from './lib/ssrfGuard';
 import { authenticateForwarder, generateForwarderSecret } from './forwarderAuth';
-import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
 import { resolveGrantedCapabilities, newAgentRun, computePolicyHash } from './aiAgentIdentity';
@@ -17012,7 +17011,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         
         analysis.widgets = newWidgets;
         analysis.reasoning = `Added requested components to existing dashboard: ${promptLower}`;
-        analysis.tokensUsed = Math.floor(30 + prompt.length * 0.1);
+        // tokensUsed stays 0 — this merge is keyword matching, no model ran.
+        // (It briefly reported Math.floor(30 + prompt.length * 0.1): an invented
+        // token count for inference that never happened, the exact defect the
+        // header of this function records being cured of.)
       }
     }
 
@@ -17384,44 +17386,88 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Prompt too long. Maximum 1000 characters." });
       }
 
-      // Import the AI dashboard service
-      
-      
-      // Regenerate the dashboard using AI
-      const result = await aiDashboardService.generateDashboard(
+      // Regenerate through the SAME generator the create/preview paths use
+      // (model-first with honest attribution, deterministic refinement merge),
+      // then PERSIST the result. This route used to call the legacy rule-based
+      // aiDashboardService, which (a) persisted nothing while the response and
+      // audit log claimed a regeneration (its result.dashboard carried no id at
+      // all), and (b) emitted widget specs whose dataSource values (alerts,
+      // security_logs, offenses, network, ueba, compliance, …) no
+      // /api/dashboard-data/<source> route serves, with widget types
+      // (stat/chart/table/pie) the client renderer does not handle — the same
+      // "endpoint that never existed" class as the fleet poller.
+      const priorWidgets = await storage.getDashboardWidgets(id);
+      const aiAnalysis = await generateDashboardFromPrompt(
         prompt.trim(),
-        userId,
         tenantId,
-        id // Update existing dashboard
+        true, // refinement: edit the dashboard the user already arranged
+        { ...existingDashboard, widgets: priorWidgets },
+        userId,
       );
 
-      if (!result.success) {
+      if (!Array.isArray(aiAnalysis.widgets) || aiAnalysis.widgets.length === 0) {
+        // Never wipe a dashboard for a prompt the generator got nothing from.
         return res.status(400).json({
-          message: "Failed to regenerate dashboard",
-          errors: result.errors,
-          warnings: result.warnings,
-          suggestions: result.suggestions
+          message: "Could not derive any widgets from that prompt — dashboard left unchanged.",
         });
       }
+
+      // Replace the dashboard's widgets with the regenerated set — same
+      // validation + dataSource mapping as the embedded-widget persistence on
+      // POST /api/custom-dashboards.
+      await storage.deleteDashboardWidgets(id);
+      const createdWidgets: any[] = [];
+      for (const w of aiAnalysis.widgets) {
+        const widgetType = w?.widgetType || w?.type;
+        if (!widgetType) continue;
+        const pos = w.position || {};
+        const parsed = insertDashboardWidgetSchema.safeParse({
+          dashboardId: id,
+          widgetType,
+          title: w.title || widgetType,
+          dataSource: w.dataSource || dataSourceForWidget(widgetType),
+          position: {
+            x: Number(pos.x) || 0,
+            y: Number(pos.y) || 0,
+            width: Number(pos.width ?? pos.w) || 6,
+            height: Number(pos.height ?? pos.h) || 4,
+          },
+          configuration: w.configuration || w.config || {},
+          filters: w.filters ?? null,
+          refreshInterval: Number(w.refreshInterval) || 300,
+          isVisible: w.isVisible !== false,
+        });
+        if (!parsed.success) {
+          routeLog.warn(`Skipping invalid regenerated widget on dashboard ${id}: ${parsed.error.errors.map((e: any) => e.path.join(".")).join(", ")}`);
+          continue;
+        }
+        createdWidgets.push(await storage.createDashboardWidget(parsed.data));
+      }
+
+      // The dashboard keeps its user-chosen name; description/tags refresh from
+      // the analysis when it produced them.
+      const updatedDashboard = await storage.updateCustomDashboard(id, {
+        ...(aiAnalysis.description ? { description: aiAnalysis.description } : {}),
+        ...(aiAnalysis.tags?.length ? { tags: aiAnalysis.tags } : {}),
+      });
 
       // Log successful regeneration
       await auditLog({
         event: SecurityEvents.DASHBOARD_UPDATED,
         success: true,
-        details: `AI-regenerated dashboard "${result.dashboard?.name}" from prompt: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}"`,
+        details: `AI-regenerated dashboard "${existingDashboard.name}" (${createdWidgets.length} widget(s)) from prompt: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}"`,
         userId,
-        dashboardId: result.dashboard?.id
+        dashboardId: id
       }, req);
 
       res.json({
         success: true,
-        dashboard: result.dashboard,
-        widgets: result.widgets,
-        executionTime: result.executionTime,
-        cacheHit: result.cacheHit,
-        warnings: result.warnings,
-        suggestions: result.suggestions,
-        aiTokensUsed: result.tokensUsed
+        dashboard: updatedDashboard,
+        widgets: createdWidgets,
+        reasoning: aiAnalysis.reasoning,
+        generatedBy: aiAnalysis.generatedBy,
+        modelInvoked: aiAnalysis.modelInvoked,
+        aiTokensUsed: aiAnalysis.tokensUsed
       });
 
     } catch (error: any) {
