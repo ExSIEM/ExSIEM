@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { SiGooglecloud } from "react-icons/si";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import type { LogStorageConfig, LogStorageBucket } from "@shared/schema";
 import { RoleGuard } from "@/components/RoleGuard";
 
@@ -154,18 +155,18 @@ const StorageProviderCard = ({
 }) => (
   <Card 
     className={`cursor-pointer transition-all hover:border-cyan-500/50 ${
-      selected ? 'border-cyan-500 bg-cyan-500/10' : 'border-gray-700 bg-gray-900/50'
+      selected ? 'border-cyan-500 bg-cyan-500/10' : 'border-border bg-card'
     }`}
     onClick={onClick}
     data-testid={`provider-card-${provider}`}
   >
     <CardContent className="p-4 flex items-center gap-4">
-      <div className={`p-3 rounded-lg ${selected ? 'bg-cyan-500/20' : 'bg-gray-800'}`}>
-        <Icon className={`h-6 w-6 ${selected ? 'text-cyan-400' : 'text-gray-400'}`} />
+      <div className={`p-3 rounded-lg ${selected ? 'bg-cyan-500/20' : 'bg-muted'}`}>
+        <Icon className={`h-6 w-6 ${selected ? 'text-cyan-400' : 'text-muted-foreground'}`} />
       </div>
       <div className="flex-1">
-        <h3 className={`font-medium ${selected ? 'text-cyan-400' : 'text-white'}`}>{title}</h3>
-        <p className="text-sm text-gray-400">{description}</p>
+        <h3 className={`font-medium ${selected ? 'text-cyan-400' : 'text-foreground'}`}>{title}</h3>
+        <p className="text-sm text-muted-foreground">{description}</p>
       </div>
       {selected && <CheckCircle className="h-5 w-5 text-cyan-400" />}
     </CardContent>
@@ -199,8 +200,8 @@ const getRoleBadgeColor = (role: string) => {
     case 'frozen': return 'bg-purple-500/20 text-purple-400 border-purple-500/30';
     case 'ingest': return 'bg-amber-500/20 text-amber-400 border-amber-500/30';
     case 'export': return 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30';
-    case 'general': return 'bg-gray-500/20 text-gray-400 border-gray-500/30';
-    default: return 'bg-gray-500/20 text-gray-400 border-gray-500/30';
+    case 'general': return 'bg-gray-500/20 text-muted-foreground border-gray-500/30';
+    default: return 'bg-gray-500/20 text-muted-foreground border-gray-500/30';
   }
 };
 
@@ -212,7 +213,7 @@ const getConnectionStatusBadge = (status: string | null) => {
   } else if (status === 'expired') {
     return <Badge className="bg-yellow-500/20 text-yellow-400 border-yellow-500/30"><AlertTriangle className="h-3 w-3 mr-1" /> Expired</Badge>;
   }
-  return <Badge className="bg-gray-500/20 text-gray-400 border-gray-500/30"><Info className="h-3 w-3 mr-1" /> Untested</Badge>;
+  return <Badge className="bg-gray-500/20 text-muted-foreground border-gray-500/30"><Info className="h-3 w-3 mr-1" /> Untested</Badge>;
 };
 
 export default function StorageSettingsPage() {
@@ -439,7 +440,7 @@ export default function StorageSettingsPage() {
 
   if (configError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+      <div className="flex items-center justify-center py-24">
         <p className="text-red-500 text-lg">Failed to load storage settings. Please refresh the page.</p>
       </div>
     );
@@ -447,111 +448,111 @@ export default function StorageSettingsPage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+      <div className="bg-background">
         <SIEMNavigation title="Storage Settings" icon={Database} />
-        <main className="container mx-auto px-4 py-6">
+        <main><PageContainer>
           <div className="flex items-center justify-center h-64">
             <RefreshCw className="h-8 w-8 text-cyan-400 animate-spin" />
           </div>
-        </main>
+        </PageContainer></main>
       </div>
     );
   }
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+    <div className="bg-background">
       <SIEMNavigation title="Storage Settings" icon={Database} />
-      <main className="container mx-auto px-4 py-6">
+      <main><PageContainer>
         <div className="max-w-6xl mx-auto space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">Storage Settings</h1>
-              <p className="text-gray-500 dark:text-gray-400 mt-1">Manage storage buckets and global policies for log data</p>
+              <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">Storage Settings</h1>
+              <p className="text-muted-foreground mt-1">Manage storage buckets and global policies for log data</p>
             </div>
           </div>
 
           {usage && (
             <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-4">
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
                     <FileText className="h-8 w-8 text-amber-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Total Logs</p>
-                      <p className="text-xl font-bold text-white" data-testid="text-total-logs">{formatCount(usage.totalLogCount)}</p>
-                      <p className="text-xs text-gray-500">across all tiers</p>
+                      <p className="text-sm text-muted-foreground">Total Logs</p>
+                      <p className="text-xl font-bold text-foreground" data-testid="text-total-logs">{formatCount(usage.totalLogCount)}</p>
+                      <p className="text-xs text-muted-foreground">across all tiers</p>
                     </div>
                   </div>
                 </CardContent>
               </Card>
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
                     <Database className="h-8 w-8 text-cyan-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Total Storage</p>
-                      <p className="text-xl font-bold text-white" data-testid="text-total-storage">{formatBytes(usage.totalSize)}</p>
-                      {usage.residentEstimated && <p className="text-xs text-gray-500">hot/warm estimated</p>}
+                      <p className="text-sm text-muted-foreground">Total Storage</p>
+                      <p className="text-xl font-bold text-foreground" data-testid="text-total-storage">{formatBytes(usage.totalSize)}</p>
+                      {usage.residentEstimated && <p className="text-xs text-muted-foreground">hot/warm estimated</p>}
                     </div>
                   </div>
                 </CardContent>
               </Card>
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
                     <Zap className="h-8 w-8 text-green-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Hot Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
-                      <p className="text-xl font-bold text-white" data-testid="text-hot-tier">{formatBytes(usage.hotTierSize)}</p>
-                      <p className="text-xs text-gray-500" data-testid="text-hot-tier-logs">{formatCount(usage.hotTierLogs)} logs</p>
+                      <p className="text-sm text-muted-foreground">Hot Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
+                      <p className="text-xl font-bold text-foreground" data-testid="text-hot-tier">{formatBytes(usage.hotTierSize)}</p>
+                      <p className="text-xs text-muted-foreground" data-testid="text-hot-tier-logs">{formatCount(usage.hotTierLogs)} logs</p>
                     </div>
                   </div>
                 </CardContent>
               </Card>
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
                     <Server className="h-8 w-8 text-yellow-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Warm Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
-                      <p className="text-xl font-bold text-white" data-testid="text-warm-tier">{formatBytes(usage.warmTierSize ?? 0)}</p>
-                      <p className="text-xs text-gray-500" data-testid="text-warm-tier-logs">{formatCount(usage.warmTierLogs)} logs</p>
+                      <p className="text-sm text-muted-foreground">Warm Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
+                      <p className="text-xl font-bold text-foreground" data-testid="text-warm-tier">{formatBytes(usage.warmTierSize ?? 0)}</p>
+                      <p className="text-xs text-muted-foreground" data-testid="text-warm-tier-logs">{formatCount(usage.warmTierLogs)} logs</p>
                     </div>
                   </div>
                 </CardContent>
               </Card>
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
                     <HardDrive className="h-8 w-8 text-blue-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Cold Tier</p>
-                      <p className="text-xl font-bold text-white" data-testid="text-cold-tier">{formatBytes(usage.coldTierSize)}</p>
-                      <p className="text-xs text-gray-500" data-testid="text-cold-tier-logs">{formatCount(usage.coldTierLogs)} logs</p>
+                      <p className="text-sm text-muted-foreground">Cold Tier</p>
+                      <p className="text-xl font-bold text-foreground" data-testid="text-cold-tier">{formatBytes(usage.coldTierSize)}</p>
+                      <p className="text-xs text-muted-foreground" data-testid="text-cold-tier-logs">{formatCount(usage.coldTierLogs)} logs</p>
                     </div>
                   </div>
                 </CardContent>
               </Card>
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
                     <Archive className="h-8 w-8 text-purple-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Archive</p>
-                      <p className="text-xl font-bold text-white" data-testid="text-archive-tier">{formatBytes(usage.archiveTierSize)}</p>
-                      <p className="text-xs text-gray-500" data-testid="text-archive-tier-logs">{formatCount(usage.archiveTierLogs)} logs</p>
+                      <p className="text-sm text-muted-foreground">Archive</p>
+                      <p className="text-xl font-bold text-foreground" data-testid="text-archive-tier">{formatBytes(usage.archiveTierSize)}</p>
+                      <p className="text-xs text-muted-foreground" data-testid="text-archive-tier-logs">{formatCount(usage.archiveTierLogs)} logs</p>
                     </div>
                   </div>
                 </CardContent>
               </Card>
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
                     <RefreshCw className="h-8 w-8 text-teal-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Compression</p>
-                      <p className="text-xl font-bold text-white" data-testid="text-compression-ratio">
+                      <p className="text-sm text-muted-foreground">Compression</p>
+                      <p className="text-xl font-bold text-foreground" data-testid="text-compression-ratio">
                         {usage.compression?.ratio != null ? `${usage.compression.ratio.toFixed(1)}×` : '—'}
                       </p>
                     </div>
@@ -562,10 +563,10 @@ export default function StorageSettingsPage() {
           )}
 
           {usage?.dataStores && usage.dataStores.length > 0 && (
-            <Card className="bg-gray-900/50 border-gray-800">
+            <Card className="bg-card border-border">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base text-white">Case &amp; Intel Data Stores</CardTitle>
-                <CardDescription className="text-gray-400">
+                <CardTitle className="text-base text-foreground">Case &amp; Intel Data Stores</CardTitle>
+                <CardDescription className="text-muted-foreground">
                   Estimated database footprint of offenses, alerts, artifacts and IOC entries
                   (governed by their own retention policies)
                   {usage.databaseSize != null ? ` — ${formatBytes(usage.databaseSize)} total` : ''}
@@ -574,12 +575,12 @@ export default function StorageSettingsPage() {
               <CardContent>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                   {usage.dataStores.map((store) => (
-                    <div key={store.key} className="rounded-md border border-gray-800 p-3">
-                      <p className="text-sm text-gray-400">{store.label}</p>
-                      <p className="text-lg font-bold text-white" data-testid={`text-store-${store.key}`}>
+                    <div key={store.key} className="rounded-md border border-border p-3">
+                      <p className="text-sm text-muted-foreground">{store.label}</p>
+                      <p className="text-lg font-bold text-foreground" data-testid={`text-store-${store.key}`}>
                         {formatBytes(store.sizeBytes)}{store.estimated ? ' (est.)' : ''}
                       </p>
-                      <p className="text-xs text-gray-500">{store.rows.toLocaleString()} rows</p>
+                      <p className="text-xs text-muted-foreground">{store.rows.toLocaleString()} rows</p>
                     </div>
                   ))}
                 </div>
@@ -588,30 +589,30 @@ export default function StorageSettingsPage() {
           )}
 
           <Tabs defaultValue="buckets" className="space-y-6">
-            <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
-              <TabsTrigger value="buckets" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-buckets">
+            <TabsList className="bg-muted border border-border">
+              <TabsTrigger value="buckets" className="text-muted-foreground data-[state=active]:text-foreground" data-testid="tab-buckets">
                 <FolderOpen className="h-4 w-4 mr-2" />
                 Storage Buckets
               </TabsTrigger>
-              <TabsTrigger value="security" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-security">
+              <TabsTrigger value="security" className="text-muted-foreground data-[state=active]:text-foreground" data-testid="tab-security">
                 <Shield className="h-4 w-4 mr-2" />
                 Security & Encryption
               </TabsTrigger>
-              <TabsTrigger value="tiering" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-tiering">
+              <TabsTrigger value="tiering" className="text-muted-foreground data-[state=active]:text-foreground" data-testid="tab-tiering">
                 <Archive className="h-4 w-4 mr-2" />
                 Tiering & Retention
               </TabsTrigger>
-              <TabsTrigger value="format" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-format">
+              <TabsTrigger value="format" className="text-muted-foreground data-[state=active]:text-foreground" data-testid="tab-format">
                 <Settings className="h-4 w-4 mr-2" />
                 Storage Format
               </TabsTrigger>
             </TabsList>
 
             <TabsContent value="buckets" className="space-y-6">
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardHeader className="flex flex-row items-center justify-between">
                   <div>
-                    <CardTitle className="text-white">Storage Buckets</CardTitle>
+                    <CardTitle className="text-foreground">Storage Buckets</CardTitle>
                     <CardDescription>Configure multiple cloud storage destinations for log data tiering</CardDescription>
                   </div>
                   <Dialog open={bucketDialogOpen} onOpenChange={setBucketDialogOpen}>
@@ -621,32 +622,32 @@ export default function StorageSettingsPage() {
                         Add Bucket
                       </Button>
                     </DialogTrigger>
-                    <DialogContent className="max-w-2xl bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 max-h-[90vh] overflow-y-auto">
+                    <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
                       <DialogHeader>
-                        <DialogTitle className="text-gray-900 dark:text-white">{editingBucket ? 'Edit Storage Bucket' : 'Add Storage Bucket'}</DialogTitle>
+                        <DialogTitle className="text-foreground">{editingBucket ? 'Edit Storage Bucket' : 'Add Storage Bucket'}</DialogTitle>
                         <DialogDescription>Configure a cloud storage bucket for log data</DialogDescription>
                       </DialogHeader>
                       
                       <div className="space-y-4 py-4">
                         <div className="grid grid-cols-2 gap-4">
                           <div className="space-y-2">
-                            <Label htmlFor="bucket-name" className="text-gray-700 dark:text-gray-300">Display Name</Label>
+                            <Label htmlFor="bucket-name" className="text-foreground/80">Display Name</Label>
                             <Input
                               id="bucket-name"
                               value={bucketForm.name}
                               onChange={(e) => setBucketForm(prev => ({ ...prev, name: e.target.value }))}
                               placeholder="Production Hot Storage"
-                              className="bg-gray-800 border-gray-700 text-white"
+                              
                               data-testid="input-bucket-display-name"
                             />
                           </div>
                           <div className="space-y-2">
-                            <Label htmlFor="bucket-role" className="text-gray-700 dark:text-gray-300">Role / Purpose</Label>
+                            <Label htmlFor="bucket-role" className="text-foreground/80">Role / Purpose</Label>
                             <Select
                               value={bucketForm.role}
                               onValueChange={(value) => setBucketForm(prev => ({ ...prev, role: value as BucketRole }))}
                             >
-                              <SelectTrigger className="bg-gray-800 border-gray-700 text-white" data-testid="select-bucket-role">
+                              <SelectTrigger  data-testid="select-bucket-role">
                                 <SelectValue placeholder="Select role" />
                               </SelectTrigger>
                               <SelectContent>
@@ -663,19 +664,19 @@ export default function StorageSettingsPage() {
                         </div>
 
                         <div className="space-y-2">
-                          <Label htmlFor="bucket-description" className="text-gray-700 dark:text-gray-300">Description</Label>
+                          <Label htmlFor="bucket-description" className="text-foreground/80">Description</Label>
                           <Input
                             id="bucket-description"
                             value={bucketForm.description}
                             onChange={(e) => setBucketForm(prev => ({ ...prev, description: e.target.value }))}
                             placeholder="Primary storage for hot-tier security logs"
-                            className="bg-gray-800 border-gray-700 text-white"
+                            
                             data-testid="input-bucket-description"
                           />
                         </div>
 
                         <div className="space-y-2">
-                          <Label className="text-gray-700 dark:text-gray-300">Storage Provider</Label>
+                          <Label className="text-foreground/80">Storage Provider</Label>
                           <div className="grid grid-cols-3 gap-2">
                             {(['gcs', 's3', 'azure_blob', 'minio', 'local'] as StorageBackend[]).map((provider) => {
                               const Icon = getProviderIcon(provider);
@@ -684,7 +685,7 @@ export default function StorageSettingsPage() {
                                   key={provider}
                                   type="button"
                                   variant={bucketForm.storageBackend === provider ? "default" : "outline"}
-                                  className={`justify-start ${bucketForm.storageBackend === provider ? 'bg-cyan-600' : 'bg-gray-800 border-gray-700'}`}
+                                  className={`justify-start ${bucketForm.storageBackend === provider ? 'bg-cyan-600 text-zinc-50' : ''}`}
                                   onClick={() => setBucketForm(prev => ({ ...prev, storageBackend: provider }))}
                                   data-testid={`button-provider-${provider}`}
                                 >
@@ -700,7 +701,7 @@ export default function StorageSettingsPage() {
                           <>
                             <div className="grid grid-cols-2 gap-4">
                               <div className="space-y-2">
-                                <Label htmlFor="cloud-bucket-name" className="text-gray-700 dark:text-gray-300">
+                                <Label htmlFor="cloud-bucket-name" className="text-foreground/80">
                                   {bucketForm.storageBackend === 'azure_blob' ? 'Container Name' : 'Bucket Name'}
                                 </Label>
                                 <Input
@@ -708,17 +709,17 @@ export default function StorageSettingsPage() {
                                   value={bucketForm.bucketName}
                                   onChange={(e) => setBucketForm(prev => ({ ...prev, bucketName: e.target.value }))}
                                   placeholder={bucketForm.storageBackend === 'azure_blob' ? 'my-container' : 'my-bucket'}
-                                  className="bg-gray-800 border-gray-700 text-white"
+                                  
                                   data-testid="input-cloud-bucket-name"
                                 />
                               </div>
                               <div className="space-y-2">
-                                <Label htmlFor="bucket-region" className="text-gray-700 dark:text-gray-300">Region</Label>
+                                <Label htmlFor="bucket-region" className="text-foreground/80">Region</Label>
                                 <Select
                                   value={bucketForm.bucketRegion}
                                   onValueChange={(value) => setBucketForm(prev => ({ ...prev, bucketRegion: value }))}
                                 >
-                                  <SelectTrigger className="bg-gray-800 border-gray-700 text-white" data-testid="select-bucket-region">
+                                  <SelectTrigger  data-testid="select-bucket-region">
                                     <SelectValue placeholder="Select region" />
                                   </SelectTrigger>
                                   <SelectContent>
@@ -735,72 +736,72 @@ export default function StorageSettingsPage() {
 
                             <div className="grid grid-cols-2 gap-4">
                               <div className="space-y-2">
-                                <Label htmlFor="bucket-base-path" className="text-gray-700 dark:text-gray-300">Base Path</Label>
+                                <Label htmlFor="bucket-base-path" className="text-foreground/80">Base Path</Label>
                                 <Input
                                   id="bucket-base-path"
                                   value={bucketForm.basePath}
                                   onChange={(e) => setBucketForm(prev => ({ ...prev, basePath: e.target.value }))}
                                   placeholder="/logs"
-                                  className="bg-gray-800 border-gray-700 text-white"
+                                  
                                   data-testid="input-bucket-base-path"
                                 />
                               </div>
                               {bucketForm.storageBackend === 'minio' && (
                                 <div className="space-y-2">
-                                  <Label htmlFor="bucket-endpoint" className="text-gray-700 dark:text-gray-300">Custom Endpoint</Label>
+                                  <Label htmlFor="bucket-endpoint" className="text-foreground/80">Custom Endpoint</Label>
                                   <Input
                                     id="bucket-endpoint"
                                     value={bucketForm.customEndpoint}
                                     onChange={(e) => setBucketForm(prev => ({ ...prev, customEndpoint: e.target.value }))}
                                     placeholder="https://minio.example.com:9000"
-                                    className="bg-gray-800 border-gray-700 text-white"
+                                    
                                     data-testid="input-bucket-endpoint"
                                   />
                                 </div>
                               )}
                             </div>
 
-                            <div className="border-t border-gray-700 pt-4">
-                              <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">Credentials</h4>
+                            <div className="border-t border-border pt-4">
+                              <h4 className="text-sm font-medium text-foreground mb-3">Credentials</h4>
                               
                               {bucketForm.storageBackend === 'gcs' && (
                                 <div className="space-y-2">
-                                  <Label htmlFor="gcp-credentials" className="text-gray-700 dark:text-gray-300">Service Account JSON</Label>
+                                  <Label htmlFor="gcp-credentials" className="text-foreground/80">Service Account JSON</Label>
                                   <Textarea
                                     id="gcp-credentials"
                                     value={bucketForm.gcpServiceAccountJson}
                                     onChange={(e) => setBucketForm(prev => ({ ...prev, gcpServiceAccountJson: e.target.value }))}
                                     placeholder='Paste your service account JSON here...'
-                                    className="bg-gray-800 border-gray-700 text-white font-mono text-sm h-24"
+                                    className="font-mono text-sm h-24"
                                     data-testid="input-gcp-credentials"
                                   />
-                                  {editingBucket && <p className="text-xs text-gray-500 dark:text-gray-400">Leave blank to keep existing credentials</p>}
+                                  {editingBucket && <p className="text-xs text-muted-foreground">Leave blank to keep existing credentials</p>}
                                 </div>
                               )}
 
                               {bucketForm.storageBackend === 's3' && (
                                 <div className="grid grid-cols-2 gap-4">
                                   <div className="space-y-2">
-                                    <Label htmlFor="aws-key" className="text-gray-700 dark:text-gray-300">Access Key ID</Label>
+                                    <Label htmlFor="aws-key" className="text-foreground/80">Access Key ID</Label>
                                     <Input
                                       id="aws-key"
                                       type="password"
                                       value={bucketForm.awsAccessKeyId}
                                       onChange={(e) => setBucketForm(prev => ({ ...prev, awsAccessKeyId: e.target.value }))}
                                       placeholder="AKIA..."
-                                      className="bg-gray-800 border-gray-700 text-white"
+                                      
                                       data-testid="input-aws-key"
                                     />
                                   </div>
                                   <div className="space-y-2">
-                                    <Label htmlFor="aws-secret" className="text-gray-700 dark:text-gray-300">Secret Access Key</Label>
+                                    <Label htmlFor="aws-secret" className="text-foreground/80">Secret Access Key</Label>
                                     <Input
                                       id="aws-secret"
                                       type="password"
                                       value={bucketForm.awsSecretAccessKey}
                                       onChange={(e) => setBucketForm(prev => ({ ...prev, awsSecretAccessKey: e.target.value }))}
                                       placeholder="••••••••"
-                                      className="bg-gray-800 border-gray-700 text-white"
+                                      
                                       data-testid="input-aws-secret"
                                     />
                                   </div>
@@ -811,25 +812,25 @@ export default function StorageSettingsPage() {
                                 <div className="space-y-4">
                                   <div className="grid grid-cols-2 gap-4">
                                     <div className="space-y-2">
-                                      <Label htmlFor="azure-account" className="text-gray-700 dark:text-gray-300">Storage Account Name</Label>
+                                      <Label htmlFor="azure-account" className="text-foreground/80">Storage Account Name</Label>
                                       <Input
                                         id="azure-account"
                                         value={bucketForm.azureAccountName}
                                         onChange={(e) => setBucketForm(prev => ({ ...prev, azureAccountName: e.target.value }))}
                                         placeholder="mystorageaccount"
-                                        className="bg-gray-800 border-gray-700 text-white"
+                                        
                                         data-testid="input-azure-account"
                                       />
                                     </div>
                                     <div className="space-y-2">
-                                      <Label htmlFor="azure-key" className="text-gray-700 dark:text-gray-300">Account Key</Label>
+                                      <Label htmlFor="azure-key" className="text-foreground/80">Account Key</Label>
                                       <Input
                                         id="azure-key"
                                         type="password"
                                         value={bucketForm.azureAccountKey}
                                         onChange={(e) => setBucketForm(prev => ({ ...prev, azureAccountKey: e.target.value }))}
                                         placeholder="••••••••"
-                                        className="bg-gray-800 border-gray-700 text-white"
+                                        
                                         data-testid="input-azure-key"
                                       />
                                     </div>
@@ -840,26 +841,26 @@ export default function StorageSettingsPage() {
                               {bucketForm.storageBackend === 'minio' && (
                                 <div className="grid grid-cols-2 gap-4">
                                   <div className="space-y-2">
-                                    <Label htmlFor="minio-access" className="text-gray-700 dark:text-gray-300">Access Key</Label>
+                                    <Label htmlFor="minio-access" className="text-foreground/80">Access Key</Label>
                                     <Input
                                       id="minio-access"
                                       type="password"
                                       value={bucketForm.minioAccessKey}
                                       onChange={(e) => setBucketForm(prev => ({ ...prev, minioAccessKey: e.target.value }))}
                                       placeholder="minioadmin"
-                                      className="bg-gray-800 border-gray-700 text-white"
+                                      
                                       data-testid="input-minio-access"
                                     />
                                   </div>
                                   <div className="space-y-2">
-                                    <Label htmlFor="minio-secret" className="text-gray-700 dark:text-gray-300">Secret Key</Label>
+                                    <Label htmlFor="minio-secret" className="text-foreground/80">Secret Key</Label>
                                     <Input
                                       id="minio-secret"
                                       type="password"
                                       value={bucketForm.minioSecretKey}
                                       onChange={(e) => setBucketForm(prev => ({ ...prev, minioSecretKey: e.target.value }))}
                                       placeholder="••••••••"
-                                      className="bg-gray-800 border-gray-700 text-white"
+                                      
                                       data-testid="input-minio-secret"
                                     />
                                   </div>
@@ -869,11 +870,11 @@ export default function StorageSettingsPage() {
                           </>
                         )}
 
-                        <div className="border-t border-gray-700 pt-4 space-y-4">
+                        <div className="border-t border-border pt-4 space-y-4">
                           <div className="flex items-center justify-between">
                             <div>
-                              <Label className="text-gray-900 dark:text-white">Primary Bucket</Label>
-                              <p className="text-sm text-gray-500 dark:text-gray-400">Make this the default bucket for this role</p>
+                              <Label className="text-foreground">Primary Bucket</Label>
+                              <p className="text-sm text-muted-foreground">Make this the default bucket for this role</p>
                             </div>
                             <Switch
                               checked={bucketForm.isPrimary}
@@ -883,8 +884,8 @@ export default function StorageSettingsPage() {
                           </div>
                           <div className="flex items-center justify-between">
                             <div>
-                              <Label className="text-gray-900 dark:text-white">Enable Encryption</Label>
-                              <p className="text-sm text-gray-500 dark:text-gray-400">Encrypt data stored in this bucket</p>
+                              <Label className="text-foreground">Enable Encryption</Label>
+                              <p className="text-sm text-muted-foreground">Encrypt data stored in this bucket</p>
                             </div>
                             <Switch
                               checked={bucketForm.encryptionEnabled}
@@ -894,8 +895,8 @@ export default function StorageSettingsPage() {
                           </div>
                           <div className="flex items-center justify-between">
                             <div>
-                              <Label className="text-gray-900 dark:text-white">Enable Compression</Label>
-                              <p className="text-sm text-gray-500 dark:text-gray-400">Compress data before storage</p>
+                              <Label className="text-foreground">Enable Compression</Label>
+                              <p className="text-sm text-muted-foreground">Compress data before storage</p>
                             </div>
                             <Switch
                               checked={bucketForm.compressionEnabled}
@@ -907,7 +908,7 @@ export default function StorageSettingsPage() {
                       </div>
 
                       <DialogFooter>
-                        <Button variant="outline" onClick={() => setBucketDialogOpen(false)} className="border-gray-700">
+                        <Button variant="outline" onClick={() => setBucketDialogOpen(false)} className="border-border">
                           Cancel
                         </Button>
                         <Button 
@@ -926,9 +927,9 @@ export default function StorageSettingsPage() {
                 <CardContent>
                   {buckets.length === 0 ? (
                     <div className="text-center py-12">
-                      <FolderOpen className="h-12 w-12 text-gray-600 mx-auto mb-4" />
-                      <h3 className="text-lg font-medium text-white mb-2">No storage buckets configured</h3>
-                      <p className="text-gray-400 mb-4">Add a cloud storage bucket to start archiving logs</p>
+                      <FolderOpen className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+                      <h3 className="text-lg font-medium text-foreground mb-2">No storage buckets configured</h3>
+                      <p className="text-muted-foreground mb-4">Add a cloud storage bucket to start archiving logs</p>
                       <Button onClick={handleOpenAddDialog} className="bg-cyan-600 hover:bg-cyan-700">
                         <Plus className="h-4 w-4 mr-2" />
                         Add Your First Bucket
@@ -937,33 +938,33 @@ export default function StorageSettingsPage() {
                   ) : (
                     <Table>
                       <TableHeader>
-                        <TableRow className="border-gray-800">
-                          <TableHead className="text-gray-400">Name</TableHead>
-                          <TableHead className="text-gray-400">Provider</TableHead>
-                          <TableHead className="text-gray-400">Bucket/Container</TableHead>
-                          <TableHead className="text-gray-400">Role</TableHead>
-                          <TableHead className="text-gray-400">Status</TableHead>
-                          <TableHead className="text-gray-400 text-right">Actions</TableHead>
+                        <TableRow className="border-border">
+                          <TableHead className="text-muted-foreground">Name</TableHead>
+                          <TableHead className="text-muted-foreground">Provider</TableHead>
+                          <TableHead className="text-muted-foreground">Bucket/Container</TableHead>
+                          <TableHead className="text-muted-foreground">Role</TableHead>
+                          <TableHead className="text-muted-foreground">Status</TableHead>
+                          <TableHead className="text-muted-foreground text-right">Actions</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {buckets.map((bucket) => {
                           const Icon = getProviderIcon(bucket.storageBackend);
                           return (
-                            <TableRow key={bucket.id} className="border-gray-800" data-testid={`row-bucket-${bucket.id}`}>
-                              <TableCell className="text-white font-medium">
+                            <TableRow key={bucket.id} className="border-border" data-testid={`row-bucket-${bucket.id}`}>
+                              <TableCell className="text-foreground font-medium">
                                 <div className="flex items-center gap-2">
                                   {bucket.isPrimary && <Star className="h-4 w-4 text-yellow-400" />}
                                   {bucket.name}
                                 </div>
                               </TableCell>
                               <TableCell>
-                                <div className="flex items-center gap-2 text-gray-300">
+                                <div className="flex items-center gap-2 text-foreground/80">
                                   <Icon className="h-4 w-4" />
                                   {getProviderName(bucket.storageBackend)}
                                 </div>
                               </TableCell>
-                              <TableCell className="text-gray-300 font-mono text-sm">
+                              <TableCell className="text-foreground/80 font-mono text-sm">
                                 {bucket.bucketName}
                               </TableCell>
                               <TableCell>
@@ -981,7 +982,7 @@ export default function StorageSettingsPage() {
                                     size="sm"
                                     onClick={() => handleTestBucket(bucket.id)}
                                     disabled={testing === bucket.id}
-                                    className="text-gray-400 hover:text-white"
+                                    className="text-muted-foreground hover:text-foreground"
                                     data-testid={`button-test-${bucket.id}`}
                                   >
                                     {testing === bucket.id ? (
@@ -994,7 +995,7 @@ export default function StorageSettingsPage() {
                                     variant="ghost"
                                     size="sm"
                                     onClick={() => handleOpenEditDialog(bucket)}
-                                    className="text-gray-400 hover:text-white"
+                                    className="text-muted-foreground hover:text-foreground"
                                     data-testid={`button-edit-${bucket.id}`}
                                     aria-label="Edit storage bucket"
                                     title="Edit bucket"
@@ -1006,7 +1007,7 @@ export default function StorageSettingsPage() {
                                       <Button
                                         variant="ghost"
                                         size="sm"
-                                        className="text-gray-400 hover:text-red-400"
+                                        className="text-muted-foreground hover:text-red-400"
                                         data-testid={`button-delete-${bucket.id}`}
                                         aria-label="Delete storage bucket"
                                         title="Delete bucket"
@@ -1014,16 +1015,16 @@ export default function StorageSettingsPage() {
                                         <Trash2 className="h-4 w-4" />
                                       </Button>
                                     </AlertDialogTrigger>
-                                    <AlertDialogContent className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+                                    <AlertDialogContent >
                                       <AlertDialogHeader>
-                                        <AlertDialogTitle className="text-gray-900 dark:text-white">Delete Storage Bucket</AlertDialogTitle>
+                                        <AlertDialogTitle className="text-foreground">Delete Storage Bucket</AlertDialogTitle>
                                         <AlertDialogDescription>
                                           Are you sure you want to delete "{bucket.name}"? This will not delete the actual cloud bucket, 
                                           but will remove it from the system configuration.
                                         </AlertDialogDescription>
                                       </AlertDialogHeader>
                                       <AlertDialogFooter>
-                                        <AlertDialogCancel className="border-gray-700">Cancel</AlertDialogCancel>
+                                        <AlertDialogCancel className="border-border">Cancel</AlertDialogCancel>
                                         <AlertDialogAction
                                           onClick={() => deleteBucketMutation.mutate(bucket.id)}
                                           disabled={deleteBucketMutation.isPending && deleteBucketMutation.variables === bucket.id}
@@ -1047,10 +1048,10 @@ export default function StorageSettingsPage() {
             </TabsContent>
 
             <TabsContent value="security" className="space-y-6">
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardHeader className="flex flex-row items-center justify-between">
                   <div>
-                    <CardTitle className="text-white flex items-center gap-2">
+                    <CardTitle className="text-foreground flex items-center gap-2">
                       <Shield className="h-5 w-5 text-cyan-400" />
                       Global Encryption Settings
                     </CardTitle>
@@ -1069,8 +1070,8 @@ export default function StorageSettingsPage() {
                 <CardContent className="space-y-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <Label className="text-white">Enable Encryption</Label>
-                      <p className="text-sm text-gray-400">Encrypt all log data before storage</p>
+                      <Label className="text-foreground">Enable Encryption</Label>
+                      <p className="text-sm text-muted-foreground">Encrypt all log data before storage</p>
                     </div>
                     <Switch
                       checked={globalFormData.encryptionEnabled}
@@ -1083,8 +1084,8 @@ export default function StorageSettingsPage() {
                     <>
                       <div className="flex items-center justify-between">
                         <div>
-                          <Label className="text-white">Client-Side Encryption</Label>
-                          <p className="text-sm text-gray-400">Encrypt data before uploading to cloud</p>
+                          <Label className="text-foreground">Client-Side Encryption</Label>
+                          <p className="text-sm text-muted-foreground">Encrypt data before uploading to cloud</p>
                         </div>
                         <Switch
                           checked={globalFormData.clientSideEncryption}
@@ -1095,12 +1096,12 @@ export default function StorageSettingsPage() {
 
                       <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-2">
-                          <Label htmlFor="encryptionAlgorithm" className="text-gray-700 dark:text-gray-300">Encryption Algorithm</Label>
+                          <Label htmlFor="encryptionAlgorithm" className="text-foreground/80">Encryption Algorithm</Label>
                           <Select
                             value={globalFormData.encryptionAlgorithm}
                             onValueChange={(value) => setGlobalFormData(prev => ({ ...prev, encryptionAlgorithm: value }))}
                           >
-                            <SelectTrigger className="bg-gray-800 border-gray-700 text-white" data-testid="select-encryption-algorithm">
+                            <SelectTrigger  data-testid="select-encryption-algorithm">
                               <SelectValue placeholder="Select algorithm" />
                             </SelectTrigger>
                             <SelectContent>
@@ -1111,7 +1112,7 @@ export default function StorageSettingsPage() {
                           </Select>
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="keyRotationDays" className="text-gray-700 dark:text-gray-300">Key Rotation (days)</Label>
+                          <Label htmlFor="keyRotationDays" className="text-foreground/80">Key Rotation (days)</Label>
                           <NumberInput
                             id="keyRotationDays"
                             min={1}
@@ -1119,7 +1120,7 @@ export default function StorageSettingsPage() {
                             fallback={90}
                             value={globalFormData.keyRotationDays}
                             onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, keyRotationDays: v }))}
-                            className="bg-gray-800 border-gray-700 text-white"
+                            
                             data-testid="input-key-rotation"
                           />
                         </div>
@@ -1127,10 +1128,10 @@ export default function StorageSettingsPage() {
                     </>
                   )}
 
-                  <div className="flex items-center justify-between border-t border-gray-700 pt-4">
+                  <div className="flex items-center justify-between border-t border-border pt-4">
                     <div>
-                      <Label className="text-white">Enable Compression</Label>
-                      <p className="text-sm text-gray-400">Compress data before storage to reduce costs</p>
+                      <Label className="text-foreground">Enable Compression</Label>
+                      <p className="text-sm text-muted-foreground">Compress data before storage to reduce costs</p>
                     </div>
                     <Switch
                       checked={globalFormData.compressionEnabled}
@@ -1141,7 +1142,7 @@ export default function StorageSettingsPage() {
 
                   {globalFormData.compressionEnabled && (
                     <div className="space-y-2">
-                      <Label htmlFor="compressionLevel" className="text-gray-700 dark:text-gray-300">Compression Level (1-9)</Label>
+                      <Label htmlFor="compressionLevel" className="text-foreground/80">Compression Level (1-9)</Label>
                       <NumberInput
                         id="compressionLevel"
                         min={1}
@@ -1149,10 +1150,10 @@ export default function StorageSettingsPage() {
                         fallback={3}
                         value={globalFormData.compressionLevel}
                         onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, compressionLevel: v }))}
-                        className="bg-gray-800 border-gray-700 text-white w-32"
+                        className="w-32"
                         data-testid="input-compression-level"
                       />
-                      <p className="text-xs text-gray-500 dark:text-gray-400">Higher = better compression, slower processing</p>
+                      <p className="text-xs text-muted-foreground">Higher = better compression, slower processing</p>
                     </div>
                   )}
                 </CardContent>
@@ -1160,10 +1161,10 @@ export default function StorageSettingsPage() {
             </TabsContent>
 
             <TabsContent value="tiering" className="space-y-6">
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardHeader className="flex flex-row items-center justify-between">
                   <div>
-                    <CardTitle className="text-white flex items-center gap-2">
+                    <CardTitle className="text-foreground flex items-center gap-2">
                       <Archive className="h-5 w-5 text-cyan-400" />
                       Storage Tiering
                     </CardTitle>
@@ -1182,8 +1183,8 @@ export default function StorageSettingsPage() {
                 <CardContent className="space-y-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <Label className="text-white">Automatic Tiering</Label>
-                      <p className="text-sm text-gray-400">Automatically move data between storage tiers based on age</p>
+                      <Label className="text-foreground">Automatic Tiering</Label>
+                      <p className="text-sm text-muted-foreground">Automatically move data between storage tiers based on age</p>
                     </div>
                     <Switch
                       checked={globalFormData.autoTierEnabled}
@@ -1193,14 +1194,14 @@ export default function StorageSettingsPage() {
                   </div>
 
                   <div className="grid grid-cols-3 gap-4">
-                    <Card className="bg-gray-800/50 border-gray-700">
+                    <Card className="bg-muted/40 border-border">
                       <CardContent className="p-4">
                         <div className="flex items-center gap-2 mb-3">
                           <Zap className="h-4 w-4 text-green-400" />
-                          <span className="text-sm font-medium text-white">Hot Tier</span>
+                          <span className="text-sm font-medium text-foreground">Hot Tier</span>
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="hotRetentionDays" className="text-gray-300 text-xs">Retention (days)</Label>
+                          <Label htmlFor="hotRetentionDays" className="text-foreground/80 text-xs">Retention (days)</Label>
                           <NumberInput
                             id="hotRetentionDays"
                             min={1}
@@ -1208,22 +1209,22 @@ export default function StorageSettingsPage() {
                             fallback={7}
                             value={globalFormData.hotRetentionDays}
                             onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, hotRetentionDays: v }))}
-                            className="bg-gray-900 border-gray-600 text-white"
+                            
                             data-testid="input-hot-retention"
                           />
                         </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Fast access, higher cost</p>
+                        <p className="text-xs text-muted-foreground mt-2">Fast access, higher cost</p>
                       </CardContent>
                     </Card>
 
-                    <Card className="bg-gray-800/50 border-gray-700">
+                    <Card className="bg-muted/40 border-border">
                       <CardContent className="p-4">
                         <div className="flex items-center gap-2 mb-3">
                           <HardDrive className="h-4 w-4 text-blue-400" />
-                          <span className="text-sm font-medium text-white">Cold Tier</span>
+                          <span className="text-sm font-medium text-foreground">Cold Tier</span>
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="coldRetentionDays" className="text-gray-300 text-xs">Retention (days)</Label>
+                          <Label htmlFor="coldRetentionDays" className="text-foreground/80 text-xs">Retention (days)</Label>
                           <NumberInput
                             id="coldRetentionDays"
                             min={1}
@@ -1231,22 +1232,22 @@ export default function StorageSettingsPage() {
                             fallback={90}
                             value={globalFormData.coldRetentionDays}
                             onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, coldRetentionDays: v }))}
-                            className="bg-gray-900 border-gray-600 text-white"
+                            
                             data-testid="input-cold-retention"
                           />
                         </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Medium access, lower cost</p>
+                        <p className="text-xs text-muted-foreground mt-2">Medium access, lower cost</p>
                       </CardContent>
                     </Card>
 
-                    <Card className="bg-gray-800/50 border-gray-700">
+                    <Card className="bg-muted/40 border-border">
                       <CardContent className="p-4">
                         <div className="flex items-center gap-2 mb-3">
                           <Archive className="h-4 w-4 text-purple-400" />
-                          <span className="text-sm font-medium text-white">Archive</span>
+                          <span className="text-sm font-medium text-foreground">Archive</span>
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="archiveRetentionDays" className="text-gray-300 text-xs">Total Retention (days)</Label>
+                          <Label htmlFor="archiveRetentionDays" className="text-foreground/80 text-xs">Total Retention (days)</Label>
                           <NumberInput
                             id="archiveRetentionDays"
                             min={1}
@@ -1254,11 +1255,11 @@ export default function StorageSettingsPage() {
                             fallback={365}
                             value={globalFormData.archiveRetentionDays}
                             onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, archiveRetentionDays: v }))}
-                            className="bg-gray-900 border-gray-600 text-white"
+                            
                             data-testid="input-archive-retention"
                           />
                         </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Slow access, lowest cost</p>
+                        <p className="text-xs text-muted-foreground mt-2">Slow access, lowest cost</p>
                       </CardContent>
                     </Card>
                   </div>
@@ -1267,10 +1268,10 @@ export default function StorageSettingsPage() {
             </TabsContent>
 
             <TabsContent value="format" className="space-y-6">
-              <Card className="bg-gray-900/50 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardHeader className="flex flex-row items-center justify-between">
                   <div>
-                    <CardTitle className="text-white flex items-center gap-2">
+                    <CardTitle className="text-foreground flex items-center gap-2">
                       <Settings className="h-5 w-5 text-cyan-400" />
                       Storage Format
                     </CardTitle>
@@ -1289,12 +1290,12 @@ export default function StorageSettingsPage() {
                 <CardContent className="space-y-6">
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label htmlFor="storageFormat" className="text-gray-700 dark:text-gray-300">File Format</Label>
+                      <Label htmlFor="storageFormat" className="text-foreground/80">File Format</Label>
                       <Select
                         value={globalFormData.storageFormat}
                         onValueChange={(value) => setGlobalFormData(prev => ({ ...prev, storageFormat: value }))}
                       >
-                        <SelectTrigger className="bg-gray-800 border-gray-700 text-white" data-testid="select-storage-format">
+                        <SelectTrigger  data-testid="select-storage-format">
                           <SelectValue placeholder="Select format" />
                         </SelectTrigger>
                         <SelectContent>
@@ -1304,27 +1305,27 @@ export default function StorageSettingsPage() {
                           <SelectItem value="avro">Apache Avro</SelectItem>
                         </SelectContent>
                       </Select>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">Parquet provides best compression and query performance</p>
+                      <p className="text-xs text-muted-foreground">Parquet provides best compression and query performance</p>
                     </div>
 
                     <div className="space-y-2">
-                      <Label htmlFor="maxFileSize" className="text-gray-700 dark:text-gray-300">Max File Size (bytes)</Label>
+                      <Label htmlFor="maxFileSize" className="text-foreground/80">Max File Size (bytes)</Label>
                       <NumberInput
                         id="maxFileSize"
                         min={1048576}
                         fallback={134217728}
                         value={globalFormData.maxFileSize}
                         onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, maxFileSize: v }))}
-                        className="bg-gray-800 border-gray-700 text-white"
+                        
                         data-testid="input-max-file-size"
                       />
-                      <p className="text-xs text-gray-500 dark:text-gray-400">Default: 128 MB ({formatBytes(globalFormData.maxFileSize)})</p>
+                      <p className="text-xs text-muted-foreground">Default: 128 MB ({formatBytes(globalFormData.maxFileSize)})</p>
                     </div>
                   </div>
 
-                  <div className="border-t border-gray-700 pt-4">
-                    <Label className="text-gray-300 mb-2 block">Partitioning Strategy</Label>
-                    <p className="text-sm text-gray-400 mb-4">
+                  <div className="border-t border-border pt-4">
+                    <Label className="text-foreground/80 mb-2 block">Partitioning Strategy</Label>
+                    <p className="text-sm text-muted-foreground mb-4">
                       Logs are automatically partitioned by date and severity for efficient querying.
                       Example path: <code className="text-cyan-400">/logs/2024/01/15/high/batch_001.parquet</code>
                     </p>
@@ -1334,7 +1335,7 @@ export default function StorageSettingsPage() {
             </TabsContent>
           </Tabs>
         </div>
-      </main>
+      </PageContainer></main>
     </div>
     </RoleGuard>
   );

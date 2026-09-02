@@ -55,6 +55,8 @@ import {
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
+import { PageHeader } from "@/components/layout/PageHeader";
 
 interface DataField {
   id: string;
@@ -419,26 +421,20 @@ export default function DataFields() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-slate-950">
+    <div className="bg-background">
       <SIEMNavigation title="Data Fields" />
       
-      <div className="container mx-auto p-6">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-              <Database className="h-8 w-8 text-blue-400" />
-              Data Fields
-            </h1>
-            <p className="text-slate-500 dark:text-slate-400 mt-1">
-              Manage log field definitions for correlation rules and event analysis
-            </p>
-          </div>
-          <div className="flex gap-2">
+      <PageContainer>
+        <PageHeader
+          title="Data Fields"
+          description="Manage log field definitions for correlation rules and event analysis"
+          icon={Database}
+          actions={<>
             <Button
               variant="outline"
               onClick={() => refetch()}
               disabled={isLoading}
-              className="border-slate-700"
+              
               data-testid="btn-refresh-fields"
             >
               <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
@@ -485,38 +481,38 @@ export default function DataFields() {
               <Plus className="h-4 w-4 mr-2" />
               Add Field
             </Button>
-          </div>
-        </div>
+          </>}
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="bg-card border-border">
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-slate-400 text-sm">Total Fields</p>
-                  <p className="text-2xl font-bold text-white">{fields.length}</p>
+                  <p className="text-muted-foreground text-sm">Total Fields</p>
+                  <p className="text-2xl font-bold text-foreground">{fields.length}</p>
                 </div>
                 <Database className="h-8 w-8 text-blue-400" />
               </div>
             </CardContent>
           </Card>
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="bg-card border-border">
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-slate-400 text-sm">Categories</p>
-                  <p className="text-2xl font-bold text-white">{totalCategories}</p>
+                  <p className="text-muted-foreground text-sm">Categories</p>
+                  <p className="text-2xl font-bold text-foreground">{totalCategories}</p>
                 </div>
                 <Tag className="h-8 w-8 text-green-400" />
               </div>
             </CardContent>
           </Card>
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="bg-card border-border">
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-slate-400 text-sm">Built-in Fields</p>
-                  <p className="text-2xl font-bold text-white">
+                  <p className="text-muted-foreground text-sm">Built-in Fields</p>
+                  <p className="text-2xl font-bold text-foreground">
                     {fields.filter(f => f.isBuiltIn).length}
                   </p>
                 </div>
@@ -524,12 +520,12 @@ export default function DataFields() {
               </div>
             </CardContent>
           </Card>
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="bg-card border-border">
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-slate-400 text-sm">Auto-Detected</p>
-                  <p className="text-2xl font-bold text-white">
+                  <p className="text-muted-foreground text-sm">Auto-Detected</p>
+                  <p className="text-2xl font-bold text-foreground">
                     {fields.filter(f => f.detectedBy === 'ai' || f.detectedBy === 'discovered').length}
                   </p>
                 </div>
@@ -539,27 +535,27 @@ export default function DataFields() {
           </Card>
         </div>
 
-        <Card className="bg-slate-900 border-slate-800 mb-6">
+        <Card className="bg-card border-border mb-6">
           <CardContent className="p-4">
             <div className="flex flex-wrap gap-4">
               <div className="flex-1 min-w-[200px]">
                 <div className="relative">
-                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
                     placeholder="Search fields..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-10 bg-slate-800 border-slate-700 text-white"
+                    className="pl-10"
                     data-testid="input-search-fields"
                   />
                 </div>
               </div>
               <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-                <SelectTrigger className="w-[180px] bg-slate-800 border-slate-700 text-white">
+                <SelectTrigger className="w-[180px]">
                   <Filter className="h-4 w-4 mr-2" />
                   <SelectValue placeholder="Category" />
                 </SelectTrigger>
-                <SelectContent className="bg-slate-800 border-slate-700">
+                <SelectContent >
                   <SelectItem value="all">All Categories</SelectItem>
                   {CATEGORIES.map(cat => (
                     <SelectItem key={cat.value} value={cat.value}>{cat.label}</SelectItem>
@@ -567,10 +563,10 @@ export default function DataFields() {
                 </SelectContent>
               </Select>
               <Select value={selectedDataType} onValueChange={setSelectedDataType}>
-                <SelectTrigger className="w-[150px] bg-slate-800 border-slate-700 text-white">
+                <SelectTrigger className="w-[150px]">
                   <SelectValue placeholder="Data Type" />
                 </SelectTrigger>
-                <SelectContent className="bg-slate-800 border-slate-700">
+                <SelectContent >
                   <SelectItem value="all">All Types</SelectItem>
                   {DATA_TYPES.map(dt => (
                     <SelectItem key={dt.value} value={dt.value}>{dt.label}</SelectItem>
@@ -591,11 +587,11 @@ export default function DataFields() {
             <Loader2 className="h-8 w-8 animate-spin text-blue-400" />
           </div>
         ) : filteredFields.length === 0 ? (
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="bg-card border-border">
             <CardContent className="p-12 text-center">
-              <Database className="h-12 w-12 text-slate-600 mx-auto mb-4" />
-              <h3 className="text-lg font-medium text-white mb-2">No Data Fields Found</h3>
-              <p className="text-slate-400 mb-4">
+              <Database className="h-12 w-12 text-muted-foreground/60 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-foreground mb-2">No Data Fields Found</h3>
+              <p className="text-muted-foreground mb-4">
                 {searchQuery || selectedCategory !== "all" || selectedDataType !== "all"
                   ? "Try adjusting your filters or search query"
                   : "Get started by adding your first data field"
@@ -618,9 +614,9 @@ export default function DataFields() {
               </div>
             )}
             {Object.entries(groupedFields).sort(([a], [b]) => a.localeCompare(b)).map(([category, categoryFields]) => (
-              <Card key={category} className="bg-slate-900 border-slate-800">
+              <Card key={category} className="bg-card border-border">
                 <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2 text-white">
+                  <CardTitle className="flex items-center gap-2 text-foreground">
                     <span className={`p-2 rounded-lg border ${categoryColors[category] || categoryColors.custom}`}>
                       <CategoryIcon category={category} />
                     </span>
@@ -633,18 +629,18 @@ export default function DataFields() {
                     {categoryFields.map((field) => (
                       <div 
                         key={field.id} 
-                        className="flex items-center justify-between p-4 rounded-lg bg-slate-800/50 border border-slate-700 hover:border-slate-600 transition-colors"
+                        className="flex items-center justify-between p-4 rounded-lg bg-muted/40 border border-border hover:border-primary/40 transition-colors"
                         data-testid={`field-row-${field.id}`}
                       >
                         <div className="flex-1">
                           <div className="flex items-center gap-3 mb-1">
-                            <code className="text-blue-400 font-mono text-sm bg-slate-800 px-2 py-1 rounded">
+                            <code className="text-primary font-mono text-sm bg-muted px-2 py-1 rounded">
                               {field.fieldName}
                             </code>
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-6 w-6 p-0 text-slate-400 hover:text-white"
+                              className="h-6 w-6 p-0 text-muted-foreground hover:text-foreground"
                               onClick={() => copyFieldName(field.fieldName)}
                             >
                               {copiedField === field.fieldName ? (
@@ -653,7 +649,7 @@ export default function DataFields() {
                                 <Copy className="h-3 w-3" />
                               )}
                             </Button>
-                            <span className="text-slate-300">{field.displayName}</span>
+                            <span className="text-foreground/80">{field.displayName}</span>
                             {field.isBuiltIn && (
                               <Badge variant="outline" className="text-xs border-purple-500/30 text-purple-400">
                                 Built-in
@@ -670,18 +666,18 @@ export default function DataFields() {
                               </Badge>
                             )}
                           </div>
-                          <p className="text-sm text-slate-400">{field.description}</p>
+                          <p className="text-sm text-muted-foreground">{field.description}</p>
                           <div className="flex items-center gap-2 mt-2">
-                            <Badge className={`text-xs ${dataTypeColors[field.dataType] || 'bg-slate-700'}`}>
+                            <Badge className={`text-xs ${dataTypeColors[field.dataType] || 'bg-muted text-foreground/80'}`}>
                               {field.dataType}
                             </Badge>
                             {field.schemaStandard !== 'custom' && (
-                              <Badge variant="outline" className="text-xs border-slate-600 text-slate-400">
+                              <Badge variant="outline" className="text-xs border-border text-muted-foreground">
                                 {(field.schemaStandard || 'custom').toUpperCase()}
                               </Badge>
                             )}
                             {field.format && (
-                              <span className="text-xs text-slate-500 dark:text-slate-400">Format: {field.format}</span>
+                              <span className="text-xs text-muted-foreground">Format: {field.format}</span>
                             )}
                           </div>
                         </div>
@@ -699,7 +695,7 @@ export default function DataFields() {
                             size="sm"
                             onClick={() => openEditDialog(field)}
                             disabled={field.isBuiltIn}
-                            className="text-slate-400 hover:text-white"
+                            className="text-muted-foreground hover:text-foreground"
                             aria-label={`Edit field ${field.id}`}
                             data-testid={`btn-edit-field-${field.id}`}
                           >
@@ -710,7 +706,7 @@ export default function DataFields() {
                             size="sm"
                             onClick={() => deleteMutation.mutate(field.id)}
                             disabled={field.isBuiltIn}
-                            className="text-slate-400 hover:text-red-400"
+                            className="text-muted-foreground hover:text-destructive"
                             aria-label={`Delete field ${field.id}`}
                             data-testid={`btn-delete-field-${field.id}`}
                           >
@@ -725,7 +721,7 @@ export default function DataFields() {
             ))}
           </div>
         )}
-      </div>
+      </PageContainer>
 
       <Dialog open={isCreateDialogOpen || !!editingField} onOpenChange={(open) => {
         if (!open) {
@@ -734,13 +730,13 @@ export default function DataFields() {
           resetForm();
         }
       }}>
-        <DialogContent className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Database className="h-5 w-5 text-blue-400" />
               {editingField ? "Edit Data Field" : "Add New Data Field"}
             </DialogTitle>
-            <DialogDescription className="text-slate-500 dark:text-slate-400">
+            <DialogDescription className="text-muted-foreground">
               Define a new log field for use in correlation rules and event filtering
             </DialogDescription>
           </DialogHeader>
@@ -754,7 +750,7 @@ export default function DataFields() {
                   value={formData.fieldName}
                   onChange={(e) => setFormData({ ...formData, fieldName: e.target.value })}
                   placeholder="e.g., source.ip or user.name"
-                  className="bg-slate-800 border-slate-700 font-mono"
+                  className="font-mono"
                   data-testid="input-field-name"
                 />
               </div>
@@ -765,7 +761,7 @@ export default function DataFields() {
                   value={formData.displayName}
                   onChange={(e) => setFormData({ ...formData, displayName: e.target.value })}
                   placeholder="e.g., Source IP Address"
-                  className="bg-slate-800 border-slate-700"
+                  
                   data-testid="input-display-name"
                 />
               </div>
@@ -778,7 +774,7 @@ export default function DataFields() {
                 value={formData.description}
                 onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                 placeholder="Describe what this field represents..."
-                className="bg-slate-800 border-slate-700"
+                
                 rows={2}
                 data-testid="input-description"
               />
@@ -791,10 +787,10 @@ export default function DataFields() {
                   value={formData.category} 
                   onValueChange={(v) => setFormData({ ...formData, category: v })}
                 >
-                  <SelectTrigger className="bg-slate-800 border-slate-700">
+                  <SelectTrigger >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="bg-slate-800 border-slate-700">
+                  <SelectContent >
                     {CATEGORIES.map(cat => (
                       <SelectItem key={cat.value} value={cat.value}>{cat.label}</SelectItem>
                     ))}
@@ -807,10 +803,10 @@ export default function DataFields() {
                   value={formData.dataType} 
                   onValueChange={(v) => setFormData({ ...formData, dataType: v })}
                 >
-                  <SelectTrigger className="bg-slate-800 border-slate-700">
+                  <SelectTrigger >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="bg-slate-800 border-slate-700">
+                  <SelectContent >
                     {DATA_TYPES.map(dt => (
                       <SelectItem key={dt.value} value={dt.value}>{dt.label}</SelectItem>
                     ))}
@@ -826,10 +822,10 @@ export default function DataFields() {
                   value={formData.schemaStandard} 
                   onValueChange={(v) => setFormData({ ...formData, schemaStandard: v })}
                 >
-                  <SelectTrigger className="bg-slate-800 border-slate-700">
+                  <SelectTrigger >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="bg-slate-800 border-slate-700">
+                  <SelectContent >
                     {SCHEMA_STANDARDS.map(ss => (
                       <SelectItem key={ss.value} value={ss.value}>{ss.label}</SelectItem>
                     ))}
@@ -843,7 +839,7 @@ export default function DataFields() {
                   value={formData.format}
                   onChange={(e) => setFormData({ ...formData, format: e.target.value })}
                   placeholder="e.g., ipv4, email, uuid"
-                  className="bg-slate-800 border-slate-700"
+                  
                 />
               </div>
             </div>
@@ -856,7 +852,7 @@ export default function DataFields() {
                   value={formData.ecsFieldPath}
                   onChange={(e) => setFormData({ ...formData, ecsFieldPath: e.target.value })}
                   placeholder="e.g., source.ip"
-                  className="bg-slate-800 border-slate-700 font-mono text-sm"
+                  className="font-mono text-sm"
                 />
               </div>
               <div className="space-y-2">
@@ -866,7 +862,7 @@ export default function DataFields() {
                   value={formData.cimFieldName}
                   onChange={(e) => setFormData({ ...formData, cimFieldName: e.target.value })}
                   placeholder="e.g., src_ip"
-                  className="bg-slate-800 border-slate-700 font-mono text-sm"
+                  className="font-mono text-sm"
                 />
               </div>
             </div>
@@ -878,7 +874,7 @@ export default function DataFields() {
                 value={formData.sampleValues}
                 onChange={(e) => setFormData({ ...formData, sampleValues: e.target.value })}
                 placeholder="e.g., 192.168.1.1, 10.0.0.1, 172.16.0.1"
-                className="bg-slate-800 border-slate-700"
+                
               />
             </div>
 
@@ -889,7 +885,7 @@ export default function DataFields() {
                 value={formData.validationPattern}
                 onChange={(e) => setFormData({ ...formData, validationPattern: e.target.value })}
                 placeholder="e.g., ^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$"
-                className="bg-slate-800 border-slate-700 font-mono text-sm"
+                className="font-mono text-sm"
               />
             </div>
 
@@ -911,7 +907,7 @@ export default function DataFields() {
                 setEditingField(null);
                 resetForm();
               }}
-              className="border-slate-700"
+              
             >
               Cancel
             </Button>
