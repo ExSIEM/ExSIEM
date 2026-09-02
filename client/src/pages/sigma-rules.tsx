@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
@@ -174,7 +175,7 @@ export default function SigmaRulesPage() {
   // ── Render ────────────────────────────────────────────────────────────────────
 
   return (
-    <div className="min-h-screen bg-[#060e1a] text-white p-6 space-y-6">
+    <PageContainer wide>
       {/* Header */}
       <div className="flex items-start justify-between">
         <div className="space-y-1">
@@ -182,7 +183,7 @@ export default function SigmaRulesPage() {
             <FileCode2 className="h-7 w-7 text-cyan-400" />
             <h1 className="text-2xl font-bold tracking-tight">Sigma Rule Importer</h1>
           </div>
-          <p className="text-gray-400">
+          <p className="text-muted-foreground">
             Import community detection rules from SigmaHQ — the open-source SIEM detection standard.{" "}
             <span className="text-cyan-400 cursor-default">Browse SigmaHQ Rules</span>
           </p>
@@ -191,16 +192,16 @@ export default function SigmaRulesPage() {
 
       {/* Stats */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        <Card className="bg-[#0d1829] border-white/10 col-span-1">
+        <Card className="col-span-1">
           <CardContent className="p-4">
-            <div className="text-xs text-gray-400 mb-1">Total Imported</div>
+            <div className="text-xs text-muted-foreground mb-1">Total Imported</div>
             <div className="text-2xl font-bold text-cyan-400">{sigmaRules.length}</div>
           </CardContent>
         </Card>
         {(["critical", "high", "medium", "low"] as const).map((sev) => (
-          <Card key={sev} className="bg-[#0d1829] border-white/10">
+          <Card key={sev}>
             <CardContent className="p-4">
-              <div className="text-xs text-gray-400 mb-1 capitalize">{sev}</div>
+              <div className="text-xs text-muted-foreground mb-1 capitalize">{sev}</div>
               <div className="text-2xl font-bold">{severityCounts[sev] ?? 0}</div>
             </CardContent>
           </Card>
@@ -209,7 +210,7 @@ export default function SigmaRulesPage() {
 
       {/* Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="bg-[#0d1829] border border-white/10">
+        <TabsList className="bg-muted border border-border">
           <TabsTrigger value="import" className="data-[state=active]:bg-cyan-600">
             <Upload className="h-4 w-4 mr-2" />
             Import Rules
@@ -225,20 +226,20 @@ export default function SigmaRulesPage() {
 
         {/* ── Import Tab ── */}
         <TabsContent value="import" className="space-y-4 mt-4">
-          <Card className="bg-[#0d1829] border-white/10">
+          <Card>
             <CardHeader>
-              <CardTitle className="text-white flex items-center gap-2">
+              <CardTitle className="text-foreground flex items-center gap-2">
                 <Upload className="h-5 w-5 text-cyan-400" />
                 Paste Sigma YAML
               </CardTitle>
-              <CardDescription className="text-gray-400">
+              <CardDescription className="text-muted-foreground">
                 Paste one or more Sigma rules (separated by --- for multiple docs). You can find
                 community rules at the SigmaHQ GitHub repository.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <Textarea
-                className="font-mono text-xs bg-[#060e1a] border-white/20 text-gray-200 min-h-[280px] resize-y"
+                className="font-mono text-xs min-h-[280px] resize-y"
                 // A SHORT hint, not the whole example. Rendering the full 22-line
                 // EXAMPLE_SIGMA as placeholder made an empty editor look
                 // pre-populated: the ghost text read as a loaded rule while
@@ -255,7 +256,7 @@ export default function SigmaRulesPage() {
               <div className="flex gap-3">
                 <Button
                   variant="outline"
-                  className="border-white/20 text-gray-300 hover:bg-white/5"
+                  
                   onClick={() => previewMutation.mutate(yamlInput)}
                   disabled={!yamlInput.trim() || previewMutation.isPending}
                 >
@@ -268,7 +269,7 @@ export default function SigmaRulesPage() {
                 </Button>
                 <RoleGuard minimum="content_developer">
                   <Button
-                    className="bg-cyan-600 hover:bg-cyan-700 text-white"
+                    className="bg-cyan-600 hover:bg-cyan-700 text-zinc-50"
                     onClick={() => importMutation.mutate(yamlInput)}
                     disabled={!yamlInput.trim() || importMutation.isPending}
                   >
@@ -282,7 +283,7 @@ export default function SigmaRulesPage() {
                 </RoleGuard>
                 <Button
                   variant="ghost"
-                  className="text-gray-400 hover:text-white"
+                  className="text-muted-foreground hover:text-foreground"
                   onClick={() => {
                     setYamlInput(EXAMPLE_SIGMA);
                     setPreviewRules(null);
@@ -296,9 +297,9 @@ export default function SigmaRulesPage() {
 
           {/* Preview Results */}
           {previewRules && previewRules.length > 0 && (
-            <Card className="bg-[#0d1829] border-cyan-500/30">
+            <Card className="border-cyan-500/30">
               <CardHeader>
-                <CardTitle className="text-white flex items-center gap-2">
+                <CardTitle className="text-foreground flex items-center gap-2">
                   <Eye className="h-5 w-5 text-cyan-400" />
                   Preview — {previewRules.length} rule{previewRules.length !== 1 ? "s" : ""} detected
                 </CardTitle>
@@ -311,24 +312,24 @@ export default function SigmaRulesPage() {
                     // threw a TypeError and blanked the whole preview panel.
                     <div
                       key={preview.sigma?.id ?? preview.sigma?.title}
-                      className="border border-red-500/30 rounded-lg p-4 space-y-1 bg-[#060e1a]"
+                      className="border border-red-500/30 rounded-lg p-4 space-y-1 bg-muted/40"
                     >
-                      <div className="font-semibold text-white">{preview.sigma?.title ?? "Unparseable Sigma rule"}</div>
+                      <div className="font-semibold text-foreground">{preview.sigma?.title ?? "Unparseable Sigma rule"}</div>
                       <div className="text-sm text-red-400">{(preview as any).error ?? "This rule could not be converted to a correlation rule."}</div>
                     </div>
                   ) : (
                   <div
                     key={preview.sigma?.id ?? preview.sigma?.title}
-                    className="border border-white/10 rounded-lg p-4 space-y-3 bg-[#060e1a]"
+                    className="border border-border rounded-lg p-4 space-y-3 bg-muted/40"
                   >
                     <div className="flex items-start justify-between gap-4">
                       <div>
-                        <div className="font-semibold text-white">{preview.sigma.title}</div>
+                        <div className="font-semibold text-foreground">{preview.sigma.title}</div>
                         {preview.sigma.id && (
-                          <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{preview.sigma.id}</div>
+                          <div className="text-xs text-muted-foreground font-mono">{preview.sigma.id}</div>
                         )}
                         {preview.sigma.description && (
-                          <div className="text-sm text-gray-400 mt-1">{preview.sigma.description}</div>
+                          <div className="text-sm text-muted-foreground mt-1">{preview.sigma.description}</div>
                         )}
                       </div>
                       <div className="flex gap-2 shrink-0">
@@ -340,7 +341,7 @@ export default function SigmaRulesPage() {
                           </Badge>
                         )}
                         {preview.sigma.status && (
-                          <Badge className="text-xs bg-gray-700 text-gray-300 border-gray-600">
+                          <Badge className="text-xs bg-muted text-foreground/80 border-border">
                             {preview.sigma.status}
                           </Badge>
                         )}
@@ -349,12 +350,12 @@ export default function SigmaRulesPage() {
 
                     <div className="grid grid-cols-2 gap-3 text-sm">
                       <div>
-                        <span className="text-gray-500 dark:text-gray-400">Category: </span>
-                        <span className="text-gray-200">{preview.converted.outputCategory}</span>
+                        <span className="text-muted-foreground">Category: </span>
+                        <span className="text-foreground">{preview.converted.outputCategory}</span>
                       </div>
                       <div>
-                        <span className="text-gray-500 dark:text-gray-400">Conditions: </span>
-                        <span className="text-gray-200">{preview.converted.conditions?.length ?? 0}</span>
+                        <span className="text-muted-foreground">Conditions: </span>
+                        <span className="text-foreground">{preview.converted.conditions?.length ?? 0}</span>
                       </div>
                     </div>
 
@@ -370,17 +371,17 @@ export default function SigmaRulesPage() {
 
                     {preview.converted.conditions && preview.converted.conditions.length > 0 && (
                       <div className="space-y-1">
-                        <div className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wider">Conditions</div>
+                        <div className="text-xs text-muted-foreground uppercase tracking-wider">Conditions</div>
                         <div className="space-y-1">
                           {preview.converted.conditions.slice(0, 5).map((c: any, ci: number) => (
-                            <div key={`${c.field}-${c.operator}-${ci}`} className="text-xs font-mono bg-[#0d1829] rounded px-2 py-1 text-gray-300">
+                            <div key={`${c.field}-${c.operator}-${ci}`} className="text-xs font-mono bg-muted rounded px-2 py-1 text-foreground/80">
                               <span className="text-cyan-400">{c.field}</span>
                               {" "}<span className="text-yellow-400">{c.operator}</span>
                               {" "}<span className="text-green-400">"{c.value}"</span>
                             </div>
                           ))}
                           {preview.converted.conditions.length > 5 && (
-                            <div className="text-xs text-gray-500 dark:text-gray-400 pl-2">
+                            <div className="text-xs text-muted-foreground pl-2">
                               …and {preview.converted.conditions.length - 5} more condition(s)
                             </div>
                           )}
@@ -397,22 +398,22 @@ export default function SigmaRulesPage() {
 
         {/* ── Imported Rules Tab ── */}
         <TabsContent value="imported" className="mt-4">
-          <Card className="bg-[#0d1829] border-white/10">
+          <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
                 <div>
-                  <CardTitle className="text-white flex items-center gap-2">
+                  <CardTitle className="text-foreground flex items-center gap-2">
                     <List className="h-5 w-5 text-cyan-400" />
                     Imported Sigma Rules
                   </CardTitle>
-                  <CardDescription className="text-gray-400">
+                  <CardDescription className="text-muted-foreground">
                     Correlation rules imported from SigmaHQ community detections.
                   </CardDescription>
                 </div>
                 <Button
                   variant="outline"
                   size="sm"
-                  className="border-white/20 text-gray-300 hover:bg-white/5"
+                  
                   onClick={() => refetchRules()}
                   disabled={isLoadingRules}
                 >
@@ -434,7 +435,7 @@ export default function SigmaRulesPage() {
                   <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
                 </div>
               ) : sigmaRules.length === 0 ? (
-                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
+                <div className="text-center py-12 text-muted-foreground">
                   <FileCode2 className="h-12 w-12 mx-auto mb-3 opacity-30" />
                   <div className="text-lg font-medium">No Sigma rules imported yet</div>
                   <div className="text-sm mt-1">Use the Import tab to paste Sigma YAML rules.</div>
@@ -448,8 +449,8 @@ export default function SigmaRulesPage() {
                     >
                       <Shield className="h-5 w-5 text-cyan-400 shrink-0" />
                       <div className="flex-1 min-w-0">
-                        <div className="font-medium text-white truncate">{rule.name}</div>
-                        <div className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 flex items-center gap-3">
+                        <div className="font-medium text-foreground truncate">{rule.name}</div>
+                        <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-3">
                           {rule.ruleLogic?.sigmaId && (
                             <span className="font-mono">{rule.ruleLogic.sigmaId}</span>
                           )}
@@ -459,7 +460,7 @@ export default function SigmaRulesPage() {
                           )}
                         </div>
                         {rule.description && (
-                          <div className="text-xs text-gray-400 mt-1 line-clamp-2">{rule.description}</div>
+                          <div className="text-xs text-muted-foreground mt-1 line-clamp-2">{rule.description}</div>
                         )}
                         {rule.mitreTechniqueIds && rule.mitreTechniqueIds.length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-2">
@@ -469,7 +470,7 @@ export default function SigmaRulesPage() {
                               </Badge>
                             ))}
                             {rule.mitreTechniqueIds.length > 4 && (
-                              <Badge className="text-xs bg-gray-700 text-gray-400">
+                              <Badge className="text-xs bg-muted text-muted-foreground">
                                 +{rule.mitreTechniqueIds.length - 4}
                               </Badge>
                             )}
@@ -508,6 +509,6 @@ export default function SigmaRulesPage() {
           </Card>
         </TabsContent>
       </Tabs>
-    </div>
+    </PageContainer>
   );
 }
