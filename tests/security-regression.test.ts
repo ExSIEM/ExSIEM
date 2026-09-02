@@ -8599,8 +8599,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: evaluateCondition must resolve String(raw ?? '') — no log.message fallback (matches compileRule)");
   ok(!/String\(raw \?\? log\.message \?\? ""\)/.test(rp),
     "realtimePipeline.ts: evaluateCondition must NOT fall back to log.message for an absent field");
-  ok(/case "gt":\s*\{ const a = Number\(raw\), b = Number\(cond\.value\)/.test(rp),
-    "realtimePipeline.ts: evaluateCondition numeric ops must read Number(raw) so an absent field is NaN, not 0");
+  // Numeric ops read `resolvedRaw` since the V86-001 recount fix — it is the raw
+  // value itself when the flat field is present and falls back to `raw` when
+  // nothing resolves, so the pinned property is intact: an ABSENT field is still
+  // Number(undefined)=NaN (no match), never Number("")===0.
+  ok(/case "gt":\s*\{ const a = Number\(resolvedRaw\), b = Number\(cond\.value\)/.test(rp),
+    "realtimePipeline.ts: evaluateCondition numeric ops must read Number(resolvedRaw) so an absent field is NaN, not 0");
+  ok(/const resolvedRaw = \(raw != null && raw !== ""\) \? raw\s*\n\s*: \(\(\): unknown => \{ const r = resolveEntryField\(log, cond\.field\); return r === "" \? raw : r; \}\)\(\);/.test(rp),
+    "realtimePipeline.ts: resolvedRaw falls back to the flat raw (absent field stays NaN for numeric ops)");
 }
 
 // ── 569. Live IOC matcher attributes the hit to the matched address + bumps the right row (Round 332) ──
@@ -13006,9 +13012,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // The cloud IAM rule said "may grant elevated privileges" and tested for none,
   // so attaching ReadOnlyAccess to a new hire raised a HIGH.
-  const cd = stripComments(read("server/cloudDetectionRules.ts"));
-  ok(cd.includes("AdministratorAccess|PowerUserAccess|IAMFullAccess"),
-    "cloudDetectionRules: policy attachment alerts require an actually-privileged policy");
+  //
+  // Pinned to the LIBRARY, not to cloudDetectionRules.ts. The first form of this
+  // assertion read that one file, and it went red the moment `AWS IAM Policy
+  // Attached` was retired there — with the behaviour not merely intact but
+  // improved, because the rule it merged into reads ten privesc APIs where that
+  // one read AttachUserPolicy alone, at critical rather than high. Same mistake
+  // invariant 191 records: an assertion tied to where a behaviour lives fails on
+  // a move and says nothing about whether the behaviour survived.
+  const privilegedPolicyTest = "AdministratorAccess|PowerUserAccess|IAMFullAccess";
+  ok(readRuleSource().includes(privilegedPolicyTest)
+     || stripComments(read("server/cloudDetectionRules.ts")).includes(privilegedPolicyTest),
+    "policy attachment alerts require an actually-privileged policy, wherever that rule now lives");
 }
 
 // ── 742. Endpoint and asset vocabulary is not a vendor identity ─────────────
@@ -13341,6 +13356,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
     ok(examined > 1200,
       `855: the whole rule library was walked, not a truncated slice of it  [${examined} rules]`);
+  }
+
+  // TWO RULES SPLIT ONE TECHNIQUE INTO LANES — THE LANES MUST NOT OVERLAP.
+  //
+  // Three GCP IAM rules fired on one SetIamPolicy carrying allUsers, at two
+  // severities, saying the same thing. One was retired and the remaining two
+  // were given disjoint lanes: a PUBLIC principal belongs to `GCP IAM Policy
+  // Overly Permissive Binding`, and a privileged role granted to a NAMED
+  // principal belongs to `GCP Privileged IAM Role Granted`. The separation is
+  // carried by a not_regex, which is the kind of thing a later edit deletes as
+  // redundant.
+  //
+  // THE MULTIPLICITY BENCH CANNOT PROTECT THIS, which is why the check is here.
+  // Restoring the overlap and re-running it produces 1.43 either way: one extra
+  // alert among ~1,046 detections is below the resolution of a mean printed to
+  // two decimals. A gate that reports the same number whether the defect is
+  // present or absent is not protection, so the lanes are asserted directly.
+  {
+    const OVERLAP = 'SetIamPolicy roles/editor allUsers projects/acme';
+    const PUBLIC_LANE = "GCP IAM Policy Overly Permissive Binding";
+    const NAMED_LANE = "GCP Privileged IAM Role Granted";
+    const src3 = readRuleSource().replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const closeBrace3 = (s: string, from: number) => {
+      let depth = 0, quote = "", i = from;
+      while (i < s.length) {
+        const c = s[i];
+        if (quote) { if (c === "\\") { i += 2; continue; } if (c === quote) quote = ""; }
+        else if (c === '"' || c === "'" || c === "`") quote = c;
+        else if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) return i;
+        i++;
+      }
+      return -1;
+    };
+    const matches: Record<string, boolean> = {};
+    for (const m of src3.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const name = JSON.parse('"' + m[1] + '"') as string;
+      if (name !== PUBLIC_LANE && name !== NAMED_LANE) continue;
+      const start = src3.lastIndexOf("{", m.index!);
+      const end = closeBrace3(src3, start);
+      if (end < 0 || end < m.index!) continue;
+      const block = src3.slice(start, end + 1);
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of block.matchAll(/operator: "(regex|not_regex)", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] === "regex" ? pos : neg).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate already refuses anything that will not compile */ }
+      }
+      if (pos.length) matches[name] = pos.every((r) => r.test(OVERLAP)) && !neg.some((r) => r.test(OVERLAP));
+    }
+    ok(matches[PUBLIC_LANE] === true,
+      `856: a public IAM grant matches the public lane  [${PUBLIC_LANE}]`);
+    ok(matches[NAMED_LANE] === false,
+      `856: …and NOT the named-principal lane, so one binding change raises one alert  [${NAMED_LANE}]`);
   }
 
   // THIRD rule found firing on remediation, after an S3 rule that fired on making
@@ -17796,7 +17864,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 655;
+  const CEILING = 654;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

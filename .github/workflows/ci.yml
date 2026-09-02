@@ -207,6 +207,18 @@ jobs:
       # own resolver against a probe event carrying every catalog path.
       - name: Rule fields resolve (every shipped rule's condition/groupBy/uniqueField)
         run: npx tsx tests/rule-fields-resolve.test.ts
+      # The inverse direction, from the v86 external audit (V86-001): every
+      # catalogued dotted field must be an OPERATIONAL rule field — equals
+      # condition, groupBy and uniqueField all resolve the literal path against
+      # normalizedPayload through the engine's own compileRule/resolveGroupKey,
+      # with the whitelist boundary pinned so this never becomes path traversal.
+      - name: Catalog fields resolve in the rule engine (condition/groupBy/uniqueField per built-in field)
+        run: npx tsx tests/catalog-fields-rule-resolution.test.ts
+      # The Categories KPI on the Data Fields page counts the whole catalog,
+      # not the filtered/render-capped subset (v86 audit V86-002: 8 shown, 23
+      # persisted).
+      - name: Data Fields category KPI counts the whole catalog
+        run: npx tsx tests/data-fields-category-kpi.test.ts
       # The page-walk's own verdict logic. It only runs with a built dist/, a
       # seeded database and a real browser, so its judgement is unexercised
       # everywhere else — and it has already been wrong in both directions on

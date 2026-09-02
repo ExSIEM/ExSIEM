@@ -1751,7 +1751,14 @@ export function parseCofenseJson(obj: any): NormalizedLog | null {
     source: "cofense",
     level,
     category: "email",
-    message: `Cofense: ${threatType} [#${reportId}] from reporter=${reporter} subject="${subject ?? "?"}" score=${score ?? "?"}`,
+    // subject and phish_score are optional in the Triage API payload; both
+    // used to render as `?`, so an absent subject became `subject="?"` — a
+    // stated value, and one that matches a `subject=` message search.
+    message: [
+      `Cofense: ${threatType} [#${reportId}] from reporter=${reporter}`,
+      subject ? `subject="${subject}"` : "",
+      score !== undefined && score !== null ? `score=${score}` : "",
+    ].filter(Boolean).join(" "),
     user: safeUser(reporter),
     action: category,
     rawLine: JSON.stringify(obj),

@@ -62,6 +62,45 @@ for (const good of [
   ok(budgetOk(good), `accepts: ${good.slice(0, 58)}…`);
 }
 
+// ── 2b. The chat-webhook rule passes with MARGIN, not at the boundary ──────────
+// The v86 external audit (finding V86-003) hit the failure mode this pins: the
+// rule's previous 425-char pattern consumed 17-22 of the 25ms budget on a fast
+// machine and was REJECTED on the slower validation host — hardware-dependent
+// acceptance, so the enabled rule was silently dead exactly where nobody
+// re-measured it. Corpus sweep (§3) only proves "under budget HERE"; this
+// section demands headroom: the shipped pattern must clear the budget with at
+// least 5x margin (min CPU over 5 trials < 20% of budget), so a host several
+// times slower than CI still compiles it. The rewritten pattern measures ~0.1ms.
+console.log("\nThe chat-webhook exfiltration rule has real budget headroom (V86-003):");
+{
+  const { RULES_PACK05 } = await import("../server/rules/pack05-saas-cloud-application-security");
+  const rule: any = RULES_PACK05.find((r: any) => r.name === "C2 or Exfiltration over a Chat Service Webhook");
+  ok(!!rule, "the rule is still shipped under its canonical name");
+  const pat: string = rule.conditions[0].value;
+  const cleaned = pat.replace(/^\(\?[imsx]+\)/i, "");
+  let minCpu = Infinity;
+  for (let t = 0; t < 5; t++) {
+    const c0 = process.cpuUsage();
+    withinExecutionBudget(new RegExp(cleaned, "i"), cleaned + "|margin-probe-" + t); // suffix busts the probe cache
+    const c1 = process.cpuUsage(c0);
+    minCpu = Math.min(minCpu, (c1.user + c1.system) / 1000);
+  }
+  ok(minCpu < REDOS_PROBE_BUDGET_MS * 0.2,
+    `probe cost ${minCpu.toFixed(2)}ms is under 20% of the ${REDOS_PROBE_BUDGET_MS}ms budget (slow-host headroom)`);
+  const re = new RegExp(cleaned, "i");
+  for (const hit of [
+    "POST https://hooks.slack.com/services/T024BE7LD/B01234567/XX 1234567 python-requests/2.31",
+    "GET discordapp.com/api/v10/channels/99887766 curl/8.1",
+    "https://contoso.webhook.office.com/webhookb2/aa-bb 8811223344",
+    "api.telegram.org/bot123456:AA document upload via powershell",
+  ]) ok(re.test(hit), `fires on: ${hit.slice(0, 56)}…`);
+  for (const miss of [
+    "user visited https://example.com/dashboard 12345678 from Chrome",
+    "GET /api/webhooks/config 200",
+    "slack notification delivered to channel #ops",
+  ]) ok(!re.test(miss), `stays quiet on: ${miss.slice(0, 52)}…`);
+}
+
 // ── 3. No vendor-rule regression across the ENTIRE shipped corpus ──────────────
 // This is the property that made the strict gate unusable — it must hold exactly.
 console.log("\nEvery shipped correlation-rule regex still compiles (no detection blackout):");

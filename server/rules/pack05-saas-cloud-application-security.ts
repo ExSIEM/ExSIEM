@@ -45,7 +45,21 @@ export const RULES_PACK05: SeedRule[] = [
       // a domain no proxy blocks and no analyst questions. The webhook id is a
       // long number and the client is not a browser -- those two facts are the
       // rule.
-      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/(webhooks|v\\d{1,2}/channels)|outlook\\.office(365)?\\.com/webhook|[a-z0-9-]+\\.webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}\\b\\d{6,}\\b|(hooks\\.slack\\.com|discord(app)?\\.com/api/(webhooks|v\\d{1,2}/channels)|api\\.telegram\\.org/bot)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp)|webhook[^\\n]{0,20}(\\bexfil|bulk[^\\n]{0,10}post))" },
+      //
+      // The pattern is written for BUDGET HEADROOM, not just correctness: the
+      // previous 425-char version spent 17-22 of the 25ms ReDoS execution
+      // budget on this machine and was REJECTED outright on the slower v86
+      // validation host — an enabled rule that silently could not fire
+      // (V86-001..004 external audit, finding V86-003). Two changes bought a
+      // ~145x speedup with strictly wider detection: the quadratic
+      // `[a-z0-9-]+\.webhook\.office\.com` prefix scan became the bare domain
+      // literal (the domain IS the indicator; the subdomain proved nothing),
+      // and the duplicated domain alternation of the id-branch and the
+      // client-branch merged into one scan over `(id|client)` — every line the
+      // old pattern matched still matches, and a Teams/Zapier webhook paired
+      // with a scripted client now (correctly) matches too.
+      // tests/correlation-regex-execution-budget.test.ts pins the margin.
+      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/(webhooks|v\\d{1,2}/channels)|outlook\\.office(365)?\\.com/webhook|webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}(\\b\\d{6,}\\b|python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp)|webhook[^\\n]{0,20}(\\bexfil|bulk[^\\n]{0,10}post))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

@@ -23,6 +23,7 @@
  */
 
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
+import { ECS_DOTTED_FIELD_FAMILIES } from "./dataFieldCatalog";
 import { aiAnalysisSampler } from "./aiAnalysisSampler";
 import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from "./aiService";
 import { isOverBudget, recordUsage } from "./aiTokenBudget";
@@ -1671,7 +1672,11 @@ function getByPath(obj: any, path: string): unknown {
   if (obj == null || typeof obj !== "object") return undefined;
   let cur: any = obj;
   for (const p of path.split(".")) {
-    if (cur == null || typeof cur !== "object") return undefined;
+    // Own-property only: JSONB payloads carry own properties exclusively, and
+    // the catalogued-dotted tier below feeds rule-author text through here — a
+    // segment like "__proto__" or "constructor" must dead-end, not walk the
+    // prototype chain.
+    if (cur == null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, p)) return undefined;
     cur = cur[p];
   }
   return cur;
@@ -1747,6 +1752,26 @@ function resolveEntryField(entry: any, field: string): string {
                       ?? ownGet(PAYLOAD_FIELD_PATHS, snakeField) ?? [])) {
     const s = scalarKey(getByPath(np, path));
     if (s !== "") return s;
+  }
+  // Literal catalogued dotted path (V86-001). The built-in catalog advertises
+  // ~1,000 dotted names (cloud.account.id, registry.path, email.from.address,
+  // aws.cloudtrail.event_version, …) and ExQL routes them to normalized_payload
+  // (normalizeField → np.<path>) — but this resolver only ever consulted the
+  // small alias table above, so a rule condition, groupBy or uniqueField naming
+  // a catalogued field resolved to "" on every event: the editor accepted the
+  // rule, it showed enabled, and it could never fire. Try the field text as a
+  // normalizedPayload path, gated by the SAME family whitelist ExQL routes with
+  // (never arbitrary caller text → no unrestricted traversal; getByPath is
+  // own-property-only → prototype segments dead-end; scalarKey → objects/arrays
+  // never become keys). Sits below the curated alias map — an alias stays
+  // authoritative for the spellings it defines — and above the rawPayload/label
+  // tiers, because the normalized ECS tree outranks vendor-controlled surfaces.
+  if (np && field.indexOf(".") > 0) {
+    const family = field.slice(0, field.indexOf(".")).toLowerCase();
+    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) {
+      const s = scalarKey(getByPath(np, field));
+      if (s !== "") return s;
+    }
   }
   const rp = entry.rawPayload;
   if (rp && typeof rp === "object") {
@@ -2113,14 +2138,28 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
   const raw = (log as any)[cond.field];
   const fieldValue = String(raw ?? "");
   const lower = fieldValue.toLowerCase();
+  // POSITIVE operators resolve through the SAME tiers compileRule's rawVal uses
+  // (column → ECS alias path → catalogued dotted path → rawPayload key → label).
+  // Without this, a rule condition on a payload/catalog field (eventId,
+  // cloud.account.id, …) matched at trigger time via the compiled path and then
+  // counted ZERO survivors in this recount — so every threshold>1 rule on such
+  // a field sat permanently below threshold (the V86-001 failure mode, on the
+  // recount side). Negation ops keep the narrow flat read on purpose, mirroring
+  // compileRule's monotonicity rule: resolution can only ADD positive matches,
+  // never let vendor-controlled payload content satisfy a negation and suppress
+  // an alert.
+  const resolvedRaw = (raw != null && raw !== "") ? raw
+    : ((): unknown => { const r = resolveEntryField(log, cond.field); return r === "" ? raw : r; })();
+  const posValue = String(resolvedRaw ?? "");
+  const posLower = posValue.toLowerCase();
   const condLower = cond.value.toLowerCase();
   switch (cond.operator) {
-    case "contains":      return lower.includes(condLower);
+    case "contains":      return posLower.includes(condLower);
     case "not_contains":  return !lower.includes(condLower);
-    case "equals":        return fieldValue === cond.value;
+    case "equals":        return posValue === cond.value;
     case "not_equals":    return fieldValue !== cond.value;
-    case "starts_with":   return lower.startsWith(condLower);
-    case "ends_with":     return lower.endsWith(condLower);
+    case "starts_with":   return posLower.startsWith(condLower);
+    case "ends_with":     return posLower.endsWith(condLower);
     // Cap the input fed to a rule regex. ~1750 built-in rules use a super-linear
     // `A.*B.*C` shape. The 4 KB cap is kept as a backstop, but it is NOT sufficient on its
     // own: the earlier claim that it "bounds even O(n²) to microseconds" was wrong. Those
@@ -2131,21 +2170,22 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // which proves the non-match in O(n) and skips the regex — the blowup only ever occurs
     // while the engine exhaustively proves a NON-match. Same results, 10⁴× faster; the
     // regex shape is still left untouched.
-    case "regex":         return regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue);
+    case "regex":         return regexTest(cond.regex, posValue.length > 4096 ? posValue.slice(0, 4096) : posValue);
     case "not_regex":     return !regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue);
-    // Numeric ops read `raw` directly (matching compileRule's `Number(rawVal(log))`),
-    // NOT `fieldValue` — an absent field must be NaN (→ no match), not Number("")===0.
-    case "gt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
-    case "lt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
-    case "gte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
-    case "lte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
-    case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
+    // Numeric ops read the resolved raw directly (matching compileRule's
+    // `Number(rawVal(log))`), NOT the stringified value — an absent field must
+    // be NaN (→ no match), not Number("")===0.
+    case "gt":  { const a = Number(resolvedRaw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
+    case "lt":  { const a = Number(resolvedRaw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
+    case "gte": { const a = Number(resolvedRaw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
+    case "lte": { const a = Number(resolvedRaw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
+    case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(posLower);
     case "not_in":        return !cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
-    case "contains_any":        return parseAnyList(cond.value).some(n => lower.includes(n));
+    case "contains_any":        return parseAnyList(cond.value).some(n => posLower.includes(n));
     case "not_contains_any":    return !parseAnyList(cond.value).some(n => lower.includes(n));
-    case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
+    case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), posLower);
     case "not_in_referenceset": return !referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
-    case "exists":        return raw !== undefined && raw !== null && raw !== "";
+    case "exists":        return resolvedRaw !== undefined && resolvedRaw !== null && resolvedRaw !== "";
     case "not_exists":    return raw === undefined || raw === null || raw === "";
     // Unknown operator (author typo / not-yet-wired op) MUST fail closed here to
     // agree with compileRule's default case (which pushes () => false). This
@@ -2158,6 +2198,12 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // matches every log). Fail closed: an unknown op never matches on either path.
     default:              return false;
   }
+}
+
+/** Test hook: the interpreted matcher (threshold-window recount path), so gates
+ *  can prove it agrees with compileRule on resolved payload/catalog fields. */
+export function _evaluateRuleForTests(log: BatchLogEntry, rule: CompiledRule): boolean {
+  return evaluateRule(log, rule);
 }
 
 function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {

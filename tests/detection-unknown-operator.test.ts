@@ -103,7 +103,11 @@ console.log("\n=== source invariant: evaluateCondition default AGREES with compi
   // would still MATCH/COUNT on this path — a compile-vs-evaluate divergence.
   const src = read("server/realtimePipeline.ts");
   const evalStart = src.indexOf("function evaluateCondition");
-  const body = src.slice(evalStart, evalStart + 5000);
+  // Slice to the next top-level declaration, not a fixed byte count — the
+  // function has grown (positive-op resolution for payload/catalog fields) and
+  // a fixed window silently cut off the very `default:` this gate pins.
+  const evalEnd = src.indexOf("\nfunction ", evalStart);
+  const body = src.slice(evalStart, evalEnd === -1 ? evalStart + 12000 : evalEnd);
   const def = body.slice(body.lastIndexOf("default:"), body.indexOf("}", body.lastIndexOf("default:")));
   ok(/default:\s*return false;/.test(def),
     "evaluateCondition default fails closed (return false), matching compileRule");

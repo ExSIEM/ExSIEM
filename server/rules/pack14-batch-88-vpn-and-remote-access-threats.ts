@@ -1457,15 +1457,21 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects creation of new IAM users which may be used for persistent backdoor access.",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch named a RAW CloudTrail key, and the CloudTrail parser
-      // rewrites the message to `CreateUser by arn:aws:iam::…:user/admin
-      // target=bob` — so none of them could match an ingested record. The last
-      // two branches are that shape, in both orders.
-      { field: "message", operator: "regex", value: "(?i)(eventName.*CreateUser|CreateUser.*requestParameters|aws.*iam.*CreateUser|CreateUser.*userName|\\bCreateUser\\b[^\\n]{0,200}\\barn:aws:iam\\b|\\barn:aws:iam\\b[^\\n]{0,200}\\bCreateUser\\b)" },
+      // Absorbs `AWS IAM User Created (Cloud Audit)`, which existed only
+      // because the two names collided and one was suffixed rather than merged
+      // -- both fired on the same CreateUser, one at high and one at medium, so
+      // an onboarding raised two alerts disagreeing about how much it mattered.
+      // Severity follows the survivor down to medium: provisioning an IAM user
+      // is expected during onboarding and is worth REVIEWING, not paging. Three
+      // of the old branches were prose (eventName.*CreateUser,
+      // aws.*iam.*CreateUser) matching the same records the precise form does;
+      // what is left is the CloudTrail event name beside the IAM service or an
+      // IAM ARN.
+      { field: "message", operator: "regex", value: "(?i)(\"?eventName\"?\\s*[:=]\\s*\"?CreateUser\\b|\\bCreateUser\\b[^\\n]{0,220}(?:iam\\.amazonaws\\.com|arn:aws:iam|requestParameters|\"userName\")|(?:iam\\.amazonaws\\.com|arn:aws:iam)[^\\n]{0,220}\\bCreateUser\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "medium",
     outputCategory: "Persistence",
     alertTitle: "AWS IAM User Created",
     mitreTactics: ["TA0003"],
@@ -1531,21 +1537,27 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 122 – GCP Extended ──────────────────────────────────────────────
   {
-    name: "GCP IAM Policy Modified",
+    name: "GCP Privileged IAM Role Granted",
     description: "Detects SetIamPolicy calls that modify GCP project-level IAM bindings.",
     ruleType: "pattern_match",
     conditions: [
-      // Fired CRITICAL on ANY setIamPolicy — including granting somebody Reports
-      // Reader. A cloud platform emits those constantly, so the rule was a
-      // standing page for routine access management. What makes an IAM change
-      // worth this severity is the ROLE (owner, editor, anything *Admin, the
-      // service-account impersonation pair) or the member being the public.
-      //
-      // That scoping made "GCP IAM Policy Widened" redundant — its whole pattern
-      // was setIamPolicy plus allUsers, owner or editor, which is now a subset of
-      // this one. It is retired rather than kept as a second, quieter alert on
-      // the same line.
-      { field: "message", operator: "regex", value: "(?i)((SetIamPolicy|setIamPolicy)[^\\n]{0,400}(roles/(\\bowner|\\beditor)|\\ballUsers|allAuthenticatedUsers|roles/[a-z]*[Aa]dmin|roles/iam\\.|roles/resourcemanager\\.|serviceAccountUser|serviceAccountTokenCreator)|(\\ballUsers|allAuthenticatedUsers)[^\\n]{0,200}(SetIamPolicy|bindingDeltas)|gcp[^\\n]{0,20}iam[^\\n]{0,20}(\\bowner|\\badmin)[^\\n]{0,20}(\\bgrant|\\bbind|\\badd))" },
+      // Renamed and given a lane. THREE GCP IAM rules fired on one SetIamPolicy
+      // carrying allUsers -- this one, `GCP IAM Policy Overly Permissive
+      // Binding` and `GCP IAM Binding with Primitive Role` -- so a single
+      // binding change raised three alerts at two severities saying the same
+      // thing. The old name also promised any modification while the pattern
+      // only ever fired on a privileged or public grant. The two survivors now
+      // hold DISJOINT lanes: a public principal (allUsers,
+      // allAuthenticatedUsers) belongs to the Overly Permissive rule, and this
+      // one owns the grant of a privileged role to a NAMED principal -- owner,
+      // editor, any role ending admin, anything under roles/iam. or
+      // roles/resourcemanager., and serviceAccountTokenCreator, which is
+      // impersonation of every service account in the project. The not_regex is
+      // what keeps the lanes apart rather than merely narrowing this one.
+      // Absorbs `GCP IAM Binding with Primitive Role`, whose owner/editor pair
+      // was already a subset of this list at a lower severity.
+      { field: "message", operator: "regex", value: "(?i)((?:SetIamPolicy|setIamPolicy)[^\\n]{0,400}(?:roles/(?:owner|editor)\\b|roles/[a-z.]{0,24}[Aa]dmin\\b|roles/iam\\.|roles/resourcemanager\\.|serviceAccountTokenCreator|serviceAccountUser)|(?:roles/(?:owner|editor)\\b|serviceAccountTokenCreator)[^\\n]{0,240}(?:SetIamPolicy|bindingDeltas|\"action\"\\s*:\\s*\"ADD\"))" },
+      { field: "message", operator: "not_regex", value: "(?i)(allUsers|allAuthenticatedUsers)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

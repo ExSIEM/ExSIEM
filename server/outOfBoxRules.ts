@@ -136,6 +136,35 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1216.0 ─────────────────────────────────────────────────────────────
+  // The cloud IAM overlaps, taken on because last release's multiplicity went
+  // UP — 1.43 to 1.44 — when five newly-firing cloud rules landed beside the
+  // broader IAM rules that already covered the same events. Reporting that and
+  // leaving it would have been the easy half.
+  //
+  // THREE GCP rules fired on one SetIamPolicy carrying allUsers, at two
+  // severities, saying the same thing. The two survivors now hold DISJOINT
+  // lanes: a PUBLIC principal belongs to `GCP IAM Policy Overly Permissive
+  // Binding`, and a privileged role granted to a NAMED principal belongs to
+  // `GCP Privileged IAM Role Granted` (renamed from `GCP IAM Policy Modified`,
+  // which promised any modification while only ever firing on a privileged or
+  // public grant). A not_regex is what keeps the lanes apart rather than merely
+  // narrowing one of them.
+  //
+  // `AWS IAM Policy Attached` was a strict subset of the rule it retires into:
+  // one verb where that one reads ten, at high where that one is critical.
+  //
+  // `AWS IAM User Created (Cloud Audit)` existed only because two rules shared a
+  // name and one was SUFFIXED rather than merged. Both fired on the same
+  // CreateUser — one high, one medium — so an onboarding raised two alerts
+  // disagreeing about how much it mattered. The survivor keeps medium:
+  // provisioning an IAM user is expected during onboarding and is worth
+  // reviewing, not paging.
+  "GCP IAM Binding with Primitive Role": "GCP Privileged IAM Role Granted",
+  "GCP IAM Policy Modified": "GCP Privileged IAM Role Granted",
+  "AWS IAM Policy Attached": "AWS IAM Policy Privilege Escalation",
+  "AWS IAM User Created (Cloud Audit)": "AWS IAM User Created",
+
   // ── 2.1213.0 ─────────────────────────────────────────────────────────────
   // Worked the CRITICAL end of the untested ledger rather than a technique
   // cluster: 68 rules shipped at the highest severity the product has, with
