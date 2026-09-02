@@ -96,33 +96,6 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1556.006"],
   },
-  {
-    name: "GCP IAM Binding with Primitive Role",
-    description: "Detects assignment of primitive IAM roles (roles/owner, roles/editor) in GCP, which grant broad access and violate least-privilege.",
-    ruleType: "pattern_match",
-    conditions: [
-      // `contains "googleapis.com"` looked right and was not. A GCP audit record
-      // that omits `serviceName` — which plenty do — parses with source "gcp",
-      // not the API hostname, so this condition silently switched the rule off
-      // for exactly those lines. Found by folding two firewall rules together:
-      // the one being retired had no source condition, and it was the only
-      // reason a real 0.0.0.0/0 ingress rule was being caught at all.
-      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
-      // Survivor of the GCP primitive-role pair. The conjunction audit called this
-      // rule SPLIT — every condition matched real traffic but no ONE corpus line
-      // matched them all — and a real setIamPolicy record settled it: the rule
-      // works, the corpus was short. Its twin was prose ("GCP primitive owner role
-      // bind") and is folded in.
-      { field: "message", operator: "regex", value: "(?i)((SetIamPolicy|setIamPolicy)[^\\n]{0,400}(roles/owner|roles/editor)|(roles/owner|roles/editor)[^\\n]{0,200}(SetIamPolicy|bindingDeltas|\"action\"\\s*:\\s*\"ADD\")|GCP[^\\n]{0,20}(primitive[^\\n]{0,10})?owner[^\\n]{0,20}role[^\\n]{0,20}(\\bbind|\\bassign|\\badd))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "GCP Primitive IAM Role Assigned",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.003"],
-  },
 
   // ── Email / Phishing Detection Rules ──────────────────────────────────────
   {

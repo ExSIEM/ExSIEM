@@ -54,43 +54,7 @@ const AWS_RULES: CloudRule[] = [
   // parsed source is not that string was missed here and is caught there. So
   // nothing detected before is lost; one of two identical criticals is.
   // 2. AWS IAM User Created
-  {
-    name: "AWS IAM User Created (Cloud Audit)",
-    description: "Detects creation of a new IAM user which may indicate unauthorized account setup",
-    outputCategory: "Identity",
-    outputSeverity: "medium",
-    conditions: [
-      { field: "message", operator: "contains", value: "CreateUser" },
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-    ],
-    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-002", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1136.003"],
-    alertTitle: "AWS IAM User Created",
-  },
   // 3. AWS IAM Policy Attached
-  {
-    name: "AWS IAM Policy Attached",
-    description: "Detects attachment of IAM policies which may grant elevated privileges",
-    outputCategory: "Privilege Escalation",
-    outputSeverity: "high",
-    conditions: [
-      { field: "message", operator: "contains", value: "AttachUserPolicy" },
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      // The description says "may grant elevated privileges" but nothing tested
-      // for elevation, so attaching ReadOnlyAccess to a new hire raised a HIGH.
-      // Policy attachment is routine onboarding; the PRIVILEGE is the incident.
-      { field: "message", operator: "regex", value: "(?i)(AdministratorAccess|PowerUserAccess|IAMFullAccess|\\w{0,20}FullAccess|\"Action\"\\s*:\\s*\"\\*\")" },
-    ],
-    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-003", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.003"],
-    alertTitle: "AWS IAM Policy Attached",
-  },
   // 4. AWS Security Group Modified
   {
     name: "AWS Security Group Modified",
