@@ -142,10 +142,7 @@ const RISK_TYPE_COLORS: Record<RiskType, string> = {
   dependency_confusion: "#06b6d4",
 };
 
-const DONUT_COLORS = [
-  "#ef4444", "#f97316", "#eab308", "#dc2626",
-  "#8b5cf6", "#ec4899", "#06b6d4",
-];
+import { CHART_SERIES as DONUT_COLORS } from "@/lib/chartTheme";
 
 const SEVERITY_COLORS: Record<Severity, string> = {
   critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400",

@@ -53,14 +53,10 @@ interface DashboardWidgetProps {
 
 // ─── Color constants ──────────────────────────────────────────────────────────
 
-const SEV_COLORS: Record<string, string> = {
-  critical: "#ef4444",
-  high: "#f97316",
-  medium: "#eab308",
-  low: "#22c55e",
-};
-
-const CHART_COLORS = ["#6366f1", "#06b6d4", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6"];
+// Severity + series colors come from the central chart theme, which reads
+// the --sev-*/--chart-* tokens; "low" now matches the app-wide severity blue
+// (badges, tables) instead of this widget's former one-off green.
+import { CHART_SERIES as CHART_COLORS, SEVERITY_COLORS as SEV_COLORS } from "@/lib/chartTheme";
 
 const MITRE_TACTICS = [
   "Initial Access",
@@ -384,7 +380,7 @@ function RecentAlertsWidget({ config }: { config: any }) {
         >
           <div
             className="w-2 h-2 rounded-full flex-shrink-0"
-            style={{ backgroundColor: SEV_COLORS[alert.severity] || "#6b7280" }}
+            style={{ backgroundColor: SEV_COLORS[alert.severity] || "hsl(var(--muted-foreground))" }}
           />
           <div className="flex-1 min-w-0">
             {/* Offenses (this widget's data source) expose `title`, not `name` — so
@@ -853,7 +849,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
       const pd = Object.entries(sc).map(([name, value]) => ({
         name,
         value,
-        fill: SEV_COLORS[name] || "#6b7280",
+        fill: SEV_COLORS[name] || "hsl(var(--muted-foreground))",
       }));
       return (
         <div className="h-full p-2" data-testid="threat-severity-content">

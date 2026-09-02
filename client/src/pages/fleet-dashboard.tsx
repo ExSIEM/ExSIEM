@@ -125,7 +125,7 @@ interface StorageNode {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const NODE_COLORS = ["#06b6d4", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
+import { CHART_SERIES as NODE_COLORS } from "@/lib/chartTheme";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 

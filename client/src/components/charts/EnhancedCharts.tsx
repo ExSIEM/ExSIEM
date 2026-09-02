@@ -27,18 +27,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
-const SEVERITY_COLORS = {
-  critical: "#ef4444",
-  high: "#f97316", 
-  medium: "#eab308",
-  low: "#22c55e",
-  info: "#3b82f6",
-};
-
-const CHART_COLORS = [
-  "#06b6d4", "#8b5cf6", "#ec4899", "#f59e0b", "#10b981",
-  "#6366f1", "#14b8a6", "#f43f5e", "#84cc16", "#a855f7"
-];
+// Colors come from the central chart theme (client/src/lib/chartTheme.ts),
+// which reads the --chart-*/--sev-* tokens — so charts follow the active
+// theme and recolor from index.css like everything else.
+import { CHART_SERIES as CHART_COLORS, SEVERITY_COLORS } from "@/lib/chartTheme";
 
 interface GaugeChartProps {
   value: number;
@@ -63,7 +55,9 @@ export function SecurityGauge({
   const getColor = () => {
     if (percentage >= thresholds.high) return SEVERITY_COLORS.critical;
     if (percentage >= thresholds.medium) return SEVERITY_COLORS.medium;
-    if (percentage >= thresholds.low) return SEVERITY_COLORS.low;
+    // Below the medium threshold the gauge reports health, not severity — the
+    // old local palette's green "low", now the success token.
+    if (percentage >= thresholds.low) return "hsl(var(--success))";
     return SEVERITY_COLORS.info;
   };
 
@@ -367,7 +361,7 @@ export function SeverityDonut({
                 {safeData.map((entry, index) => (
                   <Cell
                     key={entry.severity}
-                    fill={total > 0 ? (SEVERITY_COLORS[entry.severity as keyof typeof SEVERITY_COLORS] || CHART_COLORS[index]) : "#374151"}
+                    fill={total > 0 ? (SEVERITY_COLORS[entry.severity as keyof typeof SEVERITY_COLORS] || CHART_COLORS[index]) : "hsl(var(--muted))"}
                     stroke="transparent"
                   />
                 ))}
