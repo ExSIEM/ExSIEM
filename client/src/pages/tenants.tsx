@@ -18,6 +18,7 @@ import { apiJson } from "@/lib/queryClient";
 import { Building2, Mail, Shield, AlertTriangle, Users, Settings, ArrowLeft, Target, Calendar, Clock, Database, FileText, Brain, Bell, Archive, Plus, ChevronDown, ChevronUp } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import type { RetentionPolicy } from "@shared/schema";
 import { RoleGuard } from "@/components/RoleGuard";
 
@@ -87,7 +88,7 @@ function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tena
         </Label>
         <div className="flex items-center gap-2">
           {tenantPolicy ? (
-            <Badge variant="outline" className={`text-xs ${isInherited ? 'border-gray-500 text-gray-500 dark:text-gray-400' : 'border-cyan-500 text-cyan-600 dark:text-cyan-400'}`}>
+            <Badge variant="outline" className={`text-xs ${isInherited ? 'border-border text-muted-foreground' : 'border-cyan-500 text-cyan-600 dark:text-cyan-400'}`}>
               {isInherited ? 'Global Default' : tenantPolicy.name}
             </Badge>
           ) : (
@@ -95,7 +96,7 @@ function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tena
               No Policy
             </Badge>
           )}
-          {expanded ? <ChevronUp className="h-4 w-4 text-gray-500 dark:text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-500 dark:text-gray-400" />}
+          {expanded ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
         </div>
       </div>
 
@@ -104,23 +105,23 @@ function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tena
           {tenantPolicy ? (
             <>
               <div className="grid grid-cols-3 gap-2 text-xs">
-                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
-                  <Shield className="h-3 w-3" /> IOCs: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.iocRetentionDays || 90)}</span>
+                <div className="flex items-center gap-1 text-muted-foreground">
+                  <Shield className="h-3 w-3" /> IOCs: <span className="text-foreground font-medium">{formatDays(tenantPolicy.iocRetentionDays || 90)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
-                  <Database className="h-3 w-3" /> Logs: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.logRetentionDays || 90)}</span>
+                <div className="flex items-center gap-1 text-muted-foreground">
+                  <Database className="h-3 w-3" /> Logs: <span className="text-foreground font-medium">{formatDays(tenantPolicy.logRetentionDays || 90)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
-                  <Bell className="h-3 w-3" /> Alerts: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.alertRetentionDays || 180)}</span>
+                <div className="flex items-center gap-1 text-muted-foreground">
+                  <Bell className="h-3 w-3" /> Alerts: <span className="text-foreground font-medium">{formatDays(tenantPolicy.alertRetentionDays || 180)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
-                  <AlertTriangle className="h-3 w-3" /> Offenses: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.offenseRetentionDays || 365)}</span>
+                <div className="flex items-center gap-1 text-muted-foreground">
+                  <AlertTriangle className="h-3 w-3" /> Offenses: <span className="text-foreground font-medium">{formatDays(tenantPolicy.offenseRetentionDays || 365)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
-                  <FileText className="h-3 w-3" /> Reports: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.reportRetentionDays || 730)}</span>
+                <div className="flex items-center gap-1 text-muted-foreground">
+                  <FileText className="h-3 w-3" /> Reports: <span className="text-foreground font-medium">{formatDays(tenantPolicy.reportRetentionDays || 730)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
-                  <Brain className="h-3 w-3" /> AI: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.aiInsightRetentionDays || 365)}</span>
+                <div className="flex items-center gap-1 text-muted-foreground">
+                  <Brain className="h-3 w-3" /> AI: <span className="text-foreground font-medium">{formatDays(tenantPolicy.aiInsightRetentionDays || 365)}</span>
                 </div>
               </div>
               <div className="flex items-center gap-2 text-xs">
@@ -137,7 +138,7 @@ function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tena
               </div>
             </>
           ) : (
-            <p className="text-xs text-gray-500 dark:text-gray-400">No retention policy configured</p>
+            <p className="text-xs text-muted-foreground">No retention policy configured</p>
           )}
 
           <div className="flex gap-2">
@@ -158,8 +159,8 @@ function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tena
           </div>
 
           {showAssign && (
-            <div className="p-3 bg-gray-800/50 rounded-lg space-y-3">
-              <p className="text-xs text-gray-400 font-medium">Quick Assign Retention Policy:</p>
+            <div className="p-3 bg-muted/50 rounded-lg space-y-3">
+              <p className="text-xs text-muted-foreground font-medium">Quick Assign Retention Policy:</p>
               <div className="space-y-2">
                 {[
                   { name: 'HIPAA Compliant', mode: 'HIPAA', ioc: 730, offense: 2555, log: 2555, alert: 2555, report: 2555, ai: 2555 },
@@ -172,7 +173,7 @@ function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tena
                     key={preset.name}
                     size="sm"
                     variant="ghost"
-                    className="w-full justify-start text-xs h-8 text-gray-300 hover:text-white"
+                    className="w-full justify-start text-xs h-8 text-foreground/80 hover:text-foreground"
                     disabled={assignMutation.isPending}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -359,7 +360,7 @@ export default function TenantsPage() {
       case "high": return "bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200";
       case "medium": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200";
       case "low": return "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200";
-      default: return "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200";
+      default: return "bg-muted text-muted-foreground";
     }
   };
 
@@ -375,19 +376,19 @@ export default function TenantsPage() {
     return (
       <div className="container mx-auto py-6 space-y-6">
         <div className="flex items-center justify-between mb-6">
-          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Tenant Management</h1>
+          <h1 className="text-3xl font-bold text-foreground">Tenant Management</h1>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {[...Array(3)].map((_, i) => (
             <Card key={i} className="animate-pulse">
               <CardHeader>
-                <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded w-3/4"></div>
-                <div className="h-3 bg-gray-200 dark:bg-gray-700 rounded w-1/2"></div>
+                <div className="h-4 bg-muted rounded w-3/4"></div>
+                <div className="h-3 bg-muted rounded w-1/2"></div>
               </CardHeader>
               <CardContent>
                 <div className="space-y-2">
-                  <div className="h-3 bg-gray-200 dark:bg-gray-700 rounded"></div>
-                  <div className="h-3 bg-gray-200 dark:bg-gray-700 rounded w-2/3"></div>
+                  <div className="h-3 bg-muted rounded"></div>
+                  <div className="h-3 bg-muted rounded w-2/3"></div>
                 </div>
               </CardContent>
             </Card>
@@ -399,7 +400,7 @@ export default function TenantsPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation 
         title="Tenant Management" 
         icon={Building2}
@@ -497,11 +498,11 @@ export default function TenantsPage() {
                       <FormControl>
                         <div className="px-3 py-2">
                           <div className="flex items-center justify-between mb-2">
-                            <span className="text-sm text-gray-600 dark:text-gray-400">Low (1)</span>
+                            <span className="text-sm text-muted-foreground">Low (1)</span>
                             <span className="text-lg font-semibold text-blue-600 dark:text-blue-400">
                               {field.value?.toFixed(1)}
                             </span>
-                            <span className="text-sm text-gray-600 dark:text-gray-400">High (10)</span>
+                            <span className="text-sm text-muted-foreground">High (10)</span>
                           </div>
                           <Slider
                             min={1}
@@ -583,35 +584,35 @@ export default function TenantsPage() {
         </RoleGuard>
       </SIEMNavigation>
 
-      <div className="container mx-auto py-6 space-y-6">
+      <PageContainer wide>
         {/* MSSP Health Overview Banner */}
         {tenantHealth.length > 0 && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-2">
-            <Card className="bg-white dark:bg-gray-800 border-l-4 border-blue-500">
+            <Card className="border-l-4 border-blue-500">
               <CardContent className="pt-4 pb-3">
-                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Total Tenants</p>
-                <p className="text-3xl font-bold text-gray-900 dark:text-white">{tenantHealth.length}</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wide">Total Tenants</p>
+                <p className="text-3xl font-bold text-foreground">{tenantHealth.length}</p>
               </CardContent>
             </Card>
-            <Card className={`bg-white dark:bg-gray-800 border-l-4 ${tenantHealth.some((h: any) => h.status === 'critical') ? 'border-red-500' : 'border-green-500'}`}>
+            <Card className={`border-l-4 ${tenantHealth.some((h: any) => h.status === 'critical') ? 'border-red-500' : 'border-green-500'}`}>
               <CardContent className="pt-4 pb-3">
-                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Critical Offenses</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wide">Critical Offenses</p>
                 <p className="text-3xl font-bold text-red-600 dark:text-red-400">
                   {tenantHealth.reduce((s: number, h: any) => s + h.criticalOffenses, 0)}
                 </p>
               </CardContent>
             </Card>
-            <Card className="bg-white dark:bg-gray-800 border-l-4 border-orange-500">
+            <Card className="border-l-4 border-orange-500">
               <CardContent className="pt-4 pb-3">
-                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Open Offenses</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wide">Open Offenses</p>
                 <p className="text-3xl font-bold text-orange-600 dark:text-orange-400">
                   {tenantHealth.reduce((s: number, h: any) => s + h.openOffenses, 0)}
                 </p>
               </CardContent>
             </Card>
-            <Card className="bg-white dark:bg-gray-800 border-l-4 border-purple-500">
+            <Card className="border-l-4 border-purple-500">
               <CardContent className="pt-4 pb-3">
-                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Healthy Tenants</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wide">Healthy Tenants</p>
                 <p className="text-3xl font-bold text-green-600 dark:text-green-400">
                   {tenantHealth.filter((h: any) => h.status === 'healthy').length}
                 </p>
@@ -661,9 +662,9 @@ export default function TenantsPage() {
                 {tenant.contactEmail}
               </CardDescription>
               {health && (
-                <div className="flex gap-3 text-xs text-gray-600 dark:text-gray-400 mt-1">
+                <div className="flex gap-3 text-xs text-muted-foreground mt-1">
                   <span className="flex items-center gap-1">
-                    <span className={`inline-block w-2 h-2 rounded-full ${health.criticalOffenses > 0 ? 'bg-red-500' : 'bg-gray-300'}`} />
+                    <span className={`inline-block w-2 h-2 rounded-full ${health.criticalOffenses > 0 ? 'bg-red-500' : 'bg-muted-foreground/40'}`} />
                     {health.criticalOffenses} critical
                   </span>
                   <span className="flex items-center gap-1">
@@ -682,7 +683,7 @@ export default function TenantsPage() {
               {/* Ingest/forwarder configuration (BindPlane, Fluent Bit, OTLP)
                   lives on Log Sources → Forwarders now. */}
               <div className="flex items-center justify-between text-sm pb-1">
-                <span className="text-gray-600 dark:text-gray-400 flex items-center gap-2">
+                <span className="text-muted-foreground flex items-center gap-2">
                   <Database className="h-4 w-4" />
                   Ingest &amp; forwarders
                 </span>
@@ -725,7 +726,7 @@ export default function TenantsPage() {
               </div>
 
               <div className="flex items-center justify-between text-sm">
-                <span className="text-gray-600 dark:text-gray-400">API quota</span>
+                <span className="text-muted-foreground">API quota</span>
                 <span className="font-mono">
                   {(tenant as any).apiQuotaPerMinute === 0
                     ? "unlimited"
@@ -740,11 +741,11 @@ export default function TenantsPage() {
                 </Label>
                 <div className="px-3 py-2 border rounded-md">
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs text-gray-600 dark:text-gray-400">Low (1)</span>
+                    <span className="text-xs text-muted-foreground">Low (1)</span>
                     <span className="text-sm font-semibold text-blue-600 dark:text-blue-400">
                       {(localThresholds[tenant.id] ?? tenant.autoOffenseThreshold ?? 8.0).toFixed(1)}
                     </span>
-                    <span className="text-xs text-gray-600 dark:text-gray-400">High (10)</span>
+                    <span className="text-xs text-muted-foreground">High (10)</span>
                   </div>
                   <Slider
                     min={1}
@@ -763,7 +764,7 @@ export default function TenantsPage() {
                     className="w-full"
                     data-testid={`slider-offense-threshold-${tenant.id}`}
                   />
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                  <p className="text-xs text-muted-foreground mt-1">
                     Automatically create offenses for threats ≥ {(localThresholds[tenant.id] ?? tenant.autoOffenseThreshold ?? 8.0).toFixed(1)}
                   </p>
                 </div>
@@ -773,14 +774,14 @@ export default function TenantsPage() {
 
               <div className="pt-3 border-t">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-gray-600 dark:text-gray-400">Severity Level</span>
+                  <span className="text-muted-foreground">Severity Level</span>
                   <Badge className={getSeverityColor(tenant.alertThreshold)}>
                     {(tenant.alertThreshold || 'medium').toUpperCase()}
                   </Badge>
                 </div>
                 <div className="flex items-center justify-between text-sm mt-2">
-                  <span className="text-gray-600 dark:text-gray-400">Created</span>
-                  <span className="text-gray-900 dark:text-white">
+                  <span className="text-muted-foreground">Created</span>
+                  <span className="text-foreground">
                     {tenant.createdAt && !isNaN(new Date(tenant.createdAt).getTime()) ? new Date(tenant.createdAt).toLocaleDateString() : "—"}
                   </span>
                 </div>
@@ -806,7 +807,7 @@ export default function TenantsPage() {
         {tenants?.length !== 0 && filteredTenants.length === 0 && (
           <Card className="text-center py-8">
             <CardContent className="pt-6">
-              <p className="text-gray-600 dark:text-gray-400">No tenant matches “{tenantSearch}”.</p>
+              <p className="text-muted-foreground">No tenant matches “{tenantSearch}”.</p>
             </CardContent>
           </Card>
         )}
@@ -814,11 +815,11 @@ export default function TenantsPage() {
         {tenants?.length === 0 && (
           <Card className="text-center py-12">
             <CardContent>
-              <Building2 className="h-12 w-12 mx-auto text-gray-500 dark:text-gray-400 mb-4" />
-              <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+              <Building2 className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+              <h3 className="text-lg font-medium text-foreground mb-2">
                 No tenants configured
               </h3>
-              <p className="text-gray-600 dark:text-gray-400 mb-4">
+              <p className="text-muted-foreground mb-4">
                 Add your first organization to start monitoring security logs
               </p>
               <Button onClick={() => setOpen(true)}>
@@ -828,7 +829,7 @@ export default function TenantsPage() {
             </CardContent>
           </Card>
         )}
-      </div>
+      </PageContainer>
     </div>
     </RoleGuard>
   );

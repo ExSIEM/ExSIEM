@@ -59,11 +59,9 @@
  "support.tsx": 1,
  "suppression-rules.tsx": 4,
  "system-health.tsx": 6,
- "tenants.tsx": 33,
  "threat-hunting.tsx": 4,
  "threat-rules.tsx": 1,
  "ueba.tsx": 11,
- "update-center.tsx": 33,
  "users.tsx": 12,
  "vulnerabilities.tsx": 4,
  "zero-trust.tsx": 11

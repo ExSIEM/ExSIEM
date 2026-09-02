@@ -27,6 +27,7 @@ import { apiJson, tenantHeaders } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -100,15 +101,15 @@ function ReleaseNotesModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="bg-gray-800 border border-gray-700 rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[80vh] flex flex-col">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-700">
-          <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+      <div className="bg-popover border border-border rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[80vh] flex flex-col">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+          <h2 className="text-lg font-semibold text-foreground flex items-center gap-2">
             <Package className="w-5 h-5 text-blue-400" />
             What's new in {version}
           </h2>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-white transition-colors text-xl leading-none"
+            className="text-muted-foreground hover:text-foreground transition-colors text-xl leading-none"
             aria-label="Close"
           >
             ×
@@ -118,39 +119,39 @@ function ReleaseNotesModal({
           {lines.map((line, i) => {
             if (line.startsWith("# ")) {
               return (
-                <h3 key={i} className="text-base font-bold text-white mt-3 first:mt-0">
+                <h3 key={i} className="text-base font-bold text-foreground mt-3 first:mt-0">
                   {line.slice(2)}
                 </h3>
               );
             }
             if (line.startsWith("## ")) {
               return (
-                <h4 key={i} className="text-sm font-semibold text-gray-200 mt-2">
+                <h4 key={i} className="text-sm font-semibold text-foreground mt-2">
                   {line.slice(3)}
                 </h4>
               );
             }
             if (line.startsWith("- ") || line.startsWith("* ")) {
               return (
-                <p key={i} className="text-sm text-gray-300 flex gap-2">
+                <p key={i} className="text-sm text-foreground/80 flex gap-2">
                   <span className="text-blue-400 shrink-0">•</span>
                   <span>{line.slice(2)}</span>
                 </p>
               );
             }
             return (
-              <p key={i} className="text-sm text-gray-300">
+              <p key={i} className="text-sm text-foreground/80">
                 {line}
               </p>
             );
           })}
         </div>
-        <div className="px-6 py-4 border-t border-gray-700 flex justify-end">
+        <div className="px-6 py-4 border-t border-border flex justify-end">
           <Button
             variant="outline"
             size="sm"
             onClick={onClose}
-            className="border-gray-600 text-gray-300 hover:bg-gray-700"
+            
           >
             Close
           </Button>
@@ -175,15 +176,15 @@ function UpdateChoiceModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="bg-gray-800 border border-gray-700 rounded-xl shadow-2xl w-full max-w-md mx-4">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-700">
-          <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+      <div className="bg-popover border border-border rounded-xl shadow-2xl w-full max-w-md mx-4">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+          <h2 className="text-lg font-semibold text-foreground flex items-center gap-2">
             <Download className="w-5 h-5 text-blue-400" />
             How would you like to update?
           </h2>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-white transition-colors text-xl leading-none"
+            className="text-muted-foreground hover:text-foreground transition-colors text-xl leading-none"
             aria-label="Close"
           >
             ×
@@ -195,7 +196,7 @@ function UpdateChoiceModal({
             className={`flex items-start gap-3 rounded-lg border p-4 cursor-pointer transition-colors ${
               choice === "single"
                 ? "border-blue-500/60 bg-blue-500/10"
-                : "border-gray-700 bg-gray-900/40 hover:border-gray-600"
+                : "border-border bg-muted/40 hover:border-muted-foreground/50"
             }`}
           >
             <input
@@ -207,8 +208,8 @@ function UpdateChoiceModal({
               className="mt-0.5 accent-blue-500"
             />
             <div>
-              <p className="text-sm font-medium text-white">Update this Manager only</p>
-              <p className="text-xs text-gray-400 mt-0.5">
+              <p className="text-sm font-medium text-foreground">Update this Manager only</p>
+              <p className="text-xs text-muted-foreground mt-0.5">
                 Other nodes continue running the current version.
               </p>
             </div>
@@ -219,7 +220,7 @@ function UpdateChoiceModal({
             className={`flex items-start gap-3 rounded-lg border p-4 cursor-pointer transition-colors ${
               choice === "cluster"
                 ? "border-blue-500/60 bg-blue-500/10"
-                : "border-gray-700 bg-gray-900/40 hover:border-gray-600"
+                : "border-border bg-muted/40 hover:border-muted-foreground/50"
             }`}
           >
             <input
@@ -231,31 +232,31 @@ function UpdateChoiceModal({
               className="mt-0.5 accent-blue-500"
             />
             <div>
-              <p className="text-sm font-medium text-white flex items-center gap-1.5">
+              <p className="text-sm font-medium text-foreground flex items-center gap-1.5">
                 Update entire cluster
                 <span className="text-xs bg-green-500/20 text-green-300 border border-green-500/30 px-1.5 py-0.5 rounded-full font-normal">
                   recommended
                 </span>
               </p>
-              <p className="text-xs text-gray-400 mt-0.5">
+              <p className="text-xs text-muted-foreground mt-0.5">
                 DB nodes → Ingest nodes → Manager. ~2-5 minutes, zero log loss.
               </p>
             </div>
           </label>
         </div>
-        <div className="px-6 py-4 border-t border-gray-700 flex justify-end gap-2">
+        <div className="px-6 py-4 border-t border-border flex justify-end gap-2">
           <Button
             variant="outline"
             size="sm"
             onClick={onClose}
-            className="border-gray-600 text-gray-300 hover:bg-gray-700"
+            
           >
             Cancel
           </Button>
           <Button
             size="sm"
             onClick={choice === "cluster" ? onCluster : onSingle}
-            className="bg-blue-600 hover:bg-blue-700 text-white"
+            className="bg-blue-600 hover:bg-blue-700 text-zinc-50"
           >
             Start Update
           </Button>
@@ -285,7 +286,7 @@ function CopyButton({ text }: { text: string }) {
   return (
     <button
       onClick={handleCopy}
-      className="text-gray-500 dark:text-gray-400 hover:text-gray-300 transition-colors"
+      className="text-muted-foreground hover:text-foreground/80 transition-colors"
       aria-label="Copy"
     >
       {copied ? (
@@ -301,7 +302,7 @@ function CopyButton({ text }: { text: string }) {
 
 function CodeBlock({ code }: { code: string }) {
   return (
-    <div className="relative group rounded-lg bg-gray-950 border border-gray-700 px-4 py-3">
+    <div className="relative group rounded-lg bg-sidebar border border-sidebar-border px-4 py-3">
       <div className="absolute top-2.5 right-2.5 opacity-0 group-hover:opacity-100 transition-opacity">
         <CopyButton text={code} />
       </div>
@@ -320,7 +321,7 @@ function NodeStatusRow({
   status: string;
 }) {
   let icon: React.ReactNode;
-  let statusColor = "text-gray-400";
+  let statusColor = "text-muted-foreground";
 
   if (status === "done" || status === "Done") {
     icon = <CheckCircle className="w-4 h-4 text-green-400" />;
@@ -332,13 +333,13 @@ function NodeStatusRow({
     icon = <XCircle className="w-4 h-4 text-red-400" />;
     statusColor = "text-red-400";
   } else {
-    icon = <span className="w-4 h-4 flex items-center justify-center text-gray-500 dark:text-gray-400">○</span>;
-    statusColor = "text-gray-500 dark:text-gray-400";
+    icon = <span className="w-4 h-4 flex items-center justify-center text-muted-foreground">○</span>;
+    statusColor = "text-muted-foreground";
   }
 
   return (
-    <div className="flex items-center justify-between text-sm py-1.5 border-b border-gray-800 last:border-0">
-      <span className="text-gray-300 font-mono text-xs">{name}</span>
+    <div className="flex items-center justify-between text-sm py-1.5 border-b border-border last:border-0">
+      <span className="text-foreground/80 font-mono text-xs">{name}</span>
       <span className={`flex items-center gap-1.5 text-xs font-medium ${statusColor}`}>
         {icon}
         {status}
@@ -542,7 +543,7 @@ export default function UpdateCenter() {
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="flex flex-col h-screen bg-gray-900 text-white">
+    <div className="flex flex-col h-screen">
       <SIEMNavigation title="About ExSIEM" />
 
       {/* Modals */}
@@ -565,24 +566,24 @@ export default function UpdateCenter() {
       )}
 
       <div className="flex-1 overflow-auto p-6">
-        <div className="max-w-4xl mx-auto space-y-6">
+        <PageContainer className="max-w-4xl">
 
           {/* ── About Header ─────────────────────────────────────────── */}
-          <div className="flex items-center gap-4 pb-2 border-b border-gray-700">
+          <div className="flex items-center gap-4 pb-2 border-b border-border">
             <div className="p-3 bg-blue-500/10 rounded-xl border border-blue-500/20">
               <Package className="w-8 h-8 text-blue-400" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-white">ExSIEM</h1>
-              <p className="text-sm text-gray-400">Security Information and Event Management Platform</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Free, open-source — disrupting the SIEM market</p>
+              <h1 className="text-2xl font-bold text-foreground">ExSIEM</h1>
+              <p className="text-sm text-muted-foreground">Security Information and Event Management Platform</p>
+              <p className="text-xs text-muted-foreground mt-0.5">Free, open-source — disrupting the SIEM market</p>
             </div>
           </div>
 
           {/* ── Section 1: Version Status Card ──────────────────────── */}
-          <Card className="bg-gray-800/50 border-gray-700">
+          <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base font-semibold text-gray-200 flex items-center gap-2">
+              <CardTitle className="text-base font-semibold text-foreground flex items-center gap-2">
                 <Package className="w-5 h-5 text-blue-400" />
                 Version Status
               </CardTitle>
@@ -590,9 +591,9 @@ export default function UpdateCenter() {
             <CardContent>
               {statusLoading || versionLoading ? (
                 <div className="space-y-3">
-                  <Skeleton className="h-10 w-40 bg-gray-700" />
-                  <Skeleton className="h-4 w-56 bg-gray-700" />
-                  <Skeleton className="h-4 w-48 bg-gray-700" />
+                  <Skeleton className="h-10 w-40" />
+                  <Skeleton className="h-4 w-56" />
+                  <Skeleton className="h-4 w-48" />
                 </div>
               ) : statusError ? (
                 <div className="flex flex-col items-center gap-3 py-4">
@@ -601,7 +602,7 @@ export default function UpdateCenter() {
                     variant="outline"
                     size="sm"
                     onClick={() => refetchStatus()}
-                    className="border-gray-600 text-gray-300 hover:bg-gray-700"
+                    
                   >
                     <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
                     Retry
@@ -613,7 +614,7 @@ export default function UpdateCenter() {
                   <div className="flex flex-wrap items-center gap-3">
                     <div className="flex items-center gap-2">
                       <Package className="w-6 h-6 text-blue-400" />
-                      <span className="text-3xl font-bold text-white tracking-tight">
+                      <span className="text-3xl font-bold text-foreground tracking-tight">
                         v{updateStatus?.currentVersion ?? versionInfo?.version ?? "—"}
                       </span>
                     </div>
@@ -625,7 +626,7 @@ export default function UpdateCenter() {
                     )}
 
                     {versionInfo?.mode === "manager" && versionInfo.nodeCount !== undefined && (
-                      <Badge className="bg-gray-700 text-gray-300 border-gray-600 border">
+                      <Badge className="bg-muted text-foreground/80 border-border border">
                         <Server className="w-3 h-3 mr-1" />
                         {versionInfo.nodeCount} node{versionInfo.nodeCount !== 1 ? "s" : ""}
                       </Badge>
@@ -640,9 +641,9 @@ export default function UpdateCenter() {
 
                   {/* Last checked */}
                   <div className="flex items-center gap-3 flex-wrap">
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                    <p className="text-xs text-muted-foreground">
                       Last checked:{" "}
-                      <span className="text-gray-400">
+                      <span className="text-muted-foreground">
                         {updateStatus ? relativeTime(updateStatus.checkedAt) : "—"}
                       </span>
                     </p>
@@ -650,7 +651,7 @@ export default function UpdateCenter() {
                       variant="outline"
                       size="sm"
                       onClick={() => refetchStatus()}
-                      className="border-gray-600 text-gray-300 hover:bg-gray-700 h-7 text-xs"
+                      className="h-7 text-xs"
                     >
                       <RefreshCw className="w-3 h-3 mr-1" />
                       Check Now
@@ -676,7 +677,7 @@ export default function UpdateCenter() {
                             variant="outline"
                             size="sm"
                             onClick={() => setShowReleaseNotes(true)}
-                            className="border-gray-600 text-gray-300 hover:bg-gray-700"
+                            
                           >
                             <Package className="w-3.5 h-3.5 mr-1.5" />
                             What's new
@@ -686,7 +687,7 @@ export default function UpdateCenter() {
                           size="sm"
                           onClick={handleUpdateNow}
                           disabled={isUpdating || isMutating}
-                          className="bg-blue-600 hover:bg-blue-700 text-white"
+                          className="bg-blue-600 hover:bg-blue-700 text-zinc-50"
                         >
                           {isMutating ? (
                             <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
@@ -713,39 +714,39 @@ export default function UpdateCenter() {
             versionInfo?.mode === "manager" &&
             !isUpdating &&
             !updateDone && (
-              <Card className="bg-gray-800/50 border-gray-700">
+              <Card>
                 <CardHeader className="pb-3">
-                  <CardTitle className="text-base font-semibold text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-base font-semibold text-foreground flex items-center gap-2">
                     <Server className="w-5 h-5 text-purple-400" />
                     Update Mode
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  <p className="text-sm text-gray-400">
+                  <p className="text-sm text-muted-foreground">
                     How would you like to update?
                   </p>
                   <div className="space-y-2">
-                    <div className="flex items-start gap-3 rounded-lg border border-gray-700 bg-gray-900/40 p-4">
-                      <span className="mt-0.5 w-4 h-4 rounded-full border-2 border-gray-600 shrink-0" />
+                    <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/40 p-4">
+                      <span className="mt-0.5 w-4 h-4 rounded-full border-2 border-muted-foreground/50 shrink-0" />
                       <div>
-                        <p className="text-sm font-medium text-white">Update this Manager only</p>
-                        <p className="text-xs text-gray-400 mt-0.5">
+                        <p className="text-sm font-medium text-foreground">Update this Manager only</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">
                           Other nodes continue running the current version.
                         </p>
                       </div>
                     </div>
                     <div className="flex items-start gap-3 rounded-lg border border-blue-500/50 bg-blue-500/10 p-4">
                       <span className="mt-0.5 w-4 h-4 rounded-full border-2 border-blue-500 bg-blue-500 shrink-0 flex items-center justify-center">
-                        <span className="w-2 h-2 rounded-full bg-white" />
+                        <span className="w-2 h-2 rounded-full bg-current" />
                       </span>
                       <div>
-                        <p className="text-sm font-medium text-white flex items-center gap-1.5">
+                        <p className="text-sm font-medium text-foreground flex items-center gap-1.5">
                           Update entire cluster
                           <span className="text-xs bg-green-500/20 text-green-300 border border-green-500/30 px-1.5 py-0.5 rounded-full font-normal">
                             recommended
                           </span>
                         </p>
-                        <p className="text-xs text-gray-400 mt-0.5">
+                        <p className="text-xs text-muted-foreground mt-0.5">
                           DB nodes → Ingest nodes → Manager. ~2-5 minutes, zero log loss.
                         </p>
                       </div>
@@ -755,7 +756,7 @@ export default function UpdateCenter() {
                     size="sm"
                     onClick={handleUpdateNow}
                     disabled={isUpdating || isMutating}
-                    className="bg-blue-600 hover:bg-blue-700 text-white"
+                    className="bg-blue-600 hover:bg-blue-700 text-zinc-50"
                   >
                     {isMutating ? (
                       <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
@@ -770,9 +771,9 @@ export default function UpdateCenter() {
 
           {/* ── Section 3: Live Update Progress ─────────────────────── */}
           {(isUpdating || updateDone) && (
-            <Card className="bg-gray-800/50 border-gray-700">
+            <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-base font-semibold text-gray-200 flex items-center gap-2">
+                <CardTitle className="text-base font-semibold text-foreground flex items-center gap-2">
                   <Terminal className="w-5 h-5 text-green-400" />
                   Update Progress
                   {isUpdating && (
@@ -809,8 +810,8 @@ export default function UpdateCenter() {
 
                 {/* Per-node statuses (cluster update) */}
                 {isClusterUpdate && (
-                  <div className="rounded-lg border border-gray-700 bg-gray-900/60 px-4 py-2">
-                    <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
+                  <div className="rounded-lg border border-border bg-muted/60 px-4 py-2">
+                    <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider mb-2">
                       Node Status
                     </p>
                     {Object.entries(nodeStatuses).map(([name, status]) => (
@@ -829,9 +830,9 @@ export default function UpdateCenter() {
                 )}
 
                 {/* Terminal log */}
-                <div className="bg-gray-950 rounded-lg p-4 h-80 overflow-y-auto font-mono text-sm">
+                <div className="bg-sidebar text-sidebar-foreground rounded-lg p-4 h-80 overflow-y-auto font-mono text-sm">
                   {updateLog.length === 0 ? (
-                    <span className="text-gray-600 italic">Waiting for output...</span>
+                    <span className="text-sidebar-foreground/50 italic">Waiting for output...</span>
                   ) : (
                     updateLog.map((line, i) => (
                       <div key={i} className={lineColor(line)}>
@@ -846,15 +847,15 @@ export default function UpdateCenter() {
           )}
 
           {/* ── Section 4: Update History ────────────────────────────── */}
-          <Card className="bg-gray-800/50 border-gray-700">
+          <Card>
             <Collapsible open={historyOpen} onOpenChange={setHistoryOpen}>
               <CollapsibleTrigger asChild>
-                <CardHeader className="pb-3 cursor-pointer hover:bg-gray-800 transition-colors rounded-t-xl">
-                  <CardTitle className="text-base font-semibold text-gray-200 flex items-center gap-2">
-                    <Download className="w-5 h-5 text-gray-400" />
+                <CardHeader className="pb-3 cursor-pointer hover:bg-muted/50 transition-colors rounded-t-xl">
+                  <CardTitle className="text-base font-semibold text-foreground flex items-center gap-2">
+                    <Download className="w-5 h-5 text-muted-foreground" />
                     Update History
                     <ChevronDown
-                      className={`w-4 h-4 text-gray-500 dark:text-gray-400 ml-auto transition-transform ${
+                      className={`w-4 h-4 text-muted-foreground ml-auto transition-transform ${
                         historyOpen ? "rotate-180" : ""
                       }`}
                     />
@@ -864,19 +865,19 @@ export default function UpdateCenter() {
               <CollapsibleContent>
                 <CardContent className="pt-0">
                   {historyData === undefined && historyOpen ? (
-                    <div className="flex items-center gap-2 text-gray-400 text-sm py-4">
+                    <div className="flex items-center gap-2 text-muted-foreground text-sm py-4">
                       <Loader2 className="w-4 h-4 animate-spin" />
                       Loading history...
                     </div>
                   ) : !historyData ? (
-                    <p className="text-sm text-gray-500 dark:text-gray-400 py-4">No update history yet.</p>
+                    <p className="text-sm text-muted-foreground py-4">No update history yet.</p>
                   ) : (
-                    <div className="bg-gray-950 rounded-lg p-4 max-h-64 overflow-y-auto font-mono text-xs text-gray-400">
+                    <div className="bg-sidebar rounded-lg p-4 max-h-64 overflow-y-auto font-mono text-xs text-sidebar-foreground/80">
                       {historyData
                         .split("\n")
                         .slice(-100)
                         .map((line, i) => (
-                          <div key={i} className={lineColor(line) || "text-gray-400"}>
+                          <div key={i} className={lineColor(line) || "text-muted-foreground"}>
                             {line}
                           </div>
                         ))}
@@ -888,30 +889,30 @@ export default function UpdateCenter() {
           </Card>
 
           {/* ── Section 5: Manual Update Instructions ───────────────── */}
-          <Card className="bg-gray-800/50 border-gray-700">
+          <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base font-semibold text-gray-200 flex items-center gap-2">
-                <Terminal className="w-5 h-5 text-gray-400" />
+              <CardTitle className="text-base font-semibold text-foreground flex items-center gap-2">
+                <Terminal className="w-5 h-5 text-muted-foreground" />
                 Manual Update Instructions
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider mb-2">
                   Single node
                 </p>
                 <CodeBlock code="exsiem-update" />
               </div>
 
               <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider mb-2">
                   Via Docker
                 </p>
                 <CodeBlock code="docker compose pull && docker compose up -d" />
               </div>
 
               <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider mb-2">
                   Rollback
                 </p>
                 <CodeBlock code="exsiem-rollback" />
@@ -919,7 +920,7 @@ export default function UpdateCenter() {
             </CardContent>
           </Card>
 
-        </div>
+        </PageContainer>
       </div>
     </div>
     </RoleGuard>

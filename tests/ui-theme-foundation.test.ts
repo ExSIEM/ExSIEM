@@ -134,7 +134,7 @@ console.log("\n=== migrated pages stay clean; unmigrated pages cannot get dirtie
 {
   // Wave-B pages are appended here as they migrate; each must import
   // PageContainer and carry zero hardcoded dark-only styling.
-  const MIGRATED_PAGES: string[] = ["dashboard.tsx", "data-fields.tsx", "storage-settings.tsx", "offenses.tsx", "offense-detail.tsx", "log-search.tsx", "billing-dashboard.tsx", "soc-metrics.tsx", "security-audit-logs.tsx", "ip-access-rules.tsx", "api-keys.tsx", "backup-dashboard.tsx", "breach-calculator.tsx", "retention-settings.tsx", "entity-profiling.tsx", "executive-dashboard.tsx", "security-dashboard.tsx", "soar-playbooks.tsx"];
+  const MIGRATED_PAGES: string[] = ["dashboard.tsx", "data-fields.tsx", "storage-settings.tsx", "offenses.tsx", "offense-detail.tsx", "log-search.tsx", "billing-dashboard.tsx", "soc-metrics.tsx", "security-audit-logs.tsx", "ip-access-rules.tsx", "api-keys.tsx", "backup-dashboard.tsx", "breach-calculator.tsx", "retention-settings.tsx", "entity-profiling.tsx", "executive-dashboard.tsx", "security-dashboard.tsx", "soar-playbooks.tsx", "tenants.tsx", "update-center.tsx"];
   const HARDCODED = [
     /\[#[0-9a-fA-F]{3,8}\]/g,
     /\bbg-white\b/g,
