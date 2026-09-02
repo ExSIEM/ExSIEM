@@ -72,3 +72,6 @@ _probe*.mts
 _rot*.mts
 _dbg*.mts
 _purge*.mts
+
+# Page-walk phase-2 server log directory (CI artifact; see .github/workflows/ci.yml)
+pagewalk-logs/

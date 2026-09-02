@@ -1520,16 +1520,22 @@ jobs:
           # from an earlier step would make an exact count spuriously fail the
           # build. Measured that locally — a stale session made it 2.
           if [ -z "$held" ] || [ "$held" -lt 1 ]; then echo "could not hold the singleton lock — refusing to run the walk against a server that will fight it"; kill $LOCK 2>/dev/null; exit 1; fi
-          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 CLUSTER_LEADER_ELECTION=true node dist/index.js > pagewalk-server.log 2>&1 &
+          # EXSIEM_LOG_DIR gives phase 2 its OWN log directory. The assertion below
+          # reads it, and `logs/` is shared with phase 1 and with every earlier
+          # step in this job that booted a server — all of them legitimately
+          # leaders that legitimately start the singletons. Grepping the shared
+          # file found phase 1's own startup lines and failed the step on them.
+          rm -rf pagewalk-logs && mkdir -p pagewalk-logs
+          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 CLUSTER_LEADER_ELECTION=true EXSIEM_LOG_DIR=pagewalk-logs node dist/index.js > pagewalk-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
           # Prove the suppression actually took. If the lock keys ever move, this
           # step would quietly go back to fighting the engines and the flake would
           # return looking like a product bug — so it fails loudly instead.
           sleep 20
-          if grep -qiE "Alert stitching engine started|SOAR scheduler started|BLADE engine starting" logs/ExSIEM*.log 2>/dev/null; then
+          if grep -qiE "Alert stitching engine started|SOAR scheduler started|BLADE engine starting" pagewalk-logs/ExSIEM*.log 2>/dev/null; then
             echo "singleton engines started despite the advisory lock — the suppression in this step no longer works (did LOCK_K1/LOCK_K2 change in server/leaderElection.ts?)"
-            grep -ohiE "(Alert stitching engine started|SOAR scheduler started|BLADE engine starting)[^\"]*" logs/ExSIEM*.log | head -5
+            grep -ohiE "(Alert stitching engine started|SOAR scheduler started|BLADE engine starting)[^\"]*" pagewalk-logs/ExSIEM*.log | head -5
             kill "$SRV" "$LOCK" 2>/dev/null || true
             exit 1
           fi
