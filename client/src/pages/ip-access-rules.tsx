@@ -7,6 +7,7 @@ import { isUnauthorizedError } from "@/lib/authUtils";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -127,36 +128,36 @@ export default function IpAccessRules() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
-      <div className="border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 backdrop-blur">
+    <div>
+      <div className="border-b border-border bg-background/80 backdrop-blur">
         <div className="container mx-auto px-6 py-4 flex items-center gap-4">
-          <Button variant="ghost" size="sm" className="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" onClick={() => window.history.back()}>
+          <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground" onClick={() => window.history.back()}>
             <ArrowLeft className="h-4 w-4 mr-2" />
             Back
           </Button>
           <div className="flex items-center gap-3">
             <Globe className="h-6 w-6 text-cyan-500" />
-            <h1 className="text-xl font-bold text-gray-900 dark:text-white">IP Access Rules</h1>
+            <h1 className="text-xl font-bold text-foreground">IP Access Rules</h1>
           </div>
         </div>
       </div>
 
-      <main className="container mx-auto px-6 py-6 space-y-6">
+      <PageContainer wide>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2">
+              <CardTitle className="text-sm font-medium text-foreground/80 flex items-center gap-2">
                 <Globe className="h-4 w-4 text-cyan-500" />
                 Total Rules
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-4xl font-bold text-gray-900 dark:text-white">{totalRules}</div>
+              <div className="text-4xl font-bold text-foreground">{totalRules}</div>
             </CardContent>
           </Card>
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2">
+              <CardTitle className="text-sm font-medium text-foreground/80 flex items-center gap-2">
                 <Check className="h-4 w-4 text-green-500" />
                 Allow Rules
               </CardTitle>
@@ -165,9 +166,9 @@ export default function IpAccessRules() {
               <div className="text-4xl font-bold text-green-600 dark:text-green-400">{allowRules}</div>
             </CardContent>
           </Card>
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2">
+              <CardTitle className="text-sm font-medium text-foreground/80 flex items-center gap-2">
                 <Lock className="h-4 w-4 text-red-500" />
                 Block Rules
               </CardTitle>
@@ -176,9 +177,9 @@ export default function IpAccessRules() {
               <div className="text-4xl font-bold text-red-600 dark:text-red-400">{blockRules}</div>
             </CardContent>
           </Card>
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2">
+              <CardTitle className="text-sm font-medium text-foreground/80 flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-yellow-500" />
                 Expired Rules
               </CardTitle>
@@ -189,22 +190,22 @@ export default function IpAccessRules() {
           </Card>
         </div>
 
-        <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+        <Card>
           <CardHeader>
-            <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
+            <CardTitle className="text-foreground flex items-center gap-2">
               <Plus className="h-5 w-5 text-cyan-500" />
               Add New Rule
             </CardTitle>
-            <CardDescription className="text-gray-500 dark:text-gray-400">
+            <CardDescription className="text-muted-foreground">
               Create a new IP access rule to allow or block traffic.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-2">
-                <Label className="text-gray-700 dark:text-gray-300">Rule Type *</Label>
+                <Label className="text-foreground/80">Rule Type *</Label>
                 <Select value={ruleType} onValueChange={setRuleType}>
-                  <SelectTrigger className="bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100">
+                  <SelectTrigger >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -214,50 +215,50 @@ export default function IpAccessRules() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="ip-address" className="text-gray-700 dark:text-gray-300">IP Address *</Label>
+                <Label htmlFor="ip-address" className="text-foreground/80">IP Address *</Label>
                 <Input
                   id="ip-address"
                   placeholder="e.g., 192.168.1.1"
                   value={ipAddress}
                   onChange={(e) => setIpAddress(e.target.value)}
-                  className="bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100"
+                  
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="cidr-range" className="text-gray-700 dark:text-gray-300">CIDR Range (optional)</Label>
+                <Label htmlFor="cidr-range" className="text-foreground/80">CIDR Range (optional)</Label>
                 <Input
                   id="cidr-range"
                   placeholder="e.g., /24"
                   value={cidrRange}
                   onChange={(e) => setCidrRange(e.target.value)}
-                  className="bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100"
+                  
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="rule-expiry" className="text-gray-700 dark:text-gray-300">Expiry (optional)</Label>
+                <Label htmlFor="rule-expiry" className="text-foreground/80">Expiry (optional)</Label>
                 <Input
                   id="rule-expiry"
                   type="date"
                   value={expiresAt}
                   onChange={(e) => setExpiresAt(e.target.value)}
-                  className="bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100"
+                  
                 />
               </div>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="rule-description" className="text-gray-700 dark:text-gray-300">Description (optional)</Label>
+              <Label htmlFor="rule-description" className="text-foreground/80">Description (optional)</Label>
               <Input
                 id="rule-description"
                 placeholder="e.g., Office network"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100"
+                
               />
             </div>
             <Button
               onClick={handleCreate}
               disabled={createMutation.isPending}
-              className="bg-cyan-600 hover:bg-cyan-700 text-white"
+              className="bg-cyan-600 hover:bg-cyan-700 text-zinc-50"
             >
               {createMutation.isPending ? (
                 <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
@@ -269,9 +270,9 @@ export default function IpAccessRules() {
           </CardContent>
         </Card>
 
-        <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+        <Card>
           <CardHeader>
-            <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
+            <CardTitle className="text-foreground flex items-center gap-2">
               <Shield className="h-5 w-5 text-cyan-500" />
               Access Rules
             </CardTitle>
@@ -289,30 +290,30 @@ export default function IpAccessRules() {
               <div className="overflow-x-auto">
                 <Table>
                   <TableHeader>
-                    <TableRow className="border-gray-200 dark:border-gray-800 hover:bg-transparent">
-                      <TableHead className="text-gray-600 dark:text-gray-400">IP Address</TableHead>
-                      <TableHead className="text-gray-600 dark:text-gray-400">CIDR</TableHead>
-                      <TableHead className="text-gray-600 dark:text-gray-400">Type</TableHead>
-                      <TableHead className="text-gray-600 dark:text-gray-400">Description</TableHead>
-                      <TableHead className="text-gray-600 dark:text-gray-400">Status</TableHead>
-                      <TableHead className="text-gray-600 dark:text-gray-400">Created</TableHead>
-                      <TableHead className="text-gray-600 dark:text-gray-400">Expiry</TableHead>
-                      <TableHead className="text-gray-600 dark:text-gray-400">Actions</TableHead>
+                    <TableRow className="border-border hover:bg-transparent">
+                      <TableHead className="text-muted-foreground">IP Address</TableHead>
+                      <TableHead className="text-muted-foreground">CIDR</TableHead>
+                      <TableHead className="text-muted-foreground">Type</TableHead>
+                      <TableHead className="text-muted-foreground">Description</TableHead>
+                      <TableHead className="text-muted-foreground">Status</TableHead>
+                      <TableHead className="text-muted-foreground">Created</TableHead>
+                      <TableHead className="text-muted-foreground">Expiry</TableHead>
+                      <TableHead className="text-muted-foreground">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {allRules.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={8} className="text-center py-12 text-gray-500 dark:text-gray-400">
+                        <TableCell colSpan={8} className="text-center py-12 text-muted-foreground">
                           <Globe className="h-8 w-8 mx-auto mb-2 opacity-50" />
                           No IP access rules configured.
                         </TableCell>
                       </TableRow>
                     ) : (
                       allRules.map((rule) => (
-                        <TableRow key={rule.id} className="border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                          <TableCell className="text-gray-900 dark:text-gray-200 font-mono text-sm">{rule.ipAddress}</TableCell>
-                          <TableCell className="text-gray-700 dark:text-gray-300 font-mono text-sm">{rule.cidrRange || "—"}</TableCell>
+                        <TableRow key={rule.id} className="border-border hover:bg-muted/50">
+                          <TableCell className="text-foreground font-mono text-sm">{rule.ipAddress}</TableCell>
+                          <TableCell className="text-foreground/80 font-mono text-sm">{rule.cidrRange || "—"}</TableCell>
                           <TableCell>
                             {rule.ruleType === "allow" ? (
                               <Badge className="bg-green-100 text-green-700 dark:bg-green-950/30 dark:text-green-400 border-green-500/30">
@@ -326,7 +327,7 @@ export default function IpAccessRules() {
                               </Badge>
                             )}
                           </TableCell>
-                          <TableCell className="text-gray-700 dark:text-gray-300 text-sm max-w-[200px] truncate">
+                          <TableCell className="text-foreground/80 text-sm max-w-[200px] truncate">
                             {rule.description || "—"}
                           </TableCell>
                           <TableCell>
@@ -335,15 +336,15 @@ export default function IpAccessRules() {
                                 Active
                               </Badge>
                             ) : (
-                              <Badge variant="outline" className="border-gray-500/30 text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-gray-800">
+                              <Badge variant="outline" className="border-border text-muted-foreground bg-muted">
                                 Inactive
                               </Badge>
                             )}
                           </TableCell>
-                          <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
+                          <TableCell className="text-foreground/80 text-sm">
                             {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
                           </TableCell>
-                          <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
+                          <TableCell className="text-foreground/80 text-sm">
                             {rule.expiresAt && !isNaN(new Date(rule.expiresAt).getTime()) ? new Date(rule.expiresAt).toLocaleDateString() : "Never"}
                           </TableCell>
                           <TableCell>
@@ -351,7 +352,7 @@ export default function IpAccessRules() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800"
+                                className="text-muted-foreground hover:text-foreground hover:bg-muted"
                                 onClick={() => toggleMutation.mutate({ id: rule.id, status: rule.status })}
                                 disabled={toggleMutation.isPending}
                               >
@@ -378,7 +379,7 @@ export default function IpAccessRules() {
             )}
           </CardContent>
         </Card>
-      </main>
+      </PageContainer>
     </div>
     </RoleGuard>
   );
