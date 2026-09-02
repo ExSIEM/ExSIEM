@@ -18,6 +18,7 @@ import ReportGenerator from "@/components/ReportGenerator";
 import MetricsCard from "@/components/MetricsCard";
 import { useState, useEffect, useMemo } from "react";
 import { copyText } from "@/lib/copyText";
+import { PageContainer } from "@/components/layout/PageContainer";
 import type { SystemMetrics, AiModelStatus } from "@shared/schema";
 import {
   SecurityGauge,
@@ -133,15 +134,15 @@ function SeverityDistributionCard({ stats, loading }: { stats?: DashboardStats; 
         </CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="h-64 bg-gray-900 dark:bg-gray-800 rounded-lg relative overflow-hidden p-4">
+        <div className="h-64 bg-sidebar text-sidebar-foreground rounded-lg relative overflow-hidden p-4">
           {loading ? (
-            <div className="flex items-center justify-center h-full text-gray-400">
+            <div className="flex items-center justify-center h-full text-sidebar-foreground/60">
               <div className="flex items-center gap-2 text-sm">
                 <Loader2 className="h-4 w-4 animate-spin" /> Loading severity data…
               </div>
             </div>
           ) : total === 0 ? (
-            <div className="flex items-center justify-center h-full text-gray-400">
+            <div className="flex items-center justify-center h-full text-sidebar-foreground/60">
               <div className="text-center">
                 <Shield className="h-12 w-12 mx-auto mb-2 opacity-50" />
                 <p>No threats detected</p>
@@ -155,11 +156,11 @@ function SeverityDistributionCard({ stats, loading }: { stats?: DashboardStats; 
                 const percentage = total > 0 ? (count / total) * 100 : 0;
                 return (
                   <div key={severity} className="space-y-1">
-                    <div className="flex justify-between text-sm text-white">
+                    <div className="flex justify-between text-sm">
                       <span className="capitalize">{severity}</span>
                       <span>{count} ({percentage.toFixed(1)}%)</span>
                     </div>
-                    <div className="h-3 bg-gray-700 rounded-full overflow-hidden">
+                    <div className="h-3 bg-sidebar-accent rounded-full overflow-hidden">
                       <div 
                         className={`h-full ${getSeverityColor(severity)} transition-all duration-500`}
                         style={{ width: `${percentage}%` }}
@@ -168,10 +169,10 @@ function SeverityDistributionCard({ stats, loading }: { stats?: DashboardStats; 
                   </div>
                 );
               })}
-              <div className="pt-4 border-t border-gray-700">
-                <div className="text-center text-white">
+              <div className="pt-4 border-t border-sidebar-border">
+                <div className="text-center">
                   <p className="text-2xl font-bold">{total}</p>
-                  <p className="text-xs text-gray-400">Total Offenses</p>
+                  <p className="text-xs text-sidebar-foreground/60">Total Offenses</p>
                 </div>
               </div>
             </div>
@@ -189,7 +190,7 @@ function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: 
       case "critical": return "text-red-600 bg-red-50 dark:bg-red-900/20";
       case "high": return "text-orange-600 bg-orange-50 dark:bg-orange-900/20";
       case "medium": return "text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20";
-      default: return "text-gray-600 bg-gray-50 dark:bg-gray-900/20";
+      default: return "text-muted-foreground bg-muted";
     }
   };
 
@@ -207,13 +208,13 @@ function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: 
       <CardContent>
         <div className="space-y-3 max-h-64 overflow-y-auto">
           {loading ? (
-            <div className="flex items-center justify-center h-32 text-gray-500 dark:text-gray-400">
+            <div className="flex items-center justify-center h-32 text-muted-foreground">
               <div className="flex items-center gap-2 text-sm">
                 <Loader2 className="h-4 w-4 animate-spin" /> Loading events…
               </div>
             </div>
           ) : threatEvents.length === 0 ? (
-            <div className="flex items-center justify-center h-32 text-gray-500 dark:text-gray-400">
+            <div className="flex items-center justify-center h-32 text-muted-foreground">
               <div className="text-center">
                 <Shield className="h-10 w-10 mx-auto mb-2 opacity-50" />
                 <p className="text-sm">No recent security events</p>
@@ -224,7 +225,7 @@ function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: 
             threatEvents.map((event: any) => (
               <Link key={event.id} href={`/offenses`}>
                 <div 
-                  className="border border-gray-200 dark:border-gray-700 rounded-lg p-3 transition-all duration-300 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer hover:border-blue-300 dark:hover:border-blue-600 hover:shadow-md"
+                  className="border border-border rounded-lg p-3 transition-all duration-300 hover:bg-muted cursor-pointer hover:border-primary/50 hover:shadow-md"
                   data-testid={`threat-event-${event.id}`}
                 >
                   <div className="flex items-center justify-between mb-2">
@@ -236,19 +237,19 @@ function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: 
                         {event.status || 'open'}
                       </Badge>
                     </div>
-                    <span className="text-xs text-gray-500 dark:text-gray-400">
+                    <span className="text-xs text-muted-foreground">
                       {event.timestamp && !isNaN(new Date(event.timestamp).getTime()) ? new Date(event.timestamp).toLocaleString() : "—"}
                     </span>
                   </div>
-                  <h4 className="font-semibold text-sm text-gray-900 dark:text-white">{event.type}</h4>
-                  <p className="text-xs text-gray-600 dark:text-gray-400 mb-2 line-clamp-2">{event.description}</p>
+                  <h4 className="font-semibold text-sm text-foreground">{event.type}</h4>
+                  <p className="text-xs text-muted-foreground mb-2 line-clamp-2">{event.description}</p>
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-1 text-xs text-gray-500 dark:text-gray-400">
+                    <div className="flex items-center space-x-1 text-xs text-muted-foreground">
                       <Network className="h-3 w-3" />
                       <span>Source: {event.source}</span>
                     </div>
                     {event.destinationIp && (
-                      <div className="flex items-center space-x-1 text-xs text-gray-500 dark:text-gray-400">
+                      <div className="flex items-center space-x-1 text-xs text-muted-foreground">
                         <Target className="h-3 w-3" />
                         <span>Dest: {event.destinationIp}</span>
                       </div>
@@ -260,7 +261,7 @@ function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: 
           )}
         </div>
         {threatEvents.length > 0 && (
-          <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
+          <div className="mt-3 pt-3 border-t border-border">
             <Button variant="outline" size="sm" className="w-full" data-testid="button-view-all-offenses" onClick={() => window.location.href = "/offenses"}>
               View All Offenses ({stats?.totalOffenses || 0})
             </Button>
@@ -291,7 +292,7 @@ function AttackPatternChart({ stats }: { stats?: DashboardStats }) {
       <CardContent>
         <div className="h-64">
           {entries.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-gray-500 dark:text-gray-400">
+            <div className="flex items-center justify-center h-full text-muted-foreground">
               <div className="text-center">
                 <Target className="h-10 w-10 mx-auto mb-2 opacity-50" />
                 <p className="text-sm">No offense data</p>
@@ -305,10 +306,10 @@ function AttackPatternChart({ stats }: { stats?: DashboardStats }) {
                 return (
                   <div key={category} className="space-y-1">
                     <div className="flex justify-between text-sm">
-                      <span className="text-gray-700 dark:text-gray-300 truncate">{category}</span>
-                      <span className="text-gray-500 dark:text-gray-400">{count as number} ({percentage.toFixed(0)}%)</span>
+                      <span className="text-foreground/80 truncate">{category}</span>
+                      <span className="text-muted-foreground">{count as number} ({percentage.toFixed(0)}%)</span>
                     </div>
-                    <div className="h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                    <div className="h-2 bg-muted rounded-full overflow-hidden">
                       <div 
                         className="h-full rounded-full transition-all duration-500"
                         style={{ 
@@ -341,32 +342,32 @@ function NetworkStatusCard({ stats, loading }: { stats?: DashboardStats; loading
       </CardHeader>
       <CardContent>
         {loading ? (
-          <div className="flex items-center justify-center h-32 text-gray-500 dark:text-gray-400">
+          <div className="flex items-center justify-center h-32 text-muted-foreground">
             <div className="flex items-center gap-2 text-sm">
               <Loader2 className="h-4 w-4 animate-spin" /> Loading system overview…
             </div>
           </div>
         ) : (
         <div className="grid grid-cols-2 gap-4">
-          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+          <div className="text-center p-4 bg-muted rounded-lg">
             <Database className="h-8 w-8 mx-auto mb-2 text-blue-600" />
-            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.logSourcesCount || 0}</p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Log Sources</p>
+            <p className="text-2xl font-bold text-foreground">{stats?.logSourcesCount || 0}</p>
+            <p className="text-xs text-muted-foreground">Log Sources</p>
           </div>
-          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+          <div className="text-center p-4 bg-muted rounded-lg">
             <Target className="h-8 w-8 mx-auto mb-2 text-purple-600" />
-            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.iocsCount || 0}</p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">IOCs Tracked</p>
+            <p className="text-2xl font-bold text-foreground">{stats?.iocsCount || 0}</p>
+            <p className="text-xs text-muted-foreground">IOCs Tracked</p>
           </div>
-          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+          <div className="text-center p-4 bg-muted rounded-lg">
             <AlertTriangle className="h-8 w-8 mx-auto mb-2 text-orange-600" />
-            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.openOffenses || 0}</p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Open Offenses</p>
+            <p className="text-2xl font-bold text-foreground">{stats?.openOffenses || 0}</p>
+            <p className="text-xs text-muted-foreground">Open Offenses</p>
           </div>
-          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+          <div className="text-center p-4 bg-muted rounded-lg">
             <Shield className="h-8 w-8 mx-auto mb-2 text-green-600" />
-            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.resolvedOffenses || 0}</p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Resolved</p>
+            <p className="text-2xl font-bold text-foreground">{stats?.resolvedOffenses || 0}</p>
+            <p className="text-xs text-muted-foreground">Resolved</p>
           </div>
         </div>
         )}
@@ -384,7 +385,7 @@ function NetworkTopologyView() {
       case 'critical': return 'bg-red-600';
       case 'warning': return 'bg-yellow-500';
       case 'secure': return 'bg-green-500';
-      default: return 'bg-gray-400';
+      default: return 'bg-muted-foreground/70';
     }
   };
 
@@ -408,7 +409,7 @@ function NetworkTopologyView() {
         </CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="h-64 bg-gray-50 dark:bg-gray-800 rounded-lg relative overflow-hidden">
+        <div className="h-64 bg-muted rounded-lg relative overflow-hidden">
           {/* Network connections */}
           <svg className="absolute inset-0 w-full h-full" style={{ zIndex: 1 }}>
             {/* Connection lines */}
@@ -429,14 +430,14 @@ function NetworkTopologyView() {
                 style={{ left: `${node.x}%`, top: `${node.y}%`, zIndex: 2 }}
               >
                 <div className={`w-8 h-8 rounded-full ${getNodeColor(node.status)} flex items-center justify-center relative`}>
-                  <IconComponent className="h-4 w-4 text-white" />
+                  <IconComponent className="h-4 w-4 text-zinc-50" />
                   {node.threats > 0 && (
-                    <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-600 text-white text-xs rounded-full flex items-center justify-center animate-pulse">
+                    <div className="absolute -top-1 -right-1 w-4 h-4 bg-destructive text-destructive-foreground text-xs rounded-full flex items-center justify-center animate-pulse">
                       {node.threats}
                     </div>
                   )}
                 </div>
-                <div className="absolute top-10 left-1/2 transform -translate-x-1/2 text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap">
+                <div className="absolute top-10 left-1/2 transform -translate-x-1/2 text-xs text-muted-foreground whitespace-nowrap">
                   {node.type}
                 </div>
               </div>
@@ -447,15 +448,15 @@ function NetworkTopologyView() {
           <div className="absolute bottom-2 left-2 space-y-1">
             <div className="flex items-center space-x-1">
               <div className="w-2 h-2 bg-red-600 rounded-full" />
-              <span className="text-xs text-gray-600 dark:text-gray-400">Critical</span>
+              <span className="text-xs text-muted-foreground">Critical</span>
             </div>
             <div className="flex items-center space-x-1">
               <div className="w-2 h-2 bg-yellow-500 rounded-full" />
-              <span className="text-xs text-gray-600 dark:text-gray-400">Warning</span>
+              <span className="text-xs text-muted-foreground">Warning</span>
             </div>
             <div className="flex items-center space-x-1">
               <div className="w-2 h-2 bg-green-500 rounded-full" />
-              <span className="text-xs text-gray-600 dark:text-gray-400">Secure</span>
+              <span className="text-xs text-muted-foreground">Secure</span>
             </div>
           </div>
         </div>
@@ -484,7 +485,7 @@ function IOCTracker() {
     switch (status) {
       case 'malicious': return 'text-red-600 bg-red-50 dark:bg-red-900/20';
       case 'suspicious': return 'text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20';
-      default: return 'text-gray-600 bg-gray-50 dark:bg-gray-900/20';
+      default: return 'text-muted-foreground bg-muted';
     }
   };
 
@@ -498,7 +499,7 @@ function IOCTracker() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-center py-8 text-gray-500 dark:text-gray-400">Loading IOCs...</div>
+          <div className="text-center py-8 text-muted-foreground">Loading IOCs...</div>
         </CardContent>
       </Card>
     );
@@ -514,32 +515,32 @@ function IOCTracker() {
       </CardHeader>
       <CardContent>
         {iocs.length === 0 ? (
-          <div className="text-center py-8 text-gray-500 dark:text-gray-400">
+          <div className="text-center py-8 text-muted-foreground">
             <Target className="h-8 w-8 mx-auto mb-2 opacity-50" />
             <p>No IOCs tracked yet</p>
           </div>
         ) : (
           <div className="space-y-2">
             {iocs.map((ioc: any) => (
-              <div key={ioc.id} className="border border-gray-200 dark:border-gray-700 rounded-lg p-2">
+              <div key={ioc.id} className="border border-border rounded-lg p-2">
                 <div className="flex items-center justify-between">
                   <Badge className={getStatusColor(ioc.status)} variant="outline">
                     {ioc.type}
                   </Badge>
-                  <span className="text-xs text-gray-500 dark:text-gray-400">{ioc.lastSeen}</span>
+                  <span className="text-xs text-muted-foreground">{ioc.lastSeen}</span>
                 </div>
                 <div className="mt-1">
-                  <p className="text-sm font-mono text-gray-900 dark:text-white truncate" title={ioc.value}>
+                  <p className="text-sm font-mono text-foreground truncate" title={ioc.value}>
                     {ioc.value}
                   </p>
                   <div className="flex items-center justify-between mt-1">
-                    <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1 mr-2">
+                    <div className="w-full bg-muted rounded-full h-1 mr-2">
                       <div 
                         className="bg-red-600 h-1 rounded-full transition-all duration-300" 
                         style={{ width: `${ioc.confidence}%` }}
                       />
                     </div>
-                    <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{ioc.confidence}%</span>
+                    <span className="text-xs text-muted-foreground whitespace-nowrap">{ioc.confidence}%</span>
                   </div>
                 </div>
               </div>
@@ -589,7 +590,7 @@ function ThreatIntelligencePanel() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-center py-8 text-gray-500 dark:text-gray-400">Loading threat intelligence...</div>
+          <div className="text-center py-8 text-muted-foreground">Loading threat intelligence...</div>
         </CardContent>
       </Card>
     );
@@ -605,7 +606,7 @@ function ThreatIntelligencePanel() {
       </CardHeader>
       <CardContent>
         {intelligence.length === 0 ? (
-          <div className="text-center py-8 text-gray-500 dark:text-gray-400">
+          <div className="text-center py-8 text-muted-foreground">
             <Brain className="h-8 w-8 mx-auto mb-2 opacity-50" />
             <p>No threat intel sources configured</p>
             <p className="text-xs mt-1">Add MISP feeds in IOC Management</p>
@@ -613,7 +614,7 @@ function ThreatIntelligencePanel() {
         ) : (
           <div className="space-y-3">
             {intelligence.map((intel: any) => (
-              <div key={intel.id} className="border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+              <div key={intel.id} className="border border-border rounded-lg p-3">
                 <div className="flex items-center justify-between mb-2">
                   <Badge variant="outline" className="text-xs">{intel.source}</Badge>
                   <Badge className={intel.severity === 'critical' ? 'bg-red-100 text-red-700' : 
@@ -622,8 +623,8 @@ function ThreatIntelligencePanel() {
                     {intel.severity}
                   </Badge>
                 </div>
-                <h4 className="font-semibold text-sm text-gray-900 dark:text-white">{intel.type}</h4>
-                <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">{intel.description}</p>
+                <h4 className="font-semibold text-sm text-foreground">{intel.type}</h4>
+                <p className="text-xs text-muted-foreground mt-1">{intel.description}</p>
               </div>
             ))}
           </div>
@@ -656,7 +657,7 @@ function RealTimeAlerts() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-center py-8 text-gray-500 dark:text-gray-400">Loading alerts...</div>
+          <div className="text-center py-8 text-muted-foreground">Loading alerts...</div>
         </CardContent>
       </Card>
     );
@@ -673,7 +674,7 @@ function RealTimeAlerts() {
       </CardHeader>
       <CardContent>
         {alerts.length === 0 ? (
-          <div className="text-center py-8 text-gray-500 dark:text-gray-400">
+          <div className="text-center py-8 text-muted-foreground">
             <Shield className="h-8 w-8 mx-auto mb-2 opacity-50" />
             <p>No active alerts</p>
             <p className="text-xs mt-1">System is monitoring</p>
@@ -681,15 +682,15 @@ function RealTimeAlerts() {
         ) : (
           <div className="space-y-2">
             {alerts.map((alert: any) => (
-              <div key={alert.id} className="flex items-center space-x-2 p-2 hover:bg-gray-50 dark:hover:bg-gray-800 rounded">
+              <div key={alert.id} className="flex items-center space-x-2 p-2 hover:bg-muted rounded">
                 <div className={`w-2 h-2 rounded-full ${
                   alert.severity === 'critical' ? 'bg-red-600' :
                   alert.severity === 'high' ? 'bg-orange-500' :
                   alert.severity === 'medium' ? 'bg-yellow-500' : 'bg-green-500'
                 }`} />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm text-gray-900 dark:text-white truncate">{alert.message}</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">{alert.time}</p>
+                  <p className="text-sm text-foreground truncate">{alert.message}</p>
+                  <p className="text-xs text-muted-foreground">{alert.time}</p>
                 </div>
               </div>
             ))}
@@ -729,32 +730,32 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
           <CardContent className="space-y-3">
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Type</label>
+                <label className="text-sm font-medium text-muted-foreground">Type</label>
                 <p className="font-semibold">{threat.type}</p>
               </div>
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">CVSS Score</label>
+                <label className="text-sm font-medium text-muted-foreground">CVSS Score</label>
                 <p className="font-semibold">{threat.cvss}/10</p>
               </div>
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Source IP</label>
+                <label className="text-sm font-medium text-muted-foreground">Source IP</label>
                 <p className="font-mono text-sm">{threat.source}</p>
               </div>
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Affected Assets</label>
+                <label className="text-sm font-medium text-muted-foreground">Affected Assets</label>
                 <p className="font-semibold">{threat.affectedAssets}</p>
               </div>
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Threat Actor</label>
+                <label className="text-sm font-medium text-muted-foreground">Threat Actor</label>
                 <p className="font-semibold">{threat.threatActor}</p>
               </div>
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Campaign</label>
+                <label className="text-sm font-medium text-muted-foreground">Campaign</label>
                 <p className="font-semibold">{threat.campaign}</p>
               </div>
             </div>
             <div>
-              <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Description</label>
+              <label className="text-sm font-medium text-muted-foreground">Description</label>
               <p className="text-sm mt-1">{threat.description}</p>
             </div>
           </CardContent>
@@ -767,7 +768,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
           <CardContent>
             <div className="space-y-2">
               <div className="flex items-center space-x-2">
-                <MapPin className="h-4 w-4 text-gray-500 dark:text-gray-400" />
+                <MapPin className="h-4 w-4 text-muted-foreground" />
                 <span>{threat.geolocation.city}, {threat.geolocation.country}</span>
               </div>
               {threat.mispEvent && (
@@ -818,7 +819,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
                           <Badge variant="outline">{ioc.type}</Badge>
                           <span className="font-mono text-sm">{ioc.value}</span>
                         </div>
-                        <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                        <div className="text-xs text-muted-foreground mt-1">
                           Source: {ioc.source} | Confidence: {ioc.confidence}%
                           {ioc.malware_family && ` | Family: ${ioc.malware_family}`}
                         </div>
@@ -850,7 +851,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
                   <div key={technique ?? index} className="flex items-center justify-between p-3 border rounded-lg">
                     <div>
                       <Badge variant="outline">{technique}</Badge>
-                      <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+                      <p className="text-sm text-muted-foreground mt-1">
                         MITRE ATT&CK Technique
                       </p>
                     </div>
@@ -917,14 +918,14 @@ const HEALTH_ROW_CLASS: Record<HealthTone, string> = {
   good: "bg-green-50 dark:bg-green-900/20",
   warn: "bg-yellow-50 dark:bg-yellow-900/20",
   bad: "bg-red-50 dark:bg-red-900/20",
-  unknown: "bg-gray-50 dark:bg-gray-800/40",
+  unknown: "bg-muted/60",
 };
 
 const HEALTH_DOT_CLASS: Record<HealthTone, string> = {
   good: "bg-green-500",
   warn: "bg-yellow-500",
   bad: "bg-red-500",
-  unknown: "bg-gray-400 dark:bg-gray-600",
+  unknown: "bg-muted-foreground/50",
 };
 
 export default function Dashboard() {
@@ -1121,9 +1122,9 @@ export default function Dashboard() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="bg-background">
       {/* Header Navigation */}
-      <header className="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
+      <header className="bg-card shadow-sm border-b border-border">
         <div className="mx-auto px-6 py-4">
           <div className="flex flex-wrap items-center justify-between gap-y-2">
             <div className="flex items-center space-x-4 min-w-0">
@@ -1135,19 +1136,19 @@ export default function Dashboard() {
                 <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center shrink-0">
                   <Brain className="text-primary-foreground text-sm" />
                 </div>
-                <h1 className="text-xl font-bold text-gray-900 dark:text-white truncate">Threat Analytics Dashboard</h1>
+                <h1 className="text-xl font-bold text-foreground truncate">Threat Analytics Dashboard</h1>
               </div>
             </div>
             <div className="flex items-center space-x-4">
               <ThemeToggle />
-              <button onClick={() => navigate("/notifications")} className="p-2 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white" aria-label="Notifications">
+              <button onClick={() => navigate("/notifications")} className="p-2 text-muted-foreground hover:text-foreground" aria-label="Notifications">
                 <Bell className="w-4 h-4" />
               </button>
               <div className="flex items-center space-x-2">
-                <div className="w-8 h-8 bg-gray-300 dark:bg-gray-600 rounded-full flex items-center justify-center">
-                  <User className="w-4 h-4 text-gray-600 dark:text-gray-300" />
+                <div className="w-8 h-8 bg-muted rounded-full flex items-center justify-center">
+                  <User className="w-4 h-4 text-muted-foreground" />
                 </div>
-                <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                <span className="text-sm font-medium text-foreground/80">
                   {/* Join only the present name parts — a template literal would
                       stringify a missing lastName as "null" (rendered "Admin null"). */}
                   {[ (user as any)?.firstName, (user as any)?.lastName ]
@@ -1162,18 +1163,18 @@ export default function Dashboard() {
       <div className="flex flex-col lg:flex-row">
         {/* Sidebar — stacks above the main content below lg so it doesn't force
             horizontal overflow alongside the global app sidebar on small screens. */}
-        <aside className="w-full lg:w-64 shrink-0 bg-white dark:bg-gray-800 shadow-sm lg:h-screen lg:sticky lg:top-0 border-b lg:border-b-0 lg:border-r border-gray-200 dark:border-gray-700">
+        <aside className="w-full lg:w-64 shrink-0 bg-card shadow-sm lg:h-screen lg:sticky lg:top-0 border-b lg:border-b-0 lg:border-r border-border">
           <div className="p-6">
             <div className="space-y-6">
               {/* File Upload Section */}
               <div>
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Security Log Upload</h3>
+                <h3 className="text-sm font-semibold text-foreground mb-3">Security Log Upload</h3>
                 <FileUpload />
               </div>
 
               {/* Processing Status */}
               <div>
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">System Status</h3>
+                <h3 className="text-sm font-semibold text-foreground mb-3">System Status</h3>
                 <div className="space-y-2">
                   {systemHealth.map((item) => (
                     <div
@@ -1181,9 +1182,9 @@ export default function Dashboard() {
                       className={`flex items-center justify-between gap-2 p-2 rounded ${HEALTH_ROW_CLASS[item.tone]}`}
                       data-testid={`system-status-${item.label.toLowerCase().replace(/\s+/g, "-")}`}
                     >
-                      <span className="text-sm text-gray-700 dark:text-gray-300">{item.label}</span>
+                      <span className="text-sm text-foreground/80">{item.label}</span>
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-xs text-gray-600 dark:text-gray-400 truncate" title={item.detail}>
+                        <span className="text-xs text-muted-foreground truncate" title={item.detail}>
                           {item.detail}
                         </span>
                         <span className={`w-2 h-2 shrink-0 rounded-full ${HEALTH_DOT_CLASS[item.tone]}`}></span>
@@ -1195,15 +1196,15 @@ export default function Dashboard() {
 
               {/* Quick Actions */}
               <div>
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Quick Actions</h3>
+                <h3 className="text-sm font-semibold text-foreground mb-3">Quick Actions</h3>
                 <div className="space-y-2">
-                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded" onClick={() => navigate("/executive-dashboard")}>
+                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/executive-dashboard")}>
                     📄 Generate Report
                   </button>
-                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded" onClick={() => navigate("/offenses")}>
+                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/offenses")}>
                     📥 Export Data
                   </button>
-                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded" onClick={() => navigate("/ai-models")}>
+                  <button className="w-full text-left p-2 text-sm text-foreground/80 hover:bg-muted rounded" onClick={() => navigate("/ai-models")}>
                     ⚙️ Configure Models
                   </button>
                 </div>
@@ -1213,7 +1214,8 @@ export default function Dashboard() {
         </aside>
 
         {/* Main Content Area */}
-        <main className="flex-1 p-6 bg-gray-50 dark:bg-gray-900">
+        <main className="flex-1">
+          <PageContainer wide>
           {/* Top Metrics Row */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
             <MetricsCard
@@ -1261,7 +1263,7 @@ export default function Dashboard() {
           <div className="mb-8">
             <div className="flex items-center space-x-2 mb-6">
               <BarChart3 className="h-6 w-6 text-cyan-600" />
-              <h2 className="text-xl font-bold text-gray-900 dark:text-white">Advanced Threat Analytics</h2>
+              <h2 className="text-xl font-bold text-foreground">Advanced Threat Analytics</h2>
               <Badge className="bg-cyan-100 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-300">Enhanced</Badge>
             </div>
             
@@ -1362,7 +1364,7 @@ export default function Dashboard() {
           <div className="mb-8">
             <div className="flex items-center space-x-2 mb-6">
               <Globe className="h-6 w-6 text-red-600" />
-              <h2 className="text-xl font-bold text-gray-900 dark:text-white">Real-Time Threat Intelligence</h2>
+              <h2 className="text-xl font-bold text-foreground">Real-Time Threat Intelligence</h2>
               <Badge className="bg-red-100 text-red-700 dark:bg-red-900/20 dark:text-red-300">LIVE</Badge>
             </div>
             
@@ -1399,13 +1401,13 @@ export default function Dashboard() {
                 </CardHeader>
                 <CardContent>
                   {!topSourcesResp ? (
-                    <div className="flex items-center gap-2 text-sm text-gray-400">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin" /> Loading rollup…
                     </div>
                   ) : topSourcesResp.rows.length === 0 ? (
-                    <div className="text-sm text-gray-400 space-y-1">
+                    <div className="text-sm text-muted-foreground space-y-1">
                       <p>No events ingested yet today.</p>
-                      <p className="text-xs">Send a log to <code className="font-mono bg-gray-100 dark:bg-gray-700 px-1 rounded">/api/logs/ingest</code> and this widget populates within 60 seconds.</p>
+                      <p className="text-xs">Send a log to <code className="font-mono bg-muted px-1 rounded">/api/logs/ingest</code> and this widget populates within 60 seconds.</p>
                     </div>
                   ) : (
                     <ul className="space-y-2">
@@ -1414,11 +1416,11 @@ export default function Dashboard() {
                         const pct = max > 0 ? (r.n / max) * 100 : 0;
                         return (
                           <li key={i} className="flex items-center gap-3">
-                            <span className="w-28 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
-                            <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded h-2 overflow-hidden">
+                            <span className="w-28 truncate text-sm text-foreground/80">{r.bucket}</span>
+                            <div className="flex-1 bg-muted rounded h-2 overflow-hidden">
                               <div className="bg-blue-500 h-full" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="w-12 text-right text-sm font-mono text-gray-600 dark:text-gray-400">{r.n.toLocaleString()}</span>
+                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">{r.n.toLocaleString()}</span>
                           </li>
                         );
                       })}
@@ -1440,11 +1442,11 @@ export default function Dashboard() {
                 </CardHeader>
                 <CardContent>
                   {!distinctUsersResp ? (
-                    <div className="flex items-center gap-2 text-sm text-gray-400">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin" /> Loading HLL sketch…
                     </div>
                   ) : distinctUsersResp.rows.length === 0 ? (
-                    <div className="text-sm text-gray-400 space-y-1">
+                    <div className="text-sm text-muted-foreground space-y-1">
                       <p>No distinct-user data yet.</p>
                       <p className="text-xs">Sketches refresh from new events every 60 seconds.</p>
                     </div>
@@ -1455,11 +1457,11 @@ export default function Dashboard() {
                         const pct = max > 0 ? (r.distinct_count / max) * 100 : 0;
                         return (
                           <li key={i} className="flex items-center gap-3">
-                            <span className="w-28 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
-                            <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded h-2 overflow-hidden">
+                            <span className="w-28 truncate text-sm text-foreground/80">{r.bucket}</span>
+                            <div className="flex-1 bg-muted rounded h-2 overflow-hidden">
                               <div className="bg-purple-500 h-full" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="w-12 text-right text-sm font-mono text-gray-600 dark:text-gray-400">~{r.distinct_count.toLocaleString()}</span>
+                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">~{r.distinct_count.toLocaleString()}</span>
                           </li>
                         );
                       })}
@@ -1481,11 +1483,11 @@ export default function Dashboard() {
                 </CardHeader>
                 <CardContent>
                   {!distinctIpsResp ? (
-                    <div className="flex items-center gap-2 text-sm text-gray-400">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin" /> Loading HLL sketch…
                     </div>
                   ) : distinctIpsResp.rows.length === 0 ? (
-                    <div className="text-sm text-gray-400 space-y-1">
+                    <div className="text-sm text-muted-foreground space-y-1">
                       <p>No distinct-IP data yet.</p>
                       <p className="text-xs">Sketches refresh from new events every 60 seconds.</p>
                     </div>
@@ -1496,11 +1498,11 @@ export default function Dashboard() {
                         const pct = max > 0 ? (r.distinct_count / max) * 100 : 0;
                         return (
                           <li key={i} className="flex items-center gap-3">
-                            <span className="w-28 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
-                            <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded h-2 overflow-hidden">
+                            <span className="w-28 truncate text-sm text-foreground/80">{r.bucket}</span>
+                            <div className="flex-1 bg-muted rounded h-2 overflow-hidden">
                               <div className="bg-emerald-500 h-full" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="w-12 text-right text-sm font-mono text-gray-600 dark:text-gray-400">~{r.distinct_count.toLocaleString()}</span>
+                            <span className="w-12 text-right text-sm font-mono text-muted-foreground">~{r.distinct_count.toLocaleString()}</span>
                           </li>
                         );
                       })}
@@ -1518,6 +1520,7 @@ export default function Dashboard() {
             </div>
             <ReportGenerator />
           </div>
+          </PageContainer>
         </main>
       </div>
     </div>
