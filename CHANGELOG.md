@@ -3,6 +3,70 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1215.0] - 2026-09-02
+
+### An inert critical rule
+
+`GCP Cloud Storage Bucket Made Public` required the message to contain
+`storage.setIamPolicy`. **GCP does not emit that for a bucket.** Cloud Storage
+logs a bucket IAM change as methodName `storage.setIamPermissions`, so the rule
+— shipped at critical — could not fire on the event it is named for.
+
+Verified against the real audit shape rather than assumed: a line carrying
+`request.policy.bindings[].members = ["allUsers"]` parses to the message
+`storage.setIamPermissions  allUsers`, which missed on the first token while the
+second matched. All three spellings are now accepted rather than one swapped for
+another, because being right about which service logs which form is not worth a
+critical detection.
+
+### Five critical rules moved from UNTESTED to PROVEN
+
+These were tested against the providers' own admin-activity JSON — the shape a
+customer's connector actually delivers — and each was verified to parse and to
+satisfy the named rule before its scenario was added:
+
+- `GCP Cloud Storage Bucket Made Public` (after the fix above)
+- `GCP BigQuery Dataset Made Public`
+- `GCP Audit Log Disabled`
+- `Azure AD Privileged Role Assigned`
+- `Azure Storage Container Made Public`
+
+**A correction to last release.** `Azure Storage Container Made Public` was
+reported as untestable because it keys on an `action` field "the raw-syslog path
+does not populate". That was wrong, and wrong for an avoidable reason: the probe
+used an invented syslog line. The real Azure diagnostic JSON parses to
+`action=SetContainerACL` and the rule fires correctly.
+
+### The AI credential-paste rule, gated where its producer lives
+
+`Credential or Key Material Pasted Into an AI Chat` is critical and sat UNTESTED
+because the detection-efficacy harness feeds raw vendor lines through
+`parseLogLine`, and this event never goes through a parser at all — the
+compliance API ingest sets `category: "ai-platform"` itself. Feeding a real line
+of that shape to `parseLogLine` returns `category: "general"`, so **no scenario in
+that suite can ever reach this rule**. That part of last release's report stands.
+
+`tests/ai-content-dlp.test.ts` already asserted what the ingest *emits*; nothing
+asserted that the shipped rule matches it. The loop is closed there now: the
+event `normalizeChat` returns is evaluated against the shipped conditions exactly
+as the pipeline would, including that a model **echo** does not match (a
+different incident with a different fix) and that the category condition is
+load-bearing. Shown to fail — flipping the rule's direction token turns two
+assertions red.
+
+### Gates
+
+- Detection efficacy **1,128 → 1,133 scenarios**, all detected (floor 636).
+- Benign corpus **+3 decoys** — a bucket granted to one named service account, a
+  container ACL set back to **private** (the hardening action, same operation
+  name), and a low-privilege directory role. False-positive rate **0.00%**.
+- Shown to fail: reverting the GCP method name takes efficacy to **1,132/1,133**
+  on exactly that scenario.
+- Alert multiplicity **1.43 → 1.44** with coverage **1,037 → 1,042**; the rise is
+  the five newly-firing cloud rules landing beside the broader IAM rules that
+  already covered those events.
+- **PROVEN 682 → 687**; critical UNTESTED **60 → 55**.
+
 ## [2.1214.0] - 2026-09-01
 
 ### A critical alert on routine AWS housekeeping

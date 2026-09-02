@@ -14,6 +14,7 @@
 
 import { scanForSensitiveData, dlpTokens } from "../server/aiContentDlp";
 import { normalizeChat } from "../server/complianceApiIngest";
+import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules";
 
 let passed = 0;
 let failed = 0;
@@ -101,6 +102,45 @@ function main(): void {
   );
   ok(many.dlpKinds.includes("credit_card") && typeof many.message === "string",
     "a 40-message thread with one card yields ONE event carrying the finding");
+
+  // ── The rule actually fires on what this ingest produces ────────────────
+  //
+  // Everything above asserts what normalizeChat EMITS. Nothing asserted that
+  // the shipped rule reading those tokens matches it, and the gap was not
+  // theoretical: `Credential or Key Material Pasted Into an AI Chat` is
+  // CRITICAL and sat UNTESTED in the verification ledger, because the
+  // detection-efficacy harness feeds raw vendor lines through parseLogLine and
+  // this event never goes through a parser at all — the ingest sets
+  // category "ai-platform" itself. Feeding a real line of this shape to
+  // parseLogLine returns category "general", so no scenario in that suite can
+  // ever reach this rule.
+  //
+  // So the loop is closed here instead, where the producer lives: take the
+  // event normalizeChat returns and evaluate the SHIPPED conditions against it
+  // exactly as the pipeline would — every regex must match, and the category
+  // condition is checked against the category field rather than the message.
+  {
+    const rule = ALL_AI_SECURITY_RULES.find(
+      (r: any) => r.name === "Credential or Key Material Pasted Into an AI Chat");
+    ok(!!rule, "the AI credential-paste rule is still shipped and was found by name");
+    if (rule) {
+      const evaluate = (ev: { message: string; category: string }) =>
+        (rule as any).conditions.every((c: any) => {
+          const hay = c.field === "category" ? ev.category : ev.message;
+          const re = new RegExp(String(c.value).replace(/^\(\?i\)/, ""), "i");
+          return c.operator === "not_regex" ? !re.test(hay) : re.test(hay);
+        });
+      ok(evaluate({ message: byUser.message, category: byUser.category }),
+        "a user pasting an AWS key into a chat MATCHES the shipped rule end to end");
+      // The direction is the whole point of the field: a model echoing a key
+      // back is a different incident with a different fix, and this rule is
+      // named for the paste.
+      ok(!evaluate({ message: byModel.message, category: byModel.category }),
+        "…and a model ECHO does not, because the rule reads dlpDirection=user");
+      ok(!evaluate({ message: byUser.message, category: "general" }),
+        "…and the same message under a non-AI category does not, so the category condition is load-bearing");
+    }
+  }
 
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  AI content DLP: ${passed} passed, ${failed} failed`);
