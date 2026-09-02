@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1218.0] - 2026-09-02
+
+### Fixed
+
+- **Zeek ssl/dns/http printed the null token as a value.** Zeek writes an unset field as `-` in every log type; only the files branch honoured that, so records emitted `sni=-`, `query=-` and an HTTP request line of `GET -`.
+- **zeek-dns lost the query when the `rtt` column was absent.** `dns.log`'s rtt is optional in practice — exporters that never compute it drop the column outright, shifting the payload one to the left so the query offset landed on `qclass`. The queried domain is the whole reason to read `dns.log`. rtt is an interval (a number or `-`, never anything else), so a token that is neither now signals the missing column; the standard layout is unchanged.
+- **Sonatype Lifecycle rendered every absent optional field as `?`**, and its `policyAction` — the build's verdict — reached no typed column, so "which builds were blocked" had to regex the message.
+- **Kubeaudit claimed a namespace for cluster-scoped findings**, which do not have one.
+- **Cofense reported `subject="?"`** — a phishing report whose subject line is a question mark — in both the syslog and Triage JSON parsers.
+- **The PowerShell 4104 renderer emitted `user=?`** for records that carry no principal, reading as a failed extraction rather than an absent field.
+
+Gate `3do` pins each case and closes the class: no corpus record may produce a composed placeholder token the raw line did not already carry.
+
 ## [2.1217.0] - 2026-09-02
 
 ### A transaction that outlives the audit seal was reported as tampering
