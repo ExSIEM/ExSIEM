@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
 import { 
   DollarSign, 
@@ -154,10 +155,10 @@ export default function BillingDashboard() {
   // circle (its only slice) labelled "Users — 10%".
   const costBreakdown = useMemo(() => {
     const raw = [
-      { name: "Log Processing", weight: 45, present: (usageMetrics?.logsProcessed ?? 0) > 0, color: "#06b6d4" },
-      { name: "Storage", weight: 25, present: (usageMetrics?.storageUsedGb ?? 0) > 0, color: "#8b5cf6" },
-      { name: "AI Analysis", weight: 20, present: (usageMetrics?.aiQueriesUsed ?? 0) > 0, color: "#ec4899" },
-      { name: "Users", weight: 10, present: (usageMetrics?.activeUsers ?? 0) > 0, color: "#f59e0b" },
+      { name: "Log Processing", weight: 45, present: (usageMetrics?.logsProcessed ?? 0) > 0, color: CHART_COLORS[0] },
+      { name: "Storage", weight: 25, present: (usageMetrics?.storageUsedGb ?? 0) > 0, color: CHART_COLORS[1] },
+      { name: "AI Analysis", weight: 20, present: (usageMetrics?.aiQueriesUsed ?? 0) > 0, color: CHART_COLORS[2] },
+      { name: "Users", weight: 10, present: (usageMetrics?.activeUsers ?? 0) > 0, color: CHART_COLORS[3] },
     ].filter(c => c.present);
     const total = raw.reduce((s, c) => s + c.weight, 0);
     if (total === 0) return [];
@@ -280,14 +281,14 @@ export default function BillingDashboard() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+    <div>
       <SIEMNavigation title="Billing & Usage" icon={DollarSign} />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <PageContainer>
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Billing Dashboard</h2>
-            <p className="text-gray-500 dark:text-gray-400">Monitor usage, costs, and manage billing for all tenants</p>
+            <h2 className="text-2xl font-bold text-foreground">Billing Dashboard</h2>
+            <p className="text-muted-foreground">Monitor usage, costs, and manage billing for all tenants</p>
           </div>
           <div className="flex items-center gap-3">
             <Select value={selectedPeriod} onValueChange={setSelectedPeriod}>
@@ -301,7 +302,7 @@ export default function BillingDashboard() {
                 <SelectItem value="year">This Year</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" className="border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300" onClick={handleExportReport}>
+            <Button variant="outline" onClick={handleExportReport}>
               <Download className="h-4 w-4 mr-2" />
               Export Report
             </Button>
@@ -309,7 +310,7 @@ export default function BillingDashboard() {
         </div>
 
         <Tabs defaultValue="overview" className="space-y-6">
-          <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+          <TabsList className="bg-muted border border-border">
             <TabsTrigger value="overview" className="data-[state=active]:bg-blue-600">
               <BarChart3 className="h-4 w-4 mr-2" />
               Overview
@@ -330,13 +331,13 @@ export default function BillingDashboard() {
 
           <TabsContent value="overview" className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">Current Charges</p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.currentCharges ?? 0)}</p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Billing period to date</p>
+                      <p className="text-sm text-muted-foreground">Current Charges</p>
+                      <p className="text-3xl font-bold text-foreground">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.currentCharges ?? 0)}</p>
+                      <p className="text-sm text-muted-foreground mt-1">Billing period to date</p>
                     </div>
                     <div className="p-3 bg-blue-500/20 rounded-lg">
                       <DollarSign className="h-6 w-6 text-blue-400" />
@@ -345,14 +346,14 @@ export default function BillingDashboard() {
                 </CardContent>
               </Card>
 
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">Estimated Total</p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.estimatedTotal ?? 0)}</p>
+                      <p className="text-sm text-muted-foreground">Estimated Total</p>
+                      <p className="text-3xl font-bold text-foreground">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.estimatedTotal ?? 0)}</p>
                       <div className="flex items-center gap-1 mt-1">
-                        <span className="text-sm text-gray-500 dark:text-gray-400">per month</span>
+                        <span className="text-sm text-muted-foreground">per month</span>
                       </div>
                     </div>
                     <div className="p-3 bg-purple-500/20 rounded-lg">
@@ -362,13 +363,13 @@ export default function BillingDashboard() {
                 </CardContent>
               </Card>
 
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">Active Tenants</p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white">{tenantUsage.length}</p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{usageMetrics?.activeUsers || 0} total users</p>
+                      <p className="text-sm text-muted-foreground">Active Tenants</p>
+                      <p className="text-3xl font-bold text-foreground">{tenantUsage.length}</p>
+                      <p className="text-sm text-muted-foreground mt-1">{usageMetrics?.activeUsers || 0} total users</p>
                     </div>
                     <div className="p-3 bg-green-500/20 rounded-lg">
                       <Users className="h-6 w-6 text-green-400" />
@@ -377,17 +378,17 @@ export default function BillingDashboard() {
                 </CardContent>
               </Card>
 
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">Next Billing</p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white">
+                      <p className="text-sm text-muted-foreground">Next Billing</p>
+                      <p className="text-3xl font-bold text-foreground">
                         {billingInfo?.nextBillingDate && !isNaN(new Date(billingInfo.nextBillingDate).getTime())
                           ? new Date(billingInfo.nextBillingDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
                           : "--"}
                       </p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{billingInfo?.billingCycle}</p>
+                      <p className="text-sm text-muted-foreground mt-1">{billingInfo?.billingCycle}</p>
                     </div>
                     <div className="p-3 bg-orange-500/20 rounded-lg">
                       <Calendar className="h-6 w-6 text-orange-400" />
@@ -398,9 +399,9 @@ export default function BillingDashboard() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <Card className="lg:col-span-2 bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card className="lg:col-span-2">
                 <CardHeader>
-                  <CardTitle className="text-gray-900 dark:text-white">Cost Trends</CardTitle>
+                  <CardTitle className="text-foreground">Cost Trends</CardTitle>
                   <CardDescription>Monthly billing history</CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -411,27 +412,27 @@ export default function BillingDashboard() {
                       <AreaChart data={usageHistory}>
                         <defs>
                           <linearGradient id="costGradient" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.4}/>
-                            <stop offset="95%" stopColor="#06b6d4" stopOpacity={0}/>
+                            <stop offset="5%" stopColor={CHART_COLORS[0]} stopOpacity={0.4}/>
+                            <stop offset="95%" stopColor={CHART_COLORS[0]} stopOpacity={0}/>
                           </linearGradient>
                         </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                        <XAxis dataKey="month" stroke="#9ca3af" />
-                        <YAxis stroke="#9ca3af" tickFormatter={(v) => `$${v}`} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="month" stroke="hsl(var(--muted-foreground))" />
+                        <YAxis stroke="hsl(var(--muted-foreground))" tickFormatter={(v) => `$${v}`} />
                         <Tooltip
-                          contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                          contentStyle={{ backgroundColor: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: '8px' }}
                           formatter={(value: number) => [formatCurrency(value), "Cost"]}
                         />
-                        <Area type="monotone" dataKey="cost" stroke="#06b6d4" fill="url(#costGradient)" strokeWidth={2} />
+                        <Area type="monotone" dataKey="cost" stroke={CHART_COLORS[0]} fill="url(#costGradient)" strokeWidth={2} />
                       </AreaChart>
                     </ResponsiveContainer>
                   )}
                 </CardContent>
               </Card>
 
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardHeader>
-                  <CardTitle className="text-gray-900 dark:text-white">Cost Breakdown</CardTitle>
+                  <CardTitle className="text-foreground">Cost Breakdown</CardTitle>
                   <CardDescription>By service category</CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -451,7 +452,7 @@ export default function BillingDashboard() {
                         ))}
                       </Pie>
                       <Tooltip 
-                        contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                        contentStyle={{ backgroundColor: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: '8px' }}
                         formatter={(value: number) => [`${value}%`, "Share"]}
                       />
                     </RechartsPie>
@@ -461,9 +462,9 @@ export default function BillingDashboard() {
                       <div key={item.name ?? idx} className="flex items-center justify-between text-sm">
                         <div className="flex items-center gap-2">
                           <div className="w-3 h-3 rounded-full" style={{ backgroundColor: item.color }} />
-                          <span className="text-gray-600 dark:text-gray-300">{item.name}</span>
+                          <span className="text-foreground/80">{item.name}</span>
                         </div>
-                        <span className="text-gray-900 dark:text-white font-medium">{item.value}%</span>
+                        <span className="text-foreground font-medium">{item.value}%</span>
                       </div>
                     ))}
                   </div>
@@ -471,34 +472,34 @@ export default function BillingDashboard() {
               </Card>
             </div>
 
-            <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+            <Card>
               <CardHeader>
-                <CardTitle className="text-gray-900 dark:text-white">Billing Summary</CardTitle>
+                <CardTitle className="text-foreground">Billing Summary</CardTitle>
                 <CardDescription>Current subscription details</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
                   <div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">Plan</p>
-                    <p className="text-lg font-semibold text-gray-900 dark:text-white">{billingInfo?.planName ?? billingInfo?.currentPlan}</p>
+                    <p className="text-sm text-muted-foreground">Plan</p>
+                    <p className="text-lg font-semibold text-foreground">{billingInfo?.planName ?? billingInfo?.currentPlan}</p>
                   </div>
                   <div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">Status</p>
+                    <p className="text-sm text-muted-foreground">Status</p>
                     <Badge className="bg-green-500/20 text-green-400 border-green-500/30">
                       <CheckCircle className="h-3 w-3 mr-1" />
                       Active
                     </Badge>
                   </div>
                   <div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">Payment Method</p>
+                    <p className="text-sm text-muted-foreground">Payment Method</p>
                     <div className="flex items-center gap-2">
-                      <CreditCard className="h-4 w-4 text-gray-400" />
-                      <span className="text-gray-900 dark:text-white">{billingInfo?.paymentMethod}</span>
+                      <CreditCard className="h-4 w-4 text-muted-foreground" />
+                      <span className="text-foreground">{billingInfo?.paymentMethod}</span>
                     </div>
                   </div>
                   <div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">Billing Cycle</p>
-                    <p className="text-lg font-semibold text-gray-900 dark:text-white">{billingInfo?.billingCycle}</p>
+                    <p className="text-sm text-muted-foreground">Billing Cycle</p>
+                    <p className="text-lg font-semibold text-foreground">{billingInfo?.billingCycle}</p>
                   </div>
                 </div>
               </CardContent>
@@ -507,58 +508,58 @@ export default function BillingDashboard() {
 
           <TabsContent value="usage" className="space-y-6">
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-4 text-center">
                   <HardDrive className="h-8 w-8 mx-auto text-blue-400 mb-2" />
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatNumber(usageMetrics?.logsProcessed || 0)}</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Logs Processed</p>
+                  <p className="text-2xl font-bold text-foreground">{formatNumber(usageMetrics?.logsProcessed || 0)}</p>
+                  <p className="text-xs text-muted-foreground">Logs Processed</p>
                 </CardContent>
               </Card>
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-4 text-center">
                   <HardDrive className="h-8 w-8 mx-auto text-purple-400 mb-2" />
                   {/* `?? 0` here read as "0 GB used" when the size was simply not
                       measurable. On a billing tile that is a claim about the bill. */}
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">
+                  <p className="text-2xl font-bold text-foreground">
                     {usageMetrics?.storageUsedGb == null ? "—" : `${usageMetrics.storageUsedGb} GB`}
                   </p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Storage Used</p>
+                  <p className="text-xs text-muted-foreground">Storage Used</p>
                 </CardContent>
               </Card>
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-4 text-center">
                   <Zap className="h-8 w-8 mx-auto text-yellow-400 mb-2" />
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatNumber(usageMetrics?.aiQueriesUsed || 0)}</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">AI Queries</p>
+                  <p className="text-2xl font-bold text-foreground">{formatNumber(usageMetrics?.aiQueriesUsed || 0)}</p>
+                  <p className="text-xs text-muted-foreground">AI Queries</p>
                 </CardContent>
               </Card>
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-4 text-center">
                   <Users className="h-8 w-8 mx-auto text-green-400 mb-2" />
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">{usageMetrics?.activeUsers ?? 0}</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Active Users</p>
+                  <p className="text-2xl font-bold text-foreground">{usageMetrics?.activeUsers ?? 0}</p>
+                  <p className="text-xs text-muted-foreground">Active Users</p>
                 </CardContent>
               </Card>
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-4 text-center">
                   <AlertCircle className="h-8 w-8 mx-auto text-orange-400 mb-2" />
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatNumber(usageMetrics?.alertsGenerated || 0)}</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Alerts Generated</p>
+                  <p className="text-2xl font-bold text-foreground">{formatNumber(usageMetrics?.alertsGenerated || 0)}</p>
+                  <p className="text-xs text-muted-foreground">Alerts Generated</p>
                 </CardContent>
               </Card>
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardContent className="p-4 text-center">
                   <FileText className="h-8 w-8 mx-auto text-pink-400 mb-2" />
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">{usageMetrics?.reportsGenerated ?? 0}</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Reports Generated</p>
+                  <p className="text-2xl font-bold text-foreground">{usageMetrics?.reportsGenerated ?? 0}</p>
+                  <p className="text-xs text-muted-foreground">Reports Generated</p>
                 </CardContent>
               </Card>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardHeader>
-                  <CardTitle className="text-gray-900 dark:text-white">Log Volume Trend</CardTitle>
+                  <CardTitle className="text-foreground">Log Volume Trend</CardTitle>
                 </CardHeader>
                 <CardContent>
                   {usageHistory.length === 0 ? (
@@ -566,23 +567,23 @@ export default function BillingDashboard() {
                   ) : (
                     <ResponsiveContainer width="100%" height={250}>
                       <BarChart data={usageHistory}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                        <XAxis dataKey="month" stroke="#9ca3af" />
-                        <YAxis stroke="#9ca3af" tickFormatter={(v) => formatNumber(v)} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="month" stroke="hsl(var(--muted-foreground))" />
+                        <YAxis stroke="hsl(var(--muted-foreground))" tickFormatter={(v) => formatNumber(v)} />
                         <Tooltip
-                          contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                          contentStyle={{ backgroundColor: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: '8px' }}
                           formatter={(value: number) => [formatNumber(value), "Logs"]}
                         />
-                        <Bar dataKey="logs" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="logs" fill={CHART_COLORS[1]} radius={[4, 4, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
                   )}
                 </CardContent>
               </Card>
 
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+              <Card>
                 <CardHeader>
-                  <CardTitle className="text-gray-900 dark:text-white">AI Query Usage</CardTitle>
+                  <CardTitle className="text-foreground">AI Query Usage</CardTitle>
                 </CardHeader>
                 <CardContent>
                   {usageHistory.length === 0 ? (
@@ -590,13 +591,13 @@ export default function BillingDashboard() {
                   ) : (
                     <ResponsiveContainer width="100%" height={250}>
                       <LineChart data={usageHistory}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                        <XAxis dataKey="month" stroke="#9ca3af" />
-                        <YAxis stroke="#9ca3af" />
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="month" stroke="hsl(var(--muted-foreground))" />
+                        <YAxis stroke="hsl(var(--muted-foreground))" />
                         <Tooltip
-                          contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                          contentStyle={{ backgroundColor: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: '8px' }}
                         />
-                        <Line type="monotone" dataKey="ai" stroke="#ec4899" strokeWidth={2} dot={{ fill: '#ec4899' }} />
+                        <Line type="monotone" dataKey="ai" stroke={CHART_COLORS[2]} strokeWidth={2} dot={{ fill: CHART_COLORS[2] }} />
                       </LineChart>
                     </ResponsiveContainer>
                   )}
@@ -606,23 +607,23 @@ export default function BillingDashboard() {
           </TabsContent>
 
           <TabsContent value="tenants" className="space-y-6">
-            <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+            <Card>
               <CardHeader>
-                <CardTitle className="text-gray-900 dark:text-white">Tenant Usage & Billing</CardTitle>
+                <CardTitle className="text-foreground">Tenant Usage & Billing</CardTitle>
                 <CardDescription>Per-tenant cost allocation</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="overflow-x-auto">
                   <table className="w-full">
                     <thead>
-                      <tr className="border-b border-gray-200 dark:border-gray-800">
-                        <th className="text-left py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Tenant</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Logs Processed</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Storage</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">AI Queries</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Users</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Monthly Charge</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Share</th>
+                      <tr className="border-b border-border">
+                        <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Tenant</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Logs Processed</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Storage</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">AI Queries</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Users</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Monthly Charge</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Share</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -631,20 +632,20 @@ export default function BillingDashboard() {
                         const logs = tenant.logsThisMonth ?? tenant.logsProcessed ?? 0;
                         const share = usageTotals.charge > 0 ? ((charge / usageTotals.charge) * 100).toFixed(1) : "0.0";
                         return (
-                          <tr key={tenant.tenantId} className="border-b border-gray-100 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/50">
+                          <tr key={tenant.tenantId} className="border-b border-border/60 hover:bg-muted/50">
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-2">
                                 <div className="w-2 h-2 rounded-full" style={{ backgroundColor: CHART_COLORS[idx % CHART_COLORS.length] }} />
-                                <span className="text-gray-900 dark:text-white font-medium">{tenant.tenantName}</span>
+                                <span className="text-foreground font-medium">{tenant.tenantName}</span>
                               </div>
                             </td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(logs)}</td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.storageUsedGb ?? 0} GB</td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(tenant.aiQueries ?? 0)}</td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.activeUsers ?? 0}</td>
-                            <td className="text-right py-3 px-4 text-gray-900 dark:text-white font-semibold">{formatCurrency(charge)}</td>
+                            <td className="text-right py-3 px-4 text-foreground/80">{formatNumber(logs)}</td>
+                            <td className="text-right py-3 px-4 text-foreground/80">{tenant.storageUsedGb ?? 0} GB</td>
+                            <td className="text-right py-3 px-4 text-foreground/80">{formatNumber(tenant.aiQueries ?? 0)}</td>
+                            <td className="text-right py-3 px-4 text-foreground/80">{tenant.activeUsers ?? 0}</td>
+                            <td className="text-right py-3 px-4 text-foreground font-semibold">{formatCurrency(charge)}</td>
                             <td className="text-right py-3 px-4">
-                              <Badge variant="outline" className="text-gray-600 dark:text-gray-300 border-gray-400 dark:border-gray-600">
+                              <Badge variant="outline" className="text-foreground/80 border-border">
                                 {share}%
                               </Badge>
                             </td>
@@ -653,24 +654,24 @@ export default function BillingDashboard() {
                       })}
                     </tbody>
                     <tfoot>
-                      <tr className="bg-gray-100 dark:bg-gray-800/50">
-                        <td className="py-3 px-4 font-semibold text-gray-900 dark:text-white">Total</td>
-                        <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
+                      <tr className="bg-muted/60">
+                        <td className="py-3 px-4 font-semibold text-foreground">Total</td>
+                        <td className="text-right py-3 px-4 font-semibold text-foreground">
                           {formatNumber(usageTotals.logs)}
                         </td>
-                        <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
+                        <td className="text-right py-3 px-4 font-semibold text-foreground">
                           {usageTotals.storageGb} GB
                         </td>
-                        <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
+                        <td className="text-right py-3 px-4 font-semibold text-foreground">
                           {formatNumber(usageTotals.aiQueries)}
                         </td>
-                        <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
+                        <td className="text-right py-3 px-4 font-semibold text-foreground">
                           {usageTotals.activeUsers}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-cyan-600 dark:text-cyan-400">
                           {formatCurrency(usageTotals.charge)}
                         </td>
-                        <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">100%</td>
+                        <td className="text-right py-3 px-4 font-semibold text-foreground">100%</td>
                       </tr>
                     </tfoot>
                   </table>
@@ -678,9 +679,9 @@ export default function BillingDashboard() {
               </CardContent>
             </Card>
 
-            <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+            <Card>
               <CardHeader>
-                <CardTitle className="text-gray-900 dark:text-white">Tenant Cost Distribution</CardTitle>
+                <CardTitle className="text-foreground">Tenant Cost Distribution</CardTitle>
               </CardHeader>
               <CardContent>
                 {tenantUsage.length === 0 ? (
@@ -688,11 +689,11 @@ export default function BillingDashboard() {
                 ) : (
                   <ResponsiveContainer width="100%" height={300}>
                     <BarChart data={tenantUsage} layout="vertical">
-                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                      <XAxis type="number" stroke="#9ca3af" tickFormatter={(v) => `$${v}`} />
-                      <YAxis dataKey="tenantName" type="category" stroke="#9ca3af" width={120} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                      <XAxis type="number" stroke="hsl(var(--muted-foreground))" tickFormatter={(v) => `$${v}`} />
+                      <YAxis dataKey="tenantName" type="category" stroke="hsl(var(--muted-foreground))" width={120} />
                       <Tooltip
-                        contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                        contentStyle={{ backgroundColor: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: '8px' }}
                         formatter={(value: number) => [formatCurrency(value), "Monthly Charge"]}
                       />
                       <Bar dataKey="estimatedCost" radius={[0, 4, 4, 0]}>
@@ -708,11 +709,11 @@ export default function BillingDashboard() {
           </TabsContent>
 
           <TabsContent value="invoices" className="space-y-6">
-            <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+            <Card>
               <CardHeader>
                 <div className="flex items-center justify-between">
                   <div>
-                    <CardTitle className="text-gray-900 dark:text-white">Invoice History</CardTitle>
+                    <CardTitle className="text-foreground">Invoice History</CardTitle>
                     <CardDescription>View and download past invoices</CardDescription>
                   </div>
                 </div>
@@ -722,21 +723,21 @@ export default function BillingDashboard() {
                   {invoices.map((invoice) => (
                     <div 
                       key={invoice.id}
-                      className="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                      className="flex items-center justify-between p-4 bg-muted/40 rounded-lg hover:bg-muted transition-colors"
                     >
                       <div className="flex items-center gap-4">
-                        <div className="p-2 bg-gray-700 rounded-lg">
-                          <Receipt className="h-5 w-5 text-gray-400" />
+                        <div className="p-2 bg-muted rounded-lg">
+                          <Receipt className="h-5 w-5 text-muted-foreground" />
                         </div>
                         <div>
-                          <p className="font-medium text-gray-900 dark:text-white">{invoice.id}</p>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">{invoice.description}</p>
+                          <p className="font-medium text-foreground">{invoice.id}</p>
+                          <p className="text-sm text-muted-foreground">{invoice.description}</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-6">
                         <div className="text-right">
-                          <p className="font-semibold text-gray-900 dark:text-white">{formatCurrency(invoice.amount)}</p>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">{invoice.date && !isNaN(new Date(invoice.date).getTime()) ? new Date(invoice.date).toLocaleDateString() : "—"}</p>
+                          <p className="font-semibold text-foreground">{formatCurrency(invoice.amount)}</p>
+                          <p className="text-sm text-muted-foreground">{invoice.date && !isNaN(new Date(invoice.date).getTime()) ? new Date(invoice.date).toLocaleDateString() : "—"}</p>
                         </div>
                         <Badge 
                           className={invoice.status === 'paid'
@@ -750,7 +751,7 @@ export default function BillingDashboard() {
                             <><Clock className="h-3 w-3 mr-1" /> Pending</>
                           )}
                         </Badge>
-                        <Button variant="ghost" size="sm" className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" aria-label="Download invoice" title="Download invoice" onClick={() => handleDownloadInvoice(invoice)}>
+                        <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground" aria-label="Download invoice" title="Download invoice" onClick={() => handleDownloadInvoice(invoice)}>
                           <Download className="h-4 w-4" />
                         </Button>
                       </div>
@@ -761,7 +762,7 @@ export default function BillingDashboard() {
             </Card>
           </TabsContent>
         </Tabs>
-      </div>
+      </PageContainer>
     </div>
     </RoleGuard>
   );
