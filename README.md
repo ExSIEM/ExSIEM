@@ -9028,6 +9028,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Area | Guide |
 |---|---|
 | First run | [GETTING_STARTED.md](GETTING_STARTED.md) |
+| **Enable everything** (every subsystem: what it is, how to turn it on, how to verify) | [docs/COMPLETE_ENABLEMENT_GUIDE.md](docs/COMPLETE_ENABLEMENT_GUIDE.md) |
 | Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Deploy (modes, TLS, ClickHouse, AI, demo data) | [DEPLOYMENT.md](DEPLOYMENT.md) · [docs/UBUNTU_DEPLOYMENT.md](docs/UBUNTU_DEPLOYMENT.md) |
 | HA, capacity & recovery (clustering, leader election, failover, benchmarks) | [docs/HA_AND_RECOVERY.md](docs/HA_AND_RECOVERY.md) |

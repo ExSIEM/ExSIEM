@@ -340,6 +340,7 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Extended deployment reference (Docker + Ubuntu, systemd, Nginx, sizing) |
 | [UBUNTU_DEPLOYMENT.md](UBUNTU_DEPLOYMENT.md) | Step-by-step Ubuntu 22.04/24.04 bare-metal / VM install |
 | [UBUNTU_24_COMPATIBILITY.md](UBUNTU_24_COMPATIBILITY.md) | Ubuntu 24.04.3 LTS compatibility notes |
+| [COMPLETE_ENABLEMENT_GUIDE.md](COMPLETE_ENABLEMENT_GUIDE.md) | Every subsystem in one place: what it does, how to enable it, how to verify it — with pointers to each deep guide |
 | [CONFIGURATION.md](CONFIGURATION.md) | Every environment variable, DB pool tuning, AI model config, storage tiers |
 | [LOG_ROTATION_CONFIGURATION.md](LOG_ROTATION_CONFIGURATION.md) | Log rotation, retention, and disk-management configuration |
 | [../SECURITY.md](../SECURITY.md) | Security policy and vulnerability-reporting process |
