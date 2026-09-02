@@ -95,6 +95,21 @@ console.log("\n=== the app shell runs on tokens, not literal hex ===");
   ok(leaks.length === 0, `index.css utilities carry no hardcoded success-green HSL${leaks.length ? `  [${leaks.length} left]` : ""}`);
 }
 
+console.log("\n=== the home page cannot flex-crush the Live EPS widget ===");
+{
+  // Regression: home.tsx pins itself to viewport height, and LiveEpsWidget's
+  // Card is overflow-hidden — a flex child with non-visible overflow has an
+  // automatic minimum size of ZERO, so on short viewports the card absorbed
+  // the column's entire height shortfall (measured 60px tall against 253px of
+  // content: header visible, everything below clipped) while its plain-div
+  // siblings kept their intrinsic heights.
+  const home = read("client/src/pages/home.tsx");
+  const col = /className="flex flex-col gap-4 min-h-0 overflow-y-auto"/.test(home);
+  ok(col, "the right column scrolls on short viewports (overflow-y-auto) instead of crushing children");
+  const wrapped = /<div className="shrink-0">\s*<LiveEpsWidget \/>/.test(home);
+  ok(wrapped, "LiveEpsWidget is wrapped in shrink-0 so its zero min-height Card cannot be crushed");
+}
+
 console.log("\n=== brand meta agrees with the dark canvas ===");
 {
   const html = read("client/index.html");

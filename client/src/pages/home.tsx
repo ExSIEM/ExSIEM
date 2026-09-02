@@ -355,9 +355,18 @@ export default function Home() {
         </div>
 
         {/* Right column */}
-        <div className="flex flex-col gap-4 min-h-0">
+        {/* overflow-y-auto: on short viewports this column SCROLLS instead of
+            flex-crushing its children. shrink-0 on the EPS widget: its Card is
+            overflow-hidden, and a flex child with non-visible overflow has an
+            automatic minimum size of ZERO — so it silently absorbed the whole
+            height shortfall (rendered 60px tall against 253px of content, the
+            header visible and everything below clipped) while its plain-div
+            siblings kept their intrinsic heights. */}
+        <div className="flex flex-col gap-4 min-h-0 overflow-y-auto">
           {/* Live EPS widget */}
-          <LiveEpsWidget />
+          <div className="shrink-0">
+            <LiveEpsWidget />
+          </div>
 
           {/* System health */}
           <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
