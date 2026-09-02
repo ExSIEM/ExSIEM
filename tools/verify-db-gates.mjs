@@ -14,6 +14,11 @@
 //   2. audit-seal-live-wiring   — the sealer singleton really runs and the admin
 //                                 verify/seal routes really work in a booted
 //                                 server (source shape is not behaviour)
+//   2b. audit-seal-late-arrival — NOW() is transaction-START time, so a
+//                                 transaction that outlives the seal writes a row
+//                                 INSIDE an already-sealed range; that is
+//                                 bookkeeping, not tampering — and a back-dated
+//                                 write is still caught
 //   3. ingest-node-live-acceptance — a real MULTI-worker ingest node (scaled to
 //                                 the host) enrolls once, survives kill -9, and
 //                                 keeps forwarding
@@ -38,6 +43,7 @@ const ROOT = join(HERE, "..");
 const STEPS = [
   ["audit trail tamper-evidence",        "audit-tamper-evidence.test.ts"],
   ["audit sealer live wiring",           "audit-seal-live-wiring.test.ts"],
+  ["audit seal late arrival",            "audit-seal-late-arrival.test.ts"],
   ["ingest node acceptance (multi-worker)", "ingest-node-live-acceptance.test.ts"],
   ["secure backup restore round-trip",   "secure-backup-restore-roundtrip.test.ts"],
 ];

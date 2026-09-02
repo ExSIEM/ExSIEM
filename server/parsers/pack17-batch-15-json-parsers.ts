@@ -1565,6 +1565,10 @@ export function parseSophosUTM(line: string): NormalizedLog | null {
   const cat = line.match(/\bcategoryname="([^"]+)"/)?.[1];
   const sev = line.match(/\bseverity="?(\w+)"?/)?.[1];
   const actionAttr = line.match(/\baction="([^"]+)"/)?.[1];
+  // Sophos states what the event IS in `name=` — "email passed", "Packet
+  // dropped", "Web request blocked" — and it reached neither the message nor a
+  // field, so the record said which subsystem spoke and not what it said.
+  const nameAttr = line.match(/\bname="([^"]+)"/)?.[1];
   const from = line.match(/\bfrom="([^"]+)"/)?.[1];
   // packetfilter events carry proto as the IP protocol number plus
   // srcport/dstport kv fields.
@@ -1575,7 +1579,15 @@ export function parseSophosUTM(line: string): NormalizedLog | null {
   const isDeny = /block|deny|drop|reject|quarantine|403/i.test((actionAttr || "") + (reason || ""));
   const msg = req
     ? `[Sophos UTM] ${sys || ""}/${sub || ""} request="${req}"${reason ? ` reason="${reason}"` : ""}${cat ? ` category=${cat}` : ""}`
-    : `[Sophos UTM] ${sys || ""}/${sub || ""} src=${src || ""} dst=${dst || ""}${reason ? ` reason="${reason}"` : ""}`;
+    // `dst=` rendered empty on every record that carries no destination — an
+    // email-gateway record has a sender and a recipient, not a destination
+    // address — and the gateway's own `name=` ("email passed", "Packet
+    // dropped"), which is what the event SAYS, reached nothing.
+    : [`[Sophos UTM] ${sys || ""}/${sub || ""}`.replace(/\/$/, ""),
+       nameAttr ? `name="${nameAttr}"` : "",
+       src ? `src=${src}` : "",
+       dst ? `dst=${dst}` : "",
+       reason ? `reason="${reason}"` : ""].filter(Boolean).join(" ");
   return {
     timestamp: new Date(),
     source: isEmail ? "sophos-email" : "sophos-utm",
@@ -3415,7 +3427,10 @@ export function parseCorelight(obj: any): NormalizedLog | null {
     message: [`[${path}]`,
               obj.note ? String(obj.note) : "",
               `${srcIp || ""} -> ${dstIp || ""}`,
-              `proto=${obj.proto || ""}`,
+              // …and this one entry was NOT conditional like its neighbours, so a
+              // Zeek notice — which carries no transport proto — rendered a bare
+              // `proto=` in the middle of an otherwise composed message.
+              obj.proto ? `proto=${obj.proto}` : "",
               obj.service ? String(obj.service) : "",
               // ssl / x509
               obj.server_name ? `sni=${String(obj.server_name).slice(0, 253)}` : "",
@@ -3827,7 +3842,10 @@ export function parseSnowflake(obj: any): NormalizedLog | null {
     source: "snowflake",
     level: isFailure ? "warn" : "info",
     category: "database",
-    message: `${obj.EVENT_TYPE} user=${obj.USER_NAME} success=${obj.IS_SUCCESS || "YES"} role=${obj.ROLE_NAME || ""}`,
+    message: [String(obj.EVENT_TYPE),
+              `user=${obj.USER_NAME}`,
+              `success=${obj.IS_SUCCESS || "YES"}`,
+              obj.ROLE_NAME ? `role=${obj.ROLE_NAME}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.CLIENT_IP),
     user: safeUser(obj.USER_NAME),
     action: isFailure ? "deny" : "allow",

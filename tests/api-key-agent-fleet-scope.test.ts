@@ -33,7 +33,7 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || "x".repeat(64);
 import { readFileSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { keyAllowsReadToPath, sanitizeScopes, API_KEY_SCOPES } from "../server/apiKeyService";
+const { keyAllowsReadToPath, sanitizeScopes, API_KEY_SCOPES } = await import("../server/apiKeyService");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;

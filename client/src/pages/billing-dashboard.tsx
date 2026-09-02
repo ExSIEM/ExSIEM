@@ -96,7 +96,7 @@ interface TenantUsage {
   monthlyCharge?: number;
 }
 
-const CHART_COLORS = ["#06b6d4", "#8b5cf6", "#ec4899", "#f59e0b", "#10b981"];
+import { CHART_SERIES as CHART_COLORS } from "@/lib/chartTheme";
 
 // Usage data is loaded from real system metrics — no mock data
 // Chart data is derived from cost-metrics API or shows "no data" state

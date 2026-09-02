@@ -24,11 +24,21 @@
  *
  * Run: npx tsx tests/v69-ai-soar-fixes.test.ts   (no DB needed)
  */
+// A PLACEHOLDER, not a database. server/lib/soarLogQuery reaches server/db,
+// which throws at IMPORT time when DATABASE_URL is unset, and this gate runs in
+// the DB-free `typecheck-and-tests` lane. Nothing here opens a connection.
+// Same placeholder, same reason, as tests/verdict-fidelity.test.ts.
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { compileSoarLogQuery } from "../server/lib/soarLogQuery";
-import { extractAssistantText } from "../server/aiService";
+// BOTH server modules are imported dynamically. ESM hoists every static import
+// above the assignment above, so one static server import is enough to reach
+// server/db before DATABASE_URL is set — which is exactly how this stayed broken
+// while the placeholder line looked like it should have fixed it.
+const { compileSoarLogQuery } = await import("../server/lib/soarLogQuery");
+const { extractAssistantText } = await import("../server/aiService");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;

@@ -54,6 +54,7 @@ DATABASE_URL=postgresql://…  npm run verify:db
 | `verify:db` | `tools/verify-db-gates.mjs` | preflight + the three below, summarized |
 | `verify:audit` | `tests/audit-tamper-evidence.test.ts` | rewriting, deleting or back-dating a sealed audit event is detected — and recomputing the chain root does not help without the signing key |
 | `verify:audit-wiring` | `tests/audit-seal-live-wiring.test.ts` | the sealer singleton really runs, and the admin verify/seal routes really work, in a booted server |
+| `verify:audit-late` | `tests/audit-seal-late-arrival.test.ts` | a transaction that outlives the seal writes a row inside an already-sealed range — bookkeeping, not tampering — while a back-dated write is still caught |
 | `verify:ingest-node` | `tests/ingest-node-live-acceptance.test.ts` | a real 8-worker ingest node enrols once, survives `kill -9`, and keeps forwarding |
 
 Same contract as `verify:live`: **exit 0 only if every gate passed**, so it is

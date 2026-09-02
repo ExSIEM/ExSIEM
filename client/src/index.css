@@ -104,12 +104,17 @@
     --sev-low: 211 100% 52%;
     --sev-info: 199 98% 50%;
 
-    /* Chart — vivid set */
+    /* Chart — vivid set (10 series; chartTheme.ts is the one consumer surface) */
     --chart-1: 211 100% 52%;
     --chart-2: 175 70% 42%;
     --chart-3: 280 65% 58%;
     --chart-4: 43 100% 58%;
     --chart-5: 0 84% 58%;
+    --chart-6: 213 76% 48%;
+    --chart-7: 330 70% 50%;
+    --chart-8: 160 84% 32%;
+    --chart-9: 25 90% 48%;
+    --chart-10: 255 60% 56%;
 
     /* Sidebar — always dark in BOTH themes by design (defined only here in
        :root). Values match the shell's long-standing #080d1c look so pointing
@@ -155,12 +160,17 @@
     --sev-low: 199 100% 54%;
     --sev-info: 199 98% 54%;
 
-    /* Chart — vivid neon for dark bg */
+    /* Chart — vivid neon for dark bg (10 series) */
     --chart-1: 199 100% 56%;         /* cyan */
     --chart-2: 280 70% 66%;          /* purple */
     --chart-3: 43 100% 62%;          /* amber */
     --chart-4: 0 84% 62%;            /* red */
     --chart-5: 145 70% 52%;          /* green */
+    --chart-6: 213 84% 64%;          /* cornflower */
+    --chart-7: 330 75% 62%;          /* pink */
+    --chart-8: 175 70% 48%;          /* teal */
+    --chart-9: 25 95% 58%;           /* orange */
+    --chart-10: 255 70% 68%;         /* indigo */
 
     /* Sidebar accent inherits the shared accent scale (same as :root); listed for
        clarity. Change --accent-* above to recolor everything. */

@@ -21,8 +21,19 @@
  * Everything runs against a fake transport, so no credentials and no network.
  */
 
-import { pollComplianceApi, type Fetcher } from "../server/complianceApiPoller";
-import { batchLogWriter } from "../server/batchLogWriter";
+// A PLACEHOLDER, not a database. These server modules reach server/db, which
+// throws at IMPORT time when DATABASE_URL is unset, and this gate runs in the
+// DB-free `typecheck-and-tests` lane. Nothing here opens a connection.
+//
+// The VALUE imports below are dynamic for the same reason: ESM hoists every
+// static import above this assignment, so one static server import is enough to
+// reach server/db before the placeholder is set. `import type` stays static —
+// types are erased at compile time and never trigger a module load.
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+
+import type { Fetcher } from "../server/complianceApiPoller";
+const { pollComplianceApi } = await import("../server/complianceApiPoller");
+const { batchLogWriter } = await import("../server/batchLogWriter");
 
 let passed = 0;
 let failed = 0;

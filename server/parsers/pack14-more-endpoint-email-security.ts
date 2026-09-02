@@ -533,7 +533,11 @@ export function parseKaspersky(line: string): NormalizedLog | null {
     source: "kaspersky",
     level: /critical|high/i.test(severity || "") || /malware|ransomware|trojan/i.test(threat || "") ? "error" : "warn",
     category: "threat",
-    message: `[Kaspersky] event=${event || ""} threat="${threat || ""}" computer=${computer || ""} result=${result || ""}`,
+    message: ["[Kaspersky]",
+              event ? `event=${event}` : "",
+              threat ? `threat="${threat}"` : "",
+              computer ? `computer=${computer}` : "",
+              result ? `result=${result}` : ""].filter(Boolean).join(" "),
     hostname: computer,
     user: safeUser(line.match(/\bUser[=:\s]+([^\s,;]+)/i)?.[1]),
     action: isBlocked ? "deny" : "allow",
@@ -1852,7 +1856,11 @@ export function parseDigiCertJson(obj: any): NormalizedLog | null {
     source: "digicert",
     level: lvl,
     category: "security",
-    message: `DigiCert order=${orderId} cn="${cn}" product=${product} status=${status} requester=${requester} validTill=${validTill}`,
+    message: ["DigiCert",
+              orderId ? `order=${orderId}` : "", cn ? `cn="${cn}"` : "",
+              product ? `product=${product}` : "", status ? `status=${status}` : "",
+              requester ? `requester=${requester}` : "",
+              validTill ? `validTill=${validTill}` : ""].filter(Boolean).join(" "),
     user: safeUser(requester),
     action: String(status),
     rawLine: JSON.stringify(obj),
@@ -2468,7 +2476,11 @@ export function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
     source: "newrelic",
     level: lvl,
     category: "threat",
-    message: `NewRelic ${conditionName} policy=${policyName} state=${state} threshold=${threshold} value=${currentValue} account=${accountId}`,
+    message: [`NewRelic ${conditionName}`.trim(),
+              policyName ? `policy=${policyName}` : "", state ? `state=${state}` : "",
+              threshold ? `threshold=${threshold}` : "",
+              currentValue ? `value=${currentValue}` : "",
+              accountId ? `account=${accountId}` : ""].filter(Boolean).join(" "),
     action: conditionName || policyName,
     // `account_name` is the principal on a New Relic security event.
     user: safeUser(obj.account_name ?? obj.user_name ?? obj.userName),
@@ -2938,7 +2950,10 @@ export function parseLaceworkJson(obj: any): NormalizedLog | null {
     source: "lacework",
     level: lvl,
     category: "vulnerability",
-    message: `Lacework alert=${alertId} policy=${policyId} severity=${severity} type=${alertType} account=${account} status=${status}`,
+    message: ["Lacework",
+              alertId ? `alert=${alertId}` : "", policyId ? `policy=${policyId}` : "",
+              severity ? `severity=${severity}` : "", alertType ? `type=${alertType}` : "",
+              account ? `account=${account}` : "", status ? `status=${status}` : ""].filter(Boolean).join(" "),
     action: policyId || alertType,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseLaceworkJson",
@@ -3010,7 +3025,10 @@ export function parseElasticSecurityJson(obj: any): NormalizedLog | null {
     source: "elastic-security",
     level: lvl,
     category: "threat",
-    message: `Elastic Security ${ruleName} severity=${severity} host=${host} user=${user} mitre=${mitre} status=${status}`,
+    message: [`Elastic Security ${ruleName}`.trim(),
+              severity ? `severity=${severity}` : "", host ? `host=${host}` : "",
+              user ? `user=${user}` : "", mitre ? `mitre=${mitre}` : "",
+              status ? `status=${status}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     hostname: host,
     action: ruleName,
@@ -3265,7 +3283,13 @@ export function parseAzureFirewallJson(obj: any): NormalizedLog | null {
   const srcIp = props.sourceIp ?? props.srcIp ?? tuple?.[1] ?? "";
   const dstIp = props.destinationIp ?? props.dstIp ?? tuple?.[3] ?? "";
   const port = props.destinationPort ?? props.dstPort ?? tuple?.[4] ?? "";
-  const protocol = props.protocol ?? "";
+  // …and the PROTOCOL is stated in that same prose ("TCP request from …"),
+  // which the tuple read above already parses around. Only `props.protocol` was
+  // consulted, so on the diagnostic shape the protocol column was empty and the
+  // message rendered a doubled space where it belonged — the gap that led here.
+  const protocol = props.protocol
+    ?? /\b(TCP|UDP|ICMP)\b\s+request\s+from/i.exec(String(msg))?.[1]
+    ?? "";
   const ruleName = props.ruleName ?? props.rule ?? "";
   const lvl = /Deny/i.test(action) ? "warn" : "info";
   return {
@@ -3273,7 +3297,12 @@ export function parseAzureFirewallJson(obj: any): NormalizedLog | null {
     source: "azure-firewall",
     level: lvl,
     category: "network",
-    message: `AzFW ${action} ${protocol} ${srcIp}→${dstIp}:${port} rule=${ruleName}`,
+    // Interpolated unconditionally, so a shape carrying no rule name rendered a
+    // bare `rule=` — text asserting a key and supplying no value, which a reader
+    // cannot tell from a rule whose name is genuinely empty. Compose.
+    message: [`AzFW ${action}`.trim(), protocol,
+              srcIp && dstIp ? `${srcIp}→${dstIp}${port ? `:${port}` : ""}` : "",
+              ruleName ? `rule=${ruleName}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(port ? parseInt(String(port), 10) : undefined),
@@ -3616,7 +3645,16 @@ export function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
     source: "sentinelone-ranger",
     level: lvl,
     category: "network",
-    message: `Ranger IoT ${deviceType}${name ? ` name=${name}` : ""} mac=${mac} riskLevel=${riskLevel} ports=${ports} os=${os}${managed ? ` status=${managed}` : ""}`,
+    // `mac=`, `riskLevel=`, `ports=` and `os=` were interpolated whether or not
+    // the record carries them, so a printer with no scored risk and no open-port
+    // list rendered "riskLevel= ports=" — keys asserted with no values.
+    message: [`Ranger IoT ${deviceType}`.trim(),
+              name ? `name=${name}` : "",
+              mac ? `mac=${mac}` : "",
+              riskLevel ? `riskLevel=${riskLevel}` : "",
+              ports ? `ports=${ports}` : "",
+              os ? `os=${os}` : "",
+              managed ? `status=${managed}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip),
     hostname: (typeof name === "string" && name) || undefined,
     // Ranger inventories devices; it does not permit or refuse traffic. Writing
@@ -3665,7 +3703,10 @@ export function parseTaniumThreatJson(obj: any): NormalizedLog | null {
     source: "tanium-threat-response",
     level: lvl,
     category: "threat",
-    message: `Tanium threat ${displayName} on ${computer} severity=${severity} process=${process}`,
+    message: [`Tanium threat ${displayName}`.trim(),
+              computer ? `on ${computer}` : "",
+              severity ? `severity=${severity}` : "",
+              process ? `process=${process}` : ""].filter(Boolean).join(" "),
     hostname: computer,
     sourceIp: safeIp(obj.ip ?? obj.ipAddress ?? undefined),
     user: safeUser(obj.user ?? obj.userName ?? undefined),

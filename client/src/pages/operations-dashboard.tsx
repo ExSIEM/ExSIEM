@@ -77,7 +77,6 @@ interface AlertTrends {
   summary: { totalAlerts: number; avgPerDay: number; mostCommonSeverity: string };
 }
 
-const COLORS = ['#ef4444', '#f97316', '#eab308', '#3b82f6', '#6b7280'];
 
 export default function OperationsDashboard() {
   const [refreshInterval, setRefreshInterval] = useState(30000);
