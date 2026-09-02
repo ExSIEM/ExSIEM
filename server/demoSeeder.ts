@@ -789,6 +789,17 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
   rec("login_events", await db.insert(loginEvents).values(logins).returning({ id: loginEvents.id }));
 
   // ── security_audit_events ─────────────────────────────────────────────────
+  // Demo audit history is fabricated into the past ONLY while the trail has
+  // never been sealed. `security_audit_events` is the one demo table under
+  // tamper-evidence (auditSeal.ts): a checkpoint records the transaction-id
+  // horizon it was cut at, so a row stamped inside an already-sealed window by a
+  // transaction that started afterwards is — correctly — a back-dated write.
+  // Seeding demo data onto a live install would otherwise manufacture a tamper
+  // finding on an audit trail nobody touched. On a fresh install, which is what
+  // demo data is for, there are no checkpoints and the history is written as
+  // before.
+  const sealedRes: any = await db.execute(sql`SELECT COUNT(*)::int AS c FROM audit_checkpoints`).catch(() => null);
+  const trailIsSealed = Number((sealedRes?.rows ?? sealedRes ?? [])[0]?.c ?? 0) > 0;
   const audits: any[] = [];
   const auditTypes: Array<[string, string]> = [
     ["login_success", "low"], ["login_failure", "medium"], ["permission_change", "high"],
@@ -808,8 +819,11 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
       ipAddress: chance(0.5) ? randIp("10.0.3") : randExternalIp(),
       resourceType: pick(["user", "role", "api_key", "tenant", "rule"]),
       outcome: chance(0.8) ? "success" : "failure",
-      createdAt: new Date(now - randInt(0, 2 * DAY)),
+      ...(trailIsSealed ? {} : { createdAt: new Date(now - randInt(0, 2 * DAY)) }),
     });
+  }
+  if (trailIsSealed) {
+    console.warn("[demo-seeder] audit trail already has tamper-evidence checkpoints — demo audit events are stamped NOW rather than back-dated, so seeding does not read as a back-dated write.");
   }
   rec("security_audit_events", await db.insert(securityAuditEvents).values(audits).returning({ id: securityAuditEvents.id }));
 

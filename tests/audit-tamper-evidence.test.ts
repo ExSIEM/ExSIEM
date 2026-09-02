@@ -140,7 +140,15 @@ await client.query(
    WHERE id = (SELECT id FROM security_audit_events WHERE tenant_id = $1 ORDER BY created_at OFFSET 5 LIMIT 1)`,
   [TENANT]);
 v = await verifyAuditLog();
-ok(!v.ok && v.failures.some((f) => /events were deleted or inserted/.test(f.reason)),
+// Both wordings are accepted because both are the same finding under a different
+// commitment. A v2 checkpoint re-read its (created_at, id) INTERVAL and said the
+// range no longer holds the number of events it sealed; a v3 checkpoint reads
+// the SET it sealed and says fewer rows still carry its seal. What must not
+// change — and is what this asserts — is that a missing sealed event is a
+// COUNT divergence, not merely some failure or other.
+ok(!v.ok && v.failures.some((f) =>
+     /events were deleted or inserted/.test(f.reason) ||
+     /still carry its seal — events were deleted/.test(f.reason)),
   `deleting a sealed event is caught: ${v.failures[0]?.reason ?? "(no failure reported)"}`);
 
 console.log("\n── 4. BACK-DATING a row into a sealed range is detected ──");
@@ -154,6 +162,12 @@ await client.query(
           (SELECT created_at + INTERVAL '1 millisecond' FROM security_audit_events WHERE tenant_id=$2::varchar ORDER BY created_at LIMIT 1)`,
   [TENANT, TENANT]);
 v = await verifyAuditLog();
+// Under v2 this was caught as a count divergence — the interval held one row
+// more than the checkpoint sealed. That test could not tell a forgery from a
+// transaction that merely committed late, and called both tampering. v3
+// separates them: this row's INSERTING TRANSACTION started after the checkpoint
+// was sealed, which a slow commit's cannot have, so it is still caught — and
+// caught for the right reason.
 ok(!v.ok, `inserting a back-dated event into a sealed range is caught: ${v.failures[0]?.reason ?? "(no failure reported)"}`);
 
 console.log("\n── 5. DELETING a checkpoint is detected (the chain, not just the rows) ──");

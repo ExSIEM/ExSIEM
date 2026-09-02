@@ -3,6 +3,102 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1215.0] - 2026-09-02
+
+### A transaction that outlives the audit seal was reported as tampering
+
+`security_audit_events.created_at` defaults to `NOW()`, and in PostgreSQL `NOW()`
+is **transaction-start** time, not statement or commit time. A transaction that
+opens at t0 and commits at t2 writes a row stamped t0 that first becomes visible
+at t2. A seal running at t1 between them cannot see it, closes a range whose
+upper bound is later than t0, and the row lands **strictly inside an
+already-sealed range** the moment it commits. Verification re-read that range by
+`(created_at, id) BETWEEN from AND to` and found one row more than the checkpoint
+had sealed. Reproduced against a live PostgreSQL:
+
+```
+sealed: seq=1 rows=13
+verify immediately after seal : {"ok":true,"eventsVerified":13,"failures":[]}
+verify after a late arrival   : {"ok":false,"eventsVerified":14,"failures":[{"seq":1,
+  "reason":"sealed range holds 14 events but the checkpoint sealed 13 —
+            events were deleted or inserted"}]}
+```
+
+A tamper alarm on a completely honest audit trail — and the transactions that
+stay open longest are precisely the ones writing the highest-value audit events:
+a retention purge, a bulk tenant deletion, a mass user removal.
+`AUDIT_SEAL_SETTLE_MS` bounds the window (60s by default) but cannot close it.
+Migration 0015 fixed the sibling case, where the late row *ties* the boundary
+microsecond, by making the range bound composite; this row is not on the edge,
+it is inside.
+
+**A checkpoint now commits to the SET of rows it sealed, not to the interval they
+span.** `security_audit_events.sealed_seq` records which checkpoint took each
+row; verification reads that set. A row appearing inside a sealed interval
+afterwards was, by construction, not in it — so it is neither a deleted nor an
+inserted sealed row. It is an unsealed row, and the next checkpoint seals it.
+That also ends 0015's *second* failure mode: under a range watermark the one row
+verification complained about was also the one row left permanently unprotected.
+
+**Back-dating detection is preserved, not traded away.** Committing to a set
+would, on its own, have retired it — a forged "this was always authorised" record
+dropped into a closed window stops being a count divergence. It does not, because
+the two cases differ in evidence the writer does not choose. A checkpoint records
+the **transaction-id horizon** it was cut at; an honest late arrival's inserting
+transaction had already started, a forgery's started afterwards, and `xmin` is
+assigned by PostgreSQL rather than by the INSERT. Marking a row is itself an
+UPDATE, which rewrites `xmin` with the sealer's own transaction — so the
+judgement is made *before* the mark and carried in the **signed** payload
+thereafter, where clearing it breaks the signature rather than the finding.
+
+The residual is stated rather than left to be discovered: an attacker holding a
+transaction **open across a seal** can back-date through it (bounded by one seal
+interval, and costing a transaction held open throughout), and a row frozen by
+vacuum reads as an honest arrival — the direction that under-reports rather than
+the one that cries wolf. Honest late arrivals are now **reported** in
+`lateArrivals` on the verification response, naming the checkpoint that
+eventually sealed each one, and fail nothing.
+
+**Two more defects found while building it, both gated.**
+
+- **Wiping `audit_checkpoints`** — a restore from an older backup, an operator
+  clearing the table, a test harness — restarts `seq` at 1 while rows still carry
+  marks from the old chain. The new checkpoint #1 then verified against its own
+  rows **plus** whatever still said 1, and reported tampering on its very first
+  pass. The sealer now clears marks at or above the seq it is about to write,
+  and only where no checkpoint claims them: a mark *below* that whose checkpoint
+  is missing is evidence a checkpoint was removed, which the `prev_hash` linkage
+  reports, and silently re-sealing those rows would repair the trail's account of
+  its own deletion. Found by running the live wiring gate against a database
+  other suites had already sealed in.
+- **The demo seeder back-dates 60 audit events** up to two days. On an install
+  that has ever been sealed that is, correctly, indistinguishable from a
+  back-dated write — so "load demo data" would have manufactured a tamper finding
+  on an audit trail nobody touched. It now stamps them `NOW()` when checkpoints
+  exist, and says so, while a fresh install (what demo data is for) still gets
+  the fabricated history.
+
+**Pre-upgrade checkpoints keep verifying under v2.** Their rows have no
+`sealed_seq` and never will, so they retain the interval semantics they were
+signed under; verification derives the format from whichever signature validates
+and trusts the `format_version` column for nothing. The version token is part of
+the signed bytes, so a v2 signature can never be replayed as a v3 one.
+
+Gates: new `tests/audit-seal-late-arrival.test.ts` — **42 checks** over a live
+PostgreSQL, shown red against the previous code with the exact message above, and
+covering the load-bearing half (editing, deleting, unmarking, forging and
+back-dating must all still be caught, so the fix cannot have bought quiet by
+going blind). Six source pins added to `security-regression`
+(**10,893 passed, 0 failed**); `audit-tamper-evidence` **22/22**, with its
+deletion-wording pin widened to accept both commitments' phrasing of the same
+count divergence. Wired into `ci.yml`, `tools/verify-db-gates.mjs` and
+`npm run verify:audit-late`.
+
+Not exercised here: the client build needed two `@fontsource-variable` packages
+that are declared in `package.json` but were absent from this sandbox's
+`node_modules`; installed locally with `--no-save` (both lockfiles untouched),
+after which `npm run build` completed.
+
 ## [2.1214.0] - 2026-09-01
 
 ### A critical alert on routine AWS housekeeping

@@ -17,12 +17,50 @@
  * write access alone is then insufficient to forge a consistent history — the
  * same lesson forensicExporter.ts already records in its own signing comment.
  *
- * WHAT THIS DETECTS, once a range is sealed:
+ * WHAT A CHECKPOINT COMMITS TO. The SET of rows it sealed — each carrying
+ * `security_audit_events.sealed_seq = <that checkpoint's seq>` — and not the
+ * (created_at, id) interval those rows happen to span.
+ *
+ * That distinction is the whole of format v3, and it exists because `created_at`
+ * defaults to `NOW()`, which in PostgreSQL is TRANSACTION-START time. A
+ * transaction opening at t0 and committing at t2 writes a row stamped t0 that
+ * first becomes visible at t2; a seal running at t1 in between cannot see it,
+ * puts its upper bound past t0, and the row lands INSIDE an already-sealed
+ * interval the moment it commits. Re-reading the interval then found one row
+ * more than the checkpoint sealed and reported "events were deleted or
+ * inserted" on a completely honest trail — and the transactions that stay open
+ * longest are precisely the ones writing the highest-value audit events, a
+ * retention purge or a bulk tenant deletion. SETTLE_MS bounds that window; it
+ * cannot close it. Reading the sealed SET instead makes the late row what it
+ * actually is: an unsealed row, which the next checkpoint seals.
+ *
+ * WHAT THIS DETECTS, once a set is sealed:
  *   - modifying any sealed row            → chain root diverges
  *   - deleting any sealed row             → row count and root diverge
- *   - back-dating a row into a sealed range → root diverges
+ *   - clearing or re-pointing sealed_seq  → the same, it drops the row from
+ *                                           the set the checkpoint committed to
+ *   - back-dating a row into a sealed range → its inserting transaction started
+ *                                           after the sealed horizon (below)
  *   - deleting or reordering a checkpoint  → prev_hash linkage breaks
  *   - forging a checkpoint                 → signature fails (needs the key)
+ *
+ * TELLING A SLOW TRANSACTION FROM A FORGERY. Committing to a set rather than an
+ * interval would, on its own, have retired the one detection that mattered
+ * there: a row back-dated INTO a sealed range stops being a count divergence. It
+ * does not, because the two cases differ in evidence the writer does not choose.
+ * A checkpoint records the transaction-id horizon at seal time; an honest late
+ * arrival was written by a transaction that had already started before it, a
+ * forgery by one that started after. `xmin` is assigned by PostgreSQL, not by
+ * the INSERT, so unlike any ordinary column an attacker with database write
+ * access cannot set it. A back-dated write therefore still fails verification;
+ * a slow transaction is reported in `lateArrivals` and fails nothing.
+ *
+ * The residual, stated rather than left to be discovered: an attacker who holds
+ * a transaction OPEN ACROSS a seal can back-date through it, and a row old
+ * enough to have been frozen by vacuum reads as an honest arrival. The first is
+ * bounded by one seal interval and costs a transaction held open throughout; the
+ * second under-reports rather than cries wolf, which is the direction this
+ * module chooses every time.
  *
  * WHAT IT DOES NOT COVER, stated plainly: rows written since the last checkpoint
  * are not yet sealed and can still be altered undetectably. That window is
@@ -86,6 +124,28 @@ const MAX_ROWS_PER_CHECKPOINT = Math.max(
   parseInt(process.env.AUDIT_SEAL_MAX_ROWS ?? "10000", 10) || 10_000,
 );
 
+/**
+ * Signature/verification format written by this build.
+ *
+ * 2 = interval commitment: verification re-read `(created_at, id) BETWEEN from
+ *     AND to`. Checkpoints written before the upgrade carry this and are still
+ *     verified that way — their rows have no `sealed_seq` and never will, so
+ *     re-deriving them under v3 would report an alarm on history the upgrade
+ *     cannot reconstruct.
+ * 3 = row-set commitment: verification reads `sealed_seq = seq`.
+ *
+ * The version string is part of the SIGNED payload, so a v2 signature can never
+ * be replayed as a v3 one, and flipping `audit_checkpoints.format_version` in
+ * the database cannot change how a checkpoint is verified — verification derives
+ * the format from whichever signature validates, and trusts the column for
+ * nothing.
+ */
+const CHECKPOINT_FORMAT = 3;
+
+/** Cap on how many late arrivals a verification enumerates. Bounds a report an
+ *  operator has to read; `lateArrivalsTruncated` says when it was hit. */
+const MAX_LATE_ARRIVALS_REPORTED = 100;
+
 let sealTimer: NodeJS.Timeout | null = null;
 let sealing = false;
 
@@ -140,21 +200,34 @@ export function chainRoot(rows: Record<string, any>[]): string {
   return h;
 }
 
-/** The bytes a checkpoint signature commits to. */
+/**
+ * The bytes a checkpoint signature commits to.
+ *
+ * v1 signed the range timestamps only, which let a row tying the boundary
+ * microsecond drift in and out of a sealed range. v2 added the range ids. v3
+ * changes no field — the chain root already commits to every sealed row's id —
+ * but it declares a different MEANING for the same bytes: the checkpoint covers
+ * the rows marked with its seq, not the rows now lying between its bounds. The
+ * version token is part of the signed bytes precisely so those two meanings can
+ * never be confused: a v2 signature cannot be replayed as a v3 one, and a
+ * verifier can tell which semantics a checkpoint was written under by asking
+ * which version's signature validates.
+ */
 function checkpointPayload(c: {
   seq: number | string; from_created_at: string; from_id: string;
   to_created_at: string; to_id: string;
   row_count: number; chain_root: string; prev_hash: string;
-}): string {
-  // v2 binds the range IDS as well as the timestamps. v1 signed timestamps only,
-  // which is what let a tying row drift in and out of a sealed range; the version
-  // string is part of the signed bytes so a v1 signature can never be replayed as
-  // a v2 one.
-  return [
-    "EXSIEM-AUDIT-CHECKPOINT-v2", String(c.seq),
+  seal_xid?: string | null; backdated_count?: number;
+}, version: number): string {
+  const body = [
+    `EXSIEM-AUDIT-CHECKPOINT-v${version}`, String(c.seq),
     c.from_created_at, c.from_id, c.to_created_at, c.to_id,
     String(c.row_count), c.chain_root, c.prev_hash,
-  ].join("\x1f");
+  ];
+  // Only v3 carries the seal horizon, and it is SIGNED: moving it would let an
+  // attacker re-date their own insert to the honest side of the boundary.
+  if (version >= 3) body.push(String(c.seal_xid ?? ""), String(c.backdated_count ?? 0));
+  return body.join("\x1f");
 }
 
 /**
@@ -176,30 +249,113 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     const last = (lastRes.rows ?? lastRes)[0];
     const nextSeq = last ? Number(last.seq) + 1 : 1;
     const prevHash = last ? sha256(String(last.signature)) : GENESIS;
-    // Strictly after the previous watermark, so no row is sealed twice and none
-    // is skipped. Ties on created_at are broken by id, matching the read order.
-    // Resume on the COMPOSITE key. Two rows can share a created_at (concurrent
-    // workers collide on the microsecond), so a bare `created_at > to` skipped a
-    // tying row forever — leaving unsealed exactly the row that made verification
-    // complain. Row-value comparison matches the ORDER BY exactly.
-    const since = last ? String(last.to_txt) : "1970-01-01T00:00:00.000000";
-    const sinceId = last ? String(last.to_id) : "";
 
+    // Marks that no checkpoint can account for.
+    //
+    // Wiping audit_checkpoints — a restore from a backup taken before the last
+    // seals, a test harness, an operator clearing the table — restarts seq at 1
+    // while rows in the table still carry marks from the old chain. The new
+    // checkpoint #1 would then verify against its own 20 rows PLUS whatever
+    // still carried a stale 1, and report tampering on its very first pass.
+    //
+    // Only marks at or above the seq about to be written are cleared, and only
+    // where no checkpoint claims them: a mark BELOW nextSeq whose checkpoint is
+    // missing is evidence that a checkpoint was removed, which the prev_hash
+    // linkage reports — silently re-sealing those rows would repair the trail's
+    // account of its own deletion. The NOT EXISTS also makes this safe against a
+    // second node that has just written the checkpoint this one was about to.
+    const staleRes: any = await db.execute(sql`
+      UPDATE security_audit_events e SET sealed_seq = NULL
+      WHERE e.sealed_seq >= ${nextSeq}
+        AND NOT EXISTS (SELECT 1 FROM audit_checkpoints c WHERE c.seq = e.sealed_seq)
+    `);
+    const stale = staleRes?.rowCount ?? 0;
+    if (stale > 0) {
+      log.warn(`Cleared ${stale} audit row seal mark(s) at or above #${nextSeq} that no checkpoint accounts for — the checkpoint chain was truncated or restored. Those rows will be re-sealed.`);
+    }
+
+    // The one place a watermark is still needed: rows covered by a PRE-UPGRADE
+    // (v2) checkpoint have no sealed_seq and never will, so `sealed_seq IS NULL`
+    // alone would re-seal the entire history a v2 checkpoint already covers.
+    // Everything at or before the newest v2 checkpoint's bound belongs to the
+    // interval-committed era and is excluded; everything after it is selected by
+    // set membership alone. On a fresh install there is no such checkpoint and
+    // this clause is absent entirely.
+    const legacyRes: any = await db.execute(sql`
+      SELECT to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id
+      FROM audit_checkpoints WHERE format_version < ${CHECKPOINT_FORMAT}
+      ORDER BY seq DESC LIMIT 1
+    `);
+    const legacy = (legacyRes.rows ?? legacyRes)[0];
+
+    // The transaction-id horizon, taken BEFORE the rows are read. Every row the
+    // read can see was written by a transaction that started before this value;
+    // every transaction that starts afterwards gets a larger id. That is what
+    // separates "committed late" from "written into a window that was already
+    // closed", and it is the one piece of evidence about a row that the writer
+    // does not choose — PostgreSQL assigns xmin, not the INSERT.
+    //
+    // Taken before rather than after the read on purpose: a transaction starting
+    // in between would be judged to have started AFTER the seal, which is the
+    // direction that reports rather than the direction that misses.
+    //
+    // xid8 is 64-bit and never wraps; `age()` compares 32-bit xids, so the
+    // horizon is stored reduced to that width — the same representation the row
+    // xmins it will be compared against are in.
+    const xidRes: any = await db.execute(sql`
+      SELECT (pg_snapshot_xmax(pg_current_snapshot())::text::numeric % 4294967296)::bigint::text AS seal_xid
+    `);
+    const sealXid = String((xidRes.rows ?? xidRes)[0]?.seal_xid ?? "");
+    const legacyBound = legacy
+      ? sql`AND (created_at, id) > (${String(legacy.to_txt)}::timestamp, ${String(legacy.to_id)}::varchar)`
+      : sql``;
+
+    // Selection is by SET MEMBERSHIP, not by a moving range bound. A row that
+    // committed late — stamped inside a range already sealed — still has
+    // sealed_seq NULL, so it is picked up here rather than skipped forever. That
+    // was the second half of the same defect: under a range watermark the one
+    // row verification complained about was also the one row left unprotected.
     const rowsRes: any = await db.execute(sql`
       SELECT id, to_char(created_at, ${TS_FMT}) AS created_at_txt,
              event_type, severity, source, description, details,
              user_id, tenant_id, ip_address, user_agent, resource_type, resource_id, outcome
       FROM security_audit_events
-      WHERE (created_at, id) > (${since}::timestamp, ${sinceId}::varchar)
+      WHERE sealed_seq IS NULL
         -- LOCALTIMESTAMP, not NOW(): created_at is a plain timestamp (no tz)
         -- written by DEFAULT NOW(), so both sides must sit on the same clock
         -- basis or the lag silently becomes a timezone offset.
         AND created_at <= LOCALTIMESTAMP - (${SETTLE_MS} * INTERVAL '1 millisecond')
+        ${legacyBound}
       ORDER BY created_at ASC, id ASC
       LIMIT ${MAX_ROWS_PER_CHECKPOINT}
     `);
     const rows: any[] = rowsRes.rows ?? rowsRes;
     if (rows.length === 0) return null;
+
+    // Classify BEFORE marking. The UPDATE below rewrites each row's xmin with
+    // this transaction's id, so this is the last moment the trail still records
+    // which transaction actually inserted the row. A row stamped inside a window
+    // an earlier checkpoint already closed, whose inserting transaction started
+    // AFTER that checkpoint's horizon, was written into sealed history — the
+    // count goes into the signed payload so it survives where an ordinary column
+    // would not.
+    const idsJson = JSON.stringify(rows.map((r) => String(r.id)));
+    const backdatedRes: any = await db.execute(sql`
+      SELECT e.id, to_char(e.created_at, ${TS_FMT}) AS created_at_txt, c.seq AS sealed_window
+      FROM security_audit_events e
+      JOIN audit_checkpoints c
+        ON c.format_version >= ${CHECKPOINT_FORMAT} AND c.seal_xid IS NOT NULL
+       AND (e.created_at, e.id) >= (c.from_created_at, c.from_id)
+       AND (e.created_at, e.id) <= (c.to_created_at, c.to_id)
+      WHERE e.id IN (SELECT jsonb_array_elements_text(${idsJson}::jsonb))
+        AND age(e.xmin) < age(c.seal_xid::xid)
+      ORDER BY e.created_at ASC, e.id ASC
+    `);
+    const backdated: any[] = backdatedRes.rows ?? backdatedRes;
+    if (backdated.length > 0) {
+      log.error(`Audit trail: ${backdated.length} event(s) were written into an already-sealed window and are being sealed now — this is a tamper finding, not a late commit. ` +
+        backdated.slice(0, 10).map((r) => `${r.id}@${r.created_at_txt} (inside checkpoint #${r.sealed_window})`).join(", "));
+    }
 
     const root = chainRoot(rows);
     const from = String(rows[0].created_at_txt);
@@ -209,13 +365,49 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     const signature = hmac(checkpointPayload({
       seq: nextSeq, from_created_at: from, from_id: fromId,
       to_created_at: to, to_id: toId,
-      row_count: rows.length, chain_root: root, prev_hash: prevHash,
-    }));
+      row_count: rows.length, chain_root: root, prev_hash: prevHash, seal_xid: sealXid,
+      backdated_count: backdated.length,
+    }, CHECKPOINT_FORMAT));
 
-    await db.execute(sql`
-      INSERT INTO audit_checkpoints (seq, from_created_at, from_id, to_created_at, to_id, row_count, chain_root, prev_hash, signature)
-      VALUES (${nextSeq}, ${from}::timestamp, ${fromId}, ${to}::timestamp, ${toId}, ${rows.length}, ${root}, ${prevHash}, ${signature})
-    `);
+    // The checkpoint and the marks it commits to are ONE write. Writing the
+    // checkpoint without the marks would seal a set that verification reads as
+    // empty; writing the marks without the checkpoint would remove those rows
+    // from every future checkpoint's selection and leave them permanently
+    // unsealed. Either half alone is a silent hole in the trail.
+    await db.transaction(async (tx: any) => {
+      await tx.execute(sql`
+        INSERT INTO audit_checkpoints (seq, from_created_at, from_id, to_created_at, to_id, row_count, chain_root, prev_hash, signature, format_version, seal_xid, backdated_count)
+        VALUES (${nextSeq}, ${from}::timestamp, ${fromId}, ${to}::timestamp, ${toId}, ${rows.length}, ${root}, ${prevHash}, ${signature}, ${CHECKPOINT_FORMAT}, ${sealXid}, ${backdated.length})
+      `);
+      // idsJson travels as ONE json parameter. Drizzle expands a bound JS array
+      // into a parameter tuple, which ANY() cannot consume, and a
+      // delimiter-joined string would depend on no id ever containing the
+      // delimiter — the id column is a varchar, not necessarily a uuid.
+      const upd: any = await tx.execute(sql`
+        UPDATE security_audit_events SET sealed_seq = ${nextSeq}
+        WHERE sealed_seq IS NULL
+          AND id IN (SELECT jsonb_array_elements_text(${idsJson}::jsonb))
+      `);
+      const marked = upd?.rowCount ?? (upd?.rows?.length ?? -1);
+      if (marked !== rows.length) {
+        // Marking fewer rows than were hashed means something claimed one of
+        // them between the read and the write. Abort rather than publish a
+        // checkpoint whose sealed set does not match what it signed.
+        throw new Error(`sealed ${rows.length} rows but marked ${marked}`);
+      }
+    });
+
+    // Late arrivals are visible here for free: a row older than the previous
+    // checkpoint's upper bound could only have become visible after that
+    // checkpoint was written. Not an error — the ones that ARE are counted above
+    // and reported separately — but an operator reading a verification report
+    // that mentions late arrivals should be able to correlate it with something.
+    if (last) {
+      const lateCount = rows.filter((r) => String(r.created_at_txt) <= String(last.to_txt)).length - backdated.length;
+      if (lateCount > 0) {
+        log.warn(`Audit checkpoint #${nextSeq} sealed ${lateCount} row(s) stamped inside checkpoint #${last.seq}'s already-sealed range — transactions that outlived the seal.`);
+      }
+    }
     log.info(`Sealed audit checkpoint #${nextSeq}: ${rows.length} events (${from} → ${to})`);
     return { seq: nextSeq, rowCount: rows.length, chainRoot: root };
   } catch (e: any) {
@@ -233,6 +425,17 @@ export interface AuditVerification {
   eventsVerified: number;
   /** First divergence found, in checkpoint order. Empty when ok. */
   failures: { seq: number; reason: string }[];
+  /**
+   * Rows stamped inside a sealed checkpoint's range that were NOT part of the
+   * set it sealed — an honest transaction that outlived the seal, or a
+   * back-dated write. Reported, never a failure: the two are indistinguishable
+   * from the data alone, and a tamper alarm that cannot tell them apart trains
+   * the operator to ignore it. `sealedBy` is the checkpoint that eventually
+   * sealed the row, or null while it is still unsealed.
+   */
+  lateArrivals: { seq: number; id: string; createdAt: string; sealedBy: number | null }[];
+  /** True when more late arrivals exist than MAX_LATE_ARRIVALS_REPORTED. */
+  lateArrivalsTruncated: boolean;
 }
 
 /**
@@ -240,15 +443,24 @@ export interface AuditVerification {
  *
  * Reports EVERY divergence rather than stopping at the first: an operator
  * responding to tampering needs the blast radius, not just the earliest symptom.
+ *
+ * Which rows a checkpoint covers depends on the format it was SIGNED under, not
+ * on what the database says it is: v3 reads the set marked with the checkpoint's
+ * seq, v2 re-reads the (created_at, id) interval as it always did. A checkpoint
+ * whose `format_version` column has been edited therefore verifies exactly as it
+ * did before the edit — the column is a hint for the sealer and nothing else.
  */
 export async function verifyAuditLog(): Promise<AuditVerification> {
-  const out: AuditVerification = { ok: true, enabled: !!SIGN_KEY, checkpoints: 0, eventsVerified: 0, failures: [] };
+  const out: AuditVerification = {
+    ok: true, enabled: !!SIGN_KEY, checkpoints: 0, eventsVerified: 0,
+    failures: [], lateArrivals: [], lateArrivalsTruncated: false,
+  };
   if (!SIGN_KEY) return out;
 
   const cpRes: any = await db.execute(sql`
     SELECT seq, to_char(from_created_at, ${TS_FMT}) AS from_txt, from_id,
            to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id,
-           row_count, chain_root, prev_hash, signature
+           row_count, chain_root, prev_hash, signature, format_version, seal_xid, backdated_count
     FROM audit_checkpoints ORDER BY seq ASC
   `);
   const checkpoints: any[] = cpRes.rows ?? cpRes;
@@ -267,15 +479,28 @@ export async function verifyAuditLog(): Promise<AuditVerification> {
     // 1. The signature. Checked FIRST and independently: without the key an
     //    attacker cannot produce this, so a valid signature is what makes the
     //    remaining comparisons meaningful rather than self-consistent forgery.
-    const expectedSig = hmac(checkpointPayload({
+    //    It also decides the FORMAT — every accepted version is tried, and the
+    //    one that validates says which semantics the checkpoint was written
+    //    under. Every candidate is compared (no early exit) so the comparison
+    //    cost does not depend on which version matched.
+    const body = {
       seq, from_created_at: from, from_id: fromId, to_created_at: to, to_id: toId,
       row_count: Number(c.row_count), chain_root: String(c.chain_root), prev_hash: String(c.prev_hash),
-    }));
-    const a = Buffer.from(expectedSig);
-    const b = Buffer.from(String(c.signature));
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      seal_xid: c.seal_xid == null ? "" : String(c.seal_xid),
+      backdated_count: Number(c.backdated_count ?? 0),
+    };
+    const sigBuf = Buffer.from(String(c.signature));
+    let signedVersion = 0;
+    for (const v of [CHECKPOINT_FORMAT, 2]) {
+      const expected = Buffer.from(hmac(checkpointPayload(body, v)));
+      if (expected.length === sigBuf.length && crypto.timingSafeEqual(expected, sigBuf)) signedVersion = v;
+    }
+    if (signedVersion === 0) {
       fail("checkpoint signature invalid — the checkpoint was forged or altered");
     }
+    // An unverifiable checkpoint has already failed; fall back to the column
+    // only so the row read below has some defined shape to report against.
+    const rowSetCommitted = (signedVersion || Number(c.format_version ?? 2)) >= 3;
 
     // 2. Linkage: a removed or reordered checkpoint breaks the next one's prev_hash.
     if (String(c.prev_hash) !== expectedPrev) {
@@ -285,23 +510,99 @@ export async function verifyAuditLog(): Promise<AuditVerification> {
       fail(`checkpoint sequence gap — expected #${expectedSeq}, found #${seq}`);
     }
 
-    // 3. The rows themselves, re-read and re-hashed.
-    const rowsRes: any = await db.execute(sql`
-      SELECT id, to_char(created_at, ${TS_FMT}) AS created_at_txt,
-             event_type, severity, source, description, details,
-             user_id, tenant_id, ip_address, user_agent, resource_type, resource_id, outcome
-      FROM security_audit_events
-      WHERE (created_at, id) >= (${from}::timestamp, ${fromId}::varchar)
-        AND (created_at, id) <= (${to}::timestamp, ${toId}::varchar)
-      ORDER BY created_at ASC, id ASC
-    `);
+    // 3. The rows themselves, re-read and re-hashed. v3 reads the SET the
+    //    checkpoint sealed; v2 re-reads the interval it was signed over.
+    const rowsRes: any = rowSetCommitted
+      ? await db.execute(sql`
+          SELECT id, to_char(created_at, ${TS_FMT}) AS created_at_txt,
+                 event_type, severity, source, description, details,
+                 user_id, tenant_id, ip_address, user_agent, resource_type, resource_id, outcome
+          FROM security_audit_events
+          WHERE sealed_seq = ${seq}
+          ORDER BY created_at ASC, id ASC
+        `)
+      : await db.execute(sql`
+          SELECT id, to_char(created_at, ${TS_FMT}) AS created_at_txt,
+                 event_type, severity, source, description, details,
+                 user_id, tenant_id, ip_address, user_agent, resource_type, resource_id, outcome
+          FROM security_audit_events
+          WHERE (created_at, id) >= (${from}::timestamp, ${fromId}::varchar)
+            AND (created_at, id) <= (${to}::timestamp, ${toId}::varchar)
+          ORDER BY created_at ASC, id ASC
+        `);
     const rows: any[] = rowsRes.rows ?? rowsRes;
     if (rows.length !== Number(c.row_count)) {
-      fail(`sealed range holds ${rows.length} events but the checkpoint sealed ${c.row_count} — events were deleted or inserted`);
+      fail(rowSetCommitted
+        ? `the checkpoint sealed ${c.row_count} events but ${rows.length} still carry its seal — events were deleted, or unmarked to hide them`
+        : `sealed range holds ${rows.length} events but the checkpoint sealed ${c.row_count} — events were deleted or inserted`);
     } else if (chainRoot(rows) !== String(c.chain_root)) {
       fail("sealed events no longer hash to the sealed root — at least one event was modified");
     }
     out.eventsVerified += rows.length;
+
+    // 3b. What the sealer saw while the evidence still existed. Signed, so
+    //     clearing the column breaks the signature rather than the finding.
+    const backdatedCount = Number(c.backdated_count ?? 0);
+    if (rowSetCommitted && backdatedCount > 0) {
+      fail(`${backdatedCount} of the events this checkpoint sealed had been written into a window an earlier checkpoint had already closed — back-dated events. They are the rows sealed by #${seq} whose timestamps fall inside an earlier checkpoint's range.`);
+    }
+
+    // 4. Rows stamped inside this checkpoint's range that are not in the set it
+    //    sealed. Under v2 these were already counted above — which is the false
+    //    alarm v3 exists to stop — so this only applies to a set commitment.
+    //
+    //    Two very different things look identical by timestamp: a transaction
+    //    that was already open when the checkpoint was cut and committed after,
+    //    and a forged record dropped into a window that had already closed. The
+    //    signed seal horizon tells them apart. `age(xmin)` is how old the
+    //    INSERTING TRANSACTION is, assigned by PostgreSQL rather than by the
+    //    writer, so a row whose transaction began after the seal is a back-dated
+    //    write and fails, exactly as it did under v2. A row whose transaction
+    //    began before it merely committed late and is reported, not failed.
+    //
+    //    Two limits, stated rather than implied. A row frozen by vacuum reports
+    //    age as if it were ancient, so it reads as an honest arrival — the
+    //    direction that under-reports, never the one that cries wolf. And an
+    //    attacker who holds a transaction OPEN ACROSS a seal can still back-date
+    //    through it; that window is one seal interval wide, not the whole
+    //    history, and it costs them a transaction open the entire time.
+    //
+    //    Rows marked by an EARLIER checkpoint are excluded: once late arrivals
+    //    exist, ranges overlap, and an earlier checkpoint's row legitimately
+    //    sits inside a later one's span.
+    if (rowSetCommitted) {
+      const sealXid = c.seal_xid == null ? "" : String(c.seal_xid);
+      // Live xmin only means anything for a row this sealer has never touched.
+      // Once a row is marked, its xmin is the SEALER's transaction, which is by
+      // definition after every earlier checkpoint's horizon — reading it there
+      // would report every honest late arrival as a forgery. Sealed rows are
+      // covered instead by backdated_count on the checkpoint that took them,
+      // judged while their xmin was still their own.
+      const writtenAfterSeal = sealXid
+        ? sql`(sealed_seq IS NULL AND age(xmin) < age(${sealXid}::xid))`
+        : sql`false`;
+      const lateRes: any = await db.execute(sql`
+        SELECT id, to_char(created_at, ${TS_FMT}) AS created_at_txt, sealed_seq,
+               ${writtenAfterSeal} AS written_after_seal
+        FROM security_audit_events
+        WHERE (created_at, id) >= (${from}::timestamp, ${fromId}::varchar)
+          AND (created_at, id) <= (${to}::timestamp, ${toId}::varchar)
+          AND (sealed_seq IS NULL OR sealed_seq > ${seq})
+        ORDER BY created_at ASC, id ASC
+        LIMIT ${MAX_LATE_ARRIVALS_REPORTED + 1}
+      `);
+      for (const r of (lateRes.rows ?? lateRes) as any[]) {
+        if (r.written_after_seal === true) {
+          fail(`an event stamped ${String(r.created_at_txt)} inside this checkpoint's sealed range was WRITTEN after the checkpoint was sealed — a back-dated event`);
+          continue;
+        }
+        if (out.lateArrivals.length >= MAX_LATE_ARRIVALS_REPORTED) { out.lateArrivalsTruncated = true; break; }
+        out.lateArrivals.push({
+          seq, id: String(r.id), createdAt: String(r.created_at_txt),
+          sealedBy: r.sealed_seq == null ? null : Number(r.sealed_seq),
+        });
+      }
+    }
 
     expectedPrev = sha256(String(c.signature));
     expectedSeq = seq + 1;
