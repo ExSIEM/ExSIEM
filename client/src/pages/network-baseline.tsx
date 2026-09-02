@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Activity,
   AlertTriangle,
@@ -91,7 +92,7 @@ function HoursHeatmap({ hours }: { hours: number[] }) {
           className={`w-6 h-6 rounded text-xs flex items-center justify-center font-mono border ${
             activeSet.has(h)
               ? "bg-cyan-500/40 border-cyan-400 text-cyan-200"
-              : "bg-slate-800/50 border-slate-700 text-slate-600"
+              : "bg-muted/50 border-border text-muted-foreground"
           }`}
         >
           {h}
@@ -111,7 +112,7 @@ function BaselinePanel({ ip }: { ip: string }) {
 
   if (isLoading) {
     return (
-      <div className="flex items-center gap-2 p-6 text-slate-400">
+      <div className="flex items-center gap-2 p-6 text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" />
         Computing baseline for {ip}…
       </div>
@@ -120,7 +121,7 @@ function BaselinePanel({ ip }: { ip: string }) {
 
   if (isError || !data) {
     return (
-      <div className="p-6 text-slate-400">
+      <div className="p-6 text-muted-foreground">
         {/* apiJson throws Error(extractMessage(res)) with NO status prefix, so match the
             server's actual 404 body ("No baseline data available…") — the old 404/status
             checks never matched, so the friendly empty state was dead. */}
@@ -142,48 +143,48 @@ function BaselinePanel({ ip }: { ip: string }) {
     <div className="space-y-4 p-4">
       {/* Baseline Stats */}
       <div className="grid grid-cols-3 gap-3">
-        <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
-          <div className="text-xs text-slate-400 mb-1">Avg Daily Events</div>
+        <div className="bg-muted/50 rounded-lg p-3 border border-border">
+          <div className="text-xs text-muted-foreground mb-1">Avg Daily Events</div>
           <div className="text-xl font-bold text-cyan-300">{(baseline.avgDailyEvents ?? 0).toLocaleString()}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">±{(baseline.stdDevDailyEvents ?? 0).toLocaleString()} std dev</div>
+          <div className="text-xs text-muted-foreground dark:text-muted-foreground">±{(baseline.stdDevDailyEvents ?? 0).toLocaleString()} std dev</div>
         </div>
-        <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
-          <div className="text-xs text-slate-400 mb-1">Sample Days</div>
+        <div className="bg-muted/50 rounded-lg p-3 border border-border">
+          <div className="text-xs text-muted-foreground mb-1">Sample Days</div>
           <div className="text-xl font-bold text-cyan-300">{baseline.sampleDays}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">since {baseline.firstSeen}</div>
+          <div className="text-xs text-muted-foreground dark:text-muted-foreground">since {baseline.firstSeen}</div>
         </div>
-        <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
-          <div className="text-xs text-slate-400 mb-1">Anomalies</div>
+        <div className="bg-muted/50 rounded-lg p-3 border border-border">
+          <div className="text-xs text-muted-foreground mb-1">Anomalies</div>
           <div className={`text-xl font-bold ${anomalies.length > 0 ? "text-red-400" : "text-green-400"}`}>
             {anomalies.length}
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">detected now</div>
+          <div className="text-xs text-muted-foreground dark:text-muted-foreground">detected now</div>
         </div>
       </div>
 
       {/* Active Hours Heatmap */}
-      <div className="bg-slate-800/40 rounded-lg p-4 border border-slate-700">
-        <div className="text-sm font-medium text-slate-300 mb-3 flex items-center gap-2">
+      <div className="bg-muted/40 rounded-lg p-4 border border-border">
+        <div className="text-sm font-medium text-foreground/80 mb-3 flex items-center gap-2">
           <Clock className="h-4 w-4 text-cyan-400" />
           Typical Active Hours
         </div>
         {baseline.typicalActiveHours.length > 0 ? (
           <HoursHeatmap hours={baseline.typicalActiveHours} />
         ) : (
-          <span className="text-slate-500 dark:text-slate-400 text-sm">No hour data available</span>
+          <span className="text-muted-foreground dark:text-muted-foreground text-sm">No hour data available</span>
         )}
       </div>
 
       {/* Top Categories */}
       {baseline.topCategories.length > 0 && (
-        <div className="bg-slate-800/40 rounded-lg p-4 border border-slate-700">
-          <div className="text-sm font-medium text-slate-300 mb-3 flex items-center gap-2">
+        <div className="bg-muted/40 rounded-lg p-4 border border-border">
+          <div className="text-sm font-medium text-foreground/80 mb-3 flex items-center gap-2">
             <BarChart2 className="h-4 w-4 text-cyan-400" />
             Top Event Categories
           </div>
           <div className="flex flex-wrap gap-2">
             {baseline.topCategories.map((cat) => (
-              <Badge key={cat} variant="outline" className="text-xs text-slate-300 border-slate-600">
+              <Badge key={cat} variant="outline" className="text-xs text-foreground/80 border-border">
                 {cat}
               </Badge>
             ))}
@@ -193,7 +194,7 @@ function BaselinePanel({ ip }: { ip: string }) {
 
       {/* Anomalies */}
       {anomalies.length > 0 && (
-        <div className="bg-slate-800/40 rounded-lg p-4 border border-red-800/30">
+        <div className="bg-muted/40 rounded-lg p-4 border border-red-800/30">
           <div className="text-sm font-medium text-red-300 mb-3 flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-red-400" />
             Detected Anomalies
@@ -202,23 +203,23 @@ function BaselinePanel({ ip }: { ip: string }) {
             {anomalies.map((anomaly, idx) => (
               <div
                 key={`${anomaly.anomalyType ?? "a"}-${anomaly.severity ?? "s"}-${idx}`}
-                className="flex items-start gap-3 p-3 rounded bg-slate-900/60 border border-slate-700"
+                className="flex items-start gap-3 p-3 rounded bg-card border border-border"
               >
                 <Badge
                   variant="outline"
-                  className={`text-xs shrink-0 ${severityColors[anomaly.severity] ?? "text-slate-300 border-slate-600"}`}
+                  className={`text-xs shrink-0 ${severityColors[anomaly.severity] ?? "text-foreground/80 border-border"}`}
                 >
                   {(anomaly.severity ?? "unknown").toUpperCase()}
                 </Badge>
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-300">
+                  <div className="text-xs font-medium text-foreground/80">
                     {anomalyTypeLabels[anomaly.anomalyType] ?? anomaly.anomalyType}
                   </div>
-                  <div className="text-xs text-slate-400 mt-0.5 break-words">{anomaly.description}</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Observed: <span className="text-slate-300">{anomaly.observedValue}</span>
+                  <div className="text-xs text-muted-foreground mt-0.5 break-words">{anomaly.description}</div>
+                  <div className="text-xs text-muted-foreground dark:text-muted-foreground mt-1">
+                    Observed: <span className="text-foreground/80">{anomaly.observedValue}</span>
                     {" / "}
-                    Expected: <span className="text-slate-300">{anomaly.expectedValue}</span>
+                    Expected: <span className="text-foreground/80">{anomaly.expectedValue}</span>
                   </div>
                 </div>
               </div>
@@ -227,7 +228,7 @@ function BaselinePanel({ ip }: { ip: string }) {
         </div>
       )}
 
-      <div className="text-xs text-slate-600">
+      <div className="text-xs text-muted-foreground">
         Last updated: {baseline.lastUpdated && !isNaN(new Date(baseline.lastUpdated).getTime()) ? new Date(baseline.lastUpdated).toLocaleString() : "—"}
       </div>
     </div>
@@ -266,24 +267,24 @@ export default function NetworkBaselinePage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-[#060e1a] text-white">
+      <div>
         <SIEMNavigation title="Network Baseline" />
-        <div className="p-6 space-y-6">
+        <PageContainer wide>
           {/* Header */}
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl font-bold text-white flex items-center gap-2">
+              <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
                 <Activity className="h-6 w-6 text-cyan-400" />
                 Network Baseline
               </h1>
-              <p className="text-sm text-slate-400 mt-1">
+              <p className="text-sm text-muted-foreground mt-1">
                 Traffic profiling and behavioral anomaly detection per IP address
               </p>
             </div>
             <Button
               onClick={handleRefresh}
               variant="outline"
-              className="border-slate-600 text-slate-300 hover:bg-slate-800"
+              
             >
               <RefreshCw className="h-4 w-4 mr-2" />
               Refresh Baseline
@@ -292,38 +293,38 @@ export default function NetworkBaselinePage() {
 
           {/* Stats Cards */}
           <div className="grid grid-cols-3 gap-4">
-            <Card className="bg-slate-900/60 border-slate-700">
+            <Card>
               <CardContent className="p-4 flex items-center gap-3">
                 <div className="p-2 bg-cyan-500/10 rounded-lg">
                   <Wifi className="h-5 w-5 text-cyan-400" />
                 </div>
                 <div>
-                  <div className="text-xs text-slate-400">Monitored IPs</div>
-                  <div className="text-2xl font-bold text-white">{totalIps}</div>
+                  <div className="text-xs text-muted-foreground">Monitored IPs</div>
+                  <div className="text-2xl font-bold text-foreground">{totalIps}</div>
                 </div>
               </CardContent>
             </Card>
-            <Card className="bg-slate-900/60 border-slate-700">
+            <Card>
               <CardContent className="p-4 flex items-center gap-3">
                 <div className="p-2 bg-orange-500/10 rounded-lg">
                   <AlertTriangle className="h-5 w-5 text-orange-400" />
                 </div>
                 <div>
-                  <div className="text-xs text-slate-400">Selected IP Anomalies</div>
-                  <div className="text-2xl font-bold text-white">
+                  <div className="text-xs text-muted-foreground">Selected IP Anomalies</div>
+                  <div className="text-2xl font-bold text-foreground">
                     {selectedIp ? "—" : "—"}
                   </div>
                 </div>
               </CardContent>
             </Card>
-            <Card className="bg-slate-900/60 border-slate-700">
+            <Card>
               <CardContent className="p-4 flex items-center gap-3">
                 <div className="p-2 bg-purple-500/10 rounded-lg">
                   <TrendingUp className="h-5 w-5 text-purple-400" />
                 </div>
                 <div>
-                  <div className="text-xs text-slate-400">Avg Events / IP (7d)</div>
-                  <div className="text-2xl font-bold text-white">{avgEventsPerIp.toLocaleString()}</div>
+                  <div className="text-xs text-muted-foreground">Avg Events / IP (7d)</div>
+                  <div className="text-2xl font-bold text-foreground">{avgEventsPerIp.toLocaleString()}</div>
                 </div>
               </CardContent>
             </Card>
@@ -332,30 +333,30 @@ export default function NetworkBaselinePage() {
           {/* Main Content: IP Table + Baseline Panel */}
           <div className="grid grid-cols-2 gap-6">
             {/* Top Active IPs Table */}
-            <Card className="bg-slate-900/60 border-slate-700">
+            <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-medium text-slate-300 flex items-center gap-2">
+                <CardTitle className="text-sm font-medium text-foreground/80 flex items-center gap-2">
                   <Server className="h-4 w-4 text-cyan-400" />
                   Top Active IPs (Last 7 Days)
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-0">
                 {topIpsLoading ? (
-                  <div className="flex items-center justify-center p-8 text-slate-400">
+                  <div className="flex items-center justify-center p-8 text-muted-foreground">
                     <Loader2 className="h-5 w-5 animate-spin mr-2" />
                     Loading…
                   </div>
                 ) : ips.length === 0 ? (
-                  <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-sm">
+                  <div className="p-8 text-center text-muted-foreground dark:text-muted-foreground text-sm">
                     No IP activity found in the last 7 days
                   </div>
                 ) : (
                   <Table>
                     <TableHeader>
-                      <TableRow className="border-slate-700 hover:bg-transparent">
-                        <TableHead className="text-slate-400 text-xs">IP Address</TableHead>
-                        <TableHead className="text-slate-400 text-xs text-right">Events</TableHead>
-                        <TableHead className="text-slate-400 text-xs">Last Seen</TableHead>
+                      <TableRow className="border-border hover:bg-transparent">
+                        <TableHead className="text-muted-foreground text-xs">IP Address</TableHead>
+                        <TableHead className="text-muted-foreground text-xs text-right">Events</TableHead>
+                        <TableHead className="text-muted-foreground text-xs">Last Seen</TableHead>
                         <TableHead className="w-8" />
                       </TableRow>
                     </TableHeader>
@@ -363,26 +364,26 @@ export default function NetworkBaselinePage() {
                       {ips.map((ip) => (
                         <TableRow
                           key={ip.ip}
-                          className={`border-slate-700/50 cursor-pointer transition-colors ${
+                          className={`border-border/60 cursor-pointer transition-colors ${
                             selectedIp === ip.ip
                               ? "bg-cyan-500/10 hover:bg-cyan-500/15"
-                              : "hover:bg-slate-800/60"
+                              : "hover:bg-muted/50"
                           }`}
                           onClick={() => setSelectedIp(ip.ip === selectedIp ? null : ip.ip)}
                         >
                           <TableCell className="font-mono text-xs text-cyan-300 py-2">
                             {ip.ip}
                           </TableCell>
-                          <TableCell className="text-right text-xs text-slate-300 py-2">
+                          <TableCell className="text-right text-xs text-foreground/80 py-2">
                             {ip.events.toLocaleString()}
                           </TableCell>
-                          <TableCell className="text-xs text-slate-400 py-2">
+                          <TableCell className="text-xs text-muted-foreground py-2">
                             {ip.lastSeen && !isNaN(new Date(ip.lastSeen).getTime()) ? new Date(ip.lastSeen).toLocaleDateString() : "—"}
                           </TableCell>
                           <TableCell className="py-2">
                             <ChevronRight
                               className={`h-3 w-3 transition-transform ${
-                                selectedIp === ip.ip ? "rotate-90 text-cyan-400" : "text-slate-600"
+                                selectedIp === ip.ip ? "rotate-90 text-cyan-400" : "text-muted-foreground"
                               }`}
                             />
                           </TableCell>
@@ -395,9 +396,9 @@ export default function NetworkBaselinePage() {
             </Card>
 
             {/* Baseline Detail Panel */}
-            <Card className="bg-slate-900/60 border-slate-700">
+            <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-medium text-slate-300 flex items-center gap-2">
+                <CardTitle className="text-sm font-medium text-foreground/80 flex items-center gap-2">
                   <Activity className="h-4 w-4 text-cyan-400" />
                   {selectedIp ? (
                     <>
@@ -411,7 +412,7 @@ export default function NetworkBaselinePage() {
               </CardHeader>
               <CardContent className="p-0">
                 {!selectedIp ? (
-                  <div className="flex flex-col items-center justify-center p-12 text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-col items-center justify-center p-12 text-muted-foreground dark:text-muted-foreground">
                     <Activity className="h-10 w-10 mb-3 opacity-30" />
                     <p className="text-sm">Select an IP address to view its baseline</p>
                   </div>
@@ -421,7 +422,7 @@ export default function NetworkBaselinePage() {
               </CardContent>
             </Card>
           </div>
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );
