@@ -165,7 +165,17 @@ export function parseCofense(line: string): NormalizedLog | null {
     source: "cofense",
     level,
     category: "email",
-    message: `Cofense: ${threatType ?? "report"} [${reportId ?? "?"}] reporter=${reporter ?? "?"} subject="${subject ?? "?"}" score=${score ?? "?"}`,
+    // The guard admits a line carrying any ONE of report_id/threat_type/
+    // reporter/phish_score, so the other three routinely rendered as `?` —
+    // `subject="?"` in particular reads as a phishing report whose subject
+    // line is literally a question mark.
+    message: [
+      `Cofense: ${threatType ?? "report"}`,
+      reportId ? `[${reportId}]` : "",
+      reporter ? `reporter=${reporter}` : "",
+      subject ? `subject="${subject}"` : "",
+      score !== undefined ? `score=${score}` : "",
+    ].filter(Boolean).join(" "),
     user: safeUser(reporter),
     action: category,
     rawLine: line,

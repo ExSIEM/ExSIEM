@@ -2922,7 +2922,7 @@ const covered = new Set<string>();
   // 2026-08-10: -2, the Wazuh parsers that had realistic fixtures (see FLOOR above).
   // 2026-08-10, second pass: -1, the one OSSEC parser of the remaining three that
   // had a realistic fixture. 1250 → 1249 is that deletion and nothing else.
-  const REAL_FLOOR = 1312;
+  const REAL_FLOOR = 1314;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 358;    // may only grow
+  const FIXED_FLOOR = 364;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9659,6 +9659,100 @@ const covered = new Set<string>();
     }
     ok(offenders.length === 0,
       `3dn: no composed message asserts a key with no value (${[...new Set(offenders)].slice(0, 8).join(", ")})`);
+  }
+}
+
+// ── 3do. A key asserted with a placeholder ──────────────────────────────────
+// The close cousin of 3dn, and the worse half of it. `key=` with nothing after
+// it is visibly empty; `key=?`, `key=unknown`, `key=-` LOOK like values. They
+// get indexed, grouped, searched and alerted on as though the parser had
+// extracted something — a Cofense report whose subject line is a question
+// mark, a Zeek DNS query for the domain "-".
+{
+  // Zeek writes an unset field as the single token "-", in every log type. Only
+  // the files branch honoured that: ssl/dns/http printed the null token as a
+  // value.
+  const zdns = parseLogLine(
+    "dns\t1751465100.5\tCxT2dns01\t10.0.0.7\t53533\t198.51.100.3\t53\tudp\t7\texample.com\t-\t-\t-\tA");
+  ok(/query=example\.com/.test(String(zdns?.message)),
+    `3do: the domain the record names, not the null token (got ${JSON.stringify(zdns?.message)})`);
+  ok(!/query=-|type=-/.test(String(zdns?.message)),
+    `3do: …and no field rendered as "-" (got ${JSON.stringify(zdns?.message)})`);
+  // rtt is an interval — a number or "-" and never a hostname. The record above
+  // omits the column outright, which shifts the payload one left; a record that
+  // carries it must still read the same fields.
+  const zdnsRtt = parseLogLine(
+    "dns\t1751465100.5\tCxT2dns01\t10.0.0.7\t53533\t198.51.100.3\t53\tudp\t7\t0.0123\tevil.example.net\t1\tC_INTERNET\t28\tAAAA");
+  ok(/query=evil\.example\.net/.test(String(zdnsRtt?.message)),
+    `3do: the standard layout still reads the query (got ${JSON.stringify(zdnsRtt?.message)})`);
+  ok(/type=AAAA/.test(String(zdnsRtt?.message)),
+    `3do: …and its qtype_name (got ${JSON.stringify(zdnsRtt?.message)})`);
+  const zssl = parseLogLine(
+    "ssl\t1751465200.5\tCxT3ssl01\t10.0.0.8\t51000\t203.0.113.4\t443\tTLSv12\t-\t-\t-");
+  ok(!/sni=-/.test(String(zssl?.message)),
+    `3do: an absent SNI is absent, not "-" (got ${JSON.stringify(zssl?.message)})`);
+
+  // Sonatype: every optional field rendered as `?`, and the build verdict was
+  // reachable only by regexing the message.
+  const sona = parseLogLine(JSON.stringify({
+    applicationId: "payments-api", policyName: "Security-Critical", stage: "build" }));
+  ok(sona?.parserUsed === "parseSonatypeLifecycleJson",
+    `3do: the Sonatype record reaches its parser (got ${sona?.parserUsed})`);
+  ok(!/=\?/.test(String(sona?.message)),
+    `3do: no field the build event lacked is stated (got ${JSON.stringify(sona?.message)})`);
+  const sonaFull = parseLogLine(JSON.stringify({
+    applicationId: "payments-api", policyName: "Security-Critical", stage: "build",
+    componentName: "log4j-core-2.14.1.jar", threatLevel: 9, policyAction: "fail" }));
+  ok(/component=log4j-core-2\.14\.1\.jar/.test(String(sonaFull?.message)),
+    `3do: …and a component that IS present survives (got ${JSON.stringify(sonaFull?.message)})`);
+  ok(sonaFull?.action === "fail",
+    `3do: the build verdict lands in the verdict column (got ${sonaFull?.action})`);
+
+  // Kubeaudit: namespace is absent for cluster-scoped objects.
+  const kube = parseLogLine(JSON.stringify({
+    AuditResultName: "AllowPrivilegeEscalation", ResourceKind: "Deployment",
+    ResourceName: "webapp", Severity: "error" }));
+  ok(!/namespace=\?|on \?/.test(String(kube?.message)),
+    `3do: a cluster-scoped finding claims no namespace (got ${JSON.stringify(kube?.message)})`);
+  ok(/Deployment webapp/.test(String(kube?.message)),
+    `3do: …and still names what it found the finding on (got ${JSON.stringify(kube?.message)})`);
+
+  // Cofense (JSON): subject and phish_score are optional in the Triage payload.
+  const cof = parseLogLine(JSON.stringify({
+    report_id: 1234, threat_type: "Phishing", category: "Malicious", reporter: "a@b.com" }));
+  ok(cof?.parserUsed === "cofense-json",
+    `3do: the Cofense record reaches its parser (got ${cof?.parserUsed})`);
+  ok(!/subject="\?"|score=\?/.test(String(cof?.message)),
+    `3do: a report with no subject does not get one (got ${JSON.stringify(cof?.message)})`);
+  ok(/reporter=a@b\.com/.test(String(cof?.message)),
+    `3do: …and the reporter that IS present survives (got ${JSON.stringify(cof?.message)})`);
+
+  // The class itself. `-` is excluded here: it is a legitimate value in plenty
+  // of vendor grammars, and the Zeek assertions above pin it where it is not.
+  {
+    const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+    const PLACE = /\b([A-Za-z_][\w.-]{1,24})=(\?|unknown|n\/a|null|undefined)(?=\s|$)/gi;
+    const offenders: string[] = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+      for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+        const line = typeof c === "string" ? c : c?.line;
+        if (typeof line !== "string") continue;
+        if (/src_ip=203\.0\.113\.5[^\n]{0,40}dst_ip=10\.0\.0\.8/.test(line)) continue;
+        if (/"v1"|=v1\b|"x"/.test(line) || /^gen-/.test(String((c as any)?.label ?? ""))) continue;
+        let r: any; try { r = parseLogLine(line); } catch { continue; }
+        const m = String(r?.message ?? "");
+        for (const mm of m.matchAll(PLACE)) {
+          // The vendor's own placeholder, echoed — not one this parser invented.
+          const esc = mm[2].replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&");
+          if (new RegExp(`\\b${mm[1]}\\s*[=:]\\s*"?${esc}\\b`, "i").test(line)) continue;
+          offenders.push(`${r?.parserUsed}: ${mm[1]}=${mm[2]}`);
+        }
+      }
+    }
+    ok(offenders.length === 0,
+      `3do: no composed message fills an absent field with a placeholder (${[...new Set(offenders)].slice(0, 8).join(", ")})`);
   }
 }
 

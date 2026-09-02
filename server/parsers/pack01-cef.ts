@@ -3416,10 +3416,16 @@ export function parseZeek(line: string): NormalizedLog | null {
   // printed the literal string "undefined" into the message for every other
   // Zeek log type.
   const ep = (ip?: string, port?: string) => `${ip ?? "?"}${port ? `:${port}` : ""}`;
+  // Zeek writes an unset field as the single token "-" in every log type. Only
+  // the files branch honoured that, so ssl/dns/http emitted the null token as
+  // if it were a value — "query=-", "sni=-", a request line of "GET -". A
+  // placeholder printed as a value is worse than a missing field: it reads as
+  // a domain/URL to anything downstream that looks at the message.
+  const zk = (v?: string) => (v && v !== "-" ? v : "");
   let zeekMsg = "";
   if (logTypeResolved === "ssl") {
     const tlsVer = fields[off + 6];
-    const sni    = fields[off + 9] || "";  // server_name field
+    const sni    = zk(fields[off + 9]);  // server_name field
     zeekMsg = `zeek ssl: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
   } else if (logTypeResolved === "dns") {
     // dns.log has an extra trans_id column (off+7) that conn/ssl/http lack, so
@@ -3427,15 +3433,25 @@ export function parseZeek(line: string): NormalizedLog | null {
     // rtt) and the human-readable type qtype_name at off+13 (off+11 is
     // qclass_name). The old off+8/off+11 surfaced the RTT float and DNS class
     // instead of the queried domain — defeating the malicious-domain signal.
-    const query  = fields[off + 9]  || "";
-    const qtype  = fields[off + 13] || "";
+    //
+    // rtt is optional in practice: exporters that never compute it drop the
+    // column outright rather than writing the null token, which shifts the
+    // whole payload one to the LEFT and made off+9 land on qclass ("-"), so the
+    // queried domain — the entire reason to read dns.log — was replaced by a
+    // placeholder. rtt is an interval, so it is a number or "-" and never
+    // anything else; a token that is neither means the column is absent.
+    const rttTok = fields[off + 8] ?? "";
+    const dnsShift = /^(?:\d+(?:\.\d+)?|-)$/.test(rttTok) ? 0 : -1;
+    const query  = zk(fields[off + 9  + dnsShift]);
+    const qtype  = zk(fields[off + 13 + dnsShift]);
     zeekMsg = `zeek dns: ${ep(srcIp)} -> ${ep(dstIp)}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
   } else if (logTypeResolved === "http") {
-    const host = fields[off + 8] || "";
-    const uri  = fields[off + 9] || "";
-    zeekMsg = `zeek http: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)} ${httpMethod} ${host}${uri}`;
+    const host = zk(fields[off + 8]);
+    const uri  = zk(fields[off + 9]);
+    const target = `${host}${uri}`;
+    zeekMsg = `zeek http: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)} ${httpMethod}${target ? ` ${target}` : ""}`;
   } else if (logTypeResolved === "files") {
-    const clean = (v?: string) => (v && v !== "-" ? v : "");
+    const clean = zk;
     const carrier = clean(fields[off + 5]);
     const mime    = clean(fields[off + 8]);
     const fname   = clean(fields[off + 9]);

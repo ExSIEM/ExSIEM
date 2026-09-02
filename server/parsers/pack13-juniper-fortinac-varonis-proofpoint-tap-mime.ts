@@ -1421,7 +1421,11 @@ export function parseWindowsPowerShellEvent(line: string): NormalizedLog | null 
   // nothing the old message-based sweep could find (a UPN in `user`, a hash in
   // `path`) is lost. `_iocSweepText` bounds what the sweep sees at a
   // token-safe boundary — see its comment for the cost this trades against.
-  const psHeader = `PowerShell [EID ${eid}]: ${isSuspicious ? "SUSPICIOUS " : ""}${path ?? "script block"} user=${user ?? "?"}`;
+  // `user=?` was emitted whenever the record carried no principal at all — a
+  // key asserted with no value, which reads as an extraction failure rather
+  // than an absent field and matches any message search for `user=`. Omit the
+  // segment instead; the sibling 4104 renderer in pack15 already does.
+  const psHeader = `PowerShell [EID ${eid}]: ${isSuspicious ? "SUSPICIOUS " : ""}${path ?? "script block"}${user ? ` user=${user}` : ""}`;
   const psIocs = _extractIOCsFromMessage(scriptText ? `${psHeader} script=${_iocSweepText(scriptText)}` : psHeader);
   return {
     // Stamping new Date() discarded the real event time, so a replayed or spooled

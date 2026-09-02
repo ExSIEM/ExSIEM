@@ -1968,7 +1968,22 @@ export function parseSonatypeLifecycleJson(obj: any): NormalizedLog | null {
     source: "sonatype-lifecycle",
     level: (threatLevel ?? 0) >= 8 ? "error" : (threatLevel ?? 0) >= 4 ? "warn" : "info",
     category: "vulnerability",
-    message: `Sonatype Lifecycle: policy="${policyName}" app=${appId} stage=${stage ?? "?"} component=${componentName ?? "?"} threatLevel=${threatLevel ?? "?"} action=${policyAction ?? "?"}`,
+    // Every optional field used to render as `key=?` when absent. A key
+    // asserted with no value is not a smaller message, it is a false one: it
+    // matches a `component=`/`action=` message search and reads to an analyst
+    // as a failed extraction rather than a field the build event never had.
+    message: [
+      `Sonatype Lifecycle: policy="${policyName}"`,
+      `app=${appId}`,
+      stage ? `stage=${stage}` : "",
+      componentName ? `component=${componentName}` : "",
+      threatLevel !== undefined && threatLevel !== null ? `threatLevel=${threatLevel}` : "",
+      policyAction ? `action=${policyAction}` : "",
+    ].filter(Boolean).join(" "),
+    // policyAction is the verdict this build got — fail/warn/none. It is the
+    // one column a "which builds were blocked" query reads, and it was
+    // reachable only by regexing the message.
+    action: policyAction ? String(policyAction) : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSonatypeLifecycleJson",
   };
@@ -2037,7 +2052,15 @@ export function parseKubeauditJson(obj: any): NormalizedLog | null {
     source: "kubeaudit",
     level: sevMap[(severity ?? "warn").toLowerCase()] ?? "warn",
     category: "vulnerability",
-    message: `Kubeaudit: ${auditResult ?? "finding"} on ${resKind ?? "?"} ${resName ?? "?"} in namespace=${namespace ?? "?"}`,
+    // The guard admits a record with a kind but no name (or the reverse), and
+    // namespace is optional for cluster-scoped objects — each of those used to
+    // render as a literal `?`, so "on ? ? in namespace=?" claimed three
+    // extractions that were never in the record.
+    message: [
+      `Kubeaudit: ${auditResult ?? "finding"}`,
+      resKind || resName ? `on ${[resKind, resName].filter(Boolean).join(" ")}` : "",
+      namespace ? `in namespace=${namespace}` : "",
+    ].filter(Boolean).join(" "),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseKubeauditJson",
   };

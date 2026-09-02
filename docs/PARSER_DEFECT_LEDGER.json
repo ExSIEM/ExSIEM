@@ -2290,6 +2290,42 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "zeek-ssl-dns-http-printed-the-null-token-as-a-value",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zeek-dns-lost-the-query-when-the-rtt-column-was-absent",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sonatype-lifecycle-filled-absent-fields-with-question-marks",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sonatype-build-verdict-never-reached-the-action-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kubeaudit-claimed-a-namespace-for-cluster-scoped-findings",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cofense-reported-a-subject-line-of-question-mark",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

@@ -5,73 +5,16 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.1218.0] - 2026-09-02
 
-### The cloud IAM lanes
+### Fixed
 
-Last release's alert multiplicity rose from 1.43 to 1.44, because five newly
-firing cloud rules landed beside the broader IAM rules that already covered the
-same events. This is the other half of that.
+- **Zeek ssl/dns/http printed the null token as a value.** Zeek writes an unset field as `-` in every log type; only the files branch honoured that, so records emitted `sni=-`, `query=-` and an HTTP request line of `GET -`.
+- **zeek-dns lost the query when the `rtt` column was absent.** `dns.log`'s rtt is optional in practice — exporters that never compute it drop the column outright, shifting the payload one to the left so the query offset landed on `qclass`. The queried domain is the whole reason to read `dns.log`. rtt is an interval (a number or `-`, never anything else), so a token that is neither now signals the missing column; the standard layout is unchanged.
+- **Sonatype Lifecycle rendered every absent optional field as `?`**, and its `policyAction` — the build's verdict — reached no typed column, so "which builds were blocked" had to regex the message.
+- **Kubeaudit claimed a namespace for cluster-scoped findings**, which do not have one.
+- **Cofense reported `subject="?"`** — a phishing report whose subject line is a question mark — in both the syslog and Triage JSON parsers.
+- **The PowerShell 4104 renderer emitted `user=?`** for records that carry no principal, reading as a failed extraction rather than an absent field.
 
-**Three GCP rules fired on one `SetIamPolicy` carrying `allUsers`**, at two
-severities, saying the same thing. The two survivors now hold disjoint lanes:
-
-- a **public** principal (`allUsers`, `allAuthenticatedUsers`) belongs to
-  `GCP IAM Policy Overly Permissive Binding`;
-- a **privileged role granted to a named principal** belongs to
-  `GCP Privileged IAM Role Granted` — owner, editor, any role ending *admin*,
-  anything under `roles/iam.` or `roles/resourcemanager.`, and
-  `serviceAccountTokenCreator`, which is impersonation of every service account
-  in the project.
-
-That rule is renamed from `GCP IAM Policy Modified`, which promised any
-modification while only ever firing on a privileged or public grant.
-`GCP IAM Binding with Primitive Role` is retired into it — its owner/editor pair
-was already a subset of that list, at a lower severity.
-
-**`AWS IAM Policy Attached`** was a strict subset of the rule it retires into:
-one verb where that rule reads ten, at high where that rule is critical.
-
-**`AWS IAM User Created (Cloud Audit)`** existed only because two rules shared a
-name and one was **suffixed rather than merged**. Both fired on the same
-`CreateUser` — one high, one medium — so an onboarding raised two alerts
-disagreeing about how much it mattered. The survivor keeps **medium**:
-provisioning an IAM user is expected during onboarding and is worth reviewing,
-not paging.
-
-### The bench that could not see the fix
-
-Restoring the lane overlap and re-running the multiplicity bench prints **1.43
-either way**. One extra alert among ~1,046 detections is below the resolution of
-a mean shown to two decimals — a gate that reports the same number whether the
-defect is present or absent is not protection.
-
-**New invariant 856** asserts the lanes directly: a public IAM grant must match
-the public lane and *not* the named-principal lane. Shown to fail — restoring the
-overlap turns it red. The separation is carried by a `not_regex`, which is
-exactly the kind of thing a later edit deletes as redundant.
-
-**And an existing invariant was repointed rather than deleted.** It asserted that
-`cloudDetectionRules.ts` contains the privileged-policy test, and went red the
-moment `AWS IAM Policy Attached` was retired from that file — with the behaviour
-not merely intact but improved, since the rule it merged into reads ten privesc
-APIs at critical. It now asserts the behaviour exists *wherever that rule lives*,
-and is shown to still fail when the privileged-policy test is actually removed.
-Same mistake invariant 191 records: an assertion tied to where a behaviour lives
-fails on a move and says nothing about whether the behaviour survived.
-
-### A concern that did not reproduce
-
-A bucket opened to `allAuthenticatedUsers` looked like it would be missed, since
-the surviving bucket rule tests `contains allUsers` and one string is not a
-substring of the other. It is caught: the GCP parser normalises both principals
-to the same `allUsers` marker. Stated rather than "fixed".
-
-### Gates
-
-- Detection efficacy **1,133 → 1,137 scenarios**, all detected (floor 636).
-- Benign corpus **+2 decoys** — a named colleague granted Viewer, and
-  `ReadOnlyAccess` attached to a new hire. False-positive rate **0.00%**.
-- **Prose-chain ratchet 655 → 654**, shown to fail at 653.
-- Alert multiplicity **1.44 → 1.43** with coverage **1,042 → 1,046**.
+Gate `3do` pins each case and closes the class: no corpus record may produce a composed placeholder token the raw line did not already carry.
 
 ## [2.1217.0] - 2026-09-02
 
