@@ -43,7 +43,7 @@ export function EnhancedThemeToggle({ variant = "default", showLabel = false }: 
       <div className="fixed bottom-6 right-6 z-50">
         <Button
           onClick={toggleTheme}
-          className="h-14 w-14 rounded-full bg-white dark:bg-gray-800 shadow-2xl hover:shadow-3xl border-2 border-gray-200 dark:border-gray-600 hover:border-blue-400 dark:hover:border-yellow-400 transition-all duration-300 transform hover:scale-110"
+          className="h-14 w-14 rounded-full bg-background shadow-2xl hover:shadow-3xl border-2 border-border hover:border-primary transition-all duration-300 transform hover:scale-110"
           size="icon"
         >
           {theme === 'light' ? (
@@ -63,7 +63,7 @@ export function EnhancedThemeToggle({ variant = "default", showLabel = false }: 
       variant="outline"
       size="icon"
       onClick={toggleTheme}
-      className="h-10 w-10 border-2 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-all duration-200 shadow-sm"
+      className="h-10 w-10 border-2 bg-background border-border hover:bg-muted transition-all duration-200 shadow-sm"
     >
       {theme === 'light' ? (
         <Moon className="h-5 w-5 text-gray-700 dark:text-gray-200" />

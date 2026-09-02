@@ -90,6 +90,8 @@
     --accent-foreground: var(--accent-700);
     --destructive: 0 84% 55%;
     --destructive-foreground: 0 0% 100%;
+    --success: 145 65% 36%;
+    --success-foreground: 0 0% 100%;
     --border: 216 18% 86%;
     --input: 216 18% 86%;
     --ring: var(--accent-600);
@@ -109,14 +111,16 @@
     --chart-4: 43 100% 58%;
     --chart-5: 0 84% 58%;
 
-    /* Sidebar */
-    --sidebar-background: 222 47% 8%;
+    /* Sidebar — always dark in BOTH themes by design (defined only here in
+       :root). Values match the shell's long-standing #080d1c look so pointing
+       AppShell at these tokens is a no-op visually. */
+    --sidebar-background: 225 56% 7%;   /* #080d1c */
     --sidebar-foreground: 210 30% 88%;
     --sidebar-primary: var(--accent-500);
     --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 220 33% 16%;
+    --sidebar-accent: 222 40% 12%;      /* hover surface (≈ white/4% on #080d1c) */
     --sidebar-accent-foreground: 210 30% 88%;
-    --sidebar-border: 220 33% 16%;
+    --sidebar-border: 223 30% 13%;      /* ≈ white/6% composited on #080d1c */
     --sidebar-ring: var(--accent-500);
   }
 
@@ -126,7 +130,7 @@
     --foreground: 210 30% 91%;       /* #dce4ef */
     --card: 222 47% 8%;              /* #0d1525 */
     --card-foreground: 210 30% 91%;
-    --popover: 222 40% 10%;
+    --popover: 223 40% 11%;          /* one step above card so menus separate */
     --popover-foreground: 210 30% 91%;
     --primary: var(--accent-500);    /* soft cornflower — from the shared accent scale */
     --primary-foreground: 222 47% 5%;
@@ -138,8 +142,10 @@
     --accent-foreground: var(--accent-300);   /* lighter cornflower tint from the scale */
     --destructive: 0 84% 56%;
     --destructive-foreground: 0 0% 98%;
-    --border: 220 33% 17%;           /* #1a2a40 */
-    --input: 220 33% 17%;
+    --success: 145 60% 45%;
+    --success-foreground: 222 47% 5%;
+    --border: 221 32% 15%;           /* hairline: darker + slightly desaturated */
+    --input: 221 32% 15%;
     --ring: var(--accent-500);       /* soft cornflower (from the accent scale) */
 
     /* Severity tokens */
@@ -229,7 +235,7 @@
   .glow-red    { box-shadow: 0 0 14px hsl(var(--sev-critical) / 0.5); }
   .glow-orange { box-shadow: 0 0 14px hsl(var(--sev-high)     / 0.5); }
   .glow-blue   { box-shadow: 0 0 14px hsl(var(--primary)      / 0.5); }
-  .glow-green  { box-shadow: 0 0 14px hsl(145 70% 52%         / 0.5); }
+  .glow-green  { box-shadow: 0 0 14px hsl(var(--success) / 0.5); }
 
   /* Glassmorphism surfaces */
   .glass {
@@ -239,10 +245,10 @@
     border: 1px solid hsl(var(--border) / 0.6);
   }
   .glass-light {
-    background: rgba(255, 255, 255, 0.75);
+    background: hsl(var(--card) / 0.75);
     backdrop-filter: blur(14px) saturate(1.4);
     -webkit-backdrop-filter: blur(14px) saturate(1.4);
-    border: 1px solid rgba(0, 0, 0, 0.07);
+    border: 1px solid hsl(var(--border) / 0.7);
   }
 
   /* Pulse dot — live indicator */
@@ -252,8 +258,8 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: hsl(145 70% 52%);
-    box-shadow: 0 0 0 0 hsl(145 70% 52% / 0.5);
+    background: hsl(var(--success));
+    box-shadow: 0 0 0 0 hsl(var(--success) / 0.5);
     animation: pulse-ring 1.8s ease-out infinite;
     margin-right: 6px;
     vertical-align: middle;
@@ -261,7 +267,7 @@
 
   /* Gradient text */
   .gradient-text {
-    background: linear-gradient(135deg, hsl(var(--primary)), hsl(280 70% 66%));
+    background: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--chart-2)));
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -299,9 +305,9 @@
 
 /* ─── Keyframe animations ───────────────────────────────────────────────────── */
 @keyframes pulse-ring {
-  0%   { box-shadow: 0 0 0 0 hsl(145 70% 52% / 0.5); }
-  70%  { box-shadow: 0 0 0 8px hsl(145 70% 52% / 0); }
-  100% { box-shadow: 0 0 0 0 hsl(145 70% 52% / 0); }
+  0%   { box-shadow: 0 0 0 0 hsl(var(--success) / 0.5); }
+  70%  { box-shadow: 0 0 0 8px hsl(var(--success) / 0); }
+  100% { box-shadow: 0 0 0 0 hsl(var(--success) / 0); }
 }
 
 @keyframes pulse-slow {
@@ -337,10 +343,10 @@
   border-radius: 50%;
   flex-shrink: 0;
 }
-.status-dot.online    { background: hsl(145 70% 48%); box-shadow: 0 0 6px hsl(145 70% 48% / 0.5); }
-.status-dot.degraded  { background: hsl(43 96% 52%);  box-shadow: 0 0 6px hsl(43 96% 52%  / 0.5); }
-.status-dot.offline   { background: hsl(0 84% 56%);   box-shadow: 0 0 6px hsl(0 84% 56%   / 0.5); }
-.status-dot.idle      { background: hsl(215 18% 48%); }
+.status-dot.online    { background: hsl(var(--success));      box-shadow: 0 0 6px hsl(var(--success) / 0.5); }
+.status-dot.degraded  { background: hsl(var(--sev-medium));   box-shadow: 0 0 6px hsl(var(--sev-medium) / 0.5); }
+.status-dot.offline   { background: hsl(var(--sev-critical)); box-shadow: 0 0 6px hsl(var(--sev-critical) / 0.5); }
+.status-dot.idle      { background: hsl(var(--muted-foreground)); }
 
 /* ─── Recharts overrides — tighter, darker ──────────────────────────────────── */
 .recharts-wrapper,

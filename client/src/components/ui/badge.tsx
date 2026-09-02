@@ -28,9 +28,9 @@ const badgeVariants = cva(
           "border-transparent bg-[hsl(var(--sev-info)/0.12)] text-[hsl(var(--sev-info))]",
         /* Status variants */
         success:
-          "border-transparent bg-[hsl(145_70%_50%/0.15)] text-[hsl(145,70%,45%)] dark:text-[hsl(145,70%,55%)]",
+          "border-transparent bg-success/15 text-success",
         warning:
-          "border-transparent bg-[hsl(43_96%_52%/0.15)] text-[hsl(43,96%,42%)] dark:text-[hsl(43,96%,58%)]",
+          "border-transparent bg-[hsl(var(--sev-medium)/0.15)] text-[hsl(var(--sev-medium))]",
         ghost:
           "border-transparent bg-muted/60 text-muted-foreground",
       },

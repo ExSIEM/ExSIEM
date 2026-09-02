@@ -111,14 +111,14 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
     <nav
       className={cn(
         "flex flex-col h-full overflow-y-auto overflow-x-hidden",
-        "bg-[#080d1c] border-r border-white/[0.06]",
+        "bg-sidebar border-r border-sidebar-border",
         "transition-all duration-200 ease-in-out",
         collapsed ? "w-14" : "w-56",
       )}
     >
       {/* Logo */}
       <div className={cn(
-        "flex items-center h-12 shrink-0 border-b border-white/[0.06]",
+        "flex items-center h-12 shrink-0 border-b border-sidebar-border",
         collapsed ? "justify-center px-0" : "px-4 gap-2",
       )}>
         {branding?.logoUrl ? (
@@ -186,7 +186,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
                 <span className="truncate">{section.label}</span>
               </button>
             )}
-            {collapsed && <div className="my-1 mx-2 border-t border-white/[0.05]" />}
+            {collapsed && <div className="my-1 mx-2 border-t border-sidebar-border" />}
             {!sectionFolded && section.items.map((item) => {
               const isActive = location === item.href || location.startsWith(item.href + "/");
               const isCriticalBadge = item.badge === "critical";
@@ -199,7 +199,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
                       collapsed ? "justify-center h-9 w-9 mx-auto" : "h-8 px-2.5",
                       isActive
                         ? "bg-sky-500/10 text-sky-400"
-                        : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+                        : "text-slate-400 hover:bg-sidebar-accent hover:text-slate-200",
                     )}
                     title={collapsed ? item.label : undefined}
                   >
@@ -280,7 +280,7 @@ function GrantedTenantSwitcher() {
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 gap-1.5 px-2 text-xs text-gray-600 dark:text-slate-300 hover:text-gray-900 dark:hover:text-white max-w-[180px]"
+          className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground max-w-[180px]"
           title="Customer tenant view (granted)"
           data-testid="granted-tenant-switcher"
         >
@@ -289,7 +289,7 @@ function GrantedTenantSwitcher() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56 max-h-80 overflow-y-auto">
-        <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-slate-500">
+        <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           Tenant view
         </div>
         <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply(""); }}>
@@ -339,7 +339,7 @@ function TenantSwitcher() {
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 gap-1.5 px-2 text-xs text-gray-600 dark:text-slate-300 hover:text-gray-900 dark:hover:text-white max-w-[180px]"
+          className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground max-w-[180px]"
           title="Tenant view (superadmin)"
         >
           <Building2 className="h-3.5 w-3.5 shrink-0" />
@@ -347,7 +347,7 @@ function TenantSwitcher() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56 max-h-80 overflow-y-auto">
-        <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-slate-500">
+        <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           Tenant view
         </div>
         <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply("all"); }}>
@@ -406,20 +406,20 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
     : location.slice(1).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 px-3 bg-white dark:bg-[#070b14] border-b border-gray-200 dark:border-white/[0.07]">
+    <header className="flex h-12 shrink-0 items-center gap-3 px-3 bg-background border-b border-border">
       {/* Sidebar toggle */}
       <Button
         variant="ghost"
         size="icon-sm"
         onClick={toggle}
         aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        className="text-gray-500 dark:text-slate-500 hover:text-gray-900 dark:hover:text-white shrink-0"
+        className="text-muted-foreground hover:text-foreground shrink-0"
       >
         {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
       </Button>
 
       {/* Page label */}
-      <span className="text-sm font-semibold text-gray-700 dark:text-slate-300 tracking-wide truncate">
+      <span className="text-sm font-semibold text-foreground/80 tracking-wide truncate">
         {pageLabel}
       </span>
 
@@ -444,7 +444,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           size="icon-sm"
           onClick={onRefresh}
           aria-label="Refresh all data"
-          className="text-gray-400 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white"
+          className="text-muted-foreground hover:text-foreground"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", isRefreshing && "animate-spin")} />
         </Button>
@@ -456,7 +456,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
             className="relative flex items-center"
             aria-label={`SIEM alerts — ${systemStatus?.recentAlerts ?? 0} recent`}
           >
-            <Bell className="h-4 w-4 text-gray-400 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white transition-colors" />
+            <Bell className="h-4 w-4 text-muted-foreground hover:text-foreground transition-colors" />
             <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-500" />
           </Link>
         )}
@@ -480,10 +480,10 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-52">
             <div className="px-2 py-1.5">
-              <p className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
+              <p className="text-xs font-medium text-foreground truncate">
                 {(user as { email?: string } | undefined)?.email ?? "User"}
               </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 capitalize">{roleLabel}</p>
+              <p className="text-xs text-muted-foreground capitalize">{roleLabel}</p>
             </div>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
@@ -590,7 +590,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <ShellContext.Provider value={{ collapsed, toggle }}>
-      <div className="flex h-screen w-full overflow-hidden bg-gray-50 dark:bg-[#070b14]">
+      <div className="flex h-screen w-full overflow-hidden bg-background">
         <Sidebar collapsed={collapsed} criticalCount={criticalCount} branding={branding} />
         <div className="flex flex-col flex-1 min-w-0">
           <TopBar
@@ -601,7 +601,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           />
           {/* Dashboard tab strip — renders only on dashboard routes */}
           <DashboardTabs />
-          <main className="flex-1 overflow-y-auto bg-gray-50 dark:bg-[#070b14]">
+          <main className="flex-1 overflow-y-auto bg-background">
             {children}
           </main>
         </div>

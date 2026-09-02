@@ -10,7 +10,7 @@ export function ThemeToggle() {
       variant="outline"
       size="icon"
       onClick={toggleTheme}
-      className="h-10 w-10 border-2 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-all duration-200 shadow-sm"
+      className="h-10 w-10 border-2 bg-background border-border hover:bg-muted transition-all duration-200 shadow-sm"
     >
       {theme === 'light' ? (
         <Moon className="h-5 w-5 text-gray-700 dark:text-gray-200" />

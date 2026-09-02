@@ -6280,6 +6280,19 @@ it (pnpm enforces this and tells you to upgrade rather than failing obscurely). 
 > theme-color meta and PWA manifest now match the dark canvas (`#070b14`) instead of
 > the old red `#dc2626`. Enforced by `tests/ui-theme-foundation.test.ts`.
 
+> **The `--sidebar-*` token group now actually drives the shell.** It was defined and
+> wired into Tailwind but dead: `AppShell`/`SIEMNavigation` hardcoded `bg-[#080d1c]`
+> and per-mode gray pairs. The shell now runs on `bg-sidebar`/`bg-background`/
+> `border-border`/`text-muted-foreground` (token values were set to match the previous
+> look, so the switch itself changed nothing visually), a `--success` token pair
+> replaced the scattered hardcoded greens (button/badge success variants, status
+> dots, glow/pulse utilities), and the dark theme gained a real elevation ladder
+> (canvas 5% → card 8% → popover 11%) with hairline borders. Overlay-bearing shadcn
+> primitives (dialog, popover, select, dropdown, input…) dropped their literal
+> `bg-white dark:bg-gray-*` pairs for `bg-card`/`bg-popover`/`bg-background` tokens.
+> Also enforced by `tests/ui-theme-foundation.test.ts` — including that the shell
+> stays free of arbitrary `[#hex]` classes.
+
 The UI accent (buttons, links, focus rings, active nav, badges, chart accents) is
 driven by a **single source of truth** — an 11-step accent scale — so you can
 recolor the whole app, both light and dark themes and every page, from one place.

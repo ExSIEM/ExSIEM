@@ -67,6 +67,34 @@ console.log("\n=== fonts are shipped, not merely requested ===");
     "the Inter package is actually installed (woff2 payload present)");
 }
 
+console.log("\n=== the app shell runs on tokens, not literal hex ===");
+{
+  // The --sidebar-* token group was dead code for its whole life: defined in
+  // index.css, wired into tailwind, and never used — the shell hardcoded
+  // bg-[#080d1c] instead. Tokenizing the shell is what makes "recolor the app
+  // from index.css" true for STRUCTURE (surfaces/elevation), not just hue.
+  for (const f of ["client/src/components/AppShell.tsx", "client/src/components/SIEMNavigation.tsx"]) {
+    const src = read(f);
+    const hex = src.match(/\[#[0-9a-fA-F]{3,8}\]/g) ?? [];
+    ok(hex.length === 0, `${f.split("/").pop()} contains no arbitrary [#hex] classes${hex.length ? `  [${hex.slice(0, 3).join(", ")}]` : ""}`);
+    ok(!/\bbg-white\b/.test(src), `${f.split("/").pop()} contains no bg-white`);
+  }
+  const shell = read("client/src/components/AppShell.tsx");
+  ok(shell.includes("bg-sidebar") && shell.includes("border-sidebar-border"),
+    "AppShell actually uses the sidebar token group (bg-sidebar / border-sidebar-border)");
+  // Self-defense: tests/dashboard-section-nav.test.ts pins this exact source
+  // expression — a tokenization sweep must never rewrite it.
+  ok(shell.includes('sectionFolded && containsActive ? "text-sky-400"'),
+    "the folded-active nav expression pinned by dashboard-section-nav is intact");
+  const css = read("client/src/index.css");
+  ok(/--sidebar-background:\s*225 56% 7%/.test(css),
+    "sidebar tokens match the shell's long-standing #080d1c look (tokenization was a visual no-op)");
+  ok(/--success:/.test(css) && read("tailwind.config.ts").includes('success: {'),
+    "a --success token pair exists and is wired into tailwind (the untokenized greens are retired)");
+  const leaks = css.match(/hsl\(145 70% \d+%/g) ?? [];
+  ok(leaks.length === 0, `index.css utilities carry no hardcoded success-green HSL${leaks.length ? `  [${leaks.length} left]` : ""}`);
+}
+
 console.log("\n=== brand meta agrees with the dark canvas ===");
 {
   const html = read("client/index.html");

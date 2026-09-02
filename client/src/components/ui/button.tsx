@@ -11,7 +11,7 @@ const buttonVariants = cva(
         default:
           "bg-primary text-primary-foreground shadow-sm hover:bg-primary/85 active:scale-[0.97]",
         destructive:
-          "bg-destructive/15 text-destructive border border-destructive/30 hover:bg-destructive hover:text-white active:scale-[0.97]",
+          "bg-destructive/15 text-destructive border border-destructive/30 hover:bg-destructive hover:text-destructive-foreground active:scale-[0.97]",
         outline:
           "border border-border bg-transparent text-foreground hover:bg-muted/60 active:scale-[0.97]",
         secondary:
@@ -22,9 +22,9 @@ const buttonVariants = cva(
           "text-primary underline-offset-4 hover:underline p-0 h-auto",
         /* New variants for SIEM context */
         danger:
-          "bg-destructive text-white shadow-sm hover:bg-destructive/85 active:scale-[0.97]",
+          "bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/85 active:scale-[0.97]",
         success:
-          "bg-[hsl(145_70%_40%)] text-white shadow-sm hover:bg-[hsl(145_70%_35%)] active:scale-[0.97]",
+          "bg-success text-success-foreground shadow-sm hover:bg-success/85 active:scale-[0.97]",
         subtle:
           "bg-muted/50 text-muted-foreground border border-border/50 hover:bg-muted hover:text-foreground active:scale-[0.97]",
       },
