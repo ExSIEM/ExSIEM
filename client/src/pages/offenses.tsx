@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
 import { OffenseKillChain } from "@/components/OffenseKillChain";
 
@@ -182,7 +183,7 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
       case "anomaly": return <Activity className="h-4 w-4 text-purple-500" />;
       case "ioc_match": return <Shield className="h-4 w-4 text-orange-500" />;
       case "log": return <FileText className="h-4 w-4 text-blue-500" />;
-      default: return <Clock className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
+      default: return <Clock className="h-4 w-4 text-muted-foreground" />;
     }
   };
 
@@ -201,7 +202,7 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
       case "critical": return "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200";
       case "high": return "bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200";
       case "medium": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200";
-      default: return "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200";
+      default: return "bg-muted text-foreground/80";
     }
   };
 
@@ -294,11 +295,11 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
 
   const verdictColor = (v: string) => {
     switch (v) {
-      case "HIGH RISK": return "bg-red-500 text-white";
-      case "SUSPICIOUS": return "bg-orange-500 text-white";
-      case "LOW RISK": return "bg-yellow-500 text-gray-900";
-      case "CLEAN": return "bg-green-500 text-white";
-      default: return "bg-gray-500 text-white";
+      case "HIGH RISK": return "bg-red-500 text-foreground";
+      case "SUSPICIOUS": return "bg-orange-500 text-foreground";
+      case "LOW RISK": return "bg-yellow-500 text-yellow-950";
+      case "CLEAN": return "bg-green-500 text-foreground";
+      default: return "bg-gray-500 text-foreground";
     }
   };
 
@@ -994,13 +995,13 @@ export default function OffensesPage() {
     action_taken:  "bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-300",
     decision:      "bg-purple-100 text-purple-800 dark:bg-purple-950/40 dark:text-purple-300",
     communication: "bg-cyan-100 text-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-300",
-    technical:     "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200",
-    general:       "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200",
+    technical:     "bg-muted text-foreground/80",
+    general:       "bg-muted text-foreground/80",
   };
 
   const getNoteTypeColor = (type: string) =>
     NOTE_TYPE_COLORS[(type || "general").toLowerCase()] ??
-    "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200";
+    "bg-muted text-foreground/80";
 
   const getPriorityColor = (priority: string) => {
     switch (priority) {
@@ -1022,7 +1023,7 @@ export default function OffensesPage() {
       case "high": return "text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 border-orange-200 dark:border-orange-900";
       case "medium": return "text-yellow-600 dark:text-yellow-400 bg-yellow-50 dark:bg-yellow-950/40 border-yellow-200 dark:border-yellow-900";
       case "low": return "text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/40 border-green-200 dark:border-green-900";
-      default: return "text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700";
+      default: return "text-muted-foreground bg-muted border-border";
     }
   };
 
@@ -1113,10 +1114,10 @@ export default function OffensesPage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex items-center justify-center py-24">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading offenses...</p>
+          <p className="mt-4 text-muted-foreground">Loading offenses...</p>
         </div>
       </div>
     );
@@ -1124,7 +1125,7 @@ export default function OffensesPage() {
 
   if (offensesError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex items-center justify-center py-24">
         <div className="text-center">
           <p className="text-red-500 text-lg">Failed to load offenses. Please refresh the page.</p>
         </div>
@@ -1134,7 +1135,7 @@ export default function OffensesPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="bg-background">
         {/* Header */}
         <SIEMNavigation
           title="Security Offenses" 
@@ -1147,14 +1148,14 @@ export default function OffensesPage() {
           </Button>
         </SIEMNavigation>
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <PageContainer>
           {/* Search and Filters */}
           <Card className="mb-6">
             <CardContent className="p-6">
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <div className="md:col-span-2">
                   <div className="relative">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
+                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
                       placeholder="Search by ID, title, description, or category…"
                       value={searchQuery}
@@ -1273,7 +1274,7 @@ export default function OffensesPage() {
                 {filteredOffenses.map((offense: Offense) => (
                   <div 
                     key={offense.id}
-                    className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors"
+                    className="border rounded-lg p-4 hover:bg-muted cursor-pointer transition-colors"
                     onClick={() => openOffenseDetail(offense)}
                   >
                     <div className="flex items-start justify-between">
@@ -1376,8 +1377,8 @@ export default function OffensesPage() {
               
                 {filteredOffenses.length === 0 && (
                   <div className="text-center py-12">
-                    <AlertTriangle className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
-                    <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+                    <AlertTriangle className="mx-auto h-12 w-12 text-muted-foreground mb-4" />
+                    <h3 className="text-lg font-medium text-foreground mb-2">
                       No Offenses Found
                     </h3>
                     <p className="text-gray-600 dark:text-gray-300 max-w-md mx-auto">
@@ -1392,7 +1393,7 @@ export default function OffensesPage() {
               {/* Pagination — page through the full filtered set instead of
                   loading it all (thousands of offenses stay responsive). */}
               {totalOffenses > 0 && (
-                <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+                <div className="flex items-center justify-between border-t border-border pt-4 mt-4">
                   <p className="text-sm text-muted-foreground">
                     Showing {offensePage * OFFENSES_PAGE_SIZE + 1}–{Math.min((offensePage + 1) * OFFENSES_PAGE_SIZE, totalOffenses)} of {totalOffenses.toLocaleString()}
                   </p>
@@ -1754,7 +1755,7 @@ export default function OffensesPage() {
                       )}
                       {!artifactsError && (!offenseArtifacts || offenseArtifacts.length === 0) && (
                         <div className="text-center py-8">
-                          <Target className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
+                          <Target className="mx-auto h-8 w-8 text-muted-foreground mb-2" />
                           <p className="text-sm text-muted-foreground">No artifacts found for this offense</p>
                         </div>
                       )}
@@ -1785,7 +1786,7 @@ export default function OffensesPage() {
                               <Badge variant="outline">Threat: {log.threatScore}%</Badge>
                             )}
                           </div>
-                          <p className="text-sm font-mono bg-gray-100 dark:bg-gray-800 p-2 rounded">
+                          <p className="text-sm font-mono bg-muted p-2 rounded">
                             {log.message}
                           </p>
                           <div className="text-sm text-muted-foreground mt-2">
@@ -1796,7 +1797,7 @@ export default function OffensesPage() {
                     
                       {(!offenseLogs || offenseLogs.length === 0) && (
                         <div className="text-center py-8">
-                          <FileText className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
+                          <FileText className="mx-auto h-8 w-8 text-muted-foreground mb-2" />
                           <p className="text-sm text-muted-foreground">No logs associated with this offense</p>
                         </div>
                       )}
@@ -1930,7 +1931,7 @@ export default function OffensesPage() {
                                   {getAttachmentsForNote(note.id).map((attachment: NoteAttachment) => (
                                     <div
                                       key={attachment.id}
-                                      className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-800 rounded-lg"
+                                      className="flex items-center justify-between p-2 bg-muted rounded-lg"
                                       data-testid={`attachment-${attachment.id}`}
                                     >
                                       <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -2034,9 +2035,9 @@ export default function OffensesPage() {
                           </div>
                         )}
 
-                        <div className="bg-gray-50 dark:bg-gray-800/60 border dark:border-gray-700 rounded-lg p-6" data-testid="ai-summary-content">
+                        <div className="bg-muted/50 border rounded-lg p-6" data-testid="ai-summary-content">
                           <div className="prose prose-sm dark:prose-invert max-w-none">
-                            <div className="whitespace-pre-wrap text-gray-800 dark:text-gray-100">{aiSummary.summary}</div>
+                            <div className="whitespace-pre-wrap text-foreground">{aiSummary.summary}</div>
                           </div>
                         </div>
 
@@ -2429,7 +2430,7 @@ export default function OffensesPage() {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );

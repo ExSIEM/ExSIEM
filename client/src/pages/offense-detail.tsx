@@ -24,6 +24,7 @@ import { apiJson, apiRequest } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   AreaChart,
   Area,
@@ -216,19 +217,19 @@ function KillChainStrip({ offense }: { offense: Offense }) {
   const highestActiveIdx = KILL_CHAIN_STAGES.length - 1 - lastActiveIdx;
 
   const sevColor = offense.severity === "critical"
-    ? "bg-red-600 text-white border-red-700 shadow-red-500/50"
+    ? "bg-red-600 text-foreground border-red-700 shadow-red-500/50"
     : offense.severity === "high"
-    ? "bg-orange-500 text-white border-orange-600 shadow-orange-400/50"
-    : "bg-yellow-500 text-gray-900 border-yellow-600 shadow-yellow-400/50";
+    ? "bg-orange-500 text-foreground border-orange-600 shadow-orange-400/50"
+    : "bg-yellow-500 text-yellow-950 border-yellow-600 shadow-yellow-400/50";
 
   return (
-    <Card className="border-0 bg-gray-900 dark:bg-gray-950 shadow-xl mb-4">
+    <Card className="border-0 bg-card dark:bg-background shadow-xl mb-4">
       <CardContent className="py-4 px-6">
         {/* Say where the highlighting comes from. Without this line the strip
             reads as observed attacker progression; it is an inference from the
             offense CATEGORY alone, and when the category implies nothing the
             strip says so rather than defaulting to Delivery + Exploit. */}
-        <p className="text-[11px] text-gray-500 mb-2">
+        <p className="text-[11px] text-muted-foreground mb-2">
           {activeStages.length
             ? `Kill-chain position inferred from the offense category (${offense.category || "uncategorized"}) — not from observed events.`
             : "No kill-chain position can be inferred: the offense category does not map to a stage, and no stage is derived from event evidence."}
@@ -247,27 +248,27 @@ function KillChainStrip({ offense }: { offense: Offense }) {
                       ? `${sevColor} shadow-lg scale-105`
                       : isPast
                       ? "bg-green-900/40 text-green-400 border-green-700"
-                      : "bg-gray-800 text-gray-500 dark:text-gray-400 border-gray-700"
+                      : "bg-muted text-muted-foreground border-border"
                   }`}
                 >
                   {isPast && !isActive && (
                     <CheckCircle className="h-3 w-3 text-green-400 flex-shrink-0" />
                   )}
                   {isActive && (
-                    <div className="h-2 w-2 rounded-full bg-white animate-pulse flex-shrink-0" />
+                    <div className="h-2 w-2 rounded-full bg-foreground animate-pulse flex-shrink-0" />
                   )}
                   <span className="whitespace-nowrap">{stage.short}</span>
                 </div>
                 {idx < KILL_CHAIN_STAGES.length - 1 && (
                   <div className={`w-4 h-px flex-shrink-0 ${
-                    idx < highestActiveIdx ? "bg-green-700" : "bg-gray-700"
+                    idx < highestActiveIdx ? "bg-green-700" : "bg-muted"
                   }`} />
                 )}
               </div>
             );
           })}
         </div>
-        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Cyber Kill Chain — Active stage highlighted</p>
+        <p className="text-xs text-muted-foreground mt-2">Cyber Kill Chain — Active stage highlighted</p>
       </CardContent>
     </Card>
   );
@@ -335,7 +336,7 @@ function RiskGauge({ score }: { score: number }) {
           {clamp}
         </text>
       </svg>
-      <span className="text-xs text-gray-400 -mt-1">Risk Score</span>
+      <span className="text-xs text-muted-foreground -mt-1">Risk Score</span>
     </div>
   );
 }
@@ -453,13 +454,13 @@ interface TooltipPayloadItem {
 function TimelineTooltip({ active, payload, label }: { active?: boolean; payload?: TooltipPayloadItem[]; label?: string }) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="bg-gray-900 border border-gray-700 rounded-lg p-3 shadow-xl">
-      <p className="text-gray-300 text-xs font-medium mb-2">{label}</p>
+    <div className="bg-card border border-border rounded-lg p-3 shadow-xl">
+      <p className="text-foreground/80 text-xs font-medium mb-2">{label}</p>
       {payload.map((p) => (
         <div key={p.name} className="flex items-center gap-2 text-xs">
           <div className="w-2 h-2 rounded-full" style={{ backgroundColor: p.color }} />
-          <span className="text-gray-400 capitalize">{p.name}:</span>
-          <span className="text-white font-medium">{p.value}</span>
+          <span className="text-muted-foreground capitalize">{p.name}:</span>
+          <span className="text-foreground font-medium">{p.value}</span>
         </div>
       ))}
     </div>
@@ -471,8 +472,8 @@ function AttackTimeline({ offense }: { offense: Offense }) {
   if (!data) {
     return (
       <div className="h-[220px] flex flex-col items-center justify-center gap-1 text-center px-6">
-        <p className="text-sm text-gray-400">No linked event evidence is available for this offense.</p>
-        <p className="text-xs text-gray-500">
+        <p className="text-sm text-muted-foreground">No linked event evidence is available for this offense.</p>
+        <p className="text-xs text-muted-foreground">
           The timeline is built from the offense's linked logs. This offense has none, so there is nothing to plot.
         </p>
       </div>
@@ -637,8 +638,8 @@ function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
 
   if (artifacts.length === 0) {
     return (
-      <div className="h-[350px] rounded-lg border border-gray-800 bg-gray-950 flex items-center justify-center">
-        <div className="text-center text-gray-500 dark:text-gray-400">
+      <div className="h-[350px] rounded-lg border border-border bg-background flex items-center justify-center">
+        <div className="text-center text-muted-foreground">
           <Network className="h-10 w-10 mx-auto mb-2 opacity-30" />
           <p className="text-sm">No artifacts mapped yet.</p>
           <p className="text-xs mt-1">Add artifacts to visualize the attack path.</p>
@@ -648,7 +649,7 @@ function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
   }
 
   return (
-    <div className="h-[350px] rounded-lg overflow-hidden border border-gray-800">
+    <div className="h-[350px] rounded-lg overflow-hidden border border-border">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -658,10 +659,10 @@ function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
         fitView
         fitViewOptions={{ padding: 0.2 }}
         attributionPosition="bottom-left"
-        className="bg-gray-950"
+        className="bg-background"
       >
-        <Background color="#1f2937" gap={20} size={1} />
-        <Controls className="!bg-gray-800 !border-gray-700" />
+        <Background color="hsl(var(--border))" gap={20} size={1} />
+        <Controls className="!bg-muted !border-border" />
       </ReactFlow>
     </div>
   );
@@ -669,14 +670,16 @@ function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
 
 // ─── Threat Breakdown Pie ─────────────────────────────────────────────────────
 
+// Artifact-type colors ride the chart tokens so they follow the theme like
+// every other data encoding (see client/src/lib/chartTheme.ts).
 const ARTIFACT_COLORS: Record<string, string> = {
-  ip_address: "#3b82f6",
-  hash: "#a855f7",
-  domain: "#22c55e",
-  email: "#f59e0b",
-  user_account: "#14b8a6",
-  url: "#6366f1",
-  hostname: "#64748b",
+  ip_address: "hsl(var(--chart-1))",
+  hash: "hsl(var(--chart-2))",
+  domain: "hsl(var(--chart-5))",
+  email: "hsl(var(--chart-3))",
+  user_account: "hsl(var(--chart-8))",
+  url: "hsl(var(--chart-10))",
+  hostname: "hsl(var(--muted-foreground))",
 };
 
 const ARTIFACT_LABELS: Record<string, string> = {
@@ -712,7 +715,7 @@ function ThreatBreakdownPie({ artifacts }: { artifacts: OffenseArtifact[] }) {
 
   if (data.length === 0) {
     return (
-      <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400">
+      <div className="h-48 flex items-center justify-center text-muted-foreground">
         <div className="text-center">
           <Shield className="h-8 w-8 mx-auto mb-2 opacity-40" />
           <p className="text-sm">No artifacts found</p>
@@ -748,8 +751,8 @@ function ThreatBreakdownPie({ artifacts }: { artifacts: OffenseArtifact[] }) {
         </PieChart>
       </ResponsiveContainer>
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-8 text-center pointer-events-none">
-        <p className="text-2xl font-bold text-white">{total}</p>
-        <p className="text-xs text-gray-400">Artifacts</p>
+        <p className="text-2xl font-bold text-foreground">{total}</p>
+        <p className="text-xs text-muted-foreground">Artifacts</p>
       </div>
     </div>
   );
@@ -807,17 +810,17 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
 
   if (narrativeLoading) {
     return (
-      <Card className="bg-gray-900 border-purple-800/40 shadow-lg shadow-purple-900/10">
+      <Card className="bg-card border-purple-800/40 shadow-lg shadow-purple-900/10">
         <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
             <Brain className="h-4 w-4 text-purple-400" />
             AI Incident Narrative
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
-          <Skeleton className="h-4 w-full bg-gray-800" />
-          <Skeleton className="h-4 w-3/4 bg-gray-800" />
-          <Skeleton className="h-4 w-1/2 bg-gray-800" />
+          <Skeleton className="h-4 w-full bg-muted" />
+          <Skeleton className="h-4 w-3/4 bg-muted" />
+          <Skeleton className="h-4 w-1/2 bg-muted" />
         </CardContent>
       </Card>
     );
@@ -825,9 +828,9 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
 
   if (!narrativeNote) {
     return (
-      <Card className="bg-gray-900 border-purple-800/40 shadow-lg shadow-purple-900/10">
+      <Card className="bg-card border-purple-800/40 shadow-lg shadow-purple-900/10">
         <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
             <Brain className="h-4 w-4 text-purple-400" />
             AI Incident Narrative
           </CardTitle>
@@ -840,7 +843,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                 <Brain className="h-4 w-4 absolute inset-0 m-auto text-purple-300" />
               </div>
               <p className="text-sm text-purple-300 animate-pulse">Queued — narrative generating in background…</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              <p className="text-xs text-muted-foreground mt-1">
                 Checking for the result every 5 seconds, for up to a minute.
               </p>
             </div>
@@ -852,7 +855,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                   <p className="text-sm text-amber-300">
                     No narrative came back within a minute.
                   </p>
-                  <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
+                  <p className="text-xs text-muted-foreground mt-1 max-w-md mx-auto">
                     Generation runs in the background against the AI model assigned to this tenant. The usual cause is
                     that no model is enabled, or its endpoint or API key cannot be reached — check{" "}
                     <Link href="/ai-models">
@@ -862,7 +865,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                   </p>
                 </div>
               ) : (
-                <p className="text-sm text-gray-400 mb-3">
+                <p className="text-sm text-muted-foreground mb-3">
                   No narrative yet. Generate a structured AI analysis of this offense.
                 </p>
               )}
@@ -872,7 +875,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                   generateNarrative.mutate();
                 }}
                 disabled={generateNarrative.isPending}
-                className="bg-purple-700 hover:bg-purple-600 text-white"
+                className="bg-purple-700 hover:bg-purple-600 text-zinc-50"
                 size="sm"
                 data-testid="generate-narrative"
               >
@@ -895,9 +898,9 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
   const lines = (narrativeNote.content ?? "").split("\n");
 
   return (
-    <Card className="bg-gray-900 border-purple-700/50 shadow-lg shadow-purple-900/20">
+    <Card className="bg-card border-purple-700/50 shadow-lg shadow-purple-900/20">
       <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+        <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
           <Brain className="h-4 w-4 text-purple-400" />
           AI Incident Narrative
           <Badge className="ml-2 bg-purple-900/60 text-purple-300 border-purple-700 text-xs border">
@@ -909,7 +912,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
               variant="ghost"
               onClick={() => generateNarrative.mutate()}
               disabled={generateNarrative.isPending}
-              className="text-gray-500 dark:text-gray-400 hover:text-gray-300 text-xs h-6 px-2"
+              className="text-muted-foreground hover:text-foreground/80 text-xs h-6 px-2"
               title="Regenerate narrative"
             >
               {generateNarrative.isPending ? (
@@ -921,13 +924,13 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
             </Button>
             <button
               onClick={() => setExpanded(!expanded)}
-              className="text-gray-500 dark:text-gray-400 hover:text-gray-300"
+              className="text-muted-foreground hover:text-foreground/80"
             >
               {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </button>
           </div>
         </CardTitle>
-        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+        <p className="text-xs text-muted-foreground mt-1">
           Generated {narrativeNote.createdAt && !isNaN(new Date(narrativeNote.createdAt).getTime()) ? new Date(narrativeNote.createdAt).toLocaleString() : "—"}
         </p>
       </CardHeader>
@@ -949,7 +952,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                 return (
                   <div key={idx} className="flex items-start gap-2 ml-2 mb-1">
                     <span className="text-red-400 text-xs font-bold shrink-0 mt-0.5">IMMEDIATE</span>
-                    <p className="text-xs text-gray-300">{line.replace(/^- 🔴 IMMEDIATE: /, "")}</p>
+                    <p className="text-xs text-foreground/80">{line.replace(/^- 🔴 IMMEDIATE: /, "")}</p>
                   </div>
                 );
               }
@@ -957,7 +960,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                 return (
                   <div key={idx} className="flex items-start gap-2 ml-2 mb-1">
                     <span className="text-orange-400 text-xs font-bold shrink-0 mt-0.5">URGENT</span>
-                    <p className="text-xs text-gray-300">{line.replace(/^- 🟠 URGENT: /, "")}</p>
+                    <p className="text-xs text-foreground/80">{line.replace(/^- 🟠 URGENT: /, "")}</p>
                   </div>
                 );
               }
@@ -965,7 +968,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                 return (
                   <div key={idx} className="flex items-start gap-2 ml-2 mb-1">
                     <span className="text-yellow-400 text-xs font-bold shrink-0 mt-0.5">STANDARD</span>
-                    <p className="text-xs text-gray-300">{line.replace(/^- 🟡 STANDARD: /, "")}</p>
+                    <p className="text-xs text-foreground/80">{line.replace(/^- 🟡 STANDARD: /, "")}</p>
                   </div>
                 );
               }
@@ -973,10 +976,10 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                 // Timeline entry: - **HH:MM** — event
                 const parts = line.replace(/^- /, "").split(/\*\*([^*]+)\*\*/);
                 return (
-                  <p key={idx} className="text-xs text-gray-300 ml-2 mb-1">
+                  <p key={idx} className="text-xs text-foreground/80 ml-2 mb-1">
                     {parts.map((part, partIdx) =>
                       partIdx % 2 === 1
-                        ? <strong key={partIdx} className="text-gray-200">{part}</strong>
+                        ? <strong key={partIdx} className="text-foreground/90">{part}</strong>
                         : part
                     )}
                   </p>
@@ -984,24 +987,24 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
               }
               if (line.startsWith("- ")) {
                 return (
-                  <p key={idx} className="text-xs text-gray-300 ml-2 mb-1">
+                  <p key={idx} className="text-xs text-foreground/80 ml-2 mb-1">
                     {line.replace(/^- /, "")}
                   </p>
                 );
               }
               if (line === "---") {
-                return <Separator key={idx} className="my-3 bg-gray-800" />;
+                return <Separator key={idx} className="my-3 bg-border" />;
               }
               if (line.startsWith("*Generated")) {
                 return (
-                  <p key={idx} className="text-xs text-gray-600 italic">{line.replace(/\*/g, "")}</p>
+                  <p key={idx} className="text-xs text-muted-foreground italic">{line.replace(/\*/g, "")}</p>
                 );
               }
               if (line.trim() === "") {
                 return <div key={idx} className="h-1" />;
               }
               return (
-                <p key={idx} className="text-sm text-gray-300 leading-relaxed">
+                <p key={idx} className="text-sm text-foreground/80 leading-relaxed">
                   {line}
                 </p>
               );
@@ -1036,9 +1039,9 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
   const playbooks = report?.recommendedPlaybooks || [];
 
   return (
-    <Card className="bg-gray-900 border-gray-800">
+    <Card className="bg-card border-border">
       <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+        <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
           <Brain className="h-4 w-4 text-purple-400" />
           Threat Investigation
           {report && (
@@ -1052,14 +1055,14 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
         {!report && !investigate.isPending && (
           <div className="text-center py-6">
             <Brain className="h-10 w-10 mx-auto mb-3 text-purple-500 opacity-60" />
-            <p className="text-sm text-gray-400 mb-1">Correlate this offense against related logs, indicators and MITRE technique mappings</p>
-            <p className="text-xs text-gray-500 mb-4">
+            <p className="text-sm text-muted-foreground mb-1">Correlate this offense against related logs, indicators and MITRE technique mappings</p>
+            <p className="text-xs text-muted-foreground mb-4">
               A configured AI model writes the narrative when one answers; otherwise the rule-based
               engine does. The finished report states which one ran.
             </p>
             <Button
               onClick={() => investigate.mutate()}
-              className="bg-purple-700 hover:bg-purple-600 text-white"
+              className="bg-purple-700 hover:bg-purple-600 text-zinc-50"
               size="sm"
             >
               <Brain className="h-4 w-4 mr-2" />
@@ -1111,7 +1114,7 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
             ) : null}
 
             {report.evidenceScope && (
-              <p className="text-xs text-gray-500" data-testid="text-evidence-scope">
+              <p className="text-xs text-muted-foreground" data-testid="text-evidence-scope">
                 Computed over {report.evidenceScope.logWindow} related log
                 {report.evidenceScope.logWindow === 1 ? "" : "s"} and{" "}
                 {report.evidenceScope.indicatorsChecked} extracted indicator
@@ -1122,9 +1125,9 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
 
             {summaryText && (
               <div>
-                <p className="text-xs font-medium text-gray-400 mb-1">Summary</p>
+                <p className="text-xs font-medium text-muted-foreground mb-1">Summary</p>
                 <div
-                  className={`text-sm text-gray-300 leading-relaxed overflow-hidden transition-all duration-300 ${
+                  className={`text-sm text-foreground/80 leading-relaxed overflow-hidden transition-all duration-300 ${
                     expanded ? "" : "line-clamp-3"
                   }`}
                 >
@@ -1144,10 +1147,10 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
 
             {riskFactors.length > 0 && (
               <div>
-                <p className="text-xs font-medium text-gray-400 mb-2">Risk Factors</p>
+                <p className="text-xs font-medium text-muted-foreground mb-2">Risk Factors</p>
                 <ul className="space-y-1">
                   {riskFactors.map((rf, i) => (
-                    <li key={`rf-${i}-${rf.slice(0, 20)}`} className="flex items-start gap-2 text-xs text-gray-300">
+                    <li key={`rf-${i}-${rf.slice(0, 20)}`} className="flex items-start gap-2 text-xs text-foreground/80">
                       <AlertTriangle className="h-3 w-3 text-orange-400 flex-shrink-0 mt-0.5" />
                       {rf}
                     </li>
@@ -1158,7 +1161,7 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
 
             {playbooks.length > 0 && (
               <div>
-                <p className="text-xs font-medium text-gray-400 mb-2">Recommended Playbooks</p>
+                <p className="text-xs font-medium text-muted-foreground mb-2">Recommended Playbooks</p>
                 <div className="flex flex-wrap gap-1.5">
                   {playbooks.map((pb, i) => (
                     <Badge key={`pb-${i}-${pb.slice(0, 20)}`} variant="outline" className="border-blue-700 text-blue-300 text-xs">
@@ -1175,7 +1178,7 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
               variant="ghost"
               onClick={() => investigate.mutate()}
               disabled={investigate.isPending}
-              className="w-full text-gray-400 hover:text-gray-200 border border-gray-700 hover:border-gray-600"
+              className="w-full text-muted-foreground hover:text-foreground border border-border hover:border-primary/50"
             >
               <RefreshCw className="h-3 w-3 mr-2" />
               Re-run Investigation
@@ -1217,7 +1220,7 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
 
   if (sorted.length === 0) {
     return (
-      <div className="py-8 text-center text-gray-500 dark:text-gray-400">
+      <div className="py-8 text-center text-muted-foreground">
         <Shield className="h-8 w-8 mx-auto mb-2 opacity-40" />
         <p className="text-sm">No IOC artifacts</p>
       </div>
@@ -1237,16 +1240,16 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
             <div
               key={art.id}
               onClick={() => handleCopy(art.value, art.id)}
-              className="flex items-center gap-2.5 p-2.5 rounded-lg bg-gray-800/60 hover:bg-gray-800 border border-gray-700/50 cursor-pointer transition-colors group"
+              className="flex items-center gap-2.5 p-2.5 rounded-lg bg-muted/60 hover:bg-muted border border-border/50 cursor-pointer transition-colors group"
             >
               <div className={`p-1.5 rounded flex-shrink-0 ${
-                art.isMalicious ? "bg-red-900/50" : "bg-gray-700/50"
+                art.isMalicious ? "bg-red-900/50" : "bg-muted/50"
               }`}>
-                <Icon className={`h-3.5 w-3.5 ${art.isMalicious ? "text-red-400" : "text-gray-400"}`} />
+                <Icon className={`h-3.5 w-3.5 ${art.isMalicious ? "text-red-400" : "text-muted-foreground"}`} />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                  <p className="text-xs text-gray-200 truncate font-mono">{art.value}</p>
+                  <p className="text-xs text-foreground/90 truncate font-mono">{art.value}</p>
                   {art.isMalicious && (
                     <Badge className="flex-shrink-0 bg-red-900/50 text-red-300 border-red-800 text-xs px-1 py-0">
                       Malicious
@@ -1265,14 +1268,14 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <Progress value={confidencePct} className="h-1 flex-1" />
-                  <span className="text-xs text-gray-500 dark:text-gray-400 flex-shrink-0">{confidencePct}%</span>
+                  <span className="text-xs text-muted-foreground flex-shrink-0">{confidencePct}%</span>
                 </div>
               </div>
               <div className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
                 {copied === art.id ? (
                   <CheckCircle className="h-3.5 w-3.5 text-green-400" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400" />
+                  <Copy className="h-3.5 w-3.5 text-muted-foreground" />
                 )}
               </div>
             </div>
@@ -1313,7 +1316,7 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
 
   if (sorted.length === 0) {
     return (
-      <div className="py-12 text-center text-gray-500 dark:text-gray-400">
+      <div className="py-12 text-center text-muted-foreground">
         <Activity className="h-10 w-10 mx-auto mb-3 opacity-40" />
         <p className="text-sm font-medium">No contributing alerts</p>
         <p className="text-xs mt-1">Alerts associated with this offense will appear here</p>
@@ -1328,23 +1331,23 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
       <ScrollArea className="h-[320px]">
         <div className="space-y-1.5 pr-2">
           {visible.map((log) => (
-            <div key={log.id} className="flex items-center gap-3 p-2.5 rounded-lg bg-gray-800/40 hover:bg-gray-800/70 border border-gray-700/30 transition-colors">
+            <div key={log.id} className="flex items-center gap-3 p-2.5 rounded-lg bg-muted/40 hover:bg-muted/70 border border-border/30 transition-colors">
               <div className={`w-2 h-2 rounded-full flex-shrink-0 ${levelColor[log.level?.toLowerCase()] || "bg-gray-500"}`} />
               <div className="flex-1 min-w-0">
-                <p className="text-xs text-gray-200 truncate">{log.message}</p>
+                <p className="text-xs text-foreground/90 truncate">{log.message}</p>
                 <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-xs text-gray-500 dark:text-gray-400">{log.source}</span>
+                  <span className="text-xs text-muted-foreground">{log.source}</span>
                   {log.category && (
                     <>
-                      <span className="text-gray-700 dark:text-gray-300">·</span>
-                      <Badge variant="outline" className="text-xs px-1 py-0 border-gray-700 text-gray-400">
+                      <span className="text-foreground/80 dark:text-foreground/80">·</span>
+                      <Badge variant="outline" className="text-xs px-1 py-0 border-border text-muted-foreground">
                         {log.category}
                       </Badge>
                     </>
                   )}
                 </div>
               </div>
-              <span className="text-xs text-gray-500 dark:text-gray-400 flex-shrink-0">{timeAgo(log.timestamp)}</span>
+              <span className="text-xs text-muted-foreground flex-shrink-0">{timeAgo(log.timestamp)}</span>
             </div>
           ))}
         </div>
@@ -1355,7 +1358,7 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
             variant="ghost"
             size="sm"
             onClick={() => setVisibleCount((v) => v + 15)}
-            className="text-gray-400 hover:text-gray-200 text-xs"
+            className="text-muted-foreground hover:text-foreground text-xs"
           >
             Load more ({sorted.length - visibleCount} remaining)
           </Button>
@@ -1418,7 +1421,7 @@ export function LinkedCaseButton({ offense }: { offense: Offense }) {
         size="sm"
         variant="outline"
         disabled
-        className="border-gray-700 text-gray-400 text-xs"
+        className="border-border text-muted-foreground text-xs"
         aria-label="Checking for a linked case"
       >
         <Loader2 className="h-3 w-3 animate-spin mr-1" />
@@ -1432,7 +1435,7 @@ export function LinkedCaseButton({ offense }: { offense: Offense }) {
       <Button
         size="sm"
         variant="outline"
-        className="border-amber-700 text-amber-300 hover:text-white hover:border-amber-500 text-xs"
+        className="border-amber-700 text-amber-300 hover:text-foreground hover:border-amber-500 text-xs"
         onClick={() => setLocation(`/cases/${existing.id}`)}
         data-testid="button-open-linked-case"
       >
@@ -1445,7 +1448,7 @@ export function LinkedCaseButton({ offense }: { offense: Offense }) {
     <Button
       size="sm"
       variant="outline"
-      className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+      className="border-border text-foreground/80 hover:text-foreground hover:border-primary/50 text-xs"
       onClick={() => createCase.mutate()}
       disabled={createCase.isPending}
       data-testid="button-create-case-from-offense"
@@ -1469,7 +1472,7 @@ function getInitials(name?: string): string {
 
 const noteTypeColor: Record<string, string> = {
   note: "bg-blue-900/50 text-blue-300 border-blue-800",
-  comment: "bg-gray-700 text-gray-300 border-gray-600",
+  comment: "bg-muted text-foreground/80 border-border",
   action: "bg-green-900/50 text-green-300 border-green-800",
   escalation: "bg-red-900/50 text-red-300 border-red-800",
   status_change: "bg-purple-900/50 text-purple-300 border-purple-800",
@@ -1499,13 +1502,13 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <p className="text-sm font-medium text-gray-300">
+        <p className="text-sm font-medium text-foreground/80">
           {notes.length} {notes.length === 1 ? "entry" : "entries"}
         </p>
         <Button
           size="sm"
           onClick={() => setShowInput(!showInput)}
-          className="bg-blue-700 hover:bg-blue-600 text-white text-xs"
+          className="bg-blue-700 hover:bg-blue-600 text-zinc-50 text-xs"
         >
           <Plus className="h-3 w-3 mr-1" />
           Add Note
@@ -1513,23 +1516,23 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
       </div>
 
       {showInput && (
-        <div className="bg-gray-800 border border-gray-700 rounded-lg p-3 space-y-2">
+        <div className="bg-muted border border-border rounded-lg p-3 space-y-2">
           <Textarea
             value={noteText}
             onChange={(e) => setNoteText(e.target.value)}
             placeholder="Enter investigation note..."
-            className="bg-gray-900 border-gray-600 text-gray-200 text-sm resize-none"
+            className="bg-card border-border text-foreground/90 text-sm resize-none"
             rows={3}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setShowInput(false)} className="text-gray-400 text-xs">
+            <Button variant="ghost" size="sm" onClick={() => setShowInput(false)} className="text-muted-foreground text-xs">
               Cancel
             </Button>
             <Button
               size="sm"
               onClick={() => addNote.mutate()}
               disabled={!noteText.trim() || addNote.isPending}
-              className="bg-blue-700 hover:bg-blue-600 text-white text-xs"
+              className="bg-blue-700 hover:bg-blue-600 text-zinc-50 text-xs"
             >
               {addNote.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Submit"}
             </Button>
@@ -1538,7 +1541,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
       )}
 
       {notes.length === 0 ? (
-        <div className="py-10 text-center text-gray-500 dark:text-gray-400">
+        <div className="py-10 text-center text-muted-foreground">
           <FileText className="h-10 w-10 mx-auto mb-3 opacity-40" />
           <p className="text-sm font-medium">No activity yet</p>
           <p className="text-xs mt-1">Add notes or perform actions to build the activity feed</p>
@@ -1551,11 +1554,11 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
               .map((note) => (
                 <div key={note.id} className="flex gap-3">
                   <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-purple-600 flex items-center justify-center">
-                    <span className="text-xs font-bold text-white">{getInitials(note.authorName || note.authorId)}</span>
+                    <span className="text-xs font-bold text-foreground">{getInitials(note.authorName || note.authorId)}</span>
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="text-xs font-medium text-gray-300">{note.authorName || note.authorId || "System"}</span>
+                      <span className="text-xs font-medium text-foreground/80">{note.authorName || note.authorId || "System"}</span>
                       {note.noteType && (
                         <Badge
                           variant="outline"
@@ -1564,9 +1567,9 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
                           {note.noteType}
                         </Badge>
                       )}
-                      <span className="text-xs text-gray-500 dark:text-gray-400 ml-auto">{timeAgo(note.createdAt)}</span>
+                      <span className="text-xs text-muted-foreground ml-auto">{timeAgo(note.createdAt)}</span>
                     </div>
-                    <p className="text-sm text-gray-300 leading-relaxed bg-gray-800/50 border border-gray-700/50 rounded-lg p-2.5">
+                    <p className="text-sm text-foreground/80 leading-relaxed bg-muted/40 border border-border/60 rounded-lg p-2.5">
                       {note.content}
                     </p>
                   </div>
@@ -1583,12 +1586,12 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
 
 function getSeverityBadge(severity: string) {
   const map: Record<string, string> = {
-    critical: "bg-red-600 text-white border-red-700",
-    high: "bg-orange-500 text-white border-orange-600",
+    critical: "bg-red-600 text-foreground border-red-700",
+    high: "bg-orange-500 text-foreground border-orange-600",
     medium: "bg-yellow-500 text-black border-yellow-600",
-    low: "bg-blue-600 text-white border-blue-700",
+    low: "bg-blue-600 text-foreground border-blue-700",
   };
-  return map[severity?.toLowerCase()] || "bg-gray-600 text-white border-gray-500";
+  return map[severity?.toLowerCase()] || "bg-gray-600 text-foreground border-gray-500";
 }
 
 function getStatusBadge(status: string) {
@@ -1596,35 +1599,35 @@ function getStatusBadge(status: string) {
     open: "bg-red-900/50 text-red-300 border-red-700",
     investigating: "bg-blue-900/50 text-blue-300 border-blue-700",
     resolved: "bg-green-900/50 text-green-300 border-green-700",
-    closed: "bg-gray-700 text-gray-300 border-gray-600",
-    false_positive: "bg-gray-700 text-gray-400 border-gray-600",
+    closed: "bg-muted text-foreground/80 border-border",
+    false_positive: "bg-muted text-muted-foreground border-border",
   };
-  return map[status?.toLowerCase()] || "bg-gray-700 text-gray-300 border-gray-600";
+  return map[status?.toLowerCase()] || "bg-muted text-foreground/80 border-border";
 }
 
 // ─── Loading Skeleton ─────────────────────────────────────────────────────────
 
 function LoadingSkeleton() {
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
-      <div className="h-16 bg-gray-900 border-b border-gray-800 animate-pulse" />
+    <div className="bg-background text-foreground">
+      <div className="h-16 bg-card border-b border-border animate-pulse" />
       <div className="max-w-screen-2xl mx-auto px-4 py-6 space-y-4">
-        <Skeleton className="h-16 w-full bg-gray-800" />
+        <Skeleton className="h-16 w-full bg-muted" />
         <div className="grid grid-cols-5 gap-4">
           <div className="col-span-3 space-y-4">
-            <Skeleton className="h-64 w-full bg-gray-800" />
-            <Skeleton className="h-[350px] w-full bg-gray-800" />
+            <Skeleton className="h-64 w-full bg-muted" />
+            <Skeleton className="h-[350px] w-full bg-muted" />
           </div>
           <div className="col-span-2 space-y-4">
-            <Skeleton className="h-64 w-full bg-gray-800" />
-            <Skeleton className="h-64 w-full bg-gray-800" />
+            <Skeleton className="h-64 w-full bg-muted" />
+            <Skeleton className="h-64 w-full bg-muted" />
           </div>
         </div>
         <div className="grid grid-cols-3 gap-4">
-          <Skeleton className="col-span-2 h-80 bg-gray-800" />
-          <Skeleton className="h-80 bg-gray-800" />
+          <Skeleton className="col-span-2 h-80 bg-muted" />
+          <Skeleton className="h-80 bg-muted" />
         </div>
-        <Skeleton className="h-64 w-full bg-gray-800" />
+        <Skeleton className="h-64 w-full bg-muted" />
       </div>
     </div>
   );
@@ -1670,7 +1673,7 @@ function riskBadgeClass(level: string) {
 function confidenceBadgeClass(c: string) {
   if (c === "high")   return "bg-green-900/50 text-green-300 border-green-700";
   if (c === "medium") return "bg-blue-900/50 text-blue-300 border-blue-700";
-  return "bg-gray-800 text-gray-400 border-gray-600";
+  return "bg-muted text-muted-foreground border-border";
 }
 
 function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
@@ -1682,16 +1685,16 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 
   if (isLoading) {
     return (
-      <Card className="bg-gray-900 border-gray-800">
+      <Card className="bg-card border-border">
         <CardHeader className="pb-2 pt-4 px-4">
-          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
             <Target className="h-4 w-4 text-red-400" />
             Threat Attribution
           </CardTitle>
         </CardHeader>
         <CardContent className="px-4 pb-4 space-y-2">
-          <Skeleton className="h-16 w-full bg-gray-800" />
-          <Skeleton className="h-16 w-full bg-gray-800" />
+          <Skeleton className="h-16 w-full bg-muted" />
+          <Skeleton className="h-16 w-full bg-muted" />
         </CardContent>
       </Card>
     );
@@ -1703,15 +1706,15 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 
   if (techniques.length === 0) {
     return (
-      <Card className="bg-gray-900 border-gray-800">
+      <Card className="bg-card border-border">
         <CardHeader className="pb-2 pt-4 px-4">
-          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
             <Target className="h-4 w-4 text-red-400" />
             Threat Attribution
           </CardTitle>
         </CardHeader>
         <CardContent className="px-4 pb-4">
-          <p className="text-xs text-gray-500 dark:text-gray-400">No MITRE ATT&CK techniques associated with this offense — attribution unavailable.</p>
+          <p className="text-xs text-muted-foreground">No MITRE ATT&CK techniques associated with this offense — attribution unavailable.</p>
         </CardContent>
       </Card>
     );
@@ -1719,15 +1722,15 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 
   if (matches.length === 0) {
     return (
-      <Card className="bg-gray-900 border-gray-800">
+      <Card className="bg-card border-border">
         <CardHeader className="pb-2 pt-4 px-4">
-          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
             <Target className="h-4 w-4 text-red-400" />
             Threat Attribution
           </CardTitle>
         </CardHeader>
         <CardContent className="px-4 pb-4">
-          <p className="text-xs text-gray-500 dark:text-gray-400">
+          <p className="text-xs text-muted-foreground">
             {techniques.length} technique{techniques.length !== 1 ? "s" : ""} observed — no strong actor match found.
           </p>
         </CardContent>
@@ -1736,12 +1739,12 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
   }
 
   return (
-    <Card className="bg-gray-900 border-gray-800">
+    <Card className="bg-card border-border">
       <CardHeader className="pb-2 pt-4 px-4">
-        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+        <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
           <Target className="h-4 w-4 text-red-400" />
           Threat Attribution
-          <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+          <Badge variant="outline" className="ml-auto border-border text-muted-foreground text-xs">
             {techniques.length} technique{techniques.length !== 1 ? "s" : ""}
           </Badge>
         </CardTitle>
@@ -1753,7 +1756,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
             className={`rounded-lg border p-3 space-y-2 ${
               idx === 0
                 ? "border-red-800/60 bg-red-950/20"
-                : "border-gray-800 bg-gray-800/30"
+                : "border-border bg-muted/30"
             }`}
           >
             {/* Actor header row */}
@@ -1763,30 +1766,30 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
               </span>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-bold text-white">{m.actor.id}</span>
-                  <span className="text-xs text-gray-400">{m.actor.name}</span>
+                  <span className="text-sm font-bold text-foreground">{m.actor.id}</span>
+                  <span className="text-xs text-muted-foreground">{m.actor.name}</span>
                   {idx === 0 && (
-                    <Badge className="text-xs px-1.5 py-0 bg-red-700 text-white border-0">
+                    <Badge className="text-xs px-1.5 py-0 bg-red-700 text-zinc-50 border-0">
                       Top Match
                     </Badge>
                   )}
                 </div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                <p className="text-xs text-muted-foreground mt-0.5">
                   {m.actor.origin} · {m.actor.motivation.replace(/_/g, " ")}
                 </p>
               </div>
               {/* Score gauge */}
               <div className="flex-shrink-0 text-right">
-                <div className="text-lg font-bold text-white leading-none">
+                <div className="text-lg font-bold text-foreground leading-none">
                   {Math.round(m.score)}
-                  <span className="text-xs text-gray-500 dark:text-gray-400 font-normal">/100</span>
+                  <span className="text-xs text-muted-foreground font-normal">/100</span>
                 </div>
-                <div className="text-xs text-gray-500 dark:text-gray-400">match</div>
+                <div className="text-xs text-muted-foreground">match</div>
               </div>
             </div>
 
             {/* Score bar */}
-            <Progress value={m.score} className="h-1.5 bg-gray-700" />
+            <Progress value={m.score} className="h-1.5 bg-muted" />
 
             {/* Badges row */}
             <div className="flex items-center gap-2 flex-wrap">
@@ -1802,7 +1805,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
               >
                 {m.confidence} confidence
               </Badge>
-              <span className="text-xs text-gray-500 dark:text-gray-400 ml-auto">
+              <span className="text-xs text-muted-foreground ml-auto">
                 {m.matchingTechniques.length}/{m.actor.mitreTechniqueIds.length} TTPs matched
               </span>
             </div>
@@ -1816,13 +1819,13 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
                     href={`https://attack.mitre.org/techniques/${tid.replace(".", "/")}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-xs font-mono px-1.5 py-0.5 rounded bg-gray-700/70 text-blue-300 hover:text-blue-200 hover:bg-gray-700 border border-gray-700 transition-colors"
+                    className="text-xs font-mono px-1.5 py-0.5 rounded bg-muted/70 text-blue-300 hover:text-blue-200 hover:bg-muted border border-border transition-colors"
                   >
                     {tid}
                   </a>
                 ))}
                 {m.matchingTechniques.length > 8 && (
-                  <span className="text-xs text-gray-500 dark:text-gray-400 px-1.5 py-0.5">
+                  <span className="text-xs text-muted-foreground px-1.5 py-0.5">
                     +{m.matchingTechniques.length - 8} more
                   </span>
                 )}
@@ -1831,7 +1834,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 
             {/* Actor aliases */}
             {m.actor.aliases.length > 0 && (
-              <p className="text-xs text-gray-600">
+              <p className="text-xs text-muted-foreground">
                 Also known as: {m.actor.aliases.slice(0, 3).join(", ")}
                 {m.actor.aliases.length > 3 ? ` +${m.actor.aliases.length - 3} more` : ""}
               </p>
@@ -1907,18 +1910,18 @@ export default function OffenseDetail() {
 
   if (offenseError || !offense) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+      <div className="flex items-center justify-center py-24">
         <div className="text-center max-w-md">
           <AlertTriangle className="h-12 w-12 text-red-500 mx-auto mb-4" />
-          <h2 className="text-xl font-bold text-white mb-2">Failed to load offense</h2>
-          <p className="text-gray-400 text-sm mb-4">
+          <h2 className="text-xl font-bold text-foreground mb-2">Failed to load offense</h2>
+          <p className="text-muted-foreground text-sm mb-4">
             {offenseErr instanceof Error ? offenseErr.message : "Offense not found"}
           </p>
           <div className="flex gap-3 justify-center">
-            <Button onClick={() => refetchOffense()} variant="outline" className="border-gray-700 text-gray-300">
+            <Button onClick={() => refetchOffense()} variant="outline" className="border-border text-foreground/80">
               <RefreshCw className="h-4 w-4 mr-2" /> Retry
             </Button>
-            <Button onClick={() => setLocation("/offenses")} className="bg-blue-700 hover:bg-blue-600 text-white">
+            <Button onClick={() => setLocation("/offenses")} className="bg-blue-700 hover:bg-blue-600 text-foreground">
               <ArrowLeft className="h-4 w-4 mr-2" /> Back to Offenses
             </Button>
           </div>
@@ -1929,27 +1932,27 @@ export default function OffenseDetail() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
+      <div className="bg-background text-foreground">
         {/* ── Navigation ──────────────────────────────────────────────────── */}
         <SIEMNavigation title="Offense Investigation" backTo="/offenses" showRefresh={false} />
 
         {/* ── Sticky Header Bar ────────────────────────────────────────────── */}
-        <div className="sticky top-0 z-30 bg-gray-900/95 backdrop-blur-sm border-b border-gray-800 shadow-xl">
+        <div className="sticky top-0 z-30 bg-card/95 backdrop-blur-sm border-b border-border shadow-xl">
           <div className="max-w-screen-2xl mx-auto px-4 py-3">
             <div className="flex items-center gap-3 flex-wrap">
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => setLocation("/offenses")}
-                className="text-gray-400 hover:text-white hover:bg-gray-800 shrink-0"
+                className="text-muted-foreground hover:text-foreground hover:bg-muted shrink-0"
               >
                 <ArrowLeft className="h-4 w-4 mr-1" />
                 Offenses
               </Button>
-              <Separator orientation="vertical" className="h-5 bg-gray-700 shrink-0" />
+              <Separator orientation="vertical" className="h-5 bg-muted shrink-0" />
 
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <h1 className="font-bold text-white truncate text-base leading-tight">
+                <h1 className="font-bold text-foreground truncate text-base leading-tight">
                   {offense.title}
                 </h1>
                 <Badge className={`flex-shrink-0 text-xs ${getSeverityBadge(offense.severity)}`}>
@@ -1983,7 +1986,7 @@ export default function OffenseDetail() {
                     onClick={() => exportForensic.mutate()}
                     disabled={exportForensic.isPending}
                     variant="outline"
-                    className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+                    className="border-border text-foreground/80 hover:text-foreground hover:border-primary/50 text-xs"
                   >
                     {exportForensic.isPending ? (
                       <Loader2 className="h-3 w-3 animate-spin mr-1" />
@@ -1995,7 +1998,7 @@ export default function OffenseDetail() {
                   <Button
                     size="sm"
                     variant="outline"
-                    className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+                    className="border-border text-foreground/80 hover:text-foreground hover:border-primary/50 text-xs"
                     onClick={() =>
                       toast({
                         title: "Assign Offense",
@@ -2013,12 +2016,12 @@ export default function OffenseDetail() {
             </div>
 
             {/* Meta row */}
-            <div className="flex items-center gap-4 mt-2 text-xs text-gray-500 dark:text-gray-400">
-              <span>ID: <span className="text-gray-400 font-mono">{offense.id}</span></span>
-              <span>Source: <span className="text-gray-400">{offense.source}</span></span>
-              {offense.assignedTo && <span>Assigned: <span className="text-gray-400">{offense.assignedTo}</span></span>}
-              <span>First Seen: <span className="text-gray-400">{offense.firstSeen && !isNaN(new Date(offense.firstSeen).getTime()) ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
-              <span>Updated: <span className="text-gray-400">{offense.lastUpdated && !isNaN(new Date(offense.lastUpdated).getTime()) ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
+            <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+              <span>ID: <span className="text-muted-foreground font-mono">{offense.id}</span></span>
+              <span>Source: <span className="text-muted-foreground">{offense.source}</span></span>
+              {offense.assignedTo && <span>Assigned: <span className="text-muted-foreground">{offense.assignedTo}</span></span>}
+              <span>First Seen: <span className="text-muted-foreground">{offense.firstSeen && !isNaN(new Date(offense.firstSeen).getTime()) ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
+              <span>Updated: <span className="text-muted-foreground">{offense.lastUpdated && !isNaN(new Date(offense.lastUpdated).getTime()) ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
               <div className="ml-auto flex gap-3">
                 <span className="flex items-center gap-1"><Target className="h-3 w-3 text-red-400" />{offense.iocCount} IOCs</span>
                 <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{offense.logCount} Logs</span>
@@ -2028,7 +2031,7 @@ export default function OffenseDetail() {
           </div>
         </div>
 
-        <div className="max-w-screen-2xl mx-auto px-4 py-5 space-y-4">
+        <PageContainer wide className="max-w-screen-2xl space-y-4 py-5">
           {/* ── Kill Chain Strip ─────────────────────────────────────────────── */}
           <KillChainStrip offense={offense} />
 
@@ -2040,7 +2043,7 @@ export default function OffenseDetail() {
           {/* ── MISP Tags ────────────────────────────────────────────────────── */}
           {offense.mispTags && offense.mispTags.length > 0 && (
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-gray-500 dark:text-gray-400">MISP Tags:</span>
+              <span className="text-xs text-muted-foreground">MISP Tags:</span>
               {offense.mispTags.map((tag) => (
                 <Badge key={tag} variant="outline" className="text-xs border-purple-800 text-purple-300 font-mono">
                   {tag}
@@ -2054,24 +2057,24 @@ export default function OffenseDetail() {
             {/* Left column — 60% */}
             <div className="xl:col-span-3 space-y-4">
               {/* Attack Timeline */}
-              <Card className="bg-gray-900 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardHeader className="pb-2 pt-4 px-4">
-                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                     <Activity className="h-4 w-4 text-blue-400" />
                     Attack Timeline
-                    <span className="ml-auto text-xs font-normal text-gray-500 dark:text-gray-400">48 × 30-min buckets</span>
+                    <span className="ml-auto text-xs font-normal text-muted-foreground">48 × 30-min buckets</span>
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="px-4 pb-4">
                   <AttackTimeline offense={offense} />
                   <div className="flex items-center gap-4 mt-2 justify-end">
-                    <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <div className="w-3 h-1.5 rounded bg-red-500" />Critical
                     </div>
-                    <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <div className="w-3 h-1.5 rounded bg-orange-500" />High
                     </div>
-                    <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <div className="w-3 h-1.5 rounded bg-yellow-500" />Medium
                     </div>
                   </div>
@@ -2079,12 +2082,12 @@ export default function OffenseDetail() {
               </Card>
 
               {/* Attack Path Graph */}
-              <Card className="bg-gray-900 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardHeader className="pb-2 pt-4 px-4">
-                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                     <Network className="h-4 w-4 text-orange-400" />
                     Attack Path Graph
-                    <span className="ml-auto text-xs font-normal text-gray-500 dark:text-gray-400">
+                    <span className="ml-auto text-xs font-normal text-muted-foreground">
                       {artifacts.length > 0 ? `${artifacts.length} artifacts mapped` : "No artifacts yet"}
                     </span>
                   </CardTitle>
@@ -2101,9 +2104,9 @@ export default function OffenseDetail() {
               <AIInvestigationPanel offenseId={id!} />
 
               {/* Threat Breakdown */}
-              <Card className="bg-gray-900 border-gray-800">
+              <Card className="bg-card border-border">
                 <CardHeader className="pb-2 pt-4 px-4">
-                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                     <Target className="h-4 w-4 text-blue-400" />
                     Threat Breakdown
                   </CardTitle>
@@ -2115,20 +2118,20 @@ export default function OffenseDetail() {
 
               {/* Offense Overview / description */}
               {offense.description && (
-                <Card className="bg-gray-900 border-gray-800">
+                <Card className="bg-card border-border">
                   <CardHeader className="pb-2 pt-4 px-4">
-                    <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                      <FileText className="h-4 w-4 text-gray-400" />
+                    <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-muted-foreground" />
                       Description
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="px-4 pb-4">
-                    <p className="text-sm text-gray-300 leading-relaxed">{offense.description}</p>
+                    <p className="text-sm text-foreground/80 leading-relaxed">{offense.description}</p>
                     {offense.impactAssessment && (
                       <>
-                        <Separator className="my-3 bg-gray-800" />
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Impact Assessment</p>
-                        <p className="text-sm text-gray-300">{offense.impactAssessment}</p>
+                        <Separator className="my-3 bg-border" />
+                        <p className="text-xs font-medium text-muted-foreground mb-1">Impact Assessment</p>
+                        <p className="text-sm text-foreground/80">{offense.impactAssessment}</p>
                       </>
                     )}
                   </CardContent>
@@ -2155,12 +2158,12 @@ export default function OffenseDetail() {
           {/* ── Three-column grid ────────────────────────────────────────────── */}
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
             {/* Contributing Alerts — 2 cols */}
-            <Card className="xl:col-span-2 bg-gray-900 border-gray-800">
+            <Card className="xl:col-span-2 bg-card border-border">
               <CardHeader className="pb-2 pt-4 px-4">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4 text-yellow-400" />
                   Contributing Alerts
-                  <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+                  <Badge variant="outline" className="ml-auto border-border text-muted-foreground text-xs">
                     {logs.length}
                   </Badge>
                 </CardTitle>
@@ -2171,12 +2174,12 @@ export default function OffenseDetail() {
             </Card>
 
             {/* IOC Enrichment — 1 col */}
-            <Card className="bg-gray-900 border-gray-800">
+            <Card className="bg-card border-border">
               <CardHeader className="pb-2 pt-4 px-4">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                   <Shield className="h-4 w-4 text-green-400" />
                   IOC Enrichment
-                  <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+                  <Badge variant="outline" className="ml-auto border-border text-muted-foreground text-xs">
                     {artifacts.length}
                   </Badge>
                 </CardTitle>
@@ -2188,9 +2191,9 @@ export default function OffenseDetail() {
           </div>
 
           {/* ── Case Activity Feed ──────────────────────────────────────────── */}
-          <Card className="bg-gray-900 border-gray-800">
+          <Card className="bg-card border-border">
             <CardHeader className="pb-2 pt-4 px-4">
-              <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+              <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                 <FileText className="h-4 w-4 text-purple-400" />
                 Case Activity Feed
               </CardTitle>
@@ -2202,9 +2205,9 @@ export default function OffenseDetail() {
 
           {/* ── Related Offenses ─────────────────────────────────────────────── */}
           {offense.relatedOffenses && offense.relatedOffenses.length > 0 && (
-            <Card className="bg-gray-900 border-gray-800">
+            <Card className="bg-card border-border">
               <CardHeader className="pb-2 pt-4 px-4">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                <CardTitle className="text-sm font-semibold text-foreground/90 flex items-center gap-2">
                   <Zap className="h-4 w-4 text-amber-400" />
                   Related Offenses
                 </CardTitle>
@@ -2217,7 +2220,7 @@ export default function OffenseDetail() {
                       variant="outline"
                       size="sm"
                       onClick={() => setLocation(`/offenses/${relId}`)}
-                      className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs font-mono"
+                      className="border-border text-foreground/80 hover:text-foreground hover:border-gray-500 text-xs font-mono"
                     >
                       {relId}
                     </Button>
@@ -2229,7 +2232,7 @@ export default function OffenseDetail() {
 
           {/* ── Threat Actor Attribution ────────────────────────────────────── */}
           <ThreatAttributionCard offenseId={id!} />
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );
