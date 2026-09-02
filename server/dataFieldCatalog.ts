@@ -934,6 +934,47 @@ export const BUILT_IN_DATA_FIELDS: BuiltInDataField[] = [
   x("mcp.tool.name", "MCP Tool Name", "ai", "string", "Tool invoked over the Model Context Protocol."),
   x("mcp.session.id", "MCP Session ID", "ai", "string", "Session identifier of the MCP connection."),
   x("mcp.resource.uri", "MCP Resource URI", "ai", "string", "Resource URI accessed over the Model Context Protocol."),
+
+  // ── Sysmon EventData (wave 3 — v85 field-coverage assessment, Windows depth) ──
+  x("winlog.event_data.RuleName", "Sysmon Rule Name", "system", "string", "Sysmon configuration rule that matched the event."),
+  x("winlog.event_data.Image", "Sysmon Image", "process", "string", "Full path of the process the Sysmon event describes.", { cimFieldName: "process_path" }),
+  x("winlog.event_data.ParentImage", "Sysmon Parent Image", "process", "string", "Full path of the parent process (Sysmon 1).", { cimFieldName: "parent_process_path" }),
+  x("winlog.event_data.ParentCommandLine", "Sysmon Parent Command Line", "process", "string", "Command line of the parent process (Sysmon 1)."),
+  x("winlog.event_data.OriginalFileName", "Sysmon Original File Name", "process", "string", "OriginalFileName from the image's version resource — survives renaming (Sysmon 1)."),
+  x("winlog.event_data.IntegrityLevel", "Process Integrity Level", "process", "string", "Windows integrity level of the process.", { sampleValues: ["Low", "Medium", "High", "System"] }),
+  x("winlog.event_data.LogonGuid", "Sysmon Logon GUID", "authentication", "string", "GUID of the logon session the process belongs to."),
+  x("winlog.event_data.Hashes", "Sysmon Hashes", "process", "string", "Hash string of the image as configured in Sysmon.", { sampleValues: ["SHA256=...,IMPHASH=..."] }),
+  x("winlog.event_data.SourceImage", "Sysmon Source Image", "process", "string", "Process that initiated the access or injection (Sysmon 8/10)."),
+  x("winlog.event_data.TargetImage", "Sysmon Target Image", "process", "string", "Process that was accessed or injected into (Sysmon 8/10) — lsass.exe here is the credential-dump tell."),
+  x("winlog.event_data.GrantedAccess", "Sysmon Granted Access", "process", "string", "Access mask granted on process access (Sysmon 10).", { sampleValues: ["0x1010", "0x1fffff"] }),
+  x("winlog.event_data.CallTrace", "Sysmon Call Trace", "process", "string", "Stack trace of the process-access call (Sysmon 10)."),
+  x("winlog.event_data.StartAddress", "Sysmon Thread Start Address", "process", "string", "Start address of the remotely created thread (Sysmon 8)."),
+  x("winlog.event_data.ImageLoaded", "Sysmon Image Loaded", "process", "string", "Path of the loaded module (Sysmon 7).", { cimFieldName: "loaded_file_path" }),
+  x("winlog.event_data.Signed", "Sysmon Signed", "process", "string", "Whether the loaded module is signed (Sysmon 7).", { sampleValues: ["true", "false"] }),
+  x("winlog.event_data.Signature", "Sysmon Signature", "process", "string", "Signer name of the loaded module (Sysmon 7)."),
+  x("winlog.event_data.SignatureStatus", "Sysmon Signature Status", "process", "string", "Signature validity of the loaded module (Sysmon 7).", { sampleValues: ["Valid", "Expired"] }),
+  x("winlog.event_data.TargetFilename", "Sysmon Target Filename", "file", "string", "File that was created or timestomped (Sysmon 2/11).", { cimFieldName: "file_path" }),
+  x("winlog.event_data.TargetObject", "Sysmon Registry Target", "registry", "string", "Full registry path that was created or modified (Sysmon 12/13).", { cimFieldName: "registry_path" }),
+  x("winlog.event_data.Details", "Sysmon Registry Details", "registry", "string", "Value data written to the registry (Sysmon 13)."),
+  x("winlog.event_data.PipeName", "Sysmon Pipe Name", "system", "string", "Named pipe that was created or connected (Sysmon 17/18) — well-known C2 frameworks use recognizable pipe names."),
+  x("winlog.event_data.QueryName", "Sysmon DNS Query", "dns", "string", "Domain name the process resolved (Sysmon 22).", { cimFieldName: "query" }),
+  x("winlog.event_data.QueryResults", "Sysmon DNS Results", "dns", "string", "Resolution results of the DNS query (Sysmon 22)."),
+  x("winlog.event_data.SourceIp", "Sysmon Source IP", "network", "string", "Source IP of the network connection (Sysmon 3)."),
+  x("winlog.event_data.SourcePort", "Sysmon Source Port", "network", "string", "Source port of the network connection (Sysmon 3)."),
+  x("winlog.event_data.DestinationIp", "Sysmon Destination IP", "network", "string", "Destination IP of the network connection (Sysmon 3)."),
+  x("winlog.event_data.DestinationPort", "Sysmon Destination Port", "network", "string", "Destination port of the network connection (Sysmon 3)."),
+  x("winlog.event_data.DestinationHostname", "Sysmon Destination Hostname", "network", "string", "Destination hostname of the network connection (Sysmon 3)."),
+  x("winlog.event_data.Initiated", "Sysmon Connection Initiated", "network", "string", "Whether the host initiated the connection (Sysmon 3).", { sampleValues: ["true", "false"] }),
+  x("winlog.event_data.CurrentDirectory", "Sysmon Current Directory", "process", "string", "Working directory of the created process (Sysmon 1)."),
+
+  // ── Email authentication results (wave 3 — no ECS equivalent exists) ───────
+  x("email.spf.result", "SPF Result", "email", "string", "SPF evaluation result for the message.", { sampleValues: ["pass", "fail", "softfail", "none"] }),
+  x("email.dkim.result", "DKIM Result", "email", "string", "DKIM signature verification result for the message.", { sampleValues: ["pass", "fail", "none"] }),
+  x("email.dmarc.result", "DMARC Result", "email", "string", "DMARC policy evaluation result for the message.", { sampleValues: ["pass", "fail", "bestguesspass"] }),
+  x("email.authentication_results", "Authentication-Results Header", "email", "string", "Raw Authentication-Results header of the message."),
+
+  // ── API routing (wave 3 — OTel HTTP semconv) ───────────────────────────────
+  x("http.route", "HTTP Route", "http", "string", "Matched route template of the request (OTel convention).", { sampleValues: ["/api/users/:id"] }),
 ];
 
 // ── Derived views ────────────────────────────────────────────────────────────
