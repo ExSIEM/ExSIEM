@@ -88,6 +88,7 @@ import { escapeLike } from "./storage";
 import { isSafeRegex } from "./customParserEngine";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 import { canonicalIpVariants } from "./threatIntelHub";
+import { ECS_DOTTED_FIELD_FAMILIES } from "./dataFieldCatalog";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
@@ -2760,7 +2761,17 @@ function normalizeField(field: string): string {
     "event.outcome":          "np.event.outcome",
     "event.category":         "np.event.category",
   };
-  return map[field.toLowerCase()] || field;
+  const lower = field.toLowerCase();
+  if (map[lower]) return map[lower];
+  // Any other dotted path in a catalog-known ECS family (source.geo.city_name,
+  // cloud.provider, tls.client.ja3, …) routes to the normalized_payload JSONB
+  // column. This is what makes the ~600-field built-in catalog
+  // (server/dataFieldCatalog.ts) queryable without a per-field alias entry.
+  if (lower.includes(".") && JSONB_PATH_RE.test(lower)) {
+    const family = lower.slice(0, lower.indexOf("."));
+    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) return "np." + lower;
+  }
+  return field;
 }
 
 // ── Allowed fields whitelist ──────────────────────────────────────────────────
@@ -9000,7 +9011,14 @@ export function validateExQL(query: string): ExQLValidation {
         // were not aligned).
         const isComputedPath = (raw.startsWith("rp.") || raw.startsWith("np.")) && JSONB_PATH_RE.test(raw.slice(3));
         const norm = normalizeField(raw);
-        if (!isComputedPath && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
+        // A field whose NORMALIZED form is an np.* path is equally known: the
+        // engine applies it as a real JSONB filter. Before this check, even the
+        // explicitly-aliased ECS shorthands (`where process.name = "x"`) were
+        // flagged "unknown" here while executing correctly — validation only
+        // looked at the raw spelling. Every dotted field in the built-in
+        // catalog (server/dataFieldCatalog.ts) validates through this path.
+        const normIsComputed = (norm.startsWith("rp.") || norm.startsWith("np.")) && JSONB_PATH_RE.test(norm.slice(3));
+        if (!isComputedPath && !normIsComputed && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
           const sug = _closest(raw, ALLOWED_EXQL_FIELDS);
           // A genuinely unknown field maps to no column, so the engine's in-memory

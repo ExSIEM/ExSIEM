@@ -61,8 +61,11 @@ import {
   networkAssets,
   type AiTaskAssignment,
   insertAiTaskAssignmentSchema,
-  insertDataFieldSchema
+  insertDataFieldSchema,
+  DATA_FIELD_CATEGORIES,
+  DATA_FIELD_DATA_TYPES
 } from "@shared/schema";
+import { BUILT_IN_DATA_FIELDS } from "../dataFieldCatalog";
 import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 import { invalidateCaseSlaPolicyCache } from "../caseRoutes";
 
@@ -5289,8 +5292,8 @@ const dataFieldSchema = z.object({
   fieldName: z.string().min(1).max(255),
   displayName: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
-  category: z.enum(['timestamp', 'network', 'authentication', 'host', 'user', 'process', 'file', 'http', 'dns', 'email', 'threat', 'system', 'custom']),
-  dataType: z.enum(['string', 'integer', 'float', 'boolean', 'array', 'object', 'ip', 'datetime', 'duration']),
+  category: z.enum(DATA_FIELD_CATEGORIES),
+  dataType: z.enum(DATA_FIELD_DATA_TYPES),
   format: z.string().max(100).optional(),
   schemaStandard: z.enum(['ecs', 'cim', 'cef', 'leef', 'custom']).optional().default('custom'),
   ecsFieldPath: z.string().max(255).optional(),
@@ -5481,138 +5484,54 @@ router.get("/data-fields/categories/summary", isAuthenticated, async (req: Reque
   }
 });
 
-// Seed data fields with comprehensive SIEM log field definitions
+// Seed the built-in data-field catalog (server/dataFieldCatalog.ts).
+// Idempotent and additive: inserts only catalog fields not already present as
+// built-ins, so an install seeded when the catalog was 82 fields picks up the
+// rest on the next click instead of being frozen forever by an
+// "already seeded" fast-path (which is exactly what the old check did).
 router.post("/data-fields/seed", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.session as any).user?.tenantId || null;
-    
-    // Check if already seeded (has any built-in fields)
-    const existingBuiltIn = await db.select()
+
+    // Existing built-in names visible to this tenant (its own + global scope).
+    const existing = await db.select({ fieldName: dataFields.fieldName })
       .from(dataFields)
-      .where(eq(dataFields.isBuiltIn, true))
-      .limit(1);
-    
-    if (existingBuiltIn.length > 0) {
-      return res.json({ message: "Data fields already seeded", count: 0 });
+      .where(and(
+        eq(dataFields.isBuiltIn, true),
+        or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId))
+      ));
+    const existingNames = new Set(existing.map((f: { fieldName: string }) => f.fieldName));
+
+    const missing = BUILT_IN_DATA_FIELDS.filter((f) => !existingNames.has(f.fieldName));
+    if (missing.length === 0) {
+      return res.json({
+        success: true,
+        message: `Data fields already up to date (${BUILT_IN_DATA_FIELDS.length} built-in fields)`,
+        count: 0,
+        total: BUILT_IN_DATA_FIELDS.length,
+      });
     }
-    
-    const seedFields = [
-      // Timestamp Fields
-      { fieldName: "@timestamp", displayName: "Event Timestamp", description: "Primary timestamp for the event", category: "timestamp", dataType: "datetime", schemaStandard: "ecs", ecsFieldPath: "@timestamp", cimFieldName: "_time", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "event.created", displayName: "Event Created", description: "Timestamp when the event was created", category: "timestamp", dataType: "datetime", schemaStandard: "ecs", ecsFieldPath: "event.created", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "event.ingested", displayName: "Event Ingested", description: "Timestamp when the event was ingested", category: "timestamp", dataType: "datetime", schemaStandard: "ecs", ecsFieldPath: "event.ingested", isBuiltIn: true, detectedBy: "system" },
-      
-      // Network Fields
-      { fieldName: "source.ip", displayName: "Source IP", description: "IP address of the source", category: "network", dataType: "ip", format: "ipv4", schemaStandard: "ecs", ecsFieldPath: "source.ip", cimFieldName: "src_ip", isBuiltIn: true, detectedBy: "system", sampleValues: ["192.168.1.1", "10.0.0.1", "172.16.0.1"] },
-      { fieldName: "destination.ip", displayName: "Destination IP", description: "IP address of the destination", category: "network", dataType: "ip", format: "ipv4", schemaStandard: "ecs", ecsFieldPath: "destination.ip", cimFieldName: "dest_ip", isBuiltIn: true, detectedBy: "system", sampleValues: ["8.8.8.8", "1.1.1.1"] },
-      { fieldName: "source.port", displayName: "Source Port", description: "Port number of the source", category: "network", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "source.port", cimFieldName: "src_port", isBuiltIn: true, detectedBy: "system", sampleValues: [443, 80, 22] },
-      { fieldName: "destination.port", displayName: "Destination Port", description: "Port number of the destination", category: "network", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "destination.port", cimFieldName: "dest_port", isBuiltIn: true, detectedBy: "system", sampleValues: [443, 80, 22] },
-      { fieldName: "network.protocol", displayName: "Network Protocol", description: "Network protocol (TCP, UDP, etc.)", category: "network", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "network.protocol", cimFieldName: "transport", isBuiltIn: true, detectedBy: "system", sampleValues: ["tcp", "udp", "icmp"] },
-      { fieldName: "network.bytes", displayName: "Network Bytes", description: "Total bytes transferred", category: "network", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "network.bytes", cimFieldName: "bytes", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "network.packets", displayName: "Network Packets", description: "Total packets transferred", category: "network", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "network.packets", cimFieldName: "packets", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "network.direction", displayName: "Network Direction", description: "Direction of network traffic", category: "network", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "network.direction", isBuiltIn: true, detectedBy: "system", sampleValues: ["inbound", "outbound", "internal"] },
-      { fieldName: "source.mac", displayName: "Source MAC", description: "MAC address of the source", category: "network", dataType: "string", format: "mac", schemaStandard: "ecs", ecsFieldPath: "source.mac", cimFieldName: "src_mac", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "destination.mac", displayName: "Destination MAC", description: "MAC address of the destination", category: "network", dataType: "string", format: "mac", schemaStandard: "ecs", ecsFieldPath: "destination.mac", cimFieldName: "dest_mac", isBuiltIn: true, detectedBy: "system" },
-      
-      // Authentication Fields
-      { fieldName: "event.outcome", displayName: "Event Outcome", description: "Outcome of the event (success/failure)", category: "authentication", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "event.outcome", isBuiltIn: true, detectedBy: "system", sampleValues: ["success", "failure", "unknown"] },
-      { fieldName: "event.action", displayName: "Event Action", description: "Action taken (login, logout, etc.)", category: "authentication", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "event.action", cimFieldName: "action", isBuiltIn: true, detectedBy: "system", sampleValues: ["login", "logout", "password_change"] },
-      { fieldName: "event.category", displayName: "Event Category", description: "Category of the event", category: "authentication", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "event.category", isBuiltIn: true, detectedBy: "system", sampleValues: ["authentication", "authorization", "session"] },
-      { fieldName: "event.type", displayName: "Event Type", description: "Type of the event", category: "authentication", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "event.type", isBuiltIn: true, detectedBy: "system", sampleValues: ["start", "end", "info"] },
-      { fieldName: "source.user.name", displayName: "Source User", description: "Username of the source/actor", category: "authentication", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "source.user.name", cimFieldName: "user", isBuiltIn: true, detectedBy: "system" },
-      
-      // Host/Device Fields
-      { fieldName: "host.name", displayName: "Host Name", description: "Name of the host", category: "host", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "host.name", cimFieldName: "host", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "host.hostname", displayName: "Hostname", description: "Hostname of the device", category: "host", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "host.hostname", cimFieldName: "dvc_name", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "host.ip", displayName: "Host IP", description: "IP address of the host", category: "host", dataType: "ip", schemaStandard: "ecs", ecsFieldPath: "host.ip", cimFieldName: "dvc_ip", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "host.os.name", displayName: "OS Name", description: "Operating system name", category: "host", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "host.os.name", cimFieldName: "os", isBuiltIn: true, detectedBy: "system", sampleValues: ["Windows", "Linux", "macOS"] },
-      { fieldName: "host.os.version", displayName: "OS Version", description: "Operating system version", category: "host", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "host.os.version", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "host.type", displayName: "Host Type", description: "Type of host (server, workstation, etc.)", category: "host", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "host.type", isBuiltIn: true, detectedBy: "system", sampleValues: ["server", "workstation", "container"] },
-      { fieldName: "observer.hostname", displayName: "Observer Hostname", description: "Hostname of the observing device", category: "host", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "observer.hostname", isBuiltIn: true, detectedBy: "system" },
-      
-      // User Fields
-      { fieldName: "user.name", displayName: "Username", description: "Username of the actor", category: "user", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "user.name", cimFieldName: "user", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "user.id", displayName: "User ID", description: "Unique identifier for the user", category: "user", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "user.id", cimFieldName: "user_id", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "user.email", displayName: "User Email", description: "Email address of the user", category: "user", dataType: "string", format: "email", schemaStandard: "ecs", ecsFieldPath: "user.email", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "user.domain", displayName: "User Domain", description: "Domain of the user account", category: "user", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "user.domain", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "user.group.name", displayName: "User Group", description: "Group name the user belongs to", category: "user", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "user.group.name", cimFieldName: "user_group", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "user.roles", displayName: "User Roles", description: "Roles assigned to the user", category: "user", dataType: "array", schemaStandard: "ecs", ecsFieldPath: "user.roles", isBuiltIn: true, detectedBy: "system" },
-      
-      // Process Fields
-      { fieldName: "process.name", displayName: "Process Name", description: "Name of the process", category: "process", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "process.name", cimFieldName: "process_name", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.pid", displayName: "Process ID", description: "Process ID", category: "process", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "process.pid", cimFieldName: "process_id", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.parent.pid", displayName: "Parent Process ID", description: "Parent process ID", category: "process", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "process.parent.pid", cimFieldName: "parent_process_id", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.parent.name", displayName: "Parent Process Name", description: "Name of the parent process", category: "process", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "process.parent.name", cimFieldName: "parent_process_name", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.executable", displayName: "Process Executable", description: "Full path to the executable", category: "process", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "process.executable", cimFieldName: "process_exec", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.args", displayName: "Process Arguments", description: "Command line arguments", category: "process", dataType: "array", schemaStandard: "ecs", ecsFieldPath: "process.args", cimFieldName: "cmdline", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.command_line", displayName: "Command Line", description: "Full command line", category: "process", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "process.command_line", cimFieldName: "cmdline", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.hash.md5", displayName: "Process MD5 Hash", description: "MD5 hash of the process executable", category: "process", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "process.hash.md5", cimFieldName: "file_hash", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "process.hash.sha256", displayName: "Process SHA256 Hash", description: "SHA256 hash of the process executable", category: "process", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "process.hash.sha256", isBuiltIn: true, detectedBy: "system" },
-      
-      // File Fields
-      { fieldName: "file.name", displayName: "File Name", description: "Name of the file", category: "file", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "file.name", cimFieldName: "file_name", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "file.path", displayName: "File Path", description: "Full path to the file", category: "file", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "file.path", cimFieldName: "file_path", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "file.size", displayName: "File Size", description: "Size of the file in bytes", category: "file", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "file.size", cimFieldName: "file_size", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "file.extension", displayName: "File Extension", description: "File extension", category: "file", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "file.extension", isBuiltIn: true, detectedBy: "system", sampleValues: ["exe", "dll", "ps1", "sh"] },
-      { fieldName: "file.hash.md5", displayName: "File MD5 Hash", description: "MD5 hash of the file", category: "file", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "file.hash.md5", cimFieldName: "file_hash", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "file.hash.sha256", displayName: "File SHA256 Hash", description: "SHA256 hash of the file", category: "file", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "file.hash.sha256", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "file.type", displayName: "File Type", description: "Type of file", category: "file", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "file.type", isBuiltIn: true, detectedBy: "system", sampleValues: ["file", "directory", "symlink"] },
-      
-      // HTTP/Web Fields
-      { fieldName: "url.full", displayName: "Full URL", description: "Complete URL", category: "http", dataType: "string", format: "url", schemaStandard: "ecs", ecsFieldPath: "url.full", cimFieldName: "url", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "url.domain", displayName: "URL Domain", description: "Domain from the URL", category: "http", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "url.domain", cimFieldName: "url_domain", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "url.path", displayName: "URL Path", description: "Path component of the URL", category: "http", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "url.path", cimFieldName: "url_path", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "url.query", displayName: "URL Query", description: "Query string from the URL", category: "http", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "url.query", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "http.request.method", displayName: "HTTP Method", description: "HTTP request method", category: "http", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "http.request.method", cimFieldName: "http_method", isBuiltIn: true, detectedBy: "system", sampleValues: ["GET", "POST", "PUT", "DELETE"] },
-      { fieldName: "http.response.status_code", displayName: "HTTP Status Code", description: "HTTP response status code", category: "http", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "http.response.status_code", cimFieldName: "status", isBuiltIn: true, detectedBy: "system", sampleValues: [200, 404, 500, 403] },
-      { fieldName: "http.request.body.bytes", displayName: "HTTP Request Bytes", description: "Size of HTTP request body", category: "http", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "http.request.body.bytes", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "http.response.body.bytes", displayName: "HTTP Response Bytes", description: "Size of HTTP response body", category: "http", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "http.response.body.bytes", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "user_agent.original", displayName: "User Agent", description: "Original user agent string", category: "http", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "user_agent.original", cimFieldName: "http_user_agent", isBuiltIn: true, detectedBy: "system" },
-      
-      // DNS Fields
-      { fieldName: "dns.question.name", displayName: "DNS Query Name", description: "DNS query domain name", category: "dns", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "dns.question.name", cimFieldName: "query", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "dns.question.type", displayName: "DNS Query Type", description: "DNS query type", category: "dns", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "dns.question.type", cimFieldName: "query_type", isBuiltIn: true, detectedBy: "system", sampleValues: ["A", "AAAA", "MX", "TXT", "CNAME"] },
-      { fieldName: "dns.response_code", displayName: "DNS Response Code", description: "DNS response code", category: "dns", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "dns.response_code", isBuiltIn: true, detectedBy: "system", sampleValues: ["NOERROR", "NXDOMAIN", "SERVFAIL"] },
-      { fieldName: "dns.answers.data", displayName: "DNS Answer Data", description: "DNS answer data", category: "dns", dataType: "array", schemaStandard: "ecs", ecsFieldPath: "dns.answers.data", cimFieldName: "answer", isBuiltIn: true, detectedBy: "system" },
-      
-      // Email Fields
-      { fieldName: "email.from.address", displayName: "Email From", description: "Sender email address", category: "email", dataType: "string", format: "email", schemaStandard: "ecs", ecsFieldPath: "email.from.address", cimFieldName: "src_user", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "email.to.address", displayName: "Email To", description: "Recipient email address", category: "email", dataType: "array", format: "email", schemaStandard: "ecs", ecsFieldPath: "email.to.address", cimFieldName: "recipient", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "email.subject", displayName: "Email Subject", description: "Email subject line", category: "email", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "email.subject", cimFieldName: "subject", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "email.attachments.file.name", displayName: "Email Attachment", description: "Email attachment filename", category: "email", dataType: "array", schemaStandard: "ecs", ecsFieldPath: "email.attachments.file.name", isBuiltIn: true, detectedBy: "system" },
-      
-      // Threat Intelligence Fields
-      { fieldName: "threat.indicator.ip", displayName: "Threat IP", description: "IP address from threat intelligence", category: "threat", dataType: "ip", schemaStandard: "ecs", ecsFieldPath: "threat.indicator.ip", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "threat.indicator.domain", displayName: "Threat Domain", description: "Domain from threat intelligence", category: "threat", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "threat.indicator.domain", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "threat.indicator.file.hash.sha256", displayName: "Threat Hash", description: "File hash from threat intelligence", category: "threat", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "threat.indicator.file.hash.sha256", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "threat.tactic.name", displayName: "MITRE Tactic", description: "MITRE ATT&CK tactic name", category: "threat", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "threat.tactic.name", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "threat.technique.name", displayName: "MITRE Technique", description: "MITRE ATT&CK technique name", category: "threat", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "threat.technique.name", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "threat.indicator.type", displayName: "Threat Type", description: "Type of threat indicator", category: "threat", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "threat.indicator.type", isBuiltIn: true, detectedBy: "system", sampleValues: ["ipv4-addr", "domain-name", "file", "url"] },
-      
-      // System/Syslog Fields
-      { fieldName: "log.level", displayName: "Log Level", description: "Severity level of the log", category: "system", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "log.level", cimFieldName: "severity", isBuiltIn: true, detectedBy: "system", sampleValues: ["debug", "info", "warn", "error", "critical"] },
-      { fieldName: "log.logger", displayName: "Logger Name", description: "Name of the logger", category: "system", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "log.logger", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "log.syslog.facility.code", displayName: "Syslog Facility", description: "Syslog facility code", category: "system", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "log.syslog.facility.code", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "log.syslog.priority", displayName: "Syslog Priority", description: "Syslog priority value", category: "system", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "log.syslog.priority", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "message", displayName: "Log Message", description: "Raw log message", category: "system", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "message", cimFieldName: "raw", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "event.id", displayName: "Event ID", description: "Unique event identifier", category: "system", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "event.id", cimFieldName: "event_id", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "event.code", displayName: "Event Code", description: "Windows event code or similar", category: "system", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "event.code", cimFieldName: "signature_id", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "event.severity", displayName: "Event Severity", description: "Severity score of the event", category: "system", dataType: "integer", schemaStandard: "ecs", ecsFieldPath: "event.severity", cimFieldName: "severity_id", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "agent.name", displayName: "Agent Name", description: "Name of the collection agent", category: "system", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "agent.name", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "agent.type", displayName: "Agent Type", description: "Type of collection agent", category: "system", dataType: "string", schemaStandard: "ecs", ecsFieldPath: "agent.type", isBuiltIn: true, detectedBy: "system", sampleValues: ["filebeat", "winlogbeat", "syslog"] },
-      { fieldName: "tags", displayName: "Tags", description: "Tags assigned to the event", category: "system", dataType: "array", schemaStandard: "ecs", ecsFieldPath: "tags", isBuiltIn: true, detectedBy: "system" },
-      { fieldName: "labels", displayName: "Labels", description: "Key-value labels for the event", category: "system", dataType: "object", schemaStandard: "ecs", ecsFieldPath: "labels", isBuiltIn: true, detectedBy: "system" }
-    ];
-    
-    // Insert all seed fields in a single batch
-    await db.insert(dataFields).values(
-      seedFields.map(field => ({ ...field, tenantId, sampleValues: field.sampleValues || null } as any))
-    ).onConflictDoNothing();
-    
-    res.json({ 
-      success: true, 
-      message: "Data fields seeded successfully", 
-      count: seedFields.length 
+
+    // Insert in chunks — the full catalog is ~600 rows and a single VALUES list
+    // that size exceeds comfortable parameter counts on some pg setups.
+    const CHUNK = 100;
+    for (let i = 0; i < missing.length; i += CHUNK) {
+      await db.insert(dataFields).values(
+        missing.slice(i, i + CHUNK).map((field) => ({
+          ...field,
+          tenantId,
+          isBuiltIn: true,
+          detectedBy: "system",
+          sampleValues: field.sampleValues ?? null,
+        } as any))
+      ).onConflictDoNothing();
+    }
+
+    res.json({
+      success: true,
+      message: `Seeded ${missing.length} data fields (${BUILT_IN_DATA_FIELDS.length} built-in fields total)`,
+      count: missing.length,
+      total: BUILT_IN_DATA_FIELDS.length,
     });
   } catch (error: any) {
     siemLog.error(`Error seeding data fields: ${error?.message ?? String(error)}`, { stack: error?.stack });

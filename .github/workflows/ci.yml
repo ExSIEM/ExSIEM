@@ -187,6 +187,11 @@ jobs:
         run: npx tsx tests/soar-scheduler.test.ts
       - name: README claims match the source (parser, rule, cloud and playbook counts)
         run: npx tsx tests/readme-claims-match-source.test.ts
+      # The built-in data-field catalog (594 ECS-aligned fields) has four
+      # surfaces that can drift apart: the catalog module, the seed route, the
+      # client page's category rendering, and ExQL's dotted-path routing.
+      - name: Data-field catalog (well-formed, seeded from source, renderable, ExQL-queryable, README count)
+        run: npx tsx tests/data-fields-catalog.test.ts
       # The page-walk's own verdict logic. It only runs with a built dist/, a
       # seeded database and a real browser, so its judgement is unexercised
       # everywhere else — and it has already been wrong in both directions on

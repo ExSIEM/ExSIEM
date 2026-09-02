@@ -3550,24 +3550,40 @@ export const slaConfigurations = pgTable("sla_configurations", {
 });
 
 // Data Fields - Detected and configured log fields for correlation rules
+// The one list every surface derives its category set from: the drizzle enum
+// below, the zod validator in server/routes/productionSiem.ts, the built-in
+// catalog in server/dataFieldCatalog.ts, and the client page's category
+// filter/icons all have to agree — tests/data-fields-catalog.test.ts checks
+// that they do. Postgres stores category as plain text (drizzle text enums are
+// TypeScript-only), so extending this list needs no migration.
+export const DATA_FIELD_CATEGORIES = [
+  "timestamp", "network", "authentication", "host", "user", "process", "file",
+  "http", "dns", "email", "threat", "system",
+  "cloud", "container", "orchestrator", "registry", "tls", "geo", "device",
+  "vulnerability", "database", "observer",
+  "custom",
+] as const;
+export type DataFieldCategory = (typeof DATA_FIELD_CATEGORIES)[number];
+
+export const DATA_FIELD_DATA_TYPES = [
+  "string", "integer", "float", "boolean", "array", "object", "ip", "datetime", "duration",
+] as const;
+export type DataFieldDataType = (typeof DATA_FIELD_DATA_TYPES)[number];
+
 export const dataFields = pgTable("data_fields", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
-  
+
   // Field identification
   fieldName: text("field_name").notNull(), // e.g., "source.ip", "user.name"
   displayName: text("display_name").notNull(), // e.g., "Source IP Address"
   description: text("description"),
-  
+
   // Field categorization
-  category: text("category", { 
-    enum: ["timestamp", "network", "authentication", "host", "user", "process", "file", "http", "dns", "email", "threat", "system", "custom"] 
-  }).notNull(),
-  
+  category: text("category", { enum: DATA_FIELD_CATEGORIES }).notNull(),
+
   // Field type and format
-  dataType: text("data_type", { 
-    enum: ["string", "integer", "float", "boolean", "array", "object", "ip", "datetime", "duration"] 
-  }).notNull(),
+  dataType: text("data_type", { enum: DATA_FIELD_DATA_TYPES }).notNull(),
   format: text("format"), // e.g., "ipv4", "ipv6", "email", "url", "timestamp_iso8601"
   
   // Schema standard alignment

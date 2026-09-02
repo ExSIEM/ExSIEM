@@ -37,7 +37,9 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 (1,290 out-of-box · 49 cloud · 31 AI/MCP), of which **1,349 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
-52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
+52 SOAR playbooks with a visual builder · 594 built-in data fields aligned to
+Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL ·
+statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported; when the model does not return a usable write-up the investigation
 report is built deterministically from what was actually collected, and is
@@ -7035,6 +7037,8 @@ is honest — and the docs say so in the same words.
 **3,885 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
+
+**594 Built-in Data Fields** (`server/dataFieldCatalog.ts`) — an Elastic-ECS-aligned field dictionary spanning 22 categories (network, geo, process, file, Windows registry, DNS, HTTP, TLS/certificates, email, cloud, container, Kubernetes, threat intel, vulnerability, Windows event log, database activity, and more), each with a data type, a description, and its Splunk CIM cross-mapping where CIM names one. Every dotted field is queryable in ExQL out of the box (`where source.geo.country_name = "US"`, `where tls.client.ja3 = …`) — the engine routes it into the normalized payload. Browse, extend, and add custom fields on the **Data Fields** page; existing installs pick up newly shipped fields with its *Update Standard Fields* button.
 
 ---
 

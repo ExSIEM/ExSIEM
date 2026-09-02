@@ -596,7 +596,7 @@ GET /api/siem/metrics/alert-trends           — alert time series
 - **Integrations:** `GET /api/siem/integration-providers` (catalog), `GET|POST /api/siem/integrations`, `POST /api/siem/integrations/from-provider`, `POST /api/siem/integrations/:id/test`, `PATCH|DELETE /api/siem/integrations/:id` (admin). Providers: Slack, Discord, Teams, Telegram, Mattermost, SMTP, Jira, ServiceNow, PagerDuty, OpsGenie, ntfy, Twilio, custom webhook. Stored secrets are masked on read.
 - **SLA:** `GET|POST /api/siem/sla-configs`, `GET|PATCH|DELETE /api/siem/sla-configs/:id` (admin), `GET /api/siem/sla-metrics` — per-severity response/resolution targets.
 - **AI task routing:** `GET /api/siem/ai-task-types`, `GET|POST /api/siem/ai-task-assignments`, `GET|PATCH|DELETE /api/siem/ai-task-assignments/:id`, `POST /api/siem/ai-task-assignments/:taskType/test`, `GET|PUT /api/siem/ai-token-budget` (admin) — route each AI task type to a model and cap monthly spend.
-- **Data fields:** `GET|POST /api/siem/data-fields`, `GET|PATCH|DELETE /api/siem/data-fields/:id`, `GET /api/siem/data-fields/categories/summary`, `POST /api/siem/data-fields/seed` (content_developer+).
+- **Data fields:** `GET|POST /api/siem/data-fields`, `GET|PATCH|DELETE /api/siem/data-fields/:id`, `GET /api/siem/data-fields/categories/summary`, `POST /api/siem/data-fields/seed` (content_developer+). Seed is additive and idempotent: it inserts only built-in catalog fields (`server/dataFieldCatalog.ts`) not already present, so re-running after an upgrade picks up newly shipped fields.
 
 ---
 
