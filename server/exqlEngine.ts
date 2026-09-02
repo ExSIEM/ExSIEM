@@ -2765,7 +2765,7 @@ function normalizeField(field: string): string {
   if (map[lower]) return map[lower];
   // Any other dotted path in a catalog-known ECS family (source.geo.city_name,
   // cloud.provider, tls.client.ja3, …) routes to the normalized_payload JSONB
-  // column. This is what makes the ~600-field built-in catalog
+  // column. This is what makes the built-in field catalog
   // (server/dataFieldCatalog.ts) queryable without a per-field alias entry.
   if (lower.includes(".") && JSONB_PATH_RE.test(lower)) {
     const family = lower.slice(0, lower.indexOf("."));

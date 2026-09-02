@@ -50,7 +50,8 @@ import {
   MapPin,
   Smartphone,
   Bug,
-  Radar
+  Radar,
+  Sparkles
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -102,6 +103,7 @@ const categoryIcons: Record<string, any> = {
   vulnerability: Bug,
   database: Database,
   observer: Radar,
+  ai: Sparkles,
   custom: Code
 };
 
@@ -128,6 +130,7 @@ const categoryColors: Record<string, string> = {
   vulnerability: "bg-rose-500/10 text-rose-500 border-rose-500/20",
   database: "bg-cyan-600/10 text-cyan-600 border-cyan-600/20",
   observer: "bg-stone-500/10 text-stone-500 dark:text-stone-400 border-stone-500/20",
+  ai: "bg-purple-600/10 text-purple-600 border-purple-600/20",
   custom: "bg-violet-500/10 text-violet-500 border-violet-500/20"
 };
 
@@ -166,6 +169,7 @@ const CATEGORIES = [
   { value: "vulnerability", label: "Vulnerability" },
   { value: "database", label: "Database" },
   { value: "observer", label: "Network Observer" },
+  { value: "ai", label: "AI/LLM" },
   { value: "custom", label: "Custom" }
 ];
 

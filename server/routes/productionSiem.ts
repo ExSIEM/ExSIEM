@@ -5512,7 +5512,7 @@ router.post("/data-fields/seed", isAuthenticated, requireContentDev, enforceTena
       });
     }
 
-    // Insert in chunks — the full catalog is ~600 rows and a single VALUES list
+    // Insert in chunks — the full catalog is hundreds of rows and a single VALUES list
     // that size exceeds comfortable parameter counts on some pg setups.
     const CHUNK = 100;
     for (let i = 0; i < missing.length; i += CHUNK) {

@@ -3560,7 +3560,7 @@ export const DATA_FIELD_CATEGORIES = [
   "timestamp", "network", "authentication", "host", "user", "process", "file",
   "http", "dns", "email", "threat", "system",
   "cloud", "container", "orchestrator", "registry", "tls", "geo", "device",
-  "vulnerability", "database", "observer",
+  "vulnerability", "database", "observer", "ai",
   "custom",
 ] as const;
 export type DataFieldCategory = (typeof DATA_FIELD_CATEGORIES)[number];
