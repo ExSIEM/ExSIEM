@@ -396,6 +396,14 @@ export default function DataFields() {
   const filteredFields = allFilteredFields.slice(0, MAX_RENDERED_FIELDS);
   const fieldsTruncated = allFilteredFields.length > filteredFields.length;
 
+  // KPI over the COMPLETE catalog, not the rendered subset. groupedFields below
+  // is built from filteredFields, which is search/category/type-filtered AND
+  // capped at MAX_RENDERED_FIELDS — deriving the Categories stat from it made
+  // the card report the categories that happened to fit in the first 250 rows
+  // (8, on a freshly seeded 1,065-field / 23-category tenant) instead of the
+  // tenant's real category count (v86 audit finding V86-002).
+  const totalCategories = new Set(fields.map(f => f.category)).size;
+
   const groupedFields = filteredFields.reduce((acc, field) => {
     if (!acc[field.category]) {
       acc[field.category] = [];
@@ -497,7 +505,7 @@ export default function DataFields() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-slate-400 text-sm">Categories</p>
-                  <p className="text-2xl font-bold text-white">{Object.keys(groupedFields).length}</p>
+                  <p className="text-2xl font-bold text-white">{totalCategories}</p>
                 </div>
                 <Tag className="h-8 w-8 text-green-400" />
               </div>
