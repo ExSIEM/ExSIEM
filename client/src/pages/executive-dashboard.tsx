@@ -24,6 +24,8 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
+import { SEVERITY_COLORS, chartColor } from "@/lib/chartTheme";
 import {
   TrendingUp,
   TrendingDown,
@@ -100,19 +102,19 @@ interface RiskSummary {
 
 function gradeColor(grade: string): string {
   switch (grade) {
-    case "A": return "#16a34a";
-    case "B": return "#22c55e";
-    case "C": return "#ca8a04";
-    case "D": return "#f97316";
-    case "F": return "#dc2626";
-    default:  return "#6b7280";
+    case "A": return SEVERITY_COLORS.low;
+    case "B": return "hsl(var(--success))";
+    case "C": return SEVERITY_COLORS.medium;
+    case "D": return SEVERITY_COLORS.high;
+    case "F": return SEVERITY_COLORS.critical;
+    default:  return "hsl(var(--muted-foreground))";
   }
 }
 
 function riskScoreColor(score: number): string {
-  if (score <= 33) return "#16a34a";
-  if (score <= 66) return "#ca8a04";
-  return "#dc2626";
+  if (score <= 33) return SEVERITY_COLORS.low;
+  if (score <= 66) return SEVERITY_COLORS.medium;
+  return SEVERITY_COLORS.critical;
 }
 
 function impactBadgeClass(impact: "critical" | "high" | "medium"): string {
@@ -137,7 +139,7 @@ function complianceStatusClass(status: string): string {
     case "compliant":     return "text-green-400";
     case "at_risk":       return "text-yellow-400";
     case "non_compliant": return "text-red-400";
-    default:              return "text-gray-400";
+    default:              return "text-muted-foreground";
   }
 }
 
@@ -176,7 +178,7 @@ function RiskGauge({ score, grade }: { score: number; grade: string }) {
   // RadialBar data — background track + filled value
   const data = [
     { name: "Risk", value: score, fill: color },
-    { name: "bg",   value: 100,  fill: "#1f2937" },
+    { name: "bg",   value: 100,  fill: "hsl(var(--muted))" },
   ];
 
   return (
@@ -203,11 +205,11 @@ function RiskGauge({ score, grade }: { score: number; grade: string }) {
       </div>
       <div className="absolute inset-0 flex flex-col items-center justify-center mt-4">
         <p className="text-5xl font-black" style={{ color }}>{score}</p>
-        <p className="text-sm text-gray-400 mt-1">Risk Score</p>
-        <p className="text-xs text-gray-500 dark:text-gray-400">out of 100</p>
+        <p className="text-sm text-muted-foreground mt-1">Risk Score</p>
+        <p className="text-xs text-muted-foreground">out of 100</p>
       </div>
       <div className="mt-1 text-center">
-        <p className="text-sm text-gray-400">Security Posture</p>
+        <p className="text-sm text-muted-foreground">Security Posture</p>
         <p className="text-4xl font-black" style={{ color: gc }}>{grade}</p>
       </div>
     </div>
@@ -234,17 +236,17 @@ function MetricCard({
   trendLabel?: string;
 }) {
   return (
-    <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+    <Card>
       <CardContent className="pt-5 pb-5">
         <div className="flex items-start justify-between mb-3">
-          <div className={`p-2.5 rounded-xl bg-[#162030]`}>
+          <div className={`p-2.5 rounded-xl bg-muted`}>
             <Icon className={`h-5 w-5 ${color}`} />
           </div>
           {trend && trendLabel && (
             <div className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full ${
               trend === "down" ? "bg-green-500/10 text-green-400" :
               trend === "up"   ? "bg-red-500/10 text-red-400" :
-              "bg-gray-700/50 text-gray-400"
+              "bg-muted text-muted-foreground"
             }`}>
               {trend === "down" ? <TrendingDown className="h-3 w-3" /> :
                trend === "up"   ? <TrendingUp className="h-3 w-3" /> :
@@ -254,8 +256,8 @@ function MetricCard({
           )}
         </div>
         <p className={`text-3xl font-black ${color}`}>{value}</p>
-        <p className="text-sm text-gray-400 mt-1">{title}</p>
-        {subtitle && <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{subtitle}</p>}
+        <p className="text-sm text-muted-foreground mt-1">{title}</p>
+        {subtitle && <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>}
       </CardContent>
     </Card>
   );
@@ -273,7 +275,7 @@ function RiskTrendChart({ data }: { data: DayTrend[] }) {
 
   if (chartData.length === 0) {
     return (
-      <div className="flex items-center justify-center h-[200px] text-gray-500 dark:text-gray-400 text-sm">
+      <div className="flex items-center justify-center h-[200px] text-muted-foreground text-sm">
         No trend data available
       </div>
     );
@@ -282,18 +284,18 @@ function RiskTrendChart({ data }: { data: DayTrend[] }) {
   return (
     <ResponsiveContainer width="100%" height={200}>
       <LineChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#1e3a5f" />
-        <XAxis dataKey="date" tick={{ fill: "#6b7280", fontSize: 11 }} />
-        <YAxis tick={{ fill: "#6b7280", fontSize: 11 }} />
+        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+        <XAxis dataKey="date" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} />
+        <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} />
         <RechartsTooltip
-          contentStyle={{ backgroundColor: "#0d1b2a", border: "1px solid #1e3a5f", borderRadius: "8px" }}
-          labelStyle={{ color: "#9ca3af" }}
-          itemStyle={{ color: "#e5e7eb" }}
+          contentStyle={{ backgroundColor: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: "8px" }}
+          labelStyle={{ color: "hsl(var(--muted-foreground))" }}
+          itemStyle={{ color: "hsl(var(--foreground))" }}
         />
-        <Legend wrapperStyle={{ fontSize: "11px", color: "#9ca3af" }} />
-        <Line type="monotone" dataKey="Risk Score" stroke="#06b6d4" strokeWidth={2} dot={false} />
-        <Line type="monotone" dataKey="Incidents" stroke="#f97316" strokeWidth={2} dot={false} />
-        <Line type="monotone" dataKey="Critical" stroke="#dc2626" strokeWidth={1.5} strokeDasharray="5 3" dot={false} />
+        <Legend wrapperStyle={{ fontSize: "11px", color: "hsl(var(--muted-foreground))" }} />
+        <Line type="monotone" dataKey="Risk Score" stroke={chartColor(0)} strokeWidth={2} dot={false} />
+        <Line type="monotone" dataKey="Incidents" stroke={SEVERITY_COLORS.high} strokeWidth={2} dot={false} />
+        <Line type="monotone" dataKey="Critical" stroke={SEVERITY_COLORS.critical} strokeWidth={1.5} strokeDasharray="5 3" dot={false} />
       </LineChart>
     </ResponsiveContainer>
   );
@@ -309,36 +311,36 @@ function ComplianceCard({ item }: { item: ComplianceStatus }) {
 
   if (item.score === null) {
     return (
-      <Card className="bg-[#0d1b2a] border-[#1e3a5f]" data-testid={`compliance-${item.framework}`}>
+      <Card data-testid={`compliance-${item.framework}`}>
         <CardContent className="pt-4 pb-4">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-semibold text-gray-200">{item.framework}</span>
+            <span className="text-sm font-semibold text-foreground">{item.framework}</span>
             {complianceIcon(item.status)}
           </div>
           <div className="flex items-end gap-1 mb-2">
-            <span className="text-2xl font-black text-gray-500">&mdash;</span>
+            <span className="text-2xl font-black text-muted-foreground">&mdash;</span>
           </div>
-          <div className="h-2 bg-[#162030] rounded-full overflow-hidden mb-2" />
-          <span className="text-xs font-medium text-gray-400">{statusLabel}</span>
+          <div className="h-2 bg-muted rounded-full overflow-hidden mb-2" />
+          <span className="text-xs font-medium text-muted-foreground">{statusLabel}</span>
         </CardContent>
       </Card>
     );
   }
 
-  const scoreColor = item.score >= 75 ? "#16a34a" : item.score >= 50 ? "#ca8a04" : "#dc2626";
+  const scoreColor = item.score >= 75 ? SEVERITY_COLORS.low : item.score >= 50 ? SEVERITY_COLORS.medium : SEVERITY_COLORS.critical;
 
   return (
-    <Card className="bg-[#0d1b2a] border-[#1e3a5f]" data-testid={`compliance-${item.framework}`}>
+    <Card data-testid={`compliance-${item.framework}`}>
       <CardContent className="pt-4 pb-4">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-sm font-semibold text-gray-200">{item.framework}</span>
+          <span className="text-sm font-semibold text-foreground">{item.framework}</span>
           {complianceIcon(item.status)}
         </div>
         <div className="flex items-end gap-1 mb-2">
           <span className="text-2xl font-black" style={{ color: scoreColor }}>{item.score}</span>
-          <span className="text-gray-500 dark:text-gray-400 text-sm mb-0.5">/100</span>
+          <span className="text-muted-foreground text-sm mb-0.5">/100</span>
         </div>
-        <div className="h-2 bg-[#162030] rounded-full overflow-hidden mb-2">
+        <div className="h-2 bg-muted rounded-full overflow-hidden mb-2">
           <div
             className="h-full rounded-full transition-all"
             style={{ width: `${item.score}%`, backgroundColor: scoreColor }}
@@ -380,9 +382,9 @@ function BoardReportModal({
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-3xl bg-[#0a1628] border-[#1e3a5f] text-gray-100 max-h-[80vh] flex flex-col">
+      <DialogContent className="max-w-3xl max-h-[80vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle className="text-lg font-bold text-white flex items-center gap-2">
+          <DialogTitle className="text-lg font-bold text-foreground flex items-center gap-2">
             <FileText className="h-5 w-5 text-cyan-400" />
             Board Security Briefing Report
           </DialogTitle>
@@ -393,14 +395,14 @@ function BoardReportModal({
           </div>
         ) : (
           <div className="flex flex-col gap-3 overflow-hidden">
-            <div className="flex-1 overflow-y-auto bg-[#162030] rounded-lg p-4 border border-[#1e3a5f]">
-              <pre className="text-sm text-gray-300 whitespace-pre-wrap font-mono leading-relaxed">
+            <div className="flex-1 overflow-y-auto bg-muted rounded-lg p-4 border border-border">
+              <pre className="text-sm text-foreground/80 whitespace-pre-wrap font-mono leading-relaxed">
                 {reportText}
               </pre>
             </div>
             <Button
               onClick={handleCopy}
-              className="w-full bg-cyan-600 hover:bg-cyan-700 text-white"
+              className="w-full bg-cyan-600 hover:bg-cyan-700 text-zinc-50"
             >
               {copied ? (
                 <><Check className="h-4 w-4 mr-2" /> Copied to Clipboard</>
@@ -433,10 +435,10 @@ export default function ExecutiveDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-700 dark:text-gray-100 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <Loader2 className="h-10 w-10 animate-spin text-cyan-400 mx-auto mb-3" />
-          <p className="text-gray-500 dark:text-gray-400">Loading executive risk dashboard…</p>
+          <p className="text-muted-foreground">Loading executive risk dashboard…</p>
         </div>
       </div>
     );
@@ -452,11 +454,11 @@ export default function ExecutiveDashboard() {
         ? /"unavailableInput"\s*:\s*"([^"]+)"/.exec((error as any).message)?.[1]
         : undefined);
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-700 dark:text-gray-100 flex items-center justify-center p-6">
+      <div className="flex min-h-[60vh] items-center justify-center p-6">
         <div className="text-center max-w-lg" data-testid="risk-data-unavailable">
           <XCircle className="h-10 w-10 text-red-500 mx-auto mb-3" />
-          <p className="text-lg font-semibold text-gray-800 dark:text-gray-100">Risk posture cannot be computed</p>
-          <p className="text-sm text-gray-600 dark:text-gray-300 mt-2">
+          <p className="text-lg font-semibold text-foreground">Risk posture cannot be computed</p>
+          <p className="text-sm text-muted-foreground mt-2">
             {unavailableInput
               ? <>A required input (<code className="font-mono">{unavailableInput}</code>) could not be read from the security data store.</>
               : <>A required input could not be read from the security data store.</>}
@@ -465,7 +467,7 @@ export default function ExecutiveDashboard() {
             No grade, risk score or breach estimate is shown, because none was measured.
             <strong> This is not a low-risk result</strong> — it is an absence of evidence.
           </p>
-          <Button onClick={() => refetch()} variant="outline" className="mt-4 border-[#1e3a5f]">
+          <Button onClick={() => refetch()} variant="outline" className="mt-4">
             <RefreshCw className="h-4 w-4 mr-2" /> Retry
           </Button>
         </div>
@@ -497,7 +499,7 @@ export default function ExecutiveDashboard() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-900 dark:text-gray-100">
+      <div>
         <SIEMNavigation
           title="Executive Risk Dashboard"
           icon={Shield}
@@ -507,7 +509,7 @@ export default function ExecutiveDashboard() {
             <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${
               riskTrend === "improving" ? "bg-green-500/10 text-green-400 border border-green-500/20" :
               riskTrend === "worsening" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
-              "bg-gray-700/50 text-gray-400 border border-gray-600/30"
+              "bg-muted text-muted-foreground border border-border"
             }`}>
               <TrendIcon trend={riskTrend} />
               Risk {riskTrend === "improving" ? "Improving" : riskTrend === "worsening" ? "Worsening" : "Stable"}
@@ -515,7 +517,7 @@ export default function ExecutiveDashboard() {
             </div>
             <Button
               onClick={() => setShowReport(true)}
-              className="bg-cyan-600 hover:bg-cyan-700 text-white"
+              className="bg-cyan-600 hover:bg-cyan-700 text-zinc-50"
             >
               <FileText className="h-4 w-4 mr-2" />
               Generate Board Report
@@ -524,12 +526,12 @@ export default function ExecutiveDashboard() {
           </div>
         </SIEMNavigation>
 
-        <div className="px-6 py-6 space-y-6">
+        <PageContainer wide>
 
           {/* ── Hero section: Gauge + grade ──────────────────────────────────── */}
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
             {/* Gauge card */}
-            <Card className="bg-[#0d1b2a] border-[#1e3a5f] lg:col-span-1">
+            <Card className="lg:col-span-1">
               <CardContent className="pt-6 pb-4 flex flex-col items-center">
                 <RiskGauge score={overallRiskScore} grade={securityPostureGrade} />
                 <div className={`mt-3 flex items-center gap-1.5 text-sm ${
@@ -538,7 +540,7 @@ export default function ExecutiveDashboard() {
                 }`}>
                   <TrendIcon trend={riskTrend} />
                   <span className="capitalize">{riskTrend}</span>
-                  {riskTrendPercent > 0 && <span className="text-gray-500 dark:text-gray-400">vs. last week</span>}
+                  {riskTrendPercent > 0 && <span className="text-muted-foreground">vs. last week</span>}
                 </div>
               </CardContent>
             </Card>
@@ -570,14 +572,14 @@ export default function ExecutiveDashboard() {
                 value={meanTimeToDetect === null ? "—" : `${meanTimeToDetect}h`}
                 subtitle={meanTimeToDetect === null ? "Not enough resolved incidents" : meanTimeToDetect <= 4 ? "Excellent" : meanTimeToDetect <= 24 ? "On target" : "Needs work"}
                 icon={Clock}
-                color={meanTimeToDetect === null ? "text-gray-500" : meanTimeToDetect <= 4 ? "text-green-400" : meanTimeToDetect <= 24 ? "text-yellow-400" : "text-red-400"}
+                color={meanTimeToDetect === null ? "text-muted-foreground" : meanTimeToDetect <= 4 ? "text-green-400" : meanTimeToDetect <= 24 ? "text-yellow-400" : "text-red-400"}
               />
               <MetricCard
                 title="Mean Time to Respond"
                 value={meanTimeToRespond === null ? "—" : `${meanTimeToRespond}h`}
                 subtitle={meanTimeToRespond === null ? "Not enough resolved incidents" : meanTimeToRespond <= 4 ? "Excellent" : meanTimeToRespond <= 24 ? "On target" : "Needs work"}
                 icon={Activity}
-                color={meanTimeToRespond === null ? "text-gray-500" : meanTimeToRespond <= 4 ? "text-green-400" : meanTimeToRespond <= 24 ? "text-yellow-400" : "text-red-400"}
+                color={meanTimeToRespond === null ? "text-muted-foreground" : meanTimeToRespond <= 4 ? "text-green-400" : meanTimeToRespond <= 24 ? "text-yellow-400" : "text-red-400"}
               />
             </div>
           </div>
@@ -623,9 +625,9 @@ export default function ExecutiveDashboard() {
           {/* ── Row 3 — Trend chart + Top risks ──────────────────────────────── */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* 7-day risk trend */}
-            <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+            <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm text-gray-300 font-semibold">7-Day Risk Trend</CardTitle>
+                <CardTitle className="text-sm text-foreground/80 font-semibold">7-Day Risk Trend</CardTitle>
               </CardHeader>
               <CardContent>
                 <RiskTrendChart data={weeklyTrend} />
@@ -633,31 +635,31 @@ export default function ExecutiveDashboard() {
             </Card>
 
             {/* Top risks table */}
-            <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+            <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm text-gray-300 font-semibold">Top Business Risks</CardTitle>
+                <CardTitle className="text-sm text-foreground/80 font-semibold">Top Business Risks</CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
                   {topRisks.map((risk, idx) => (
-                    <div key={idx} className="flex items-start gap-3 p-3 rounded-lg bg-[#162030] border border-[#1e3a5f]">
+                    <div key={idx} className="flex items-start gap-3 p-3 rounded-lg bg-muted border border-border">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 mb-1 flex-wrap">
-                          <span className="text-sm font-medium text-gray-200 truncate">{risk.title}</span>
+                          <span className="text-sm font-medium text-foreground truncate">{risk.title}</span>
                           <Badge className={`text-xs shrink-0 ${impactBadgeClass(risk.impact)}`}>
                             {risk.impact.charAt(0).toUpperCase() + risk.impact.slice(1)}
                           </Badge>
                         </div>
-                        <p className="text-xs text-gray-400 leading-relaxed">{risk.description}</p>
+                        <p className="text-xs text-muted-foreground leading-relaxed">{risk.description}</p>
                         <div className="mt-2 flex items-center gap-2">
-                          <span className="text-xs text-gray-500 dark:text-gray-400">Likelihood</span>
-                          <div className="flex-1 h-1.5 bg-[#0d1b2a] rounded-full overflow-hidden">
+                          <span className="text-xs text-muted-foreground">Likelihood</span>
+                          <div className="flex-1 h-1.5 bg-background rounded-full overflow-hidden">
                             <div
                               className="h-full rounded-full"
                               style={{
                                 width: `${risk.likelihood}%`,
-                                backgroundColor: risk.impact === "critical" ? "#dc2626" :
-                                                 risk.impact === "high" ? "#f97316" : "#ca8a04",
+                                backgroundColor: risk.impact === "critical" ? SEVERITY_COLORS.critical :
+                                                 risk.impact === "high" ? SEVERITY_COLORS.high : SEVERITY_COLORS.medium,
                               }}
                             />
                           </div>
@@ -676,11 +678,11 @@ export default function ExecutiveDashboard() {
 
           {/* ── Row 4 — Compliance status ─────────────────────────────────────── */}
           <div>
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-1">
+            <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">
               Regulatory Compliance Status
             </h2>
             {complianceStatus.some((c) => c.score === null) && (
-              <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+              <p className="text-xs text-muted-foreground mb-3">
                 ExSIEM does not assess control compliance for these frameworks. A framework shows a
                 score only when an assessment has been recorded.
               </p>
@@ -693,13 +695,13 @@ export default function ExecutiveDashboard() {
           </div>
 
           {/* ── Row 5 — Recommendations ───────────────────────────────────────── */}
-          <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+          <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-sm text-gray-300 font-semibold flex items-center gap-2">
+              <CardTitle className="text-sm text-foreground/80 font-semibold flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 text-cyan-400" />
                 Recommended Security Improvements
               </CardTitle>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Prioritised by risk reduction impact</p>
+              <p className="text-xs text-muted-foreground">Prioritised by risk reduction impact</p>
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
@@ -708,23 +710,23 @@ export default function ExecutiveDashboard() {
                   return (
                     <div
                       key={rec.priority}
-                      className="flex items-start gap-4 p-4 rounded-lg bg-[#162030] border border-[#1e3a5f] hover:border-[#2563eb]/40 transition-colors"
+                      className="flex items-start gap-4 p-4 rounded-lg bg-muted border border-border hover:border-primary/40 transition-colors"
                     >
                       {/* Priority badge */}
-                      <div className="shrink-0 w-7 h-7 rounded-full bg-[#0d1b2a] border border-[#1e3a5f] flex items-center justify-center text-xs font-bold text-cyan-400">
+                      <div className="shrink-0 w-7 h-7 rounded-full bg-card border border-border flex items-center justify-center text-xs font-bold text-cyan-400">
                         {rec.priority}
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2 mb-1">
-                          <p className="text-sm font-semibold text-gray-200">{rec.title}</p>
+                          <p className="text-sm font-semibold text-foreground">{rec.title}</p>
                           <Badge className={`text-[11px] shrink-0 ${effort.class}`}>{effort.label}</Badge>
                         </div>
-                        <p className="text-xs text-gray-400 leading-relaxed">{rec.description}</p>
+                        <p className="text-xs text-muted-foreground leading-relaxed">{rec.description}</p>
                       </div>
                       <Button
                         variant="outline"
                         size="sm"
-                        className="shrink-0 h-8 text-xs border-[#1e3a5f] hover:border-cyan-500/50 hover:text-cyan-400"
+                        className="shrink-0 h-8 text-xs hover:border-cyan-500/50 hover:text-cyan-400"
                         onClick={() => setLocation("/cases")}
                       >
                         <Users className="h-3 w-3 mr-1" />
@@ -742,13 +744,13 @@ export default function ExecutiveDashboard() {
             <Button
               onClick={() => setShowReport(true)}
               size="lg"
-              className="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-700 hover:to-blue-700 text-white font-semibold px-8 py-3 text-base shadow-lg shadow-cyan-500/20"
+              className="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-700 hover:to-blue-700 text-zinc-50 font-semibold px-8 py-3 text-base shadow-lg shadow-cyan-500/20"
             >
               <FileText className="h-5 w-5 mr-2" />
               Generate Board Presentation Report
             </Button>
           </div>
-        </div>
+        </PageContainer>
 
         {/* Board report modal */}
         <BoardReportModal open={showReport} onClose={() => setShowReport(false)} />

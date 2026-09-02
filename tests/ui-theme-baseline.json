@@ -22,8 +22,6 @@
  "deception.tsx": 26,
  "detection-rules.tsx": 13,
  "edr-integrations.tsx": 27,
- "entity-profiling.tsx": 41,
- "executive-dashboard.tsx": 40,
  "exql-explorer.tsx": 14,
  "federated-search.tsx": 1,
  "fleet-dashboard.tsx": 19,
