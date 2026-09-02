@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -238,7 +239,7 @@ func parseCEF(line string) *ParsedLog {
 		DestIP:     ipOrEmpty(kv["dst"]),
 		Port:       atoiPort(kv["dpt"]),
 		Protocol:   normProto(kv["proto"]),
-		User:       kv["suser"],
+		User:       safeUser(kv["suser"]),
 		Action:     actionFromKV(kv),
 		ParserUsed: "cef",
 		RawLine:    line,
@@ -328,7 +329,7 @@ func parseLEEF(line string) *ParsedLog {
 		DestIP:     ipOrEmpty(kv["dst"]),
 		Port:       atoiPort(firstNonEmpty(kv["dstPort"], kv["dpt"])),
 		Protocol:   normProto(kv["proto"]),
-		User:       kv["usrName"],
+		User:       safeUser(kv["usrName"]),
 		Action:     actionFromKV(kv),
 		ParserUsed: "leef",
 		RawLine:    line,
@@ -534,7 +535,7 @@ func parseWebLog(line string) *ParsedLog {
 		Category:   category,
 		Message:    m[4],
 		SourceIP:   m[1],
-		User:       user,
+		User:       safeUser(user),
 		Action:     strings.Split(m[4], " ")[0],
 		ParserUsed: "web",
 		RawLine:    line,
@@ -587,7 +588,7 @@ func parseAuditd(line string) *ParsedLog {
 		Level:      level,
 		Category:   category,
 		Message:    m[2],
-		User:       user,
+		User:       safeUser(user),
 		Action:     kv["op"],
 		ParserUsed: "auditd",
 		RawLine:    line,
@@ -744,7 +745,14 @@ func parseJSON(line string) *ParsedLog {
 		if identity, ok := obj["userIdentity"].(map[string]interface{}); ok {
 			uid, _ = identity["userName"].(string)
 		}
-		ip, _ := obj["sourceIPAddress"].(string)
+		// ipOrEmpty, because CloudTrail's sourceIPAddress is NOT always an address:
+		// for a call AWS makes on your behalf it holds the SERVICE DNS NAME
+		// ("ec2.amazonaws.com"), which is how an AssumeRole by a service appears.
+		// Stored raw it put a hostname in an IP column — geo lookup, IP correlation
+		// and blocklist matching all take a value that is not an address. The Node
+		// reference withholds it; this lane published it.
+		ipRaw, _ := obj["sourceIPAddress"].(string)
+		ip := ipOrEmpty(ipRaw)
 		errCode, _ := obj["errorCode"].(string)
 		level := "info"
 		if errCode != "" || cloudTrailConsoleLoginFailed(obj) {
@@ -761,7 +769,7 @@ func parseJSON(line string) *ParsedLog {
 		return &ParsedLog{
 			Timestamp: ts, Source: source, Level: level,
 			Category: category, Message: name,
-			SourceIP: ip, User: uid, ParserUsed: "cloudtrail", RawLine: line,
+			SourceIP: ip, User: safeUser(uid), ParserUsed: "cloudtrail", RawLine: line,
 		}
 	}
 
@@ -787,8 +795,21 @@ func parseJSON(line string) *ParsedLog {
 	if msg == "" {
 		msg = truncRunes(line, 200)
 	}
+	// Punt enrichment documents. A GreyNoise IP-context record is not an event —
+	// it is a dossier ABOUT an address — and its `actor` field names the adversary,
+	// not a principal. Read generically, "Mirai" became the user on a threat-intel
+	// lookup, and every alert and dashboard that groups by user then had a malware
+	// family in it. Node has a parser for this shape; punting hands the line to it,
+	// which is what this lane does whenever it cannot represent a record faithfully.
+	if v, ok := obj["greynoise_ip_context"].(bool); ok && v {
+		return nil
+	}
+
 	level := normalizeLevel(levelField(obj, "level", "severity", "log_level", "s"))
-	ip := stringField(obj, "src_ip", "source_ip", "ClientIP", "ipAddress", "callerIp")
+	// ipOrEmpty for the same reason CEF and LEEF use it a few hundred lines up: a
+	// generic reader has no idea whether the key it just matched holds an address,
+	// and SourceIP is consumed as one everywhere downstream.
+	ip := ipOrEmpty(stringField(obj, "src_ip", "source_ip", "ClientIP", "ipAddress", "callerIp"))
 	// Actor-ish keys BEFORE subject/member-ish ones: audit records (GitHub
 	// et al) carry both the actor ("actor") and the affected account ("user")
 	// — the security-relevant identity is who PERFORMED the action, and the
@@ -800,7 +821,7 @@ func parseJSON(line string) *ParsedLog {
 	return &ParsedLog{
 		Timestamp: ts, Source: stringField(obj, "source", "service", "host"),
 		Level: level, Category: "json", Message: msg,
-		SourceIP: ip, User: user, ParserUsed: "json", RawLine: line,
+		SourceIP: ip, User: safeUser(user), ParserUsed: "json", RawLine: line,
 	}
 }
 
@@ -1001,6 +1022,48 @@ var ianaProto = map[string]string{
 // than stored as a meaningless digit string. Mirrors Node's safeProto — without
 // it the SAME raw line yields "tcp" on one lane and "6" on the other, and a rule
 // written protocol=tcp matches only whichever lane happened to handle it.
+// ── User normalization ───────────────────────────────────────────────────────
+
+// safeUser mirrors safeUser() in server/parsers/common.ts. The Go lane had no
+// user normalizer at all and assigned kv["suser"] and friends raw, so it
+// disagreed with the Node reference on three counts — and the parity corpus only
+// ever exercised the third.
+//
+// The one it caught: a Windows domain name cannot contain a backslash, so
+// `CORP\\jdoe` is never a principal — it is an escaping artifact picked up in
+// transport (CEF and LEEF both escape `\` in extension values). But it is a
+// DIFFERENT STRING from `CORP\jdoe`, so the same person lands in storage under
+// two identities: a rule grouped by user counts one principal as two and neither
+// half reaches its threshold, and a search for the account returns half its
+// activity. Collapsing runs of backslashes cannot lose a valid user, because no
+// valid user has two.
+//
+// The two it did not: Node also trims, and rejects placeholder principals — a
+// device that writes `suser=-` or `suser=unknown` is saying "no user", and
+// storing that string makes a fake account that alerts and dashboards then group
+// by. The Go lane published those as real users. No corpus line happened to pair
+// a placeholder with a Go-claimed parser, which is why the gate stayed quiet
+// about two thirds of the divergence; the corpus now covers all three.
+var reUserPlaceholder = regexp.MustCompile(`(?i)^(?:-+|n/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available)$`)
+var reUserBackslashRun = regexp.MustCompile(`\\{2,}`)
+
+// jsSpace matches what JavaScript's String.prototype.trim strips. Go's
+// unicode.IsSpace covers it apart from U+FEFF, which JS trims and Go does not —
+// and a BOM riding on the front of a field is an ordinary transport artifact, so
+// without this the two lanes would disagree on exactly the input that looks
+// identical when printed. (Go additionally treats U+0085 NEL as space where JS
+// does not; that direction is left alone — it cannot manufacture a user, only
+// tidy one, and no log format in the corpus emits it.)
+func jsSpace(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }
+
+func safeUser(v string) string {
+	s := strings.TrimFunc(v, jsSpace)
+	if s == "" || reUserPlaceholder.MatchString(s) {
+		return ""
+	}
+	return reUserBackslashRun.ReplaceAllString(s, `\`)
+}
+
 func normProto(v string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {

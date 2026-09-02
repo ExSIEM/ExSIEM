@@ -3,6 +3,121 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1220.0] - 2026-09-02
+
+### The Go fast path invented users the reference parser refused
+
+`parser-parity` had been red on main on six corpus lines:
+
+```
+✗ cortex-xdr-alert-cef       [go=cef  node=cef]  user: go=acme\\rgreen    node=acme\rgreen
+✗ trendmicro-apexone-syslog  [go=cef  node=cef]  user: go=DOMAIN\\amiller node=DOMAIN\amiller
+✗ cortex-xdr-agent-syslog-leef [go=leef node=leef] user: go=corp\\wpayne  node=corp\wpayne
+   … and three more
+```
+
+CEF and LEEF both escape a backslash in an extension value, so a Windows
+principal arrives doubled. `CORP\\jdoe` and `CORP\jdoe` are different strings, so
+the same person lands in storage under two identities: a rule grouped by user
+counts one principal as two and neither half reaches its threshold, and a search
+for the account returns half its activity. `server/parsers/common.ts` has handled
+this since `safeUser()` was written.
+
+**The Go lane had no user normalizer at all** — it assigned `kv["suser"]`,
+`kv["usrName"]`, `kv["user"]` and friends raw at nine sites. So it diverged from
+the reference on three counts, not one:
+
+- **backslash escaping** — the third the corpus happened to cover;
+- **trimming**, including the U+FEFF BOM that JavaScript's `trim()` strips and
+  Go's `unicode.IsSpace` does not, so a BOM riding on a field made the two lanes
+  disagree on input that looks identical in any log viewer;
+- **placeholder principals** — a device writing `suser=-`, `usrName=N/A`,
+  `unknown` or `<none>` is saying *no user*. Node rejects those. Go published
+  them, minting an account that alerts, dashboards and threshold rules group by.
+
+`safeUser` is now mirrored in Go and applied at all nine sites, with a 26-case
+unit test pinning it against the TypeScript semantics, and four corpus lines
+added so all three behaviours are covered rather than one.
+
+### The gate was built so it could not see the other two thirds
+
+The comparison required **both** lanes to be non-empty:
+
+```js
+if (gv != null && gv !== "" && nv != null && nv !== "" && String(gv) !== String(nv))
+```
+
+That silently exempted the more dangerous direction — the fast path inventing an
+identity field the reference withholds. It is why `suser=-` could never have been
+caught no matter what the corpus contained.
+
+Tightening it surfaced **four more pre-existing divergences on the first run**,
+two of them real defects:
+
+- **CloudTrail put a hostname in an IP column.** `sourceIPAddress` is not always
+  an address: for a call AWS makes on your behalf it holds the service DNS name,
+  which is how an `AssumeRole` by a service appears. Stored raw, `ec2.amazonaws.com`
+  went into `SourceIP`, where geo lookup, IP correlation and blocklist matching
+  all take a value that is not an address. Now `ipOrEmpty`, as CEF and LEEF in the
+  same file already were — and the generic JSON reader, which had the same gap.
+- **A malware family became a user.** A GreyNoise IP-context record is a dossier
+  *about* an address, not an event, and its `actor` field names the adversary.
+  Read by the generic JSON lane, `actor: "Mirai"` became the principal. Go now
+  punts that shape to the Node parser that exists for it, which is what this lane
+  does whenever it cannot represent a record faithfully.
+
+The remaining two are flattened synthetic fixtures where Go's generic lane meets
+one of Node's vendor parsers. That is a routing difference rather than a
+disagreement about the same reading — Node's own generic extractor treats `actor`
+as a user key too, and only avoids the GreyNoise case because it has a GreyNoise
+parser. Failing the build there would be asking the Go lane to know the Node
+vendor list, so they are **reported and counted, not silently exempted**.
+
+Parity is **0 mis-claims over 3,198 corpus lines** (1,392 Go-claimed).
+
+### The page walk was never a wedged route
+
+`http-integration` failed on 4 of 94 routes, and on a different four every run —
+`/supply-chain`+`/support`, then `/security-audit-logs`+`/users`, then
+`/mitre-cover`+`/mobile`, then `/attack-chains`+`/attack-path`+`/detection-rules`+
+`/hunt-workbench`. A route that genuinely wedges fails the same route every time.
+Every failure was a pure time budget, and `/api/health` answered in 3-9 ms
+throughout the stalls.
+
+The walk is **strictly serial** — one page at a time — so its own concurrency was
+never the problem. The competitor was the server. On becoming leader a node
+starts ~15 staggered singleton engines; measured here against a real boot,
+holding the leader's advisory lock takes the engine count from **10 to 3**. The
+seven that stop include the SOAR scheduler and the alert-stitching engine, both
+on **60-second cycles** — and `tests/page-walk.mjs` already recorded the symptom
+in its own comment: *"the stalls in that run arrived every ~60-75s."* On a
+two-core runner those cycles and Chromium rendering a heavy SPA route are the
+same two cores.
+
+The walk's server now runs with those engines suppressed, done by **holding the
+lock the leader would take** from a psql session — so no product code changes and
+no flag exists that could be set in production by mistake. The step asserts the
+suppression actually took, and fails loudly naming the lock keys if it ever stops
+working, rather than quietly going back to fighting the engines.
+
+`classifyVisit` and its budgets are deliberately untouched. A starved renderer
+and a wedged one produce an identical signature, so widening them would blind the
+check to the thing it exists to catch. This removes the competitor instead.
+
+Verified end to end against a real browser and a real server: **92 of 94 routes
+clean, zero JS:WEDGED and zero navigation timeouts.** The one failure that did
+surface was a genuine 500 — `scheduled_reports` is created at boot by the report
+scheduler, one of the suppressed singletons, so a walk against a server that never
+took leadership meets a table that does not exist. The step now boots once
+normally to create those tables and then boots again with the lock held, rather
+than depending on some earlier step in the job having happened to leave them
+behind.
+
+Stated plainly: this sandbox has four cores against a runner's two, so a clean
+local walk is not by itself proof the runner stops stalling. The mechanism is
+what was measured — engines suppressed, 10 down to 3, and the two 60-second
+cycles gone.
+
 ## [2.1219.0] - 2026-09-02
 
 ### The cloud IAM lanes

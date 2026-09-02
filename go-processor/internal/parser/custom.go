@@ -363,7 +363,7 @@ func executeCustomParser(cp *compiledCustomParser, line string) *ParsedLog {
 		Port:        port,
 		Protocol:    extracted["protocol"],
 		Action:      extracted["action"],
-		User:        extracted["user"],
+		User:        safeUser(extracted["user"]),
 		Hostname:    extracted["hostname"],
 		Application: extracted["application"],
 		RawLine:     line,
