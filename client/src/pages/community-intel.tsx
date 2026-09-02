@@ -147,7 +147,7 @@ const THREAT_COLORS: Record<string, string> = {
   low:      "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400",
 };
 
-const CHART_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#8b5cf6", "#ec4899", "#14b8a6", "#f59e0b", "#6366f1"];
+import { CHART_SERIES as CHART_COLORS } from "@/lib/chartTheme";
 
 function ThreatBadge({ level }: { level: string }) {
   return (

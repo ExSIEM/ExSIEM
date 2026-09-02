@@ -6293,6 +6293,17 @@ it (pnpm enforces this and tells you to upgrade rather than failing obscurely). 
 > Also enforced by `tests/ui-theme-foundation.test.ts` — including that the shell
 > stays free of arbitrary `[#hex]` classes.
 
+> **Chart colors are now token-driven too.** `client/src/lib/chartTheme.ts` is the one
+> chart-color surface — `CHART_SERIES` (ten `--chart-*` tokens, both themes),
+> `SEVERITY_COLORS` from `--sev-*`, shared grid/axis props — and the chart-bearing
+> components/pages read it instead of the seven local hex palettes they used to
+> declare, so recoloring from `index.css` finally reaches the charts. New layout
+> primitives `PageContainer`/`PageHeader` (`client/src/components/layout/`) give
+> migrated pages one canvas and one header row instead of 74 hand-rolled page shells.
+> A **ratchet gate** (`tests/ui-theme-baseline.json`) pins every page's hardcoded-color
+> count: it can only go down, so the remaining page debt cannot silently grow while
+> pages await migration.
+
 The UI accent (buttons, links, focus rings, active nav, badges, chart accents) is
 driven by a **single source of truth** — an 11-step accent scale — so you can
 recolor the whole app, both light and dark themes and every page, from one place.

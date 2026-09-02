@@ -106,6 +106,11 @@ export default {
           "3": "hsl(var(--chart-3) / <alpha-value>)",
           "4": "hsl(var(--chart-4) / <alpha-value>)",
           "5": "hsl(var(--chart-5) / <alpha-value>)",
+          "6": "hsl(var(--chart-6) / <alpha-value>)",
+          "7": "hsl(var(--chart-7) / <alpha-value>)",
+          "8": "hsl(var(--chart-8) / <alpha-value>)",
+          "9": "hsl(var(--chart-9) / <alpha-value>)",
+          "10": "hsl(var(--chart-10) / <alpha-value>)",
         },
         sidebar: {
           DEFAULT: "hsl(var(--sidebar-background) / <alpha-value>)",

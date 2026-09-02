@@ -18,7 +18,7 @@
  *
  * Usage: npx tsx tests/ui-theme-foundation.test.ts
  */
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, existsSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
@@ -93,6 +93,78 @@ console.log("\n=== the app shell runs on tokens, not literal hex ===");
     "a --success token pair exists and is wired into tailwind (the untokenized greens are retired)");
   const leaks = css.match(/hsl\(145 70% \d+%/g) ?? [];
   ok(leaks.length === 0, `index.css utilities carry no hardcoded success-green HSL${leaks.length ? `  [${leaks.length} left]` : ""}`);
+}
+
+console.log("\n=== chart colors come from the central theme, not local hex ===");
+{
+  // Seven files each declared their own hex palette, orphaning --chart-*/
+  // --sev-* for data encoding: recoloring the app from index.css recolored
+  // everything except the charts. chartTheme.ts is now the one surface.
+  const CHART_FILES = [
+    "client/src/components/charts/EnhancedCharts.tsx",
+    "client/src/components/DashboardWidget.tsx",
+    "client/src/pages/fleet-dashboard.tsx",
+    "client/src/pages/supply-chain.tsx",
+    "client/src/pages/billing-dashboard.tsx",
+    "client/src/pages/community-intel.tsx",
+  ];
+  for (const f of CHART_FILES) {
+    const src = read(f);
+    ok(src.includes('from "@/lib/chartTheme"'), `${f.split("/").pop()} imports the central chart theme`);
+    const palettes = src.match(/const [A-Z_]*COLORS[^=]*=\s*\[\s*["'`]#/g) ?? [];
+    ok(palettes.length === 0, `${f.split("/").pop()} declares no local hex palette array`);
+  }
+  const theme = read("client/src/lib/chartTheme.ts");
+  ok((theme.match(/hsl\(var\(--chart-\d+\)\)/g) ?? []).length === 10, "CHART_SERIES carries all 10 chart tokens");
+  ok(/--sev-critical/.test(theme) && /--sev-info/.test(theme), "SEVERITY_COLORS reads the --sev-* tokens");
+  const css = read("client/src/index.css");
+  ok((css.match(/--chart-10:/g) ?? []).length === 2, "both themes define the extended 10-color chart set");
+}
+
+console.log("\n=== layout primitives exist for page migration ===");
+{
+  const pc = read("client/src/components/layout/PageContainer.tsx");
+  ok(!/min-h-screen/.test(pc) && !/bg-(?:gray|slate|white)/.test(pc),
+    "PageContainer paints no background and pins no viewport height (pages inherit the shell canvas)");
+  const ph = read("client/src/components/layout/PageHeader.tsx");
+  ok(/text-foreground/.test(ph) && /text-muted-foreground/.test(ph), "PageHeader is token-driven");
+}
+
+console.log("\n=== migrated pages stay clean; unmigrated pages cannot get dirtier (ratchet) ===");
+{
+  // Wave-B pages are appended here as they migrate; each must import
+  // PageContainer and carry zero hardcoded dark-only styling.
+  const MIGRATED_PAGES: string[] = [];
+  const HARDCODED = [
+    /\[#[0-9a-fA-F]{3,8}\]/g,
+    /\bbg-white\b/g,
+    /\btext-white\b/g,
+    /\b(?:bg|text|border|from|via|to|divide|ring)-(?:gray|slate|zinc|neutral|stone)-(?:800|900|950)\b/g,
+  ];
+  const score = (src: string) => HARDCODED.reduce((n, re) => n + (src.match(re) ?? []).length, 0);
+  for (const f of MIGRATED_PAGES) {
+    const src = read(`client/src/pages/${f}`);
+    ok(src.includes("PageContainer"), `${f} uses PageContainer`);
+    ok(score(src) === 0 && !/min-h-screen/.test(src), `${f} carries no hardcoded dark-only styling`);
+  }
+  // Ratchet: per-page score must never EXCEED the committed baseline. When a
+  // page's score drops, lower its baseline entry (or delete it at zero) in the
+  // same commit — the failure message says so. Baseline entries are only ever
+  // edited downward.
+  const baseline: Record<string, number> = JSON.parse(read("tests/ui-theme-baseline.json"));
+  const pagesDir = join(ROOT, "client/src/pages");
+  const offenders: string[] = [];
+  const improvable: string[] = [];
+  for (const f of readdirSync(pagesDir).filter((f) => f.endsWith(".tsx")).sort()) {
+    const n = score(readFileSync(join(pagesDir, f), "utf8"));
+    const base = baseline[f] ?? 0;
+    if (n > base) offenders.push(`${f}: ${n} > baseline ${base}`);
+    else if (n < base) improvable.push(`${f}: ${n} < baseline ${base} — lower the baseline entry`);
+  }
+  ok(offenders.length === 0,
+    `no page's hardcoded-color count exceeds the baseline${offenders.length ? `:\n      ${offenders.slice(0, 8).join("\n      ")}` : ""}`);
+  ok(improvable.length === 0,
+    `baseline entries match reality (ratchet only moves down)${improvable.length ? `:\n      ${improvable.slice(0, 8).join("\n      ")}` : ""}`);
 }
 
 console.log("\n=== the home page cannot flex-crush the Live EPS widget ===");
