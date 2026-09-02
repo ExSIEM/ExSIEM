@@ -21,44 +21,30 @@
  * Run:
  *   npx tsx tests/ai-agent-identity-system.test.ts
  */
+// A PLACEHOLDER, not a database. These server modules reach server/db, which
+// throws at IMPORT time when DATABASE_URL is unset, and this gate runs in the
+// DB-free `typecheck-and-tests` lane. Nothing here opens a connection.
+//
+// The VALUE imports below are dynamic for the same reason: ESM hoists every
+// static import above this assignment, so one static server import is enough to
+// reach server/db before the placeholder is set. `import type` stays static —
+// types are erased at compile time and never trigger a module load.
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import {
-  ATTESTATION_SCOPE, bindingHash, canonicalRequest, canonicalToken,
-  ATTESTATION_TTL_SECS, INSTANCE_TTL_SECS, CLOCK_SKEW_SECS,
-  BEHAVIOR_ESCALATE_SCORE, BEHAVIOR_CONTAIN_SCORE,
-  type LayeredAgentIdentity, type AttestationToken, type AgentDecisionRecord,
-} from "../server/aiAgentContract";
-import {
-  newInstanceIdentity, generateInstanceKeyPair, signVerificationRequest,
-  verifyVerificationRequest, verifyInstanceSignature, signAsInstance,
-  getInstancePublicKey, dropInstanceKey, instanceKeyStats,
-  sweepExpiredInstanceKeys, __setMaxInstanceKeysForTests,
-  __resetInstanceKeysForTests, MAX_LIVE_INSTANCE_KEYS,
-} from "../server/aiAgentKeys";
+import type { LayeredAgentIdentity, AttestationToken, AgentDecisionRecord } from "../server/aiAgentContract";
+const { ATTESTATION_SCOPE, bindingHash, canonicalRequest, canonicalToken, ATTESTATION_TTL_SECS, INSTANCE_TTL_SECS, CLOCK_SKEW_SECS, BEHAVIOR_ESCALATE_SCORE, BEHAVIOR_CONTAIN_SCORE } = await import("../server/aiAgentContract");
+const { newInstanceIdentity, generateInstanceKeyPair, signVerificationRequest, verifyVerificationRequest, verifyInstanceSignature, signAsInstance, getInstancePublicKey, dropInstanceKey, instanceKeyStats, sweepExpiredInstanceKeys, __setMaxInstanceKeysForTests, __resetInstanceKeysForTests, MAX_LIVE_INSTANCE_KEYS } = await import("../server/aiAgentKeys");
 import type { PolicyRule, PolicyEffect } from "../server/aiAgentContract";
-import {
-  evaluatePolicy, computePolicySetHash, setActivePolicyRules, getActivePolicyHash,
-  DEFAULT_POLICY_RULES, __setPolicyRulesForTests, __resetPolicyRulesForTests,
-  validatePolicyRule, MAX_POLICY_RULES,
-  type PolicyContext,
-} from "../server/aiAgentPolicy";
-import {
-  evaluateBehavior, recordDecision, behaviorStats, checkBehaviorWeightInvariants,
-  BEHAVIOR_SIGNAL_WEIGHTS, MAX_TRACKED_PRINCIPALS, REFUSAL_BURST_MIN_DENIALS,
-  __resetBehaviorForTests,
-} from "../server/aiAgentBehavior";
-import {
-  issueAttestation, __setInstancesForTests, __resetInstancesForTests,
-  __resetNoncesForTests,
-} from "../server/aiAgentService";
-import {
-  verifyAgentAction, verifyDecisionRecord, __resetDecisionSinkForTests,
-  canonicalDecisionPayload, buildDecisionRecord, MAX_NONCE_LENGTH,
-} from "../server/aiAgentGateway";
-import { AI_AGENT_TYPE } from "../server/aiAgentIdentity";
-import { __setRevocationsForTests } from "../server/aiAgentRevocation";
+import type { PolicyContext } from "../server/aiAgentPolicy";
+const { evaluatePolicy, computePolicySetHash, setActivePolicyRules, getActivePolicyHash, DEFAULT_POLICY_RULES, __setPolicyRulesForTests, __resetPolicyRulesForTests, validatePolicyRule, MAX_POLICY_RULES } = await import("../server/aiAgentPolicy");
+const { evaluateBehavior, recordDecision, behaviorStats, checkBehaviorWeightInvariants, BEHAVIOR_SIGNAL_WEIGHTS, MAX_TRACKED_PRINCIPALS, REFUSAL_BURST_MIN_DENIALS, __resetBehaviorForTests } = await import("../server/aiAgentBehavior");
+const { issueAttestation, __setInstancesForTests, __resetInstancesForTests, __resetNoncesForTests } = await import("../server/aiAgentService");
+const { verifyAgentAction, verifyDecisionRecord, __resetDecisionSinkForTests, canonicalDecisionPayload, buildDecisionRecord, MAX_NONCE_LENGTH } = await import("../server/aiAgentGateway");
+const { AI_AGENT_TYPE } = await import("../server/aiAgentIdentity");
+const { __setRevocationsForTests } = await import("../server/aiAgentRevocation");
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
