@@ -134,7 +134,7 @@ console.log("\n=== migrated pages stay clean; unmigrated pages cannot get dirtie
 {
   // Wave-B pages are appended here as they migrate; each must import
   // PageContainer and carry zero hardcoded dark-only styling.
-  const MIGRATED_PAGES: string[] = ["dashboard.tsx", "data-fields.tsx", "storage-settings.tsx", "offenses.tsx", "offense-detail.tsx", "log-search.tsx", "billing-dashboard.tsx", "soc-metrics.tsx", "security-audit-logs.tsx", "ip-access-rules.tsx", "api-keys.tsx", "backup-dashboard.tsx", "breach-calculator.tsx", "retention-settings.tsx", "entity-profiling.tsx", "executive-dashboard.tsx", "security-dashboard.tsx", "soar-playbooks.tsx", "tenants.tsx", "update-center.tsx", "data-export.tsx"];
+  const MIGRATED_PAGES: string[] = ["dashboard.tsx", "data-fields.tsx", "storage-settings.tsx", "offenses.tsx", "offense-detail.tsx", "log-search.tsx", "billing-dashboard.tsx", "soc-metrics.tsx", "security-audit-logs.tsx", "ip-access-rules.tsx", "api-keys.tsx", "backup-dashboard.tsx", "breach-calculator.tsx", "retention-settings.tsx", "entity-profiling.tsx", "executive-dashboard.tsx", "security-dashboard.tsx", "soar-playbooks.tsx", "tenants.tsx", "update-center.tsx", "data-export.tsx", "edr-integrations.tsx", "deception.tsx"];
   // login.tsx is a standalone branded splash (no app shell), so PageContainer
   // does not apply; its baseline entry is retired instead, which pins it at a
   // hardcoded-color score of zero through the ratchet below.
