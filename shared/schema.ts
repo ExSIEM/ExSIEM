@@ -4196,6 +4196,18 @@ export const securityAuditEvents = pgTable("security_audit_events", {
   resourceId: text("resource_id"),
   outcome: text("outcome").default("success"),
   createdAt: timestamp("created_at").defaultNow(),
+  // Which checkpoint sealed this row, or NULL when it is not yet sealed.
+  //
+  // A checkpoint commits to the SET of rows it sealed, not to the (created_at,
+  // id) interval those rows happen to span. `created_at` defaults to NOW(),
+  // which in PostgreSQL is TRANSACTION-START time: a transaction opening at t0
+  // and committing at t2 writes a row stamped t0 that only becomes visible at
+  // t2, so a seal running in between lands its upper bound past t0 and the row
+  // appears inside an already-sealed interval. Verified by interval, that read
+  // as "events were deleted or inserted" on a completely honest trail. Verified
+  // by set, it is simply an unsealed row, and the next checkpoint seals it.
+  // See auditSeal.ts.
+  sealedSeq: bigint("sealed_seq", { mode: "number" }),
 }, (table) => [
   index("idx_security_events_type").on(table.eventType),
   index("idx_security_events_severity").on(table.severity),
@@ -4212,6 +4224,13 @@ export const securityAuditEvents = pgTable("security_audit_events", {
   // precisely when an auditor is most likely to be reading, so this belongs in
   // the schema and not only in the SQL migration.
   index("idx_security_events_created_id").on(table.createdAt, table.id),
+  // (sealed_seq, created_at, id) serves BOTH halves of tamper-evidence with one
+  // index. The sealer scans `sealed_seq IS NULL ORDER BY created_at, id` — in a
+  // btree the NULLs are one contiguous group already in that order, so this is
+  // an index-only scan over just the unsealed tail rather than a walk of the
+  // whole table. The verifier reads `sealed_seq = N ORDER BY created_at, id`,
+  // which is the same shape one group along.
+  index("idx_security_events_seal").on(table.sealedSeq, table.createdAt, table.id),
 ]);
 
 // Tamper-evidence anchor for security_audit_events. Periodically sealed ranges
@@ -4230,6 +4249,26 @@ export const auditCheckpoints = pgTable("audit_checkpoints", {
   toCreatedAt: timestamp("to_created_at").notNull(),
   toId: varchar("to_id").notNull(),
   rowCount: integer("row_count").notNull(),
+  // Which signature/verification format this checkpoint was written under.
+  // 2 = interval commitment (pre-upgrade, verified by re-reading the range);
+  // 3 = row-set commitment (verified by reading the rows marked sealed_seq =
+  // seq). The version is part of the SIGNED payload, so this column is a hint
+  // for the sealer, never something verification trusts.
+  formatVersion: integer("format_version").notNull().default(2),
+  // The transaction-id horizon at seal time: the first xid PostgreSQL had not
+  // yet assigned when this checkpoint was cut. It is what separates a slow
+  // transaction from a forgery — a row whose inserting transaction started
+  // BEFORE this horizon was already in flight and merely committed late; one
+  // that started after it was written into an already-sealed window. Signed, so
+  // it cannot be moved. NULL on pre-upgrade (v2) checkpoints.
+  sealXid: text("seal_xid"),
+  // How many of the rows this checkpoint sealed had been written into a window
+  // an EARLIER checkpoint had already closed. Judged at seal time, while the
+  // row's xmin still records the transaction that inserted it, and SIGNED — the
+  // seal's own UPDATE rewrites xmin, so the evidence has to be captured before
+  // it is destroyed and anchored where database write access cannot reach it.
+  // Non-zero is a tamper finding, not a statistic.
+  backdatedCount: integer("backdated_count").notNull().default(0),
   chainRoot: text("chain_root").notNull(),
   prevHash: text("prev_hash").notNull(),
   signature: text("signature").notNull(),

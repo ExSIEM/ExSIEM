@@ -29,6 +29,16 @@
  *      sentence on a normal `systemctl restart`, and only the tail differs.
  */
 
+// A PLACEHOLDER, not a database. Several server modules reach server/db, which
+// throws at IMPORT time when DATABASE_URL is unset, and this gate runs in the
+// DB-free `typecheck-and-tests` lane. Nothing here opens a connection.
+//
+// The server imports below are DYNAMIC for the same reason: ESM hoists every
+// static import above this assignment, so one static server import is enough to
+// reach server/db before the placeholder is set — which is why the line alone
+// was not sufficient where it already existed.
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+
 import { readFileSync } from "fs";
 import { join } from "path";
 

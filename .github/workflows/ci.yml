@@ -1392,6 +1392,9 @@ jobs:
       - name: 'Audit sealer live wiring — the singleton really runs and the admin verify/seal routes really work in a booted server (source shape is not behaviour)'
         run: npx tsx tests/audit-seal-live-wiring.test.ts
         timeout-minutes: 12
+      - name: 'Audit seal late arrival — NOW() is transaction-START time, so a transaction that outlives the seal writes a row INSIDE an already-sealed range; that is bookkeeping, not tampering, and a back-dated write is still caught'
+        run: npx tsx tests/audit-seal-late-arrival.test.ts
+        timeout-minutes: 10
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12
