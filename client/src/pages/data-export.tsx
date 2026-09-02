@@ -4,6 +4,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -140,52 +141,52 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) { reset(); onClose(); } }}>
-      <DialogContent className="sm:max-w-lg bg-[#0d1829] border-slate-700 text-slate-100">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="text-slate-100">Add Webhook</DialogTitle>
+          <DialogTitle className="text-foreground">Add Webhook</DialogTitle>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4 mt-2">
           <div className="space-y-1">
-            <Label htmlFor="wh-name" className="text-slate-300">Name</Label>
+            <Label htmlFor="wh-name" className="text-foreground/80">Name</Label>
             <Input
               id="wh-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="My SIEM Webhook"
-              className="bg-[#060e1a] border-slate-600 text-slate-100"
+             
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="wh-url" className="text-slate-300">URL</Label>
+            <Label htmlFor="wh-url" className="text-foreground/80">URL</Label>
             <Input
               id="wh-url"
               type="url"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://example.com/webhook"
-              className="bg-[#060e1a] border-slate-600 text-slate-100"
+             
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="wh-secret" className="text-slate-300">Secret (optional)</Label>
+            <Label htmlFor="wh-secret" className="text-foreground/80">Secret (optional)</Label>
             <Input
               id="wh-secret"
               type="password"
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
               placeholder="HMAC signing secret"
-              className="bg-[#060e1a] border-slate-600 text-slate-100"
+             
             />
           </div>
           <div className="space-y-1">
-            <Label className="text-slate-300">Format</Label>
+            <Label className="text-foreground/80">Format</Label>
             <Select value={format} onValueChange={(v) => setFormat(v as "json" | "cef" | "leef")}>
-              <SelectTrigger className="bg-[#060e1a] border-slate-600 text-slate-100">
+              <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent className="bg-[#0d1829] border-slate-700 text-slate-100">
+              <SelectContent>
                 {FORMAT_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value} className="text-slate-100 focus:bg-slate-700">
+                  <SelectItem key={opt.value} value={opt.value} className="focus:bg-accent">
                     {opt.label}
                   </SelectItem>
                 ))}
@@ -193,8 +194,8 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
             </Select>
           </div>
           <div className="space-y-2">
-            <Label className="text-slate-300">Events</Label>
-            <p className="text-xs text-slate-500">Leave all unchecked to receive every event.</p>
+            <Label className="text-foreground/80">Events</Label>
+            <p className="text-xs text-muted-foreground">Leave all unchecked to receive every event.</p>
             <div className="grid grid-cols-2 gap-2">
               {AVAILABLE_EVENTS.map((ev) => (
                 <div key={ev.id} className="flex items-center gap-2">
@@ -202,9 +203,9 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
                     id={`ev-${ev.id}`}
                     checked={events.includes(ev.id)}
                     onCheckedChange={() => toggleEvent(ev.id)}
-                    className="border-slate-600"
+                    className="border-border"
                   />
-                  <Label htmlFor={`ev-${ev.id}`} className="text-slate-300 font-normal cursor-pointer">
+                  <Label htmlFor={`ev-${ev.id}`} className="text-foreground/80 font-normal cursor-pointer">
                     {ev.label}
                   </Label>
                 </div>
@@ -216,14 +217,14 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
               type="button"
               variant="ghost"
               onClick={() => { reset(); onClose(); }}
-              className="text-slate-400 hover:text-slate-100"
+              className="text-muted-foreground hover:text-foreground"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={createMutation.isPending}
-              className="bg-cyan-600 hover:bg-cyan-500 text-white"
+              className="bg-cyan-600 hover:bg-cyan-500 text-zinc-50"
             >
               {createMutation.isPending ? (
                 <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Creating…</>
@@ -305,21 +306,21 @@ function WebhooksTab() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-slate-100">Webhooks</h2>
-          <p className="text-sm text-slate-400">
+          <h2 className="text-lg font-semibold text-foreground">Webhooks</h2>
+          <p className="text-sm text-muted-foreground">
             Push SIEM events to external HTTP endpoints in JSON, CEF, or LEEF format.
           </p>
         </div>
         <Button
           onClick={() => setShowAddDialog(true)}
-          className="bg-cyan-600 hover:bg-cyan-500 text-white"
+          className="bg-cyan-600 hover:bg-cyan-500 text-zinc-50"
         >
           <Plus className="h-4 w-4 mr-2" />
           Add Webhook
         </Button>
       </div>
 
-      <Card className="bg-[#0d1829] border-slate-700">
+      <Card>
         <CardContent className="p-0">
           {webhooksError ? (
             <div className="flex items-center justify-center h-32 text-red-400">
@@ -327,49 +328,49 @@ function WebhooksTab() {
               Failed to load webhooks.
             </div>
           ) : isLoading ? (
-            <div className="flex items-center justify-center h-32 text-slate-400">
+            <div className="flex items-center justify-center h-32 text-muted-foreground">
               <Loader2 className="h-6 w-6 animate-spin mr-2" />
               Loading webhooks…
             </div>
           ) : webhooks.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-40 text-slate-500 dark:text-slate-400 gap-2">
+            <div className="flex flex-col items-center justify-center h-40 text-muted-foreground dark:text-muted-foreground gap-2">
               <Share2 className="h-8 w-8 opacity-40" />
               <p className="text-sm">No webhooks configured. Add one to get started.</p>
             </div>
           ) : (
             <Table>
               <TableHeader>
-                <TableRow className="border-slate-700 hover:bg-transparent">
-                  <TableHead className="text-slate-400">Name</TableHead>
-                  <TableHead className="text-slate-400">URL</TableHead>
-                  <TableHead className="text-slate-400">Format</TableHead>
-                  <TableHead className="text-slate-400">Events</TableHead>
-                  <TableHead className="text-slate-400">Enabled</TableHead>
-                  <TableHead className="text-slate-400 text-right">Actions</TableHead>
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="text-muted-foreground">Name</TableHead>
+                  <TableHead className="text-muted-foreground">URL</TableHead>
+                  <TableHead className="text-muted-foreground">Format</TableHead>
+                  <TableHead className="text-muted-foreground">Events</TableHead>
+                  <TableHead className="text-muted-foreground">Enabled</TableHead>
+                  <TableHead className="text-muted-foreground text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {webhooks.map((wh) => (
-                  <TableRow key={wh.id} className="border-slate-700 hover:bg-slate-800/30">
-                    <TableCell className="text-slate-200 font-medium">{wh.name}</TableCell>
-                    <TableCell className="text-slate-400 max-w-[200px] truncate" title={wh.url}>
+                  <TableRow key={wh.id} className="border-border hover:bg-muted/40">
+                    <TableCell className="text-foreground font-medium">{wh.name}</TableCell>
+                    <TableCell className="text-muted-foreground max-w-[200px] truncate" title={wh.url}>
                       {wh.url}
                     </TableCell>
                     <TableCell>
-                      <Badge variant="outline" className="border-slate-600 text-slate-300 uppercase text-xs">
+                      <Badge variant="outline" className="border-border text-foreground/80 uppercase text-xs">
                         {wh.format}
                       </Badge>
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap gap-1">
                         {(Array.isArray(wh.events) ? wh.events : []).length === 0 ? (
-                          <span className="text-slate-400 dark:text-slate-400 text-xs">All events</span>
+                          <span className="text-muted-foreground dark:text-muted-foreground text-xs">All events</span>
                         ) : (
                           (Array.isArray(wh.events) ? wh.events : []).map((ev) => (
                             <Badge
                               key={ev}
                               variant="secondary"
-                              className="bg-slate-700 text-slate-300 text-xs"
+                              className="bg-muted text-foreground/80 text-xs"
                             >
                               {ev}
                             </Badge>
@@ -393,7 +394,7 @@ function WebhooksTab() {
                           variant="ghost"
                           onClick={() => handleTest(wh)}
                           disabled={testingId === wh.id}
-                          className="text-slate-400 hover:text-cyan-400 hover:bg-slate-700"
+                          className="text-muted-foreground hover:text-cyan-400 hover:bg-muted"
                           title="Send test payload"
                         >
                           {testingId === wh.id ? (
@@ -407,7 +408,7 @@ function WebhooksTab() {
                           variant="ghost"
                           onClick={() => deleteMutation.mutate(wh.id)}
                           disabled={deleteMutation.isPending}
-                          className="text-slate-400 hover:text-red-400 hover:bg-slate-700"
+                          className="text-muted-foreground hover:text-red-400 hover:bg-muted"
                           title="Delete webhook"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -524,68 +525,68 @@ function HecTab() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-lg font-semibold text-slate-100">Splunk HEC</h2>
-        <p className="text-sm text-slate-400">
+        <h2 className="text-lg font-semibold text-foreground">Splunk HEC</h2>
+        <p className="text-sm text-muted-foreground">
           Forward SIEM events to a Splunk HTTP Event Collector endpoint.
         </p>
       </div>
 
-      <Card className="bg-[#0d1829] border-slate-700">
+      <Card>
         <CardHeader>
-          <CardTitle className="text-slate-100 text-base">Endpoint Configuration</CardTitle>
-          <CardDescription className="text-slate-400">
+          <CardTitle className="text-foreground text-base">Endpoint Configuration</CardTitle>
+          <CardDescription className="text-muted-foreground">
             Configure your Splunk HEC endpoint and authentication token.
           </CardDescription>
         </CardHeader>
         <CardContent>
           {isLoading ? (
-            <div className="flex items-center gap-2 text-slate-400 h-24">
+            <div className="flex items-center gap-2 text-muted-foreground h-24">
               <Loader2 className="h-5 w-5 animate-spin" />
               Loading configuration…
             </div>
           ) : (
             <form onSubmit={handleSave} className="space-y-4 max-w-lg">
               <div className="space-y-1">
-                <Label htmlFor="hec-url" className="text-slate-300">Splunk URL</Label>
+                <Label htmlFor="hec-url" className="text-foreground/80">Splunk URL</Label>
                 <Input
                   id="hec-url"
                   type="url"
                   value={splunkUrl}
                   onChange={(e) => setSplunkUrl(e.target.value)}
                   placeholder="https://splunk.example.com:8088"
-                  className="bg-[#060e1a] border-slate-600 text-slate-100"
+                 
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor="hec-token" className="text-slate-300">HEC Token</Label>
+                <Label htmlFor="hec-token" className="text-foreground/80">HEC Token</Label>
                 <Input
                   id="hec-token"
                   type="password"
                   value={hecToken}
                   onChange={(e) => setHecToken(e.target.value)}
                   placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                  className="bg-[#060e1a] border-slate-600 text-slate-100"
+                 
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <Label htmlFor="hec-index" className="text-slate-300">Index Name</Label>
+                  <Label htmlFor="hec-index" className="text-foreground/80">Index Name</Label>
                   <Input
                     id="hec-index"
                     value={indexName}
                     onChange={(e) => setIndexName(e.target.value)}
                     placeholder="main"
-                    className="bg-[#060e1a] border-slate-600 text-slate-100"
+                   
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="hec-source" className="text-slate-300">Source Type</Label>
+                  <Label htmlFor="hec-source" className="text-foreground/80">Source Type</Label>
                   <Input
                     id="hec-source"
                     value={sourceType}
                     onChange={(e) => setSourceType(e.target.value)}
                     placeholder="exsiem"
-                    className="bg-[#060e1a] border-slate-600 text-slate-100"
+                   
                   />
                 </div>
               </div>
@@ -613,7 +614,7 @@ function HecTab() {
                 <Button
                   type="submit"
                   disabled={saveMutation.isPending}
-                  className="bg-cyan-600 hover:bg-cyan-500 text-white"
+                  className="bg-cyan-600 hover:bg-cyan-500 text-zinc-50"
                 >
                   {saveMutation.isPending ? (
                     <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Saving…</>
@@ -624,7 +625,7 @@ function HecTab() {
                   variant="outline"
                   onClick={handleTest}
                   disabled={testing || !existingConfig}
-                  className="border-slate-600 text-slate-300 hover:bg-slate-700 hover:text-slate-100"
+                  
                   title={!existingConfig ? "Save a config first" : "Test HEC connectivity"}
                 >
                   {testing ? (
@@ -723,43 +724,43 @@ function AddOtlpDialog({ open, onClose }: { open: boolean; onClose: () => void }
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) { reset(); onClose(); } }}>
-      <DialogContent className="sm:max-w-lg bg-[#0d1829] border-slate-700 text-slate-100">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="text-slate-100">Add OTLP Drain</DialogTitle>
+          <DialogTitle className="text-foreground">Add OTLP Drain</DialogTitle>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4 mt-2">
           <div className="space-y-1">
-            <Label htmlFor="otlp-name" className="text-slate-300">Name</Label>
+            <Label htmlFor="otlp-name" className="text-foreground/80">Name</Label>
             <Input id="otlp-name" value={name} onChange={(e) => setName(e.target.value)}
-              placeholder="Grafana Cloud" className="bg-[#060e1a] border-slate-600 text-slate-100" />
+              placeholder="Grafana Cloud" />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="otlp-endpoint" className="text-slate-300">OTLP logs endpoint</Label>
+            <Label htmlFor="otlp-endpoint" className="text-foreground/80">OTLP logs endpoint</Label>
             <Input id="otlp-endpoint" type="url" value={endpoint} onChange={(e) => setEndpoint(e.target.value)}
-              placeholder="https://collector.example.com/v1/logs" className="bg-[#060e1a] border-slate-600 text-slate-100" />
+              placeholder="https://collector.example.com/v1/logs" />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="otlp-headers" className="text-slate-300">Headers (optional, JSON)</Label>
+            <Label htmlFor="otlp-headers" className="text-foreground/80">Headers (optional, JSON)</Label>
             <Textarea id="otlp-headers" value={headers} onChange={(e) => setHeaders(e.target.value)}
               placeholder={'{"authorization": "Bearer <token>"}'} rows={2}
-              className="bg-[#060e1a] border-slate-600 text-slate-100 font-mono text-xs" />
-            <p className="text-xs text-slate-500">Stored encrypted; never shown again after saving.</p>
+              className="font-mono text-xs" />
+            <p className="text-xs text-muted-foreground">Stored encrypted; never shown again after saving.</p>
           </div>
           <div className="space-y-1">
-            <Label className="text-slate-300">Minimum severity</Label>
+            <Label className="text-foreground/80">Minimum severity</Label>
             <Select value={minSeverity} onValueChange={(v) => setMinSeverity(v as OtlpDrain["min_severity"])}>
-              <SelectTrigger className="bg-[#060e1a] border-slate-600 text-slate-100"><SelectValue /></SelectTrigger>
-              <SelectContent className="bg-[#0d1829] border-slate-700 text-slate-100">
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
                 {SEVERITY_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value} className="text-slate-100 focus:bg-slate-700">{opt.label}</SelectItem>
+                  <SelectItem key={opt.value} value={opt.value} className="focus:bg-accent">{opt.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="ghost" onClick={() => { reset(); onClose(); }}
-              className="text-slate-400 hover:text-slate-100">Cancel</Button>
-            <Button type="submit" disabled={createMutation.isPending} className="bg-cyan-600 hover:bg-cyan-500 text-white">
+              className="text-muted-foreground hover:text-foreground">Cancel</Button>
+            <Button type="submit" disabled={createMutation.isPending} className="bg-cyan-600 hover:bg-cyan-500 text-zinc-50">
               {createMutation.isPending ? (<><Loader2 className="h-4 w-4 mr-2 animate-spin" />Creating…</>) : "Create Drain"}
             </Button>
           </div>
@@ -810,51 +811,51 @@ function OtlpTab() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-slate-100">OTLP Drains</h2>
-          <p className="text-sm text-slate-400">
+          <h2 className="text-lg font-semibold text-foreground">OTLP Drains</h2>
+          <p className="text-sm text-muted-foreground">
             Forward detection alerts to an external OpenTelemetry collector as OTLP/HTTP logs.
           </p>
         </div>
-        <Button onClick={() => setShowAddDialog(true)} className="bg-cyan-600 hover:bg-cyan-500 text-white">
+        <Button onClick={() => setShowAddDialog(true)} className="bg-cyan-600 hover:bg-cyan-500 text-zinc-50">
           <Plus className="h-4 w-4 mr-2" />Add OTLP Drain
         </Button>
       </div>
 
-      <Card className="bg-[#0d1829] border-slate-700">
+      <Card>
         <CardContent className="p-0">
           {isError ? (
             <div className="flex items-center justify-center h-32 text-red-400"><XCircle className="h-6 w-6 mr-2" />Failed to load OTLP drains.</div>
           ) : isLoading ? (
-            <div className="flex items-center justify-center h-32 text-slate-400"><Loader2 className="h-6 w-6 animate-spin mr-2" />Loading OTLP drains…</div>
+            <div className="flex items-center justify-center h-32 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin mr-2" />Loading OTLP drains…</div>
           ) : drains.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-40 text-slate-500 dark:text-slate-400 gap-2">
+            <div className="flex flex-col items-center justify-center h-40 text-muted-foreground dark:text-muted-foreground gap-2">
               <Share2 className="h-8 w-8 opacity-40" />
               <p className="text-sm">No OTLP drains configured. Add one to forward detections to a collector.</p>
             </div>
           ) : (
             <Table>
               <TableHeader>
-                <TableRow className="border-slate-700 hover:bg-transparent">
-                  <TableHead className="text-slate-400">Name</TableHead>
-                  <TableHead className="text-slate-400">Endpoint</TableHead>
-                  <TableHead className="text-slate-400">Min severity</TableHead>
-                  <TableHead className="text-slate-400">Auth</TableHead>
-                  <TableHead className="text-slate-400">Enabled</TableHead>
-                  <TableHead className="text-slate-400 text-right">Actions</TableHead>
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="text-muted-foreground">Name</TableHead>
+                  <TableHead className="text-muted-foreground">Endpoint</TableHead>
+                  <TableHead className="text-muted-foreground">Min severity</TableHead>
+                  <TableHead className="text-muted-foreground">Auth</TableHead>
+                  <TableHead className="text-muted-foreground">Enabled</TableHead>
+                  <TableHead className="text-muted-foreground text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {drains.map((d) => (
-                  <TableRow key={d.id} className="border-slate-700 hover:bg-slate-800/30">
-                    <TableCell className="text-slate-200 font-medium">{d.name}</TableCell>
-                    <TableCell className="text-slate-400 max-w-[220px] truncate" title={d.endpoint}>{d.endpoint}</TableCell>
+                  <TableRow key={d.id} className="border-border hover:bg-muted/40">
+                    <TableCell className="text-foreground font-medium">{d.name}</TableCell>
+                    <TableCell className="text-muted-foreground max-w-[220px] truncate" title={d.endpoint}>{d.endpoint}</TableCell>
                     <TableCell>
-                      <Badge variant="outline" className="border-slate-600 text-slate-300 uppercase text-xs">{d.min_severity}</Badge>
+                      <Badge variant="outline" className="border-border text-foreground/80 uppercase text-xs">{d.min_severity}</Badge>
                     </TableCell>
                     <TableCell>
                       {d.has_headers
-                        ? <Badge variant="secondary" className="bg-slate-700 text-slate-300 text-xs">headers set</Badge>
-                        : <span className="text-slate-500 dark:text-slate-400 text-xs">none</span>}
+                        ? <Badge variant="secondary" className="bg-muted text-foreground/80 text-xs">headers set</Badge>
+                        : <span className="text-muted-foreground dark:text-muted-foreground text-xs">none</span>}
                     </TableCell>
                     <TableCell>
                       <Switch checked={d.enabled}
@@ -864,11 +865,11 @@ function OtlpTab() {
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-2">
                         <Button size="sm" variant="ghost" onClick={() => handleTest(d)} disabled={testingId === d.id}
-                          className="text-slate-400 hover:text-cyan-400 hover:bg-slate-700" title="Send test log">
+                          className="text-muted-foreground hover:text-cyan-400 hover:bg-muted" title="Send test log">
                           {testingId === d.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => deleteMutation.mutate(d.id)} disabled={deleteMutation.isPending}
-                          className="text-slate-400 hover:text-red-400 hover:bg-slate-700" title="Delete drain">
+                          className="text-muted-foreground hover:text-red-400 hover:bg-muted" title="Delete drain">
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>
@@ -889,34 +890,34 @@ function OtlpTab() {
 export default function DataExportPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="p-6 space-y-6 min-h-screen bg-[#060e1a]">
+    <PageContainer wide>
       <div className="flex items-center gap-3">
         <Share2 className="h-7 w-7 text-cyan-400" />
         <div>
-          <h1 className="text-2xl font-bold text-slate-100">Data Export</h1>
-          <p className="text-slate-400 text-sm">
+          <h1 className="text-2xl font-bold text-foreground">Data Export</h1>
+          <p className="text-muted-foreground text-sm">
             Webhook forwarding and Splunk HEC output for enterprise integrations.
           </p>
         </div>
       </div>
 
       <Tabs defaultValue="webhooks" className="space-y-4">
-        <TabsList className="bg-[#0d1829] border border-slate-700">
+        <TabsList className="bg-muted border border-border">
           <TabsTrigger
             value="webhooks"
-            className="data-[state=active]:bg-slate-700 data-[state=active]:text-slate-100 text-slate-400"
+            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-muted-foreground"
           >
             Webhooks
           </TabsTrigger>
           <TabsTrigger
             value="hec"
-            className="data-[state=active]:bg-slate-700 data-[state=active]:text-slate-100 text-slate-400"
+            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-muted-foreground"
           >
             Splunk HEC
           </TabsTrigger>
           <TabsTrigger
             value="otlp"
-            className="data-[state=active]:bg-slate-700 data-[state=active]:text-slate-100 text-slate-400"
+            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-muted-foreground"
           >
             OTLP Drains
           </TabsTrigger>
@@ -934,7 +935,7 @@ export default function DataExportPage() {
           <OtlpTab />
         </TabsContent>
       </Tabs>
-    </div>
+    </PageContainer>
     </RoleGuard>
   );
 }

@@ -169,14 +169,14 @@ export default function LoginPage() {
 
   if (setupLoading || authLoading) {
     return (
-      <div className="flex items-center justify-center min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="flex items-center justify-center min-h-dvh bg-background">
         <Loader2 className="h-8 w-8 animate-spin text-cyan-600" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-slate-900 to-cyan-950 flex flex-col">
+    <div className="min-h-dvh bg-gradient-to-br from-sidebar via-sidebar to-cyan-950 flex flex-col">
       {/* Header */}
       <header className="border-b border-white/10 px-6 py-4 flex justify-between items-center">
         <BrandLogo variant="full" size="md" />
@@ -188,13 +188,13 @@ export default function LoginPage() {
         <div className="w-full max-w-md space-y-6">
           {/* Login Card */}
           {step === "login" && (
-            <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
+            <Card className="border-sidebar-foreground/10 bg-sidebar-foreground/5 backdrop-blur-sm shadow-2xl">
               <CardHeader className="text-center pb-2">
                 <div className="mx-auto mb-4 flex items-center justify-center">
                   <BrandLogo variant="full" size="xl" />
                 </div>
-                <CardTitle className="text-2xl font-bold text-white">Sign in to ExSIEM</CardTitle>
-                <CardDescription className="text-gray-400">
+                <CardTitle className="text-2xl font-bold text-sidebar-foreground">Sign in to ExSIEM</CardTitle>
+                <CardDescription className="text-sidebar-foreground/60">
                   Enter your credentials to access the security platform
                 </CardDescription>
               </CardHeader>
@@ -225,13 +225,13 @@ export default function LoginPage() {
                 )}
                 <form onSubmit={loginForm.handleSubmit((d) => loginMutation.mutate(d))} className="space-y-4">
                   <div className="space-y-1">
-                    <Label htmlFor="email" className="text-gray-300">Email address</Label>
+                    <Label htmlFor="email" className="text-sidebar-foreground/80">Email address</Label>
                     <Input
                       id="email"
                       type="email"
                       placeholder="admin@example.com"
                       autoComplete="email"
-                      className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                      className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500"
                       {...loginForm.register("email")}
                     />
                     {loginForm.formState.errors.email && (
@@ -239,19 +239,19 @@ export default function LoginPage() {
                     )}
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="password" className="text-gray-300">Password</Label>
+                    <Label htmlFor="password" className="text-sidebar-foreground/80">Password</Label>
                     <div className="relative">
                       <Input
                         id="password"
                         type={showPassword ? "text" : "password"}
                         placeholder="••••••••"
                         autoComplete="current-password"
-                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500 pr-10"
+                        className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500 pr-10"
                         {...loginForm.register("password")}
                       />
                       <button
                         type="button"
-                        className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-200"
+                        className="absolute right-3 top-2.5 text-sidebar-foreground/60 hover:text-sidebar-foreground"
                         onClick={() => setShowPassword(!showPassword)}
                       >
                         {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -263,7 +263,7 @@ export default function LoginPage() {
                   </div>
                   <Button
                     type="submit"
-                    className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-semibold"
+                    className="w-full bg-cyan-600 hover:bg-cyan-500 text-zinc-50 font-semibold"
                     disabled={loginMutation.isPending}
                   >
                     {loginMutation.isPending ? (
@@ -279,13 +279,13 @@ export default function LoginPage() {
 
           {/* 2FA / MFA Verification Card */}
           {step === "mfa" && (
-            <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
+            <Card className="border-sidebar-foreground/10 bg-sidebar-foreground/5 backdrop-blur-sm shadow-2xl">
               <CardHeader className="text-center pb-2">
                 <div className="mx-auto mb-4 w-16 h-16 bg-amber-600/20 rounded-full flex items-center justify-center">
                   <Lock className="h-8 w-8 text-amber-400" />
                 </div>
-                <CardTitle className="text-2xl font-bold text-white">Two-Factor Authentication</CardTitle>
-                <CardDescription className="text-gray-400">
+                <CardTitle className="text-2xl font-bold text-sidebar-foreground">Two-Factor Authentication</CardTitle>
+                <CardDescription className="text-sidebar-foreground/60">
                   Enter the 6-digit code from your authenticator app, or a backup code
                 </CardDescription>
               </CardHeader>
@@ -297,7 +297,7 @@ export default function LoginPage() {
                 )}
                 <form onSubmit={mfaForm.handleSubmit((d) => mfaMutation.mutate(d))} className="space-y-4">
                   <div className="space-y-1">
-                    <Label htmlFor="code" className="text-gray-300">Verification Code</Label>
+                    <Label htmlFor="code" className="text-sidebar-foreground/80">Verification Code</Label>
                     <Input
                       id="code"
                       type="text"
@@ -305,7 +305,7 @@ export default function LoginPage() {
                       inputMode="numeric"
                       maxLength={10}
                       autoComplete="one-time-code"
-                      className="bg-white/10 border-white/20 text-white text-center text-xl tracking-[0.5em] placeholder:text-gray-500 focus:border-cyan-500"
+                      className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground text-center text-xl tracking-[0.5em] placeholder:text-sidebar-foreground/40 focus:border-cyan-500"
                       {...mfaForm.register("code")}
                     />
                     {mfaForm.formState.errors.code && (
@@ -314,7 +314,7 @@ export default function LoginPage() {
                   </div>
                   <Button
                     type="submit"
-                    className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-semibold"
+                    className="w-full bg-cyan-600 hover:bg-cyan-500 text-zinc-50 font-semibold"
                     disabled={mfaMutation.isPending}
                   >
                     {mfaMutation.isPending ? (
@@ -326,7 +326,7 @@ export default function LoginPage() {
                   <Button
                     type="button"
                     variant="ghost"
-                    className="w-full text-gray-400 hover:text-white"
+                    className="w-full text-sidebar-foreground/60 hover:text-sidebar-foreground"
                     onClick={() => { setStep("login"); setErrorMsg(""); mfaForm.reset(); }}
                   >
                     ← Back to login
@@ -338,13 +338,13 @@ export default function LoginPage() {
 
           {/* First-time Setup / Register Card */}
           {step === "register" && (
-            <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
+            <Card className="border-sidebar-foreground/10 bg-sidebar-foreground/5 backdrop-blur-sm shadow-2xl">
               <CardHeader className="text-center pb-2">
                 <div className="mx-auto mb-4 flex items-center justify-center">
                   <BrandLogo variant="full" size="xl" />
                 </div>
-                <CardTitle className="text-2xl font-bold text-white">Initial Setup</CardTitle>
-                <CardDescription className="text-gray-400">
+                <CardTitle className="text-2xl font-bold text-sidebar-foreground">Initial Setup</CardTitle>
+                <CardDescription className="text-sidebar-foreground/60">
                   Create the first admin account for your ExSIEM deployment
                 </CardDescription>
               </CardHeader>
@@ -363,31 +363,31 @@ export default function LoginPage() {
                 <form onSubmit={registerForm.handleSubmit((d) => registerMutation.mutate(d))} className="space-y-4">
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label htmlFor="firstName" className="text-gray-300">First Name</Label>
+                      <Label htmlFor="firstName" className="text-sidebar-foreground/80">First Name</Label>
                       <Input
                         id="firstName"
                         placeholder="Jane"
-                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                        className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500"
                         {...registerForm.register("firstName")}
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label htmlFor="lastName" className="text-gray-300">Last Name</Label>
+                      <Label htmlFor="lastName" className="text-sidebar-foreground/80">Last Name</Label>
                       <Input
                         id="lastName"
                         placeholder="Smith"
-                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                        className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500"
                         {...registerForm.register("lastName")}
                       />
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="reg-email" className="text-gray-300">Email address</Label>
+                    <Label htmlFor="reg-email" className="text-sidebar-foreground/80">Email address</Label>
                     <Input
                       id="reg-email"
                       type="email"
                       placeholder="admin@yourcompany.com"
-                      className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                      className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500"
                       {...registerForm.register("email")}
                     />
                     {registerForm.formState.errors.email && (
@@ -395,18 +395,18 @@ export default function LoginPage() {
                     )}
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="reg-password" className="text-gray-300">Password</Label>
+                    <Label htmlFor="reg-password" className="text-sidebar-foreground/80">Password</Label>
                     <div className="relative">
                       <Input
                         id="reg-password"
                         type={showPassword ? "text" : "password"}
                         placeholder="Min. 8 characters"
-                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500 pr-10"
+                        className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500 pr-10"
                         {...registerForm.register("password")}
                       />
                       <button
                         type="button"
-                        className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-200"
+                        className="absolute right-3 top-2.5 text-sidebar-foreground/60 hover:text-sidebar-foreground"
                         onClick={() => setShowPassword(!showPassword)}
                       >
                         {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -417,18 +417,18 @@ export default function LoginPage() {
                     )}
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="confirmPassword" className="text-gray-300">Confirm Password</Label>
+                    <Label htmlFor="confirmPassword" className="text-sidebar-foreground/80">Confirm Password</Label>
                     <div className="relative">
                       <Input
                         id="confirmPassword"
                         type={showConfirm ? "text" : "password"}
                         placeholder="Repeat your password"
-                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500 pr-10"
+                        className="bg-sidebar-foreground/10 border-sidebar-foreground/20 text-sidebar-foreground placeholder:text-sidebar-foreground/40 focus:border-cyan-500 pr-10"
                         {...registerForm.register("confirmPassword")}
                       />
                       <button
                         type="button"
-                        className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-200"
+                        className="absolute right-3 top-2.5 text-sidebar-foreground/60 hover:text-sidebar-foreground"
                         onClick={() => setShowConfirm(!showConfirm)}
                       >
                         {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -440,7 +440,7 @@ export default function LoginPage() {
                   </div>
                   <Button
                     type="submit"
-                    className="w-full bg-green-600 hover:bg-green-500 text-white font-semibold"
+                    className="w-full bg-green-600 hover:bg-green-500 text-zinc-50 font-semibold"
                     disabled={registerMutation.isPending}
                   >
                     {registerMutation.isPending ? (
@@ -455,7 +455,7 @@ export default function LoginPage() {
           )}
 
           {/* Footer */}
-          <p className="text-center text-sm text-gray-500 dark:text-gray-400">
+          <p className="text-center text-sm text-sidebar-foreground/50">
             ExSIEM — Enterprise Security Intelligence Platform
           </p>
         </div>
