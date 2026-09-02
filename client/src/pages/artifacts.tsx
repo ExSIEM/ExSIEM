@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -73,6 +73,26 @@ interface Offense {
   lastUpdated: string;
 }
 
+interface ArtifactStats {
+  total: number;
+  malicious: number;
+  threatIntelMatches: number;
+  expiringSoon: number;
+}
+
+interface ArtifactPage {
+  artifacts: OffenseArtifact[];
+  total: number;
+  limit: number;
+  offset: number;
+  stats: ArtifactStats;
+}
+
+// Server page size. The list used to be a single un-paged fetch that the
+// server hard-capped at 2,000 rows — everything past that was simply
+// invisible. Paging by offset removes the ceiling.
+const ARTIFACT_PAGE_SIZE = 500;
+
 const ARTIFACT_TYPES = [
   { value: "ip_address", label: "IP Address", icon: Network },
   { value: "domain", label: "Domain", icon: ExternalLink },
@@ -99,9 +119,34 @@ export default function ArtifactsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: artifacts = [], isLoading, isError: artifactsError } = useQuery<OffenseArtifact[]>({
-    queryKey: ["/api/offense-artifacts"],
+  const {
+    data: artifactPages,
+    isLoading,
+    isError: artifactsError,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery<ArtifactPage>({
+    // Prefix-matches the ["/api/offense-artifacts"] invalidations fired by the
+    // edit/delete mutations below, so those keep working unchanged.
+    queryKey: ["/api/offense-artifacts", "tenant-paged"],
+    queryFn: ({ pageParam }) =>
+      apiJson<ArtifactPage>(`/api/offense-artifacts?limit=${ARTIFACT_PAGE_SIZE}&offset=${pageParam}`),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.artifacts.length, 0);
+      // A short page means the table is exhausted even if `total` grew since.
+      return lastPage.artifacts.length === lastPage.limit && loaded < lastPage.total ? loaded : undefined;
+    },
   });
+
+  const artifacts = useMemo(
+    () => artifactPages?.pages.flatMap((p) => p.artifacts) ?? [],
+    [artifactPages]
+  );
+  // Aggregates computed server-side over the whole tenant, not just loaded pages.
+  const artifactStats: ArtifactStats | undefined = artifactPages?.pages[0]?.stats;
+  const totalArtifactsOnServer = artifactStats?.total ?? artifacts.length;
 
   const { data: offenses = [] } = useQuery<Offense[]>({
     queryKey: ["/api/offenses"],
@@ -180,7 +225,7 @@ export default function ArtifactsPage() {
   const getOffenseTitle = (offenseId: string) =>
     offenseTitleById.get(offenseId) || "Unknown Offense";
 
-  // Up to 2,000 artifacts are re-filtered here — memoize on the actual inputs
+  // Every loaded artifact is re-filtered here — memoize on the actual inputs
   // instead of re-scanning on every unrelated re-render/keystroke.
   const filteredArtifacts = useMemo(
     () =>
@@ -200,9 +245,9 @@ export default function ArtifactsPage() {
     [artifacts, searchQuery, filterType, filterMalicious]
   );
 
-  // Cap what reaches the DOM. /api/offense-artifacts returns up to 2,000 rows and
-  // each renders as a card with badges and action buttons — mapping all of them at
-  // once froze the tab on artifact-heavy tenants. Filters still search everything.
+  // Cap what reaches the DOM. Each row renders as a card with badges and action
+  // buttons — mapping thousands at once froze the tab on artifact-heavy tenants.
+  // Filters still search every loaded page.
   const MAX_RENDERED_ARTIFACTS = 100;
   const visibleArtifacts = filteredArtifacts.slice(0, MAX_RENDERED_ARTIFACTS);
 
@@ -330,7 +375,7 @@ export default function ArtifactsPage() {
                     <Target className="h-6 w-6 text-blue-600" />
                   </div>
                   <div>
-                    <p className="text-2xl font-bold" data-testid="text-total-artifacts">{artifacts.length}</p>
+                    <p className="text-2xl font-bold" data-testid="text-total-artifacts">{totalArtifactsOnServer}</p>
                     <p className="text-sm text-muted-foreground">Total Artifacts</p>
                   </div>
                 </div>
@@ -345,7 +390,7 @@ export default function ArtifactsPage() {
                   </div>
                   <div>
                     <p className="text-2xl font-bold" data-testid="text-malicious-artifacts">
-                      {artifacts.filter((a: OffenseArtifact) => a.isMalicious).length}
+                      {artifactStats?.malicious ?? artifacts.filter((a: OffenseArtifact) => a.isMalicious).length}
                     </p>
                     <p className="text-sm text-muted-foreground">Malicious</p>
                   </div>
@@ -361,7 +406,7 @@ export default function ArtifactsPage() {
                   </div>
                   <div>
                     <p className="text-2xl font-bold" data-testid="text-threat-intel-matches">
-                      {artifacts.filter((a: OffenseArtifact) => a.threatIntelMatch).length}
+                      {artifactStats?.threatIntelMatches ?? artifacts.filter((a: OffenseArtifact) => a.threatIntelMatch).length}
                     </p>
                     <p className="text-sm text-muted-foreground">Threat Intel Matches</p>
                   </div>
@@ -377,7 +422,7 @@ export default function ArtifactsPage() {
                   </div>
                   <div>
                     <p className="text-2xl font-bold" data-testid="text-expiring-soon">
-                      {artifacts.filter((a: OffenseArtifact) => {
+                      {artifactStats?.expiringSoon ?? artifacts.filter((a: OffenseArtifact) => {
                         const days = getDaysUntilExpiry(a.expiresAt);
                         return days !== null && days <= 7;
                       }).length}
@@ -566,6 +611,22 @@ export default function ArtifactsPage() {
                 {filteredArtifacts.length > visibleArtifacts.length && (
                   <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
                     Showing the first {visibleArtifacts.length} of {filteredArtifacts.length} artifacts. Use search or the type / status filters to narrow the list.
+                  </div>
+                )}
+                {hasNextPage && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:justify-between rounded-md border px-3 py-2 text-sm text-muted-foreground">
+                    <span data-testid="text-artifacts-loaded">
+                      Loaded {artifacts.length.toLocaleString()} of {totalArtifactsOnServer.toLocaleString()} artifacts — search and filters cover only what&apos;s loaded.
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => fetchNextPage()}
+                      disabled={isFetchingNextPage}
+                      data-testid="button-load-more-artifacts"
+                    >
+                      {isFetchingNextPage ? "Loading…" : "Load more"}
+                    </Button>
                   </div>
                 )}
               </div>
