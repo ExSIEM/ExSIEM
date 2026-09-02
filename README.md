@@ -7038,7 +7038,40 @@ is honest — and the docs say so in the same words.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
-**1,065 Built-in Data Fields** (`server/dataFieldCatalog.ts`) — an Elastic-ECS-aligned field dictionary spanning 23 categories (network, geo, process, file, Windows registry, DNS, HTTP, TLS/certificates, email, cloud, container, Kubernetes, threat intel, vulnerability, Windows Security event log and Sysmon, database activity, AI/LLM and MCP telemetry, and more), plus vendor-native extraction sets for Zeek, Suricata, NetFlow/IPFIX, Palo Alto PAN-OS, Fortinet FortiGate, Cisco ASA, Linux auditd, Okta, AWS CloudTrail, Azure sign-in/activity, GCP audit, Microsoft 365, Google Workspace, GitHub audit, Kubernetes audit, CrowdStrike Falcon, and Microsoft Defender for Endpoint, each with a data type, a description, and its Splunk CIM cross-mapping where CIM names one. Every dotted field is queryable in ExQL out of the box (`where source.geo.country_name = "US"`, `where tls.client.ja3 = …`) — the engine routes it into the normalized payload. Browse, extend, and add custom fields on the **Data Fields** page; existing installs pick up newly shipped fields with its *Update Standard Fields* button, and its *Discover From Logs* action samples your recent events and registers any normalized-payload paths the catalog doesn't cover as tenant-local discovered fields — typed, sampled, provenance-tagged, and capped per tenant. The catalog is the curated vocabulary, not a storage ceiling: every event keeps its complete source attributes in the raw and normalized payloads, and any of them — catalogued or not — can be queried directly with `rp.<path>` / `np.<path>`.
+**1,065 Built-in Data Fields** aligned to Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL — see [Data Field Catalog](#data-field-catalog) below.
+
+---
+
+## Data Field Catalog
+
+ExSIEM ships **1,065 built-in data fields** in `server/dataFieldCatalog.ts` — the normalized vocabulary analysts search, correlate, and build detections against. Field names follow **Elastic ECS** wherever ECS defines the concept, carry the **Splunk CIM** equivalent where CIM names one, and every definition has a data type, a description, and sample values where they help.
+
+The catalog spans **23 categories**: timestamp, event/system metadata, network, geolocation, host, user/identity, authentication, process (including code signatures, PE/ELF/Mach-O headers, session lineage), file, Windows registry, DNS, HTTP/URL, TLS and X.509 certificates, email (including SPF/DKIM/DMARC results), cloud, container, Kubernetes/orchestrator, network observer, device/volume, threat intelligence, vulnerability, database activity, and AI/LLM telemetry (OTel GenAI and MCP conventions — the log sources the AI/MCP detection rules watch).
+
+On top of the ECS core, the catalog carries **vendor-native extraction sets** under each product's own field naming, so parsed events line up with what the shippers emit: Zeek/Corelight, Suricata EVE, NetFlow/IPFIX, Palo Alto PAN-OS, Fortinet FortiGate, Cisco ASA, Windows Security event log and Sysmon (`winlog.event_data.*` — logon types, Kerberos encryption types, admin shares, service/task creation, LSASS access), Linux auditd, Okta, AWS CloudTrail, Azure sign-in/activity, GCP audit, Microsoft 365, Google Workspace, GitHub audit, Kubernetes audit, CrowdStrike Falcon, and Microsoft Defender for Endpoint.
+
+### Querying fields
+
+Every dotted catalog field works directly in ExQL — the engine routes it into the normalized payload automatically:
+
+```
+logs last 24h | where source.geo.country_name = "Russia" and destination.port = 3389
+logs | where winlog.event_data.TicketEncryptionType = "0x17"     # Kerberoasting tell
+logs | where tls.client.ja3 = "e7d705a3286e19ea42f587b344ee6865"
+logs | where cloud.provider = "aws" and aws.cloudtrail.error_code = "AccessDenied"
+```
+
+The catalog is the curated vocabulary, **not a storage ceiling**: every event keeps its complete source attributes in the raw and normalized payloads, and anything — catalogued or not — can be queried directly with `np.<path>` (normalized) or `rp.<path>` (raw).
+
+### Managing fields
+
+The **Data Fields** page (admin) is where the catalog lives at runtime:
+
+- **Seed / Update Standard Fields** — additive and idempotent: an install seeded under an older, smaller catalog picks up newly shipped fields with one click; nothing is duplicated or overwritten.
+- **Discover From Logs** — samples your recent events and registers normalized-payload paths the catalog doesn't cover as tenant-local *discovered* fields, with inferred type, sample values, and source provenance. Discovery is governed: it never runs on the ingest hot path, registrations are capped per tenant and ranked by how often the path was seen, and every registered field is guaranteed queryable.
+- **Custom fields** — define your own with a name, type, category, validation pattern, and ECS/CIM mapping.
+
+Three CI gates keep this honest: `tests/data-fields-catalog.test.ts` (the counts above are recomputed from the catalog source), `tests/field-discovery.test.ts` (discovery registers only queryable, typed, capped fields), and `tests/rule-fields-resolve.test.ts` (every shipped detection rule's fields resolve against the engine — a rule that names a field nothing serves cannot ship as silent coverage).
 
 ---
 
