@@ -3,6 +3,219 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1217.0] - 2026-09-02
+
+### A transaction that outlives the audit seal was reported as tampering
+
+`security_audit_events.created_at` defaults to `NOW()`, and in PostgreSQL `NOW()`
+is **transaction-start** time, not statement or commit time. A transaction that
+opens at t0 and commits at t2 writes a row stamped t0 that first becomes visible
+at t2. A seal running at t1 between them cannot see it, closes a range whose
+upper bound is later than t0, and the row lands **strictly inside an
+already-sealed range** the moment it commits. Verification re-read that range by
+`(created_at, id) BETWEEN from AND to` and found one row more than the checkpoint
+had sealed. Reproduced against a live PostgreSQL:
+
+```
+sealed: seq=1 rows=13
+verify immediately after seal : {"ok":true,"eventsVerified":13,"failures":[]}
+verify after a late arrival   : {"ok":false,"eventsVerified":14,"failures":[{"seq":1,
+  "reason":"sealed range holds 14 events but the checkpoint sealed 13 —
+            events were deleted or inserted"}]}
+```
+
+A tamper alarm on a completely honest audit trail — and the transactions that
+stay open longest are precisely the ones writing the highest-value audit events:
+a retention purge, a bulk tenant deletion, a mass user removal.
+`AUDIT_SEAL_SETTLE_MS` bounds the window (60s by default) but cannot close it.
+Migration 0015 fixed the sibling case, where the late row *ties* the boundary
+microsecond, by making the range bound composite; this row is not on the edge,
+it is inside.
+
+**A checkpoint now commits to the SET of rows it sealed, not to the interval they
+span.** `security_audit_events.sealed_seq` records which checkpoint took each
+row; verification reads that set. A row appearing inside a sealed interval
+afterwards was, by construction, not in it — so it is neither a deleted nor an
+inserted sealed row. It is an unsealed row, and the next checkpoint seals it.
+That also ends 0015's *second* failure mode: under a range watermark the one row
+verification complained about was also the one row left permanently unprotected.
+
+**Back-dating detection is preserved, not traded away.** Committing to a set
+would, on its own, have retired it — a forged "this was always authorised" record
+dropped into a closed window stops being a count divergence. It does not, because
+the two cases differ in evidence the writer does not choose. A checkpoint records
+the **transaction-id horizon** it was cut at; an honest late arrival's inserting
+transaction had already started, a forgery's started afterwards, and `xmin` is
+assigned by PostgreSQL rather than by the INSERT. Marking a row is itself an
+UPDATE, which rewrites `xmin` with the sealer's own transaction — so the
+judgement is made *before* the mark and carried in the **signed** payload
+thereafter, where clearing it breaks the signature rather than the finding.
+
+The residual is stated rather than left to be discovered: an attacker holding a
+transaction **open across a seal** can back-date through it (bounded by one seal
+interval, and costing a transaction held open throughout), and a row frozen by
+vacuum reads as an honest arrival — the direction that under-reports rather than
+the one that cries wolf. Honest late arrivals are now **reported** in
+`lateArrivals` on the verification response, naming the checkpoint that
+eventually sealed each one, and fail nothing.
+
+**Two more defects found while building it, both gated.**
+
+- **Wiping `audit_checkpoints`** — a restore from an older backup, an operator
+  clearing the table, a test harness — restarts `seq` at 1 while rows still carry
+  marks from the old chain. The new checkpoint #1 then verified against its own
+  rows **plus** whatever still said 1, and reported tampering on its very first
+  pass. The sealer now clears marks at or above the seq it is about to write,
+  and only where no checkpoint claims them: a mark *below* that whose checkpoint
+  is missing is evidence a checkpoint was removed, which the `prev_hash` linkage
+  reports, and silently re-sealing those rows would repair the trail's account of
+  its own deletion. Found by running the live wiring gate against a database
+  other suites had already sealed in.
+- **The demo seeder back-dates 60 audit events** up to two days. On an install
+  that has ever been sealed that is, correctly, indistinguishable from a
+  back-dated write — so "load demo data" would have manufactured a tamper finding
+  on an audit trail nobody touched. It now stamps them `NOW()` when checkpoints
+  exist, and says so, while a fresh install (what demo data is for) still gets
+  the fabricated history.
+
+**Pre-upgrade checkpoints keep verifying under v2.** Their rows have no
+`sealed_seq` and never will, so they retain the interval semantics they were
+signed under; verification derives the format from whichever signature validates
+and trusts the `format_version` column for nothing. The version token is part of
+the signed bytes, so a v2 signature can never be replayed as a v3 one.
+
+Gates: new `tests/audit-seal-late-arrival.test.ts` — **42 checks** over a live
+PostgreSQL, shown red against the previous code with the exact message above, and
+covering the load-bearing half (editing, deleting, unmarking, forging and
+back-dating must all still be caught, so the fix cannot have bought quiet by
+going blind). Six source pins added to `security-regression`
+(**10,893 passed, 0 failed**); `audit-tamper-evidence` **22/22**, with its
+deletion-wording pin widened to accept both commitments' phrasing of the same
+count divergence. Wired into `ci.yml`, `tools/verify-db-gates.mjs` and
+`npm run verify:audit-late`.
+
+Not exercised here: the client build needed two `@fontsource-variable` packages
+that are declared in `package.json` but were absent from this sandbox's
+`node_modules`; installed locally with `--no-save` (both lockfiles untouched),
+after which `npm run build` completed.
+
+### Three jobs that had not run what they claimed to run
+
+Getting the gate above onto a runner meant repairing the lanes it lives in. All
+three were red before this branch existed, and each was hiding the next.
+
+**`http-integration`, red since 2.1207.0.** That release retired three
+Kerberoasting rules into one and two Pass-the-Hash rules into one, recording the
+renames in `outOfBoxRules.ts`, but `tests/purple-team-coverage.test.ts` still
+named the retired rules — the pin outlived the rule it pinned, and every later
+step in the job with it, including the new audit-seal gate. Re-pointing it
+exposed two further problems that were the real substance: the harness inserted
+exactly **one** matching log row, which silently limited it to threshold-1 rules
+while the Kerberoasting survivor is deliberately a volume rule (threshold 5,
+grouped by user); and it hand-built the log entry from the message alone, so a
+grouped rule resolved no group key and `fireIfThresholdMet` correctly failed
+closed. It now feeds every matching line the scenario declares and builds the
+entry with the real parser, which reads `AccountName` out of a 4769.
+**85 checks → 102.**
+
+**`ai-budget-gating`, behind it.** It sliced a fixed 9000 characters from
+`async chat(` and searched for `recordUsage`. That over-reached — `chat()` runs
+826–1000 and the match was at 1125, inside `chatWithModel`, a method `chat()`
+never calls — so the assertion passed on unrelated code. It was also 103
+characters from breaking, which is what finally happened. The real shape is a
+delegation across two methods (`chat()` gates, then calls `invokeOnce()`, which
+is where the response and so the token count exists), so each half is asserted
+where it lives and the delegation between them is asserted too. **18 → 21.**
+
+**`typecheck-and-tests`, red since 2.1209.0, and that one was mine.**
+`tests/empty-completion-not-valid.test.ts` imports the AI provider, which reaches
+`server/db`, which throws at *import* time when `DATABASE_URL` is unset — in the
+DB-free lane. **104 later steps, two tools and four installer scripts had not
+executed on a runner since.** All were run here; one more was red behind it
+(`tests/v69-ai-soar-fixes.test.ts`, same cause). Both now use the placeholder
+`DATABASE_URL` that `verdict-fidelity` already uses **and** import their server
+modules dynamically — ESM hoists static imports above the assignment, so the
+placeholder alone does nothing while one static server import remains.
+
+No product code changed for any of the three. `parser-parity` is also red on
+main, on a Go/Node disagreement over backslashes in domain-qualified usernames;
+it is untouched here and reported on the pull request instead.
+
+## [2.1216.0] - 2026-09-02
+
+### Fixed
+
+- **Seventeen parsers wrote keys with no values.** Each built its message from a fixed template, so a record not carrying some field still produced text like `rule=` or `threat=` followed by nothing. That is not merely untidy: a reader cannot tell "this record had no rule" from "this rule's name is empty", and a search for a rule name finds a key that matches nothing. Affected Azure Firewall, SentinelOne Ranger, DigiCert, New Relic, Tanium, Kaspersky, Code42, Ping Identity, Auth0, Corelight, Sangfor, Snowflake, Lacework, Elastic Security and Sophos. A new check holds the whole class, so any parser reintroducing it is named immediately.
+- **Azure Firewall never read the protocol its own record states.** On the diagnostic-settings format the connection details arrive as a sentence — "TCP request from … to …" — and only the structured field was consulted, so the protocol column was empty on every such event. The gap it left in the message is what exposed it.
+- **A Sophos event did not say what happened.** The gateway states the event in a `name` attribute — "email passed", "Packet dropped" — and it reached neither the message nor any field, so a record said which subsystem spoke without saying what it said.
+- **A blocked bot attack recorded no verdict.** HUMAN Security's Bot Defender exists to report whether it blocked a request, and the block was in the record while the verdict column stayed empty.
+
+No detection changed: measured against the same baseline, rule matches are identical.
+
+## [2.1215.0] - 2026-09-02
+
+### An inert critical rule
+
+`GCP Cloud Storage Bucket Made Public` required the message to contain
+`storage.setIamPolicy`. **GCP does not emit that for a bucket.** Cloud Storage
+logs a bucket IAM change as methodName `storage.setIamPermissions`, so the rule
+— shipped at critical — could not fire on the event it is named for.
+
+Verified against the real audit shape rather than assumed: a line carrying
+`request.policy.bindings[].members = ["allUsers"]` parses to the message
+`storage.setIamPermissions  allUsers`, which missed on the first token while the
+second matched. All three spellings are now accepted rather than one swapped for
+another, because being right about which service logs which form is not worth a
+critical detection.
+
+### Five critical rules moved from UNTESTED to PROVEN
+
+These were tested against the providers' own admin-activity JSON — the shape a
+customer's connector actually delivers — and each was verified to parse and to
+satisfy the named rule before its scenario was added:
+
+- `GCP Cloud Storage Bucket Made Public` (after the fix above)
+- `GCP BigQuery Dataset Made Public`
+- `GCP Audit Log Disabled`
+- `Azure AD Privileged Role Assigned`
+- `Azure Storage Container Made Public`
+
+**A correction to last release.** `Azure Storage Container Made Public` was
+reported as untestable because it keys on an `action` field "the raw-syslog path
+does not populate". That was wrong, and wrong for an avoidable reason: the probe
+used an invented syslog line. The real Azure diagnostic JSON parses to
+`action=SetContainerACL` and the rule fires correctly.
+
+### The AI credential-paste rule, gated where its producer lives
+
+`Credential or Key Material Pasted Into an AI Chat` is critical and sat UNTESTED
+because the detection-efficacy harness feeds raw vendor lines through
+`parseLogLine`, and this event never goes through a parser at all — the
+compliance API ingest sets `category: "ai-platform"` itself. Feeding a real line
+of that shape to `parseLogLine` returns `category: "general"`, so **no scenario in
+that suite can ever reach this rule**. That part of last release's report stands.
+
+`tests/ai-content-dlp.test.ts` already asserted what the ingest *emits*; nothing
+asserted that the shipped rule matches it. The loop is closed there now: the
+event `normalizeChat` returns is evaluated against the shipped conditions exactly
+as the pipeline would, including that a model **echo** does not match (a
+different incident with a different fix) and that the category condition is
+load-bearing. Shown to fail — flipping the rule's direction token turns two
+assertions red.
+
+### Gates
+
+- Detection efficacy **1,128 → 1,133 scenarios**, all detected (floor 636).
+- Benign corpus **+3 decoys** — a bucket granted to one named service account, a
+  container ACL set back to **private** (the hardening action, same operation
+  name), and a low-privilege directory role. False-positive rate **0.00%**.
+- Shown to fail: reverting the GCP method name takes efficacy to **1,132/1,133**
+  on exactly that scenario.
+- Alert multiplicity **1.43 → 1.44** with coverage **1,037 → 1,042**; the rise is
+  the five newly-firing cloud rules landing beside the broader IAM rules that
+  already covered those events.
+- **PROVEN 682 → 687**; critical UNTESTED **60 → 55**.
+
 ## [2.1214.0] - 2026-09-01
 
 ### A critical alert on routine AWS housekeeping

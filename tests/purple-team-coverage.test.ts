@@ -166,9 +166,23 @@ for (const sc of SCENARIOS) {
 // ── PART 2: live-Postgres end-to-end proof for the #171 coverage-closure rules ───
 // Each entry: the new rule (as seeded), the scenario whose telemetry it must detect,
 // and the expectedRulePattern that must appear in the produced alert.
+//
+// Two entries were re-pointed in 2.1215.0 after 2.1207.0 RETIRED the rules they
+// named. Kerberoasting shipped three times and Pass-the-Hash twice, and the
+// duplicates fired at THRESHOLD 1 on a single RC4 service ticket — which any AD
+// estate with one legacy service account emits all day. The retirement carried
+// the precise field spellings across into the survivors first and recorded the
+// rename in `outOfBoxRules.ts`; this table was not updated with it, so
+// `http-integration` had been red on main ever since — the pin outlived the rule
+// it pinned, and took every later step in that job down with it.
+//
+// Re-pointing is not a weakening. Part 2 still drives the same scenario telemetry
+// through the live evaluator and still demands an alert carrying the same
+// pattern. It now asks the SURVIVOR to make good on what the retirement claimed,
+// which is a question the retired name could no longer put to anything.
 const PROOFS = [
-  { scenario: "cred-004", ruleName: "Kerberoasting - RC4 Service Ticket Request (Event 4769)", expectPattern: "kerberoasting" },
-  { scenario: "lat-001",  ruleName: "Pass-the-Hash - NTLM Network Logon with Zero Key Length",  expectPattern: "pass-the-hash" },
+  { scenario: "cred-004", ruleName: "Kerberoasting Attack Detected", expectPattern: "kerberoasting" },
+  { scenario: "lat-001",  ruleName: "Pass-the-Hash Detected",        expectPattern: "pass-the-hash" },
   { scenario: "priv-002", ruleName: "SUID Binary Privilege Escalation to Root (euid=0)",         expectPattern: "euid=0" },
   { scenario: "exfil-003", ruleName: "Email Exfiltration - Sensitive Attachments to External Personal Account", expectPattern: "email exfil" },
   { scenario: "evade-003", ruleName: "Process Injection via CreateRemoteThread (Sysmon Event 8)", expectPattern: "process injection" },
@@ -180,6 +194,7 @@ async function runtimeProof() {
   const pg = (await import("pg")).default;
   const { randomUUID } = await import("crypto");
   const { fireIfThresholdMet, compileRule, withinExecutionBudget } = await import("../server/realtimePipeline");
+  const { parseLogLine } = await import("../server/logParsers");
   const { isSafeRegexShape } = await import("../server/customParserEngine");
 
   const TENANT = "purple-cov-tenant";
@@ -239,25 +254,56 @@ async function runtimeProof() {
     } as any;
     compiled.match = compileRule(compiled);
 
-    // Find the scenario's own injected line that the compiled rule matches, insert it
-    // as a real security_logs row, and drive the real evaluator on it.
-    const triggerLine: string | undefined = sc.logTemplates.find((l: string) =>
+    // Find the scenario's own injected lines that the compiled rule matches, insert
+    // them as real security_logs rows, and drive the real evaluator on the last.
+    //
+    // ALL of them, not just the first. This harness used to insert exactly ONE
+    // row, which silently limited it to threshold-1 rules. 2.1207.0 retired
+    // cred-004's threshold-1 Kerberoasting rules into a VOLUME survivor
+    // (threshold 5, grouped by user) precisely because one RC4 service ticket is
+    // ordinary AD traffic — so a single row could never reach the threshold, and
+    // the proof read as "the survivor does not detect this scenario" when the
+    // truth was that the harness could not put the question. The scenario
+    // declares five 4769s for one principal inside the window, which is the burst
+    // the rule exists for. Threshold-1 rules are unaffected: the evaluator fires
+    // on the first row either way.
+    const matchingLines: string[] = sc.logTemplates.filter((l: string) =>
       compiled.match!({ source: "purple-team-simulator", level: "info", category: sc.category, message: l } as any,
         { source: "purple-team-simulator", level: "info", category: sc.category, message: l.toLowerCase() } as any));
-    ok(!!triggerLine, `[${proof.scenario}] compiled rule matches one of the scenario's OWN injected log lines`);
-    if (!triggerLine) continue;
+    ok(matchingLines.length > 0, `[${proof.scenario}] compiled rule matches one of the scenario's OWN injected log lines`);
+    if (matchingLines.length === 0) continue;
+    // A volume rule whose scenario cannot supply the evidence it needs is a real
+    // coverage gap, not a harness detail — name it here rather than let it
+    // surface downstream as a confusing "produced no alert".
+    ok(matchingLines.length >= compiled.threshold,
+      `[${proof.scenario}] the scenario supplies at least the rule's threshold of matching lines ` +
+      `(${matchingLines.length} matching, threshold ${compiled.threshold})`);
 
-    const logId = randomUUID();
     const now = new Date();
-    await c.query(
-      `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, source_ip)
-       VALUES ($1,$2,$3,'purple-team-simulator','warn',$4,$5,NULL)`,
-      [logId, TENANT, now, sc.category, triggerLine]
-    );
-    const triggerLog: any = {
-      id: logId, tenantId: TENANT, timestamp: now, source: "purple-team-simulator",
-      level: "warn", category: sc.category, message: triggerLine, sourceIp: null,
-    };
+    let logId = "";
+    let triggerLog: any = null;
+    for (const line of matchingLines) {
+      // PARSE the line the way ingestion does rather than hand-building the entry.
+      // A grouped threshold rule resolves its group key from the parsed columns and
+      // FAILS CLOSED when it cannot (realtimePipeline.resolveGroupKey) — correctly,
+      // since counting tenant-wide would merge unrelated entities. The hand-built
+      // entry carried message and nothing else, so `groupBy: "user"` resolved to
+      // empty and the rule never fired. The real parser reads AccountName out of a
+      // 4769 and yields user="low_priv_user", which is what production would count.
+      const parsed: any = parseLogLine(line, TENANT, "purple-team-simulator");
+      logId = randomUUID();
+      await c.query(
+        `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, source_ip, "user")
+         VALUES ($1,$2,$3,'purple-team-simulator','warn',$4,$5,$6,$7)`,
+        [logId, TENANT, now, sc.category, line, parsed?.sourceIp ?? null, parsed?.user ?? null]
+      );
+      triggerLog = {
+        id: logId, tenantId: TENANT, timestamp: now, source: "purple-team-simulator",
+        level: "warn", category: sc.category, message: line,
+        sourceIp: parsed?.sourceIp ?? null, user: parsed?.user ?? null,
+      };
+    }
+    // Fire once, on the last row — the one the attribution check below looks for.
     await fireIfThresholdMet(compiled, triggerLog);
 
     // Read back the alert and reproduce the scoring engine's match: pattern against

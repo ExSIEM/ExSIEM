@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1214.0",
+  "version": "2.1217.0",
   "engines": {
     "node": ">=20.0.0",
     "pnpm": ">=10.33.0"
@@ -58,6 +58,7 @@
     "verify:clickhouse": "node --env-file-if-exists=.env --import tsx tools/verify-clickhouse.ts",
     "verify:audit": "node --env-file-if-exists=.env --import tsx tests/audit-tamper-evidence.test.ts",
     "verify:audit-wiring": "node --env-file-if-exists=.env --import tsx tests/audit-seal-live-wiring.test.ts",
+    "verify:audit-late": "node --env-file-if-exists=.env --import tsx tests/audit-seal-late-arrival.test.ts",
     "verify:ingest-node": "node --env-file-if-exists=.env --import tsx tests/ingest-node-live-acceptance.test.ts",
     "prebuild": "node --env-file-if-exists=.env tools/fetch-world-atlas.cjs",
     "build": "vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist && esbuild server/syslogWorker.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/syslogWorker.js && cp server/parquetWorker.cjs dist/parquetWorker.cjs",

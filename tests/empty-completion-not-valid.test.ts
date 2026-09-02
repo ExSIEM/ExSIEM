@@ -35,7 +35,17 @@
 import { readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { isUsableCompletion } from "../server/aiModelProvider";
+
+// A PLACEHOLDER, not a database. Section A executes the real predicate, which
+// means importing server/aiModelProvider, which transitively imports server/db —
+// and server/db throws at IMPORT time when DATABASE_URL is unset. This gate runs
+// in the DB-free `typecheck-and-tests` lane, so it took that whole job down from
+// the moment it was wired in (2.1209.0) until this line existed. Nothing here
+// opens a connection: the predicate is pure, and the pool is never used. Same
+// placeholder, same reason, as tests/verdict-fidelity.test.ts.
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+
+const { isUsableCompletion } = await import("../server/aiModelProvider");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let pass = 0;
@@ -130,3 +140,6 @@ if (failures.length) {
   process.exit(1);
 }
 console.log("An empty completion is never recorded as a valid inference.");
+// Importing the provider opens the shared pg pool, which keeps the event loop
+// alive even though this gate never queries. Exit explicitly rather than hang.
+process.exit(0);

@@ -93,7 +93,24 @@ try {
 
   ok(registerCount() === 1, `first boot registered exactly once (got ${registerCount()})`);
 
-  const files = readdirSync(stateDir);
+  // Wait for the FILE, not for the request.
+  //
+  // registerCount() counts what the mock server has SEEN, and the server sees
+  // the request before the client has received the response, parsed the
+  // nodeSecret out of it, and written it to disk. The loop above therefore exits
+  // in the gap between those two events, and on a loaded runner that gap is wide
+  // enough to lose: `readdirSync` returned 0 entries, `files[0] ?? ""` made the
+  // path the DIRECTORY, and the assertion below died with EISDIR instead of
+  // reporting anything useful. Twice in three CI runs, green locally every time.
+  //
+  // saveNodeIdentity writes `<file>.tmp` and renames it into place, so the only
+  // state that means "persisted" is the final name existing — a bare count could
+  // also match the temp file mid-write. Nothing here is relaxed: if the file
+  // never appears the assertions still fail, they just fail saying so.
+  const settled = (): string[] => readdirSync(stateDir).filter((f) => !f.endsWith(".tmp"));
+  for (let i = 0; i < 100 && settled().length === 0; i++) await sleep(50);
+
+  const files = settled();
   ok(files.length === 1, `exactly one state file written (got ${files.length}: ${files.join(", ")})`);
 
   const fname = files[0] ?? "";
@@ -104,11 +121,21 @@ try {
     `state file is HOST-keyed, not worker-keyed (got "${fname}", must not contain -w0)`);
   ok(!/-w\d+\.json$/.test(fname), "no worker suffix — every worker of this host resolves to this same file");
 
-  const full = join(stateDir, fname);
-  ok((statSync(full).mode & 0o777) === 0o600, "credential file is 0600 (owner-only)");
-  const saved = JSON.parse(readFileSync(full, "utf8"));
-  ok(saved.nodeId === NODE_ID && saved.nodeSecret === NODE_SECRET,
-    "the node id AND secret were persisted (the secret is what a restart cannot otherwise recover)");
+  // Only read the file if there IS one. Without this guard, a genuine
+  // persistence failure crashed here — `files[0] ?? ""` makes the path the
+  // directory and readFileSync raises EISDIR — so the run ended on a filesystem
+  // error instead of on the assertions that had already diagnosed it. A gate
+  // that cannot report its own finding is half a gate.
+  if (files.length === 1) {
+    const full = join(stateDir, fname);
+    ok((statSync(full).mode & 0o777) === 0o600, "credential file is 0600 (owner-only)");
+    const saved = JSON.parse(readFileSync(full, "utf8"));
+    ok(saved.nodeId === NODE_ID && saved.nodeSecret === NODE_SECRET,
+      "the node id AND secret were persisted (the secret is what a restart cannot otherwise recover)");
+  } else {
+    ok(false, "credential file is 0600 (owner-only) — no state file was persisted to check");
+    ok(false, "the node id AND secret were persisted — no state file was persisted to check");
+  }
 
   // ── 2. Restart ─────────────────────────────────────────────────────────────
   console.log("\n── Restart: recover the identity, do NOT re-enroll ──");
