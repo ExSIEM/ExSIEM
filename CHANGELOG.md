@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1216.0] - 2026-09-02
+
+### Fixed
+
+- **Seventeen parsers wrote keys with no values.** Each built its message from a fixed template, so a record not carrying some field still produced text like `rule=` or `threat=` followed by nothing. That is not merely untidy: a reader cannot tell "this record had no rule" from "this rule's name is empty", and a search for a rule name finds a key that matches nothing. Affected Azure Firewall, SentinelOne Ranger, DigiCert, New Relic, Tanium, Kaspersky, Code42, Ping Identity, Auth0, Corelight, Sangfor, Snowflake, Lacework, Elastic Security and Sophos. A new check holds the whole class, so any parser reintroducing it is named immediately.
+- **Azure Firewall never read the protocol its own record states.** On the diagnostic-settings format the connection details arrive as a sentence — "TCP request from … to …" — and only the structured field was consulted, so the protocol column was empty on every such event. The gap it left in the message is what exposed it.
+- **A Sophos event did not say what happened.** The gateway states the event in a `name` attribute — "email passed", "Packet dropped" — and it reached neither the message nor any field, so a record said which subsystem spoke without saying what it said.
+- **A blocked bot attack recorded no verdict.** HUMAN Security's Bot Defender exists to report whether it blocked a request, and the block was in the record while the verdict column stayed empty.
+
+No detection changed: measured against the same baseline, rule matches are identical.
+
 ## [2.1215.0] - 2026-09-02
 
 ### An inert critical rule
