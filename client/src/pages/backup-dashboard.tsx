@@ -6,6 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson, queryClient } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RoleGuard } from "@/components/RoleGuard";
@@ -214,7 +215,7 @@ export default function BackupDashboard() {
 
   if (backupsError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center text-red-500">
           <AlertTriangle className="h-8 w-8 mx-auto mb-4" />
           <p>Failed to load backups.</p>
@@ -225,10 +226,10 @@ export default function BackupDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <Loader2 className="h-8 w-8 animate-spin text-primary mx-auto mb-4" />
-          <p className="text-gray-500 dark:text-gray-400">Loading backup dashboard...</p>
+          <p className="text-muted-foreground">Loading backup dashboard...</p>
         </div>
       </div>
     );
@@ -236,21 +237,21 @@ export default function BackupDashboard() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
-      <div className="border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 backdrop-blur">
+    <div>
+      <div className="border-b border-border bg-background/80 backdrop-blur">
         <div className="container mx-auto px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <Button
               variant="ghost"
               size="sm"
-              className="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
+              className="text-muted-foreground hover:text-foreground"
               onClick={() => navigate("/")}
             >
               <ArrowLeft className="h-4 w-4 mr-2" />
               Back
             </Button>
             <Database className="h-6 w-6 text-primary" />
-            <h1 className="text-xl font-bold text-gray-900 dark:text-white">
+            <h1 className="text-xl font-bold text-foreground">
               Backup & Recovery Dashboard
             </h1>
           </div>
@@ -272,7 +273,7 @@ export default function BackupDashboard() {
         </div>
       </div>
 
-      <main className="container mx-auto px-6 py-6 space-y-6">
+      <PageContainer wide>
         {/*
           Recovery readiness (B54-OPS-004). The dashboard used to present the
           default backup path as if it were provisioned and offer Create Backup
@@ -296,7 +297,7 @@ export default function BackupDashboard() {
             <CardContent className="space-y-3">
               {storageInfo?.backupDirRemediation && (
                 <div className="flex items-start gap-2">
-                  <code className="flex-1 rounded bg-gray-900 text-gray-100 text-xs px-3 py-2 overflow-x-auto whitespace-pre-wrap break-all">
+                  <code className="flex-1 rounded bg-sidebar text-sidebar-foreground text-xs px-3 py-2 overflow-x-auto whitespace-pre-wrap break-all">
                     {storageInfo.backupDirRemediation}
                   </code>
                   <Button
@@ -328,18 +329,18 @@ export default function BackupDashboard() {
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-400">
+              <CardTitle className="text-sm font-medium text-muted-foreground">
                 Backup Storage
               </CardTitle>
               <Cloud className="h-5 w-5 text-blue-500" />
             </CardHeader>
             <CardContent>
-              <div className="text-lg font-semibold text-gray-900 dark:text-white truncate">
+              <div className="text-lg font-semibold text-foreground truncate">
                 {storageInfo?.backupDir || "Not configured"}
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              <p className="text-xs text-muted-foreground mt-1">
                 {storageInfo?.storageBackend === 'cloud' ? 'Cloud Storage' : 'Local Filesystem'}
                 {storageBlocked
                   ? " — not writable"
@@ -350,73 +351,73 @@ export default function BackupDashboard() {
             </CardContent>
           </Card>
 
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-400">
+              <CardTitle className="text-sm font-medium text-muted-foreground">
                 Total Backups
               </CardTitle>
               <HardDrive className="h-5 w-5 text-green-500" />
             </CardHeader>
             <CardContent>
-              <div className="text-3xl font-bold text-gray-900 dark:text-white">
+              <div className="text-3xl font-bold text-foreground">
                 {storageInfo?.backupCount ?? 0}
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Backup files</p>
+              <p className="text-xs text-muted-foreground mt-1">Backup files</p>
             </CardContent>
           </Card>
 
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-400">
+              <CardTitle className="text-sm font-medium text-muted-foreground">
                 Total Backup Size
               </CardTitle>
               <Database className="h-5 w-5 text-purple-500" />
             </CardHeader>
             <CardContent>
-              <div className="text-3xl font-bold text-gray-900 dark:text-white">
+              <div className="text-3xl font-bold text-foreground">
                 {formatBytes(storageInfo?.totalBackupSize ?? 0)}
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Storage used</p>
+              <p className="text-xs text-muted-foreground mt-1">Storage used</p>
             </CardContent>
           </Card>
 
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+          <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-400">
+              <CardTitle className="text-sm font-medium text-muted-foreground">
                 Last Backup
               </CardTitle>
               <Clock className="h-5 w-5 text-orange-500" />
             </CardHeader>
             <CardContent>
-              <div className="text-lg font-semibold text-gray-900 dark:text-white">
+              <div className="text-lg font-semibold text-foreground">
                 {formatTimestamp(storageInfo?.lastBackup?.timestamp ?? null)}
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Most recent</p>
+              <p className="text-xs text-muted-foreground mt-1">Most recent</p>
             </CardContent>
           </Card>
         </div>
 
-        <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+        <Card>
           <CardHeader>
-            <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
+            <CardTitle className="text-foreground flex items-center gap-2">
               <HardDrive className="h-5 w-5 text-primary" />
               Backup History
             </CardTitle>
-            <CardDescription className="text-gray-500 dark:text-gray-400">
+            <CardDescription className="text-muted-foreground">
               All backup operations sorted by most recent
             </CardDescription>
           </CardHeader>
           <CardContent>
             <Table>
               <TableHeader>
-                <TableRow className="border-gray-200 dark:border-gray-800 hover:bg-transparent">
-                  <TableHead className="text-gray-500 dark:text-gray-400">Backup ID</TableHead>
-                  <TableHead className="text-gray-500 dark:text-gray-400">Timestamp</TableHead>
-                  <TableHead className="text-gray-500 dark:text-gray-400">Tables</TableHead>
-                  <TableHead className="text-gray-500 dark:text-gray-400">Records</TableHead>
-                  <TableHead className="text-gray-500 dark:text-gray-400">Size</TableHead>
-                  <TableHead className="text-gray-500 dark:text-gray-400">Status</TableHead>
-                  <TableHead className="text-gray-500 dark:text-gray-400">Actions</TableHead>
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="text-muted-foreground">Backup ID</TableHead>
+                  <TableHead className="text-muted-foreground">Timestamp</TableHead>
+                  <TableHead className="text-muted-foreground">Tables</TableHead>
+                  <TableHead className="text-muted-foreground">Records</TableHead>
+                  <TableHead className="text-muted-foreground">Size</TableHead>
+                  <TableHead className="text-muted-foreground">Status</TableHead>
+                  <TableHead className="text-muted-foreground">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -424,21 +425,21 @@ export default function BackupDashboard() {
                   sortedBackups.map((backup) => (
                     <TableRow
                       key={backup.id}
-                      className="border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                      className="border-border hover:bg-muted/50"
                     >
-                      <TableCell className="text-gray-700 dark:text-gray-300 font-mono text-sm">
+                      <TableCell className="text-foreground/80 font-mono text-sm">
                         {backup.id.substring(0, 8)}...
                       </TableCell>
-                      <TableCell className="text-gray-700 dark:text-gray-300">
+                      <TableCell className="text-foreground/80">
                         {formatTimestamp(backup.timestamp)}
                       </TableCell>
-                      <TableCell className="text-gray-700 dark:text-gray-300">
+                      <TableCell className="text-foreground/80">
                         {backup.tables?.length ?? 0}
                       </TableCell>
-                      <TableCell className="text-gray-700 dark:text-gray-300">
+                      <TableCell className="text-foreground/80">
                         {backup.totalRecords?.toLocaleString() ?? 0}
                       </TableCell>
-                      <TableCell className="text-gray-700 dark:text-gray-300">
+                      <TableCell className="text-foreground/80">
                         {formatBytes(backup.sizeBytes ?? 0)}
                       </TableCell>
                       <TableCell>
@@ -511,8 +512,8 @@ export default function BackupDashboard() {
                     </TableRow>
                   ))
                 ) : (
-                  <TableRow className="border-gray-200 dark:border-gray-800">
-                    <TableCell colSpan={7} className="text-center text-gray-500 dark:text-gray-400 py-8">
+                  <TableRow className="border-border">
+                    <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
                       No backups found. Create your first backup to get started.
                     </TableCell>
                   </TableRow>
@@ -525,17 +526,17 @@ export default function BackupDashboard() {
         <div>
           <div className="flex items-center gap-2 mb-4">
             <FileJson className="h-5 w-5 text-primary" />
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Data Export</h2>
-            <span className="text-sm text-gray-500 dark:text-gray-400">Export individual tables as JSON or CSV</span>
+            <h2 className="text-lg font-semibold text-foreground">Data Export</h2>
+            <span className="text-sm text-muted-foreground">Export individual tables as JSON or CSV</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {EXPORTABLE_TABLES.map((table) => {
               const Icon = getTableIcon(table);
               const displayName = table.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
               return (
-                <Card key={table} className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
+                <Card key={table}>
                   <CardHeader className="pb-2">
-                    <CardTitle className="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-2">
+                    <CardTitle className="text-sm font-medium text-foreground flex items-center gap-2">
                       <Icon className="h-4 w-4 text-primary" />
                       {displayName}
                     </CardTitle>
@@ -577,7 +578,7 @@ export default function BackupDashboard() {
             })}
           </div>
         </div>
-      </main>
+      </PageContainer>
     </div>
     </RoleGuard>
   );
