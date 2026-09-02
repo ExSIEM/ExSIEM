@@ -16,6 +16,7 @@ import { apiJson, apiRequest } from "@/lib/queryClient";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 
 interface LogEntry {
   id: string;
@@ -166,8 +167,8 @@ const getLogLevelColor = (level: string | null | undefined) => {
     case "error": return "text-red-600";
     case "warn": return "text-yellow-600";
     case "info": return "text-blue-600";
-    case "debug": return "text-gray-600";
-    default: return "text-gray-800 dark:text-gray-200";
+    case "debug": return "text-muted-foreground";
+    default: return "text-foreground/80";
   }
 };
 
@@ -197,7 +198,7 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
       {logs.map((log) => (
         <div
           key={log.id}
-          className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer group"
+          className="border rounded-lg p-4 hover:bg-muted/50 transition-colors cursor-pointer group"
           onClick={() => onSelectLog(log)}
         >
           <div className="flex items-start justify-between mb-2">
@@ -266,18 +267,18 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
             {showRaw ? (
               log.rawPayload?.raw ? (
                 <pre
-                  className="text-xs font-mono bg-gray-950 text-gray-100 p-2 rounded whitespace-pre-wrap break-all max-h-40 overflow-auto"
+                  className="text-xs font-mono bg-sidebar text-sidebar-foreground p-2 rounded whitespace-pre-wrap break-all max-h-40 overflow-auto"
                   data-testid={`text-raw-${log.id}`}
                 >
                   {log.rawPayload.raw}
                 </pre>
               ) : (
-                <p className="text-xs font-mono italic text-muted-foreground bg-gray-100 dark:bg-gray-700 p-2 rounded">
+                <p className="text-xs font-mono italic text-muted-foreground bg-muted p-2 rounded">
                   no raw payload retained for this event — showing parsed message: {log.message}
                 </p>
               )
             ) : (
-              <p className="text-sm font-mono bg-gray-100 dark:bg-gray-700 p-2 rounded">
+              <p className="text-sm font-mono bg-muted p-2 rounded">
                 {log.message}
               </p>
             )}
@@ -707,7 +708,7 @@ export default function LogSearchPage() {
       case "high": return "text-orange-600 bg-orange-50";
       case "medium": return "text-yellow-600 bg-yellow-50";
       case "low": return "text-green-600 bg-green-50";
-      default: return "text-gray-600 bg-gray-50";
+      default: return "text-muted-foreground bg-muted";
     }
   };
 
@@ -773,14 +774,14 @@ export default function LogSearchPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-        <SIEMNavigation 
-          title="AI Log Search" 
+      <div>
+        <SIEMNavigation
+          title="AI Log Search"
           icon={Search}
           backTo="/"
         />
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <PageContainer>
           {isSuperAdmin && tenantsError && (
             <div className="mb-4 bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
               Failed to load tenant list. Please refresh the page.
@@ -1259,7 +1260,7 @@ export default function LogSearchPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
-                <p className="text-xs text-gray-500 dark:text-gray-400">
+                <p className="text-xs text-muted-foreground">
                   Natural-language searches the AI has translated to ExQL for your team.
                   Click one to reuse it, or remove ones that translated poorly.
                 </p>
@@ -1271,7 +1272,7 @@ export default function LogSearchPage() {
                       onClick={() => setSearchQuery(ls.naturalQuery)}
                       title="Reuse this search"
                     >
-                      <div className="font-medium text-gray-800 dark:text-gray-200 truncate">{ls.naturalQuery}</div>
+                      <div className="font-medium text-foreground truncate">{ls.naturalQuery}</div>
                       <code className="font-mono text-xs text-blue-700 dark:text-blue-300 break-all">{ls.exql}</code>
                     </button>
                     <div className="flex items-center gap-2 shrink-0">
@@ -1304,7 +1305,7 @@ export default function LogSearchPage() {
                   <div className="flex items-start gap-2">
                     <Brain className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
                     <div className="text-sm">
-                      <span className="text-gray-700 dark:text-gray-300">
+                      <span className="text-foreground/80">
                         {searchResults.queryOrigin === "learned-cache"
                           ? "Matched a previously learned search — ran ExQL:"
                           : "AI interpreted your search as ExQL:"}
@@ -1373,7 +1374,7 @@ export default function LogSearchPage() {
                 <div className="rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-4 py-3" data-testid="ai-unavailable-banner">
                   <div className="flex items-start gap-2">
                     <Brain className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <div className="text-sm text-gray-700 dark:text-gray-300">
+                    <div className="text-sm text-foreground/80">
                       AI model unavailable — used keyword search. Configure an AI model in{" "}
                       <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
                       <code className="font-mono text-amber-800 dark:text-amber-300 break-all">{searchResults.query}</code>
@@ -1390,7 +1391,7 @@ export default function LogSearchPage() {
                 <div className="rounded-md border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-4 py-3" data-testid="evidence-fallback-banner">
                   <div className="flex items-start gap-2">
                     <Database className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="text-sm text-gray-700 dark:text-gray-300 space-y-1">
+                    <div className="text-sm text-foreground/80 space-y-1">
                       <div className="font-medium text-blue-900 dark:text-blue-200">
                         Evidence-store results — the executed query matched 0 events directly
                       </div>
@@ -1433,7 +1434,7 @@ export default function LogSearchPage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="prose max-w-none">
-                    <p className="text-gray-700 dark:text-gray-300">
+                    <p className="text-foreground/80">
                       {searchResults.aiSummary}
                     </p>
                   </div>
@@ -1455,7 +1456,7 @@ export default function LogSearchPage() {
                         <h4 className="font-medium mb-2">Suspicious Activities</h4>
                         <div className="space-y-1">
                           {(searchResults.threatAnalysis?.suspiciousActivities ?? []).map((activity, index) => (
-                            <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
+                            <div key={index} className="text-sm text-muted-foreground">
                               • {activity}
                             </div>
                           ))}
@@ -1466,7 +1467,7 @@ export default function LogSearchPage() {
                         <h4 className="font-medium mb-2">Recommendations</h4>
                         <div className="space-y-1">
                           {(searchResults.threatAnalysis?.recommendations ?? []).map((rec, index) => (
-                            <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
+                            <div key={index} className="text-sm text-muted-foreground">
                               • {rec}
                             </div>
                           ))}
@@ -1663,11 +1664,11 @@ export default function LogSearchPage() {
           {!searchResults && !searchMutation.isPending && (
             <Card className="text-center py-12">
               <CardContent>
-                <Search className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+                <Search className="mx-auto h-12 w-12 text-muted-foreground mb-4" />
+                <h3 className="text-lg font-medium text-foreground mb-2">
                   AI-Powered Log Search
                 </h3>
-                <p className="text-gray-600 dark:text-gray-300 mb-6">
+                <p className="text-muted-foreground mb-6">
                   Use natural language to search through your security logs. The AI will understand your intent and find relevant events.
                 </p>
                 <div className="max-w-2xl mx-auto">
@@ -1722,7 +1723,7 @@ export default function LogSearchPage() {
                   {/* Message */}
                   <div>
                     <label className="text-sm font-medium">Message</label>
-                    <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg mt-1">
+                    <div className="bg-muted p-3 rounded-lg mt-1">
                       <p className="text-sm font-mono">{selectedLog.message}</p>
                     </div>
                   </div>
@@ -1758,7 +1759,7 @@ export default function LogSearchPage() {
                           </Button>
                         </div>
                       </div>
-                      <div className="bg-gray-950 text-gray-100 p-3 rounded-lg max-h-64 overflow-auto">
+                      <div className="bg-sidebar text-sidebar-foreground p-3 rounded-lg max-h-64 overflow-auto">
                         <pre
                           className="text-xs font-mono whitespace-pre-wrap break-all"
                           data-testid="text-raw-log"
@@ -1951,7 +1952,7 @@ export default function LogSearchPage() {
               )}
             </DialogContent>
           </Dialog>
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );
