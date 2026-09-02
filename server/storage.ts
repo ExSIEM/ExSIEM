@@ -482,7 +482,8 @@ export interface IStorage {
   // Offense Artifact operations
   createOffenseArtifact(artifact: InsertOffenseArtifact): Promise<OffenseArtifact>;
   getOffenseArtifacts(offenseId: string): Promise<OffenseArtifact[]>;
-  getAllArtifacts(tenantId?: string): Promise<OffenseArtifact[]>;
+  getAllArtifacts(tenantId?: string, opts?: { limit?: number; offset?: number }): Promise<OffenseArtifact[]>;
+  getArtifactStats(tenantId?: string): Promise<{ total: number; malicious: number; threatIntelMatches: number; expiringSoon: number }>;
   getOffenseArtifact(id: string): Promise<OffenseArtifact | undefined>;
   updateOffenseArtifact(id: string, artifact: Partial<OffenseArtifact>): Promise<OffenseArtifact>;
   deleteOffenseArtifact(id: string, tenantId?: string): Promise<void>;
@@ -2493,14 +2494,43 @@ export class DatabaseStorage implements IStorage {
       .limit(200);
   }
 
-  async getAllArtifacts(tenantId?: string): Promise<OffenseArtifact[]> {
+  // The 2000-row limit is a per-call page bound, not the reachable universe:
+  // callers page past it with `offset`. Legacy callers that pass no opts (entity
+  // profiling) keep the old newest-2000 window unchanged.
+  async getAllArtifacts(tenantId?: string, opts?: { limit?: number; offset?: number }): Promise<OffenseArtifact[]> {
+    const limit = Math.min(Math.max(Math.floor(opts?.limit ?? 2000) || 2000, 1), 2000);
+    const offset = Math.max(Math.floor(opts?.offset ?? 0) || 0, 0);
     if (tenantId) {
       return await db.select().from(offenseArtifacts)
         .where(eq(offenseArtifacts.tenantId, tenantId))
         .orderBy(desc(offenseArtifacts.createdAt))
-        .limit(2000);
+        .limit(limit)
+        .offset(offset);
     }
-    return await db.select().from(offenseArtifacts).orderBy(desc(offenseArtifacts.createdAt)).limit(2000);
+    return await db.select().from(offenseArtifacts).orderBy(desc(offenseArtifacts.createdAt)).limit(limit).offset(offset);
+  }
+
+  // Tenant-wide artifact totals in one aggregate pass, so the Artifacts page can
+  // show true counts instead of counts capped at whatever page happens to be
+  // loaded. expiringSoon mirrors the UI's definition: expires within 7 days
+  // (already-expired rows included).
+  async getArtifactStats(tenantId?: string): Promise<{ total: number; malicious: number; threatIntelMatches: number; expiringSoon: number }> {
+    const where = tenantId ? sql`WHERE tenant_id = ${tenantId}` : sql``;
+    const result: any = await db.execute(sql`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE is_malicious)::int AS malicious,
+        COUNT(*) FILTER (WHERE threat_intel_match)::int AS threat_intel_matches,
+        COUNT(*) FILTER (WHERE expires_at IS NOT NULL AND expires_at <= NOW() + INTERVAL '7 days')::int AS expiring_soon
+      FROM offense_artifacts ${where}
+    `);
+    const row = (result.rows ?? result)[0] ?? {};
+    return {
+      total: Number(row.total) || 0,
+      malicious: Number(row.malicious) || 0,
+      threatIntelMatches: Number(row.threat_intel_matches) || 0,
+      expiringSoon: Number(row.expiring_soon) || 0,
+    };
   }
 
   async getOffenseArtifact(id: string): Promise<OffenseArtifact | undefined> {
@@ -7977,6 +8007,7 @@ export class MemStorage implements IStorage {
   async getOffenseArtifact(_id: string): Promise<any> { return undefined; }
   async updateOffenseArtifact(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async getAllArtifacts(_tenantId: string): Promise<any[]> { return []; }
+  async getArtifactStats(_tenantId?: string): Promise<{ total: number; malicious: number; threatIntelMatches: number; expiringSoon: number }> { return { total: 0, malicious: 0, threatIntelMatches: 0, expiringSoon: 0 }; }
   async linkLogToOffense(_logId: string, _offenseId: string): Promise<void> {}
   async getLogsByOffense(_offenseId: string): Promise<any[]> { return []; }
   async getLogsByOffenseCount(_offenseId: string): Promise<number> { return 0; }
