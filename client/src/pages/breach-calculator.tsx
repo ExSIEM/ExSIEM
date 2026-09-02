@@ -16,6 +16,7 @@ import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   AlertTriangle,
   Shield,
@@ -194,7 +195,7 @@ function getDeadlineCountdown(deadline: string): { days: number; hours: number; 
 
 function getStatusColor(status: AssessmentStatus): string {
   switch (status) {
-    case "draft": return "bg-gray-500/20 text-gray-400 border-gray-500/30";
+    case "draft": return "bg-gray-500/20 text-muted-foreground border-gray-500/30";
     case "active": return "bg-yellow-500/20 text-yellow-400 border-yellow-500/30";
     case "finalized": return "bg-green-500/20 text-green-400 border-green-500/30";
   }
@@ -217,7 +218,7 @@ function StepIncidentDetails({ form, onChange }: StepProps) {
   return (
     <div className="space-y-6">
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-2 block">Breach Type</Label>
+        <Label className="text-sm font-medium text-foreground/80 mb-2 block">Breach Type</Label>
         <div className="grid grid-cols-2 gap-2">
           {BREACH_TYPES.map(bt => (
             <button
@@ -226,7 +227,7 @@ function StepIncidentDetails({ form, onChange }: StepProps) {
               className={`flex items-center gap-2 p-3 rounded-lg border text-left transition-colors ${
                 form.breachType === bt.value
                   ? "border-blue-500 bg-blue-500/20 text-blue-300"
-                  : "border-gray-600 bg-gray-800/50 text-gray-300 hover:border-gray-500"
+                  : "border-border bg-muted/50 text-foreground/80 hover:border-muted-foreground/50"
               }`}
             >
               <span className="text-xl">{bt.icon}</span>
@@ -237,42 +238,42 @@ function StepIncidentDetails({ form, onChange }: StepProps) {
       </div>
 
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-1 block">Assessment Name</Label>
+        <Label className="text-sm font-medium text-foreground/80 mb-1 block">Assessment Name</Label>
         <Input
           value={form.assessmentName || ""}
           onChange={e => onChange({ assessmentName: e.target.value })}
           placeholder="e.g., Q2 2025 Customer DB Exfiltration"
-          className="bg-gray-800 border-gray-600 text-white"
+         
         />
       </div>
 
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-1 block">Link to Offense (optional)</Label>
+        <Label className="text-sm font-medium text-foreground/80 mb-1 block">Link to Offense (optional)</Label>
         <Input
           value={form.offenseId || ""}
           onChange={e => onChange({ offenseId: e.target.value })}
           placeholder="Offense ID (auto-detects data types from logs)"
-          className="bg-gray-800 border-gray-600 text-white"
+         
         />
       </div>
 
       <div className="grid grid-cols-2 gap-4">
         <div>
-          <Label className="text-sm font-medium text-gray-300 mb-1 block">Breach Discovered At</Label>
+          <Label className="text-sm font-medium text-foreground/80 mb-1 block">Breach Discovered At</Label>
           <Input
             type="datetime-local"
             value={form.breachDiscoveredAt ? form.breachDiscoveredAt.toString().slice(0, 16) : ""}
             onChange={e => onChange({ breachDiscoveredAt: e.target.value })}
-            className="bg-gray-800 border-gray-600 text-white"
+           
           />
         </div>
         <div>
-          <Label className="text-sm font-medium text-gray-300 mb-1 block">Breach Occurred At (estimate)</Label>
+          <Label className="text-sm font-medium text-foreground/80 mb-1 block">Breach Occurred At (estimate)</Label>
           <Input
             type="datetime-local"
             value={form.breachOccurredAt ? form.breachOccurredAt.toString().slice(0, 16) : ""}
             onChange={e => onChange({ breachOccurredAt: e.target.value })}
-            className="bg-gray-800 border-gray-600 text-white"
+           
           />
         </div>
       </div>
@@ -299,7 +300,7 @@ function StepDataExposure({ form, onChange }: StepProps) {
   return (
     <div className="space-y-6">
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-3 block">Data Types Exposed</Label>
+        <Label className="text-sm font-medium text-foreground/80 mb-3 block">Data Types Exposed</Label>
         <div className="grid grid-cols-2 gap-2">
           {DATA_TYPES.map(dt => (
             <label
@@ -307,7 +308,7 @@ function StepDataExposure({ form, onChange }: StepProps) {
               className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
                 (form.dataTypesExposed || []).includes(dt.value)
                   ? "border-orange-500 bg-orange-500/10"
-                  : "border-gray-600 bg-gray-800/50 hover:border-gray-500"
+                  : "border-border bg-muted/50 hover:border-muted-foreground/50"
               }`}
             >
               <Checkbox
@@ -318,9 +319,9 @@ function StepDataExposure({ form, onChange }: StepProps) {
               <div>
                 <div className="flex items-center gap-1">
                   <span>{dt.icon}</span>
-                  <span className="text-sm font-medium text-white">{dt.label}</span>
+                  <span className="text-sm font-medium text-foreground">{dt.label}</span>
                 </div>
-                <p className="text-xs text-gray-400 mt-0.5">{dt.description}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{dt.description}</p>
               </div>
             </label>
           ))}
@@ -328,9 +329,9 @@ function StepDataExposure({ form, onChange }: StepProps) {
       </div>
 
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-1 block">
+        <Label className="text-sm font-medium text-foreground/80 mb-1 block">
           Estimated Records Affected
-          <span className="text-xs text-gray-400 ml-2">Each unique individual = 1 record</span>
+          <span className="text-xs text-muted-foreground ml-2">Each unique individual = 1 record</span>
         </Label>
         <NumberInput
           min={0}
@@ -338,12 +339,12 @@ function StepDataExposure({ form, onChange }: StepProps) {
           onValueChange={(v) => onChange({ estimatedRecordsAffected: v })}
           fallback={0}
           placeholder="e.g., 50000"
-          className="bg-gray-800 border-gray-600 text-white"
+         
         />
       </div>
 
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-3 block">Affected Countries / Jurisdictions</Label>
+        <Label className="text-sm font-medium text-foreground/80 mb-3 block">Affected Countries / Jurisdictions</Label>
         <div className="grid grid-cols-3 gap-2">
           {COUNTRIES.map(c => (
             <label
@@ -351,7 +352,7 @@ function StepDataExposure({ form, onChange }: StepProps) {
               className={`flex items-center gap-2 p-2 rounded-lg border cursor-pointer text-sm transition-colors ${
                 (form.affectedCountries || []).includes(c.code)
                   ? "border-blue-500 bg-blue-500/10 text-blue-300"
-                  : "border-gray-600 bg-gray-800/50 text-gray-300 hover:border-gray-500"
+                  : "border-border bg-muted/50 text-foreground/80 hover:border-muted-foreground/50"
               }`}
             >
               <Checkbox
@@ -367,7 +368,7 @@ function StepDataExposure({ form, onChange }: StepProps) {
 
       {(form.affectedCountries || []).includes("US") && (
         <div>
-          <Label className="text-sm font-medium text-gray-300 mb-3 block">US States (for state laws)</Label>
+          <Label className="text-sm font-medium text-foreground/80 mb-3 block">US States (for state laws)</Label>
           <div className="grid grid-cols-2 gap-2">
             {US_STATES.map(s => (
               <label
@@ -375,7 +376,7 @@ function StepDataExposure({ form, onChange }: StepProps) {
                 className={`flex items-center gap-2 p-2 rounded-lg border cursor-pointer text-sm transition-colors ${
                   (form.affectedUSStates || []).includes(s.code)
                     ? "border-purple-500 bg-purple-500/10 text-purple-300"
-                    : "border-gray-600 bg-gray-800/50 text-gray-300 hover:border-gray-500"
+                    : "border-border bg-muted/50 text-foreground/80 hover:border-muted-foreground/50"
                 }`}
               >
                 <Checkbox
@@ -390,12 +391,12 @@ function StepDataExposure({ form, onChange }: StepProps) {
       )}
 
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-1 block">Industry Vertical</Label>
+        <Label className="text-sm font-medium text-foreground/80 mb-1 block">Industry Vertical</Label>
         <Select value={form.industryVertical || "other"} onValueChange={v => onChange({ industryVertical: v as IndustryVertical })}>
-          <SelectTrigger className="bg-gray-800 border-gray-600 text-white">
+          <SelectTrigger>
             <SelectValue />
           </SelectTrigger>
-          <SelectContent className="bg-gray-800 border-gray-700">
+          <SelectContent>
             {INDUSTRY_VERTICALS.map(iv => (
               <SelectItem key={iv.value} value={iv.value}>{iv.label}</SelectItem>
             ))}
@@ -410,30 +411,30 @@ function StepOrgProfile({ form, onChange }: StepProps) {
   return (
     <div className="space-y-6">
       <div>
-        <Label className="text-sm font-medium text-gray-300 mb-1 block">
+        <Label className="text-sm font-medium text-foreground/80 mb-1 block">
           Annual Revenue (USD) — Optional
-          <span className="text-xs text-gray-400 ml-2">Used for GDPR % of global turnover calculation</span>
+          <span className="text-xs text-muted-foreground ml-2">Used for GDPR % of global turnover calculation</span>
         </Label>
         <div className="relative">
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">$</span>
+          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">$</span>
           <Input
             type="number"
             min="0"
             value={form.annualRevenue || ""}
             onChange={e => onChange({ annualRevenue: e.target.value })}
             placeholder="e.g., 50000000"
-            className="bg-gray-800 border-gray-600 text-white pl-8"
+            className="pl-8"
           />
         </div>
         {form.annualRevenue && !isNaN(parseFloat(form.annualRevenue)) && (
-          <p className="text-xs text-gray-400 mt-1">
+          <p className="text-xs text-muted-foreground mt-1">
             = ${(parseFloat(form.annualRevenue) / 1_000_000).toFixed(1)}M annual revenue
           </p>
         )}
       </div>
 
       <div className="space-y-4">
-        <p className="text-sm font-medium text-gray-300">Security Controls in Place</p>
+        <p className="text-sm font-medium text-foreground/80">Security Controls in Place</p>
 
         {[
           {
@@ -463,13 +464,13 @@ function StepOrgProfile({ form, onChange }: StepProps) {
         ].map(control => (
           <div
             key={control.key}
-            className="flex items-start justify-between p-4 rounded-lg border border-gray-700 bg-gray-800/50"
+            className="flex items-start justify-between p-4 rounded-lg border border-border bg-muted/50"
           >
             <div className="flex items-start gap-3">
               {control.icon}
               <div>
-                <p className="text-sm font-medium text-white">{control.label}</p>
-                <p className="text-xs text-gray-400 mt-0.5">{control.desc}</p>
+                <p className="text-sm font-medium text-foreground">{control.label}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{control.desc}</p>
               </div>
             </div>
             <Switch
@@ -495,7 +496,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
     return (
       <div className="flex items-center justify-center h-40">
         <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
-        <span className="ml-3 text-gray-400">Calculating regulatory exposure...</span>
+        <span className="ml-3 text-muted-foreground">Calculating regulatory exposure...</span>
       </div>
     );
   }
@@ -544,26 +545,26 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
     <div className="space-y-6">
       {/* Big number */}
       <div className="text-center p-6 rounded-xl border border-red-500/30 bg-red-500/5">
-        <p className="text-sm font-medium text-gray-400 uppercase tracking-wider mb-2">Estimated Total Regulatory Exposure</p>
+        <p className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-2">Estimated Total Regulatory Exposure</p>
         <p className="text-5xl font-bold text-red-400 tabular-nums">
           {formatCurrency(exposure.totalLikelyFineUSD)}
         </p>
-        <p className="text-sm text-gray-400 mt-2">
-          Range: <span className="text-gray-300">{formatCurrency(exposure.totalMinFineUSD)}</span>
+        <p className="text-sm text-muted-foreground mt-2">
+          Range: <span className="text-foreground/80">{formatCurrency(exposure.totalMinFineUSD)}</span>
           {" — "}
-          <span className="text-gray-300">{formatCurrency(exposure.totalMaxFineUSD)}</span>
+          <span className="text-foreground/80">{formatCurrency(exposure.totalMaxFineUSD)}</span>
         </p>
         {appliedRegs.length > 0 && (
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{appliedRegs.length} regulation{appliedRegs.length !== 1 ? "s" : ""} triggered</p>
+          <p className="text-xs text-muted-foreground mt-1">{appliedRegs.length} regulation{appliedRegs.length !== 1 ? "s" : ""} triggered</p>
         )}
       </div>
 
       {/* Reputation score */}
-      <div className="flex items-center gap-4 p-4 rounded-lg border border-gray-700 bg-gray-800/50">
-        <TrendingUp className="w-5 h-5 text-gray-400 shrink-0" />
+      <div className="flex items-center gap-4 p-4 rounded-lg border border-border bg-muted/50">
+        <TrendingUp className="w-5 h-5 text-muted-foreground shrink-0" />
         <div className="flex-1">
           <div className="flex items-center justify-between mb-1">
-            <span className="text-sm font-medium text-gray-300">Reputation Damage Score</span>
+            <span className="text-sm font-medium text-foreground/80">Reputation Damage Score</span>
             <span className={`text-lg font-bold ${getReputationColor(exposure.reputationScore)}`}>
               {exposure.reputationScore}/100
             </span>
@@ -572,7 +573,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
             value={exposure.reputationScore}
             className="h-2"
           />
-          <p className="text-xs text-gray-400 mt-1">
+          <p className="text-xs text-muted-foreground mt-1">
             {exposure.reputationScore >= 70 ? "Low reputational impact" :
              exposure.reputationScore >= 40 ? "Moderate reputational impact — consider PR response" :
              "HIGH reputational impact — proactive disclosure strategy recommended"}
@@ -583,32 +584,32 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
       {/* Per-regulation breakdown */}
       {appliedRegs.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium text-gray-300 mb-3">Per-Regulation Breakdown</h4>
+          <h4 className="text-sm font-medium text-foreground/80 mb-3">Per-Regulation Breakdown</h4>
           <div className="rounded-lg border border-gray-700 overflow-hidden">
             <Table>
               <TableHeader>
-                <TableRow className="border-gray-700 bg-gray-800">
-                  <TableHead className="text-gray-400">Regulation</TableHead>
-                  <TableHead className="text-gray-400">Jurisdiction</TableHead>
-                  <TableHead className="text-gray-400">Data Affected</TableHead>
-                  <TableHead className="text-gray-400 text-right">Likely Fine</TableHead>
-                  <TableHead className="text-gray-400">Notification Deadline</TableHead>
+                <TableRow className="border-border bg-muted">
+                  <TableHead className="text-muted-foreground">Regulation</TableHead>
+                  <TableHead className="text-muted-foreground">Jurisdiction</TableHead>
+                  <TableHead className="text-muted-foreground">Data Affected</TableHead>
+                  <TableHead className="text-muted-foreground text-right">Likely Fine</TableHead>
+                  <TableHead className="text-muted-foreground">Notification Deadline</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {appliedRegs.map(reg => {
                   const countdown = getDeadlineCountdown(reg.notificationDeadlineDate);
                   return (
-                    <TableRow key={reg.regulation} className="border-gray-700 hover:bg-gray-800/50">
+                    <TableRow key={reg.regulation} className="border-border hover:bg-muted/50">
                       <TableCell>
                         <div>
-                          <span className="font-medium text-white">{reg.regulation}</span>
+                          <span className="font-medium text-foreground">{reg.regulation}</span>
                           {reg.tier && (
-                            <p className="text-xs text-gray-400 mt-0.5">{reg.tier}</p>
+                            <p className="text-xs text-muted-foreground mt-0.5">{reg.tier}</p>
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="text-gray-300">{reg.jurisdiction}</TableCell>
+                      <TableCell className="text-foreground/80">{reg.jurisdiction}</TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
                           {reg.dataTypesTriggering.slice(0, 3).map(dt => (
@@ -617,14 +618,14 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
                             </span>
                           ))}
                           {reg.dataTypesTriggering.length > 3 && (
-                            <span className="text-xs text-gray-400">+{reg.dataTypesTriggering.length - 3}</span>
+                            <span className="text-xs text-muted-foreground">+{reg.dataTypesTriggering.length - 3}</span>
                           )}
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
                         <div>
                           <span className="font-bold text-red-400">{formatCurrency(reg.usdLikelyFine)}</span>
-                          <p className="text-xs text-gray-500 dark:text-gray-400">
+                          <p className="text-xs text-muted-foreground">
                             {formatCurrency(reg.usdMinFine)}–{formatCurrency(reg.usdMaxFine)}
                           </p>
                         </div>
@@ -633,7 +634,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
                         <div className={`flex items-center gap-1 text-sm ${
                           countdown.overdue ? "text-red-400" :
                           countdown.urgent ? "text-yellow-400" :
-                          "text-gray-300"
+                          "text-foreground/80"
                         }`}>
                           <Clock className="w-3.5 h-3.5 shrink-0" />
                           {countdown.overdue ? (
@@ -644,7 +645,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
                             <span>{countdown.days}d {countdown.hours}h</span>
                           )}
                         </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                        <p className="text-xs text-muted-foreground mt-0.5">
                           {reg.notificationDeadlineDate && !isNaN(new Date(reg.notificationDeadlineDate).getTime()) ? new Date(reg.notificationDeadlineDate).toLocaleDateString() : "—"}
                         </p>
                       </TableCell>
@@ -658,17 +659,17 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
       )}
 
       {appliedRegs.length === 0 && (
-        <div className="p-6 text-center rounded-lg border border-gray-700 bg-gray-800/50">
+        <div className="p-6 text-center rounded-lg border border-border bg-muted/50">
           <CheckCircle className="w-8 h-8 text-green-400 mx-auto mb-2" />
-          <p className="text-gray-300">No applicable regulations detected based on current data.</p>
-          <p className="text-xs text-gray-400 mt-1">Select affected countries and data types to trigger regulations.</p>
+          <p className="text-foreground/80">No applicable regulations detected based on current data.</p>
+          <p className="text-xs text-muted-foreground mt-1">Select affected countries and data types to trigger regulations.</p>
         </div>
       )}
 
       {/* Mitigation factors */}
       {exposure.mitigationFactors.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium text-gray-300 mb-3">Mitigation Factors Applied</h4>
+          <h4 className="text-sm font-medium text-foreground/80 mb-3">Mitigation Factors Applied</h4>
           <div className="space-y-2">
             {exposure.mitigationFactors.map(factor => (
               <div key={factor} className="flex items-center gap-2 p-2 rounded-lg bg-green-500/10 border border-green-500/20">
@@ -687,21 +688,21 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
             <FileText className="w-4 h-4" />
             AI Analysis
           </h4>
-          <p className="text-sm text-gray-300 leading-relaxed">{exposure.aiNarrative}</p>
+          <p className="text-sm text-foreground/80 leading-relaxed">{exposure.aiNarrative}</p>
         </div>
       )}
 
       {/* Notes per regulation */}
       {appliedRegs.some(r => r.notes?.length > 0) && (
         <div>
-          <h4 className="text-sm font-medium text-gray-300 mb-3">Regulatory Notes</h4>
+          <h4 className="text-sm font-medium text-foreground/80 mb-3">Regulatory Notes</h4>
           <div className="space-y-3">
             {appliedRegs.filter(r => r.notes?.length > 0).map(reg => (
-              <div key={reg.regulation} className="p-3 rounded-lg border border-gray-700 bg-gray-800/50">
-                <p className="text-sm font-medium text-white mb-1">{reg.regulation}</p>
+              <div key={reg.regulation} className="p-3 rounded-lg border border-border bg-muted/50">
+                <p className="text-sm font-medium text-foreground mb-1">{reg.regulation}</p>
                 <ul className="space-y-1">
                   {reg.notes.map((note, i) => (
-                    <li key={i} className="text-xs text-gray-400 flex items-start gap-1">
+                    <li key={i} className="text-xs text-muted-foreground flex items-start gap-1">
                       <span className="text-gray-600 mt-0.5">•</span>
                       {note}
                     </li>
@@ -715,7 +716,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
 
       {/* Action buttons */}
       <div className="flex gap-3 pt-2">
-        <Button variant="outline" className="border-gray-600 text-gray-300 hover:bg-gray-700 gap-2" onClick={handleExportPdf}>
+        <Button variant="outline" className="border-gray-600 text-foreground/80 hover:bg-gray-700 gap-2" onClick={handleExportPdf}>
           <FileText className="w-4 h-4" />
           Export as PDF
         </Button>
@@ -857,25 +858,25 @@ export default function BreachCalculator() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
+      <div>
         <SIEMNavigation title="Regulatory Breach Impact Calculator" />
-        <div className="max-w-[1600px] mx-auto px-4 py-6">
+        <PageContainer className="max-w-[1600px]">
           {/* Header */}
           <div className="mb-6">
             <div className="flex items-center gap-3 mb-1">
               <div className="p-2 rounded-lg bg-red-500/20 border border-red-500/30">
                 <DollarSign className="w-5 h-5 text-red-400" />
               </div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Regulatory Breach Impact Calculator</h1>
+              <h1 className="text-2xl font-bold text-foreground">Regulatory Breach Impact Calculator</h1>
             </div>
-            <p className="text-gray-500 dark:text-gray-400 ml-12">Estimate your regulatory fine exposure when a breach is detected</p>
+            <p className="text-muted-foreground ml-12">Estimate your regulatory fine exposure when a breach is detected</p>
           </div>
 
           <div className="flex gap-4">
             {/* Left panel — assessments list */}
-            <div className="w-[300px] shrink-0 bg-gray-900 rounded-xl p-3">
+            <div className="w-[300px] shrink-0 bg-card border border-border rounded-xl p-3">
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider">Assessments</h2>
+                <h2 className="text-sm font-semibold text-foreground/80 uppercase tracking-wider">Assessments</h2>
                 <Button
                   size="sm"
                   onClick={startNewAssessment}
@@ -892,12 +893,12 @@ export default function BreachCalculator() {
                   Failed to load assessments.
                 </div>
               ) : isLoading ? (
-                <div className="flex items-center justify-center h-32 text-gray-400">
+                <div className="flex items-center justify-center h-32 text-muted-foreground">
                   <Loader2 className="w-5 h-5 animate-spin mr-2" />
                   Loading...
                 </div>
               ) : (assessments as BreachAssessment[]).length === 0 ? (
-                <div className="text-center py-8 text-gray-500 dark:text-gray-400">
+                <div className="text-center py-8 text-muted-foreground">
                   <Shield className="w-8 h-8 mx-auto mb-2 opacity-30" />
                   <p className="text-sm">No assessments yet</p>
                   <p className="text-xs mt-1">Click "New" to get started</p>
@@ -911,22 +912,22 @@ export default function BreachCalculator() {
                       className={`w-full text-left p-3 rounded-lg border transition-colors ${
                         selectedId === a.id
                           ? "border-blue-500 bg-blue-500/10"
-                          : "border-gray-700 bg-gray-800/50 hover:border-gray-600"
+                          : "border-border bg-muted/50 hover:border-muted-foreground/50"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2 mb-1.5">
-                        <p className="text-sm font-medium text-white leading-tight">{a.assessmentName}</p>
+                        <p className="text-sm font-medium text-foreground leading-tight">{a.assessmentName}</p>
                         <Badge className={`text-xs shrink-0 border ${getStatusColor(a.status)}`}>
                           {a.status}
                         </Badge>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-xs text-gray-400 capitalize">{a.breachType.replace(/_/g, " ")}</span>
+                        <span className="text-xs text-muted-foreground capitalize">{a.breachType.replace(/_/g, " ")}</span>
                         <span className="text-xs font-bold text-red-400">
                           {formatCurrency(parseInt(a.totalLikelyFine || "0"))}
                         </span>
                       </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                      <p className="text-xs text-muted-foreground mt-1">
                         {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleDateString() : "—"}
                       </p>
                     </button>
@@ -938,7 +939,7 @@ export default function BreachCalculator() {
             {/* Right panel — workspace */}
             <div className="flex-1 min-w-0">
               {(isCreating || selectedId) ? (
-                <Card className="bg-gray-900 border-gray-700">
+                <Card>
                   <CardHeader className="pb-4">
                     {/* Step progress */}
                     <div className="flex items-center gap-0">
@@ -954,15 +955,15 @@ export default function BreachCalculator() {
                                 isActive
                                   ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
                                   : isDone
-                                  ? "text-green-400 hover:bg-gray-800"
-                                  : "text-gray-500 dark:text-gray-400 hover:bg-gray-800 hover:text-gray-300"
+                                  ? "text-green-400 hover:bg-muted"
+                                  : "text-muted-foreground hover:bg-muted hover:text-foreground/80"
                               }`}
                             >
                               {isDone ? (
                                 <CheckCircle className="w-4 h-4 text-green-400" />
                               ) : (
                                 <div className={`w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold border ${
-                                  isActive ? "border-blue-400 text-blue-300" : "border-gray-600 text-gray-500 dark:text-gray-400"
+                                  isActive ? "border-blue-400 text-blue-300" : "border-gray-600 text-muted-foreground"
                                 }`}>
                                   {step.id}
                                 </div>
@@ -980,10 +981,10 @@ export default function BreachCalculator() {
 
                   <CardContent>
                     <div className="mb-6">
-                      <h3 className="text-lg font-semibold text-white mb-1">
+                      <h3 className="text-lg font-semibold text-foreground mb-1">
                         {STEPS[currentStep - 1]?.label}
                       </h3>
-                      <div className="h-1 bg-gray-800 rounded-full">
+                      <div className="h-1 bg-muted rounded-full">
                         <div
                           className="h-full bg-gradient-to-r from-blue-500 to-red-500 rounded-full transition-all"
                           style={{ width: `${(currentStep / STEPS.length) * 100}%` }}
@@ -1005,7 +1006,7 @@ export default function BreachCalculator() {
                       selectedLoading ? (
                         <div className="flex items-center justify-center h-40">
                           <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
-                          <span className="ml-3 text-gray-400">Loading assessment...</span>
+                          <span className="ml-3 text-muted-foreground">Loading assessment...</span>
                         </div>
                       ) : (
                         <StepExposureReport assessment={(displayAssessment || { ...form }) as BreachAssessment & { exposure?: CalculatedExposure }} />
@@ -1018,7 +1019,7 @@ export default function BreachCalculator() {
                         variant="outline"
                         onClick={() => setCurrentStep(prev => Math.max(1, prev - 1))}
                         disabled={currentStep === 1}
-                        className="border-gray-600 text-gray-300 hover:bg-gray-700 gap-2"
+                        className="border-gray-600 text-foreground/80 hover:bg-gray-700 gap-2"
                       >
                         <ChevronLeft className="w-4 h-4" />
                         Back
@@ -1060,8 +1061,8 @@ export default function BreachCalculator() {
                   <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 mb-4">
                     <DollarSign className="w-12 h-12 text-red-400" />
                   </div>
-                  <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">No Assessment Selected</h3>
-                  <p className="text-gray-500 dark:text-gray-400 mb-6 max-w-sm">
+                  <h3 className="text-xl font-semibold text-foreground mb-2">No Assessment Selected</h3>
+                  <p className="text-muted-foreground mb-6 max-w-sm">
                     Select an existing breach assessment from the left, or create a new one to calculate your regulatory fine exposure.
                   </p>
                   <Button
@@ -1075,7 +1076,7 @@ export default function BreachCalculator() {
               )}
             </div>
           </div>
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );
