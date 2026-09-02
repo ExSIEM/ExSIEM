@@ -6271,6 +6271,15 @@ it (pnpm enforces this and tells you to upgrade rather than failing obscurely). 
 
 ## Theming & Accent Color
 
+> **Typography is now actually shipped.** `client/src/index.css` always *requested*
+> Inter and JetBrains Mono, but nothing loaded them — every install rendered in
+> `system-ui`. The app now bundles both as self-hosted variable fonts
+> (`@fontsource-variable/inter`, `@fontsource-variable/jetbrains-mono`, imported in
+> `client/src/main.tsx` — woff2 subresources in the Vite bundle, no CDN, offline-safe),
+> and `tailwind.config.ts` exposes them as `font-sans` / `font-mono`. The browser
+> theme-color meta and PWA manifest now match the dark canvas (`#070b14`) instead of
+> the old red `#dc2626`. Enforced by `tests/ui-theme-foundation.test.ts`.
+
 The UI accent (buttons, links, focus rings, active nav, badges, chart accents) is
 driven by a **single source of truth** — an 11-step accent scale — so you can
 recolor the whole app, both light and dark themes and every page, from one place.

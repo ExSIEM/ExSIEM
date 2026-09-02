@@ -76,6 +76,8 @@
     "@aws-sdk/client-s3": "3.1110.0",
     "@clickhouse/client": "^1.18.3",
     "@dsnp/parquetjs": "^1.8.8",
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@google-cloud/storage": "^7.17.0",
     "@hookform/resolvers": "^3.10.0",
     "@jridgewell/trace-mapping": "^0.3.25",

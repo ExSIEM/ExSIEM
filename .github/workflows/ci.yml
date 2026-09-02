@@ -196,6 +196,12 @@ jobs:
       # fields; the extraction/inference machinery is pure and pinned here.
       - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)
         run: npx tsx tests/field-discovery.test.ts
+      # index.css spent its whole life requesting Inter/JetBrains Mono while
+      # nothing shipped them — the app rendered in system-ui. This pins the
+      # visual foundation: fonts declared in BOTH lockfiles, imported before
+      # index.css, leading every stack; brand meta matches the dark canvas.
+      - name: UI theme foundation (fonts actually shipped, brand meta agrees)
+        run: npx tsx tests/ui-theme-foundation.test.ts
       # A rule naming a field nothing resolves is silent coverage: it seeds,
       # shows active, and can never fire. Checked with the realtime engine's
       # own resolver against a probe event carrying every catalog path.
