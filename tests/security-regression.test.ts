@@ -8599,8 +8599,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: evaluateCondition must resolve String(raw ?? '') — no log.message fallback (matches compileRule)");
   ok(!/String\(raw \?\? log\.message \?\? ""\)/.test(rp),
     "realtimePipeline.ts: evaluateCondition must NOT fall back to log.message for an absent field");
-  ok(/case "gt":\s*\{ const a = Number\(raw\), b = Number\(cond\.value\)/.test(rp),
-    "realtimePipeline.ts: evaluateCondition numeric ops must read Number(raw) so an absent field is NaN, not 0");
+  // Numeric ops read `resolvedRaw` since the V86-001 recount fix — it is the raw
+  // value itself when the flat field is present and falls back to `raw` when
+  // nothing resolves, so the pinned property is intact: an ABSENT field is still
+  // Number(undefined)=NaN (no match), never Number("")===0.
+  ok(/case "gt":\s*\{ const a = Number\(resolvedRaw\), b = Number\(cond\.value\)/.test(rp),
+    "realtimePipeline.ts: evaluateCondition numeric ops must read Number(resolvedRaw) so an absent field is NaN, not 0");
+  ok(/const resolvedRaw = \(raw != null && raw !== ""\) \? raw\s*\n\s*: \(\(\): unknown => \{ const r = resolveEntryField\(log, cond\.field\); return r === "" \? raw : r; \}\)\(\);/.test(rp),
+    "realtimePipeline.ts: resolvedRaw falls back to the flat raw (absent field stays NaN for numeric ops)");
 }
 
 // ── 569. Live IOC matcher attributes the hit to the matched address + bumps the right row (Round 332) ──
