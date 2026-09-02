@@ -187,6 +187,26 @@ jobs:
         run: npx tsx tests/soar-scheduler.test.ts
       - name: README claims match the source (parser, rule, cloud and playbook counts)
         run: npx tsx tests/readme-claims-match-source.test.ts
+      # The built-in data-field catalog (594 ECS-aligned fields) has four
+      # surfaces that can drift apart: the catalog module, the seed route, the
+      # client page's category rendering, and ExQL's dotted-path routing.
+      - name: Data-field catalog (well-formed, seeded from source, renderable, ExQL-queryable, README count)
+        run: npx tsx tests/data-fields-catalog.test.ts
+      # Source-aware discovery registers only ExQL-queryable, typed, capped
+      # fields; the extraction/inference machinery is pure and pinned here.
+      - name: Field discovery (path extraction, type inference, exclusions, cap, route wiring)
+        run: npx tsx tests/field-discovery.test.ts
+      # index.css spent its whole life requesting Inter/JetBrains Mono while
+      # nothing shipped them — the app rendered in system-ui. This pins the
+      # visual foundation: fonts declared in BOTH lockfiles, imported before
+      # index.css, leading every stack; brand meta matches the dark canvas.
+      - name: UI theme foundation (fonts actually shipped, brand meta agrees)
+        run: npx tsx tests/ui-theme-foundation.test.ts
+      # A rule naming a field nothing resolves is silent coverage: it seeds,
+      # shows active, and can never fire. Checked with the realtime engine's
+      # own resolver against a probe event carrying every catalog path.
+      - name: Rule fields resolve (every shipped rule's condition/groupBy/uniqueField)
+        run: npx tsx tests/rule-fields-resolve.test.ts
       # The page-walk's own verdict logic. It only runs with a built dist/, a
       # seeded database and a real browser, so its judgement is unexercised
       # everywhere else — and it has already been wrong in both directions on

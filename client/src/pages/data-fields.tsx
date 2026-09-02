@@ -41,7 +41,17 @@ import {
   Copy,
   Check,
   Cpu,
-  HardDrive
+  HardDrive,
+  Cloud,
+  Box,
+  Boxes,
+  FileKey,
+  Fingerprint,
+  MapPin,
+  Smartphone,
+  Bug,
+  Radar,
+  Sparkles
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -83,6 +93,17 @@ const categoryIcons: Record<string, any> = {
   email: Mail,
   threat: AlertTriangle,
   system: Settings,
+  cloud: Cloud,
+  container: Box,
+  orchestrator: Boxes,
+  registry: FileKey,
+  tls: Fingerprint,
+  geo: MapPin,
+  device: Smartphone,
+  vulnerability: Bug,
+  database: Database,
+  observer: Radar,
+  ai: Sparkles,
   custom: Code
 };
 
@@ -99,6 +120,17 @@ const categoryColors: Record<string, string> = {
   email: "bg-red-500/10 text-red-500 border-red-500/20",
   threat: "bg-red-600/10 text-red-600 border-red-600/20",
   system: "bg-gray-500/10 text-gray-500 dark:text-gray-400 border-gray-500/20",
+  cloud: "bg-sky-500/10 text-sky-500 border-sky-500/20",
+  container: "bg-blue-600/10 text-blue-600 border-blue-600/20",
+  orchestrator: "bg-indigo-600/10 text-indigo-600 border-indigo-600/20",
+  registry: "bg-amber-500/10 text-amber-500 border-amber-500/20",
+  tls: "bg-emerald-500/10 text-emerald-500 border-emerald-500/20",
+  geo: "bg-lime-600/10 text-lime-600 border-lime-600/20",
+  device: "bg-fuchsia-500/10 text-fuchsia-500 border-fuchsia-500/20",
+  vulnerability: "bg-rose-500/10 text-rose-500 border-rose-500/20",
+  database: "bg-cyan-600/10 text-cyan-600 border-cyan-600/20",
+  observer: "bg-stone-500/10 text-stone-500 dark:text-stone-400 border-stone-500/20",
+  ai: "bg-purple-600/10 text-purple-600 border-purple-600/20",
   custom: "bg-violet-500/10 text-violet-500 border-violet-500/20"
 };
 
@@ -127,6 +159,17 @@ const CATEGORIES = [
   { value: "email", label: "Email" },
   { value: "threat", label: "Threat Intelligence" },
   { value: "system", label: "System" },
+  { value: "cloud", label: "Cloud" },
+  { value: "container", label: "Container" },
+  { value: "orchestrator", label: "Orchestrator" },
+  { value: "registry", label: "Windows Registry" },
+  { value: "tls", label: "TLS/Certificates" },
+  { value: "geo", label: "Geolocation" },
+  { value: "device", label: "Device" },
+  { value: "vulnerability", label: "Vulnerability" },
+  { value: "database", label: "Database" },
+  { value: "observer", label: "Network Observer" },
+  { value: "ai", label: "AI/LLM" },
   { value: "custom", label: "Custom" }
 ];
 
@@ -254,6 +297,26 @@ export default function DataFields() {
     }
   });
 
+  const discoverMutation = useMutation({
+    mutationFn: async () => {
+      return apiJson("/api/siem/data-fields/discover", "POST", {});
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      toast({
+        title: "Discovery complete",
+        description: data.message || `Discovered ${data.discovered} fields`
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to discover data fields",
+        variant: "destructive"
+      });
+    }
+  });
+
   const resetForm = () => {
     setFormData({
       fieldName: "",
@@ -373,22 +436,39 @@ export default function DataFields() {
               <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
               Refresh
             </Button>
-            {fields.filter(f => f.isBuiltIn).length === 0 && (
-              <Button 
-                variant="outline"
-                onClick={() => seedMutation.mutate()}
-                disabled={seedMutation.isPending}
-                className="border-green-700 text-green-400 hover:bg-green-900/20"
-                data-testid="btn-seed-fields"
-              >
-                {seedMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : (
-                  <HardDrive className="h-4 w-4 mr-2" />
-                )}
-                Seed Standard Fields
-              </Button>
-            )}
+            {/* Always visible: the seed endpoint is idempotent and additive, so
+                an install seeded under an older, smaller catalog can pick up
+                newly shipped built-in fields with the same button. */}
+            <Button
+              variant="outline"
+              onClick={() => seedMutation.mutate()}
+              disabled={seedMutation.isPending}
+              className="border-green-700 text-green-400 hover:bg-green-900/20"
+              data-testid="btn-seed-fields"
+            >
+              {seedMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <HardDrive className="h-4 w-4 mr-2" />
+              )}
+              {fields.some(f => f.isBuiltIn) ? "Update Standard Fields" : "Seed Standard Fields"}
+            </Button>
+            {/* Source-aware discovery: samples recent logs and registers
+                normalized-payload paths the catalog doesn't cover. */}
+            <Button
+              variant="outline"
+              onClick={() => discoverMutation.mutate()}
+              disabled={discoverMutation.isPending}
+              className="border-orange-700 text-orange-400 hover:bg-orange-900/20"
+              data-testid="btn-discover-fields"
+            >
+              {discoverMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Search className="h-4 w-4 mr-2" />
+              )}
+              Discover From Logs
+            </Button>
             <Button 
               onClick={() => setIsCreateDialogOpen(true)}
               className="bg-blue-600 hover:bg-blue-700"
@@ -440,9 +520,9 @@ export default function DataFields() {
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-slate-400 text-sm">AI Detected</p>
+                  <p className="text-slate-400 text-sm">Auto-Detected</p>
                   <p className="text-2xl font-bold text-white">
-                    {fields.filter(f => f.detectedBy === 'ai').length}
+                    {fields.filter(f => f.detectedBy === 'ai' || f.detectedBy === 'discovered').length}
                   </p>
                 </div>
                 <Cpu className="h-8 w-8 text-orange-400" />
@@ -574,6 +654,11 @@ export default function DataFields() {
                             {field.detectedBy === 'ai' && (
                               <Badge variant="outline" className="text-xs border-orange-500/30 text-orange-400">
                                 AI Detected
+                              </Badge>
+                            )}
+                            {field.detectedBy === 'discovered' && (
+                              <Badge variant="outline" className="text-xs border-amber-500/30 text-amber-400">
+                                Discovered
                               </Badge>
                             )}
                           </div>

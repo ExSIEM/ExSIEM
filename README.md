@@ -37,7 +37,9 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 (1,290 out-of-box · 49 cloud · 31 AI/MCP), of which **1,349 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
-52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
+52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
+Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL ·
+statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported; when the model does not return a usable write-up the investigation
 report is built deterministically from what was actually collected, and is
@@ -6271,6 +6273,28 @@ it (pnpm enforces this and tells you to upgrade rather than failing obscurely). 
 
 ## Theming & Accent Color
 
+> **Typography is now actually shipped.** `client/src/index.css` always *requested*
+> Inter and JetBrains Mono, but nothing loaded them — every install rendered in
+> `system-ui`. The app now bundles both as self-hosted variable fonts
+> (`@fontsource-variable/inter`, `@fontsource-variable/jetbrains-mono`, imported in
+> `client/src/main.tsx` — woff2 subresources in the Vite bundle, no CDN, offline-safe),
+> and `tailwind.config.ts` exposes them as `font-sans` / `font-mono`. The browser
+> theme-color meta and PWA manifest now match the dark canvas (`#070b14`) instead of
+> the old red `#dc2626`. Enforced by `tests/ui-theme-foundation.test.ts`.
+
+> **The `--sidebar-*` token group now actually drives the shell.** It was defined and
+> wired into Tailwind but dead: `AppShell`/`SIEMNavigation` hardcoded `bg-[#080d1c]`
+> and per-mode gray pairs. The shell now runs on `bg-sidebar`/`bg-background`/
+> `border-border`/`text-muted-foreground` (token values were set to match the previous
+> look, so the switch itself changed nothing visually), a `--success` token pair
+> replaced the scattered hardcoded greens (button/badge success variants, status
+> dots, glow/pulse utilities), and the dark theme gained a real elevation ladder
+> (canvas 5% → card 8% → popover 11%) with hairline borders. Overlay-bearing shadcn
+> primitives (dialog, popover, select, dropdown, input…) dropped their literal
+> `bg-white dark:bg-gray-*` pairs for `bg-card`/`bg-popover`/`bg-background` tokens.
+> Also enforced by `tests/ui-theme-foundation.test.ts` — including that the shell
+> stays free of arbitrary `[#hex]` classes.
+
 The UI accent (buttons, links, focus rings, active nav, badges, chart accents) is
 driven by a **single source of truth** — an 11-step accent scale — so you can
 recolor the whole app, both light and dark themes and every page, from one place.
@@ -7037,6 +7061,41 @@ is honest — and the docs say so in the same words.
 **3,885 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
+
+**1,065 Built-in Data Fields** aligned to Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL — see [Data Field Catalog](#data-field-catalog) below.
+
+---
+
+## Data Field Catalog
+
+ExSIEM ships **1,065 built-in data fields** in `server/dataFieldCatalog.ts` — the normalized vocabulary analysts search, correlate, and build detections against. Field names follow **Elastic ECS** wherever ECS defines the concept, carry the **Splunk CIM** equivalent where CIM names one, and every definition has a data type, a description, and sample values where they help.
+
+The catalog spans **23 categories**: timestamp, event/system metadata, network, geolocation, host, user/identity, authentication, process (including code signatures, PE/ELF/Mach-O headers, session lineage), file, Windows registry, DNS, HTTP/URL, TLS and X.509 certificates, email (including SPF/DKIM/DMARC results), cloud, container, Kubernetes/orchestrator, network observer, device/volume, threat intelligence, vulnerability, database activity, and AI/LLM telemetry (OTel GenAI and MCP conventions — the log sources the AI/MCP detection rules watch).
+
+On top of the ECS core, the catalog carries **vendor-native extraction sets** under each product's own field naming, so parsed events line up with what the shippers emit: Zeek/Corelight, Suricata EVE, NetFlow/IPFIX, Palo Alto PAN-OS, Fortinet FortiGate, Cisco ASA, Windows Security event log and Sysmon (`winlog.event_data.*` — logon types, Kerberos encryption types, admin shares, service/task creation, LSASS access), Linux auditd, Okta, AWS CloudTrail, Azure sign-in/activity, GCP audit, Microsoft 365, Google Workspace, GitHub audit, Kubernetes audit, CrowdStrike Falcon, and Microsoft Defender for Endpoint.
+
+### Querying fields
+
+Every dotted catalog field works directly in ExQL — the engine routes it into the normalized payload automatically:
+
+```
+logs last 24h | where source.geo.country_name = "Russia" and destination.port = 3389
+logs | where winlog.event_data.TicketEncryptionType = "0x17"     # Kerberoasting tell
+logs | where tls.client.ja3 = "e7d705a3286e19ea42f587b344ee6865"
+logs | where cloud.provider = "aws" and aws.cloudtrail.error_code = "AccessDenied"
+```
+
+The catalog is the curated vocabulary, **not a storage ceiling**: every event keeps its complete source attributes in the raw and normalized payloads, and anything — catalogued or not — can be queried directly with `np.<path>` (normalized) or `rp.<path>` (raw).
+
+### Managing fields
+
+The **Data Fields** page (admin) is where the catalog lives at runtime:
+
+- **Seed / Update Standard Fields** — additive and idempotent: an install seeded under an older, smaller catalog picks up newly shipped fields with one click; nothing is duplicated or overwritten.
+- **Discover From Logs** — samples your recent events and registers normalized-payload paths the catalog doesn't cover as tenant-local *discovered* fields, with inferred type, sample values, and source provenance. Discovery is governed: it never runs on the ingest hot path, registrations are capped per tenant and ranked by how often the path was seen, and every registered field is guaranteed queryable.
+- **Custom fields** — define your own with a name, type, category, validation pattern, and ECS/CIM mapping.
+
+Three CI gates keep this honest: `tests/data-fields-catalog.test.ts` (the counts above are recomputed from the catalog source), `tests/field-discovery.test.ts` (discovery registers only queryable, typed, capped fields), and `tests/rule-fields-resolve.test.ts` (every shipped detection rule's fields resolve against the engine — a rule that names a field nothing serves cannot ship as silent coverage).
 
 ---
 
@@ -8971,6 +9030,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Area | Guide |
 |---|---|
 | First run | [GETTING_STARTED.md](GETTING_STARTED.md) |
+| **Enable everything** (every subsystem: what it is, how to turn it on, how to verify) | [docs/COMPLETE_ENABLEMENT_GUIDE.md](docs/COMPLETE_ENABLEMENT_GUIDE.md) |
 | Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Deploy (modes, TLS, ClickHouse, AI, demo data) | [DEPLOYMENT.md](DEPLOYMENT.md) · [docs/UBUNTU_DEPLOYMENT.md](docs/UBUNTU_DEPLOYMENT.md) |
 | HA, capacity & recovery (clustering, leader election, failover, benchmarks) | [docs/HA_AND_RECOVERY.md](docs/HA_AND_RECOVERY.md) |

@@ -34,6 +34,13 @@ export default {
   content: ["./client/index.html", "./client/src/**/*.{js,jsx,ts,tsx}"],
   theme: {
     extend: {
+      // The variable fonts are shipped by @fontsource-variable imports in
+      // client/src/main.tsx — these stacks lead with them and fall back to the
+      // same system chain index.css always declared.
+      fontFamily: {
+        sans: ['"Inter Variable"', "Inter", '"SF Pro Display"', "system-ui", "-apple-system", "sans-serif"],
+        mono: ['"JetBrains Mono Variable"', '"JetBrains Mono"', '"Fira Code"', '"Cascadia Code"', "Consolas", "monospace"],
+      },
       borderRadius: {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
@@ -85,6 +92,10 @@ export default {
         destructive: {
           DEFAULT: "hsl(var(--destructive) / <alpha-value>)",
           foreground: "hsl(var(--destructive-foreground) / <alpha-value>)",
+        },
+        success: {
+          DEFAULT: "hsl(var(--success) / <alpha-value>)",
+          foreground: "hsl(var(--success-foreground) / <alpha-value>)",
         },
         border: "hsl(var(--border) / <alpha-value>)",
         input: "hsl(var(--input) / <alpha-value>)",
