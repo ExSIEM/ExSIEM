@@ -1654,6 +1654,8 @@ GET    /api/cluster/nodes               — list nodes with heartbeat age (super
 DELETE /api/cluster/nodes/:id           — mark a node offline (superadmin)
 GET    /api/cluster/status              — rollup { "mode", "nodeCount", "onlineCount", "totalEps", "managerIp" } (admin; alias /api/system/cluster-status)
 GET    /api/cluster/ai-pool             — AI endpoint-pool health (admin)
+GET    /api/cluster/node-stats          — node-wide EPS / gate accepted / 24h alert counts / log-table size, for the fleet poller (CLUSTER_KEY)
+GET    /api/cluster/alerts              — recent local alerts for the fleet Unified Alert Feed fan-out: ?severity=critical,high&limit=20 (CLUSTER_KEY)
 ```
 
 See [HA_AND_RECOVERY.md](HA_AND_RECOVERY.md) for topology and failover.
