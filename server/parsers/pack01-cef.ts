@@ -2823,10 +2823,24 @@ export function parseMcAfeeJSON(obj: any): NormalizedLog | null {
     if (tSev) tExtras.threatSeverity = tSev;
     const tHash = threat.sha256 ?? obj.sha256 ?? threat.md5 ?? obj.md5;
     if (typeof tHash === "string") tExtras.fileHash = tHash;
+    // Trellix grades a detection 0-100 (`score`, mirrored as `rank`) alongside
+    // the coarse s0-s5 band. The band decided `level`; the number reached
+    // nothing, so two s4 detections at 80 and 45 were indistinguishable and the
+    // ranking a triage queue sorts by was gone.
+    const tScore = threat.score ?? obj.score ?? threat.rank ?? obj.rank;
+    if (typeof tScore === "number" || (typeof tScore === "string" && /^\d+(\.\d+)?$/.test(tScore))) {
+      tExtras.riskScore = String(tScore);
+    }
+    // The interpreter that ran the block IS the process under investigation —
+    // powershell.exe vs a signed installer is the whole question on an
+    // "encoded command" detection — and it sat unread in the record.
+    const tProc = threat.interpreterPath ?? obj.interpreterPath ?? threat.processPath ?? obj.processPath;
+    if (typeof tProc === "string" && tProc) tExtras.processName = tProc.slice(0, 300);
     return {
       timestamp: obj.firstDetected || obj.detectedDate ? new Date(obj.firstDetected || obj.detectedDate) : new Date(),
       source: "trellix-edr", level: tLevel, category: "edr",
       message: `${threat.name || threat.type || ""} severity=${threat.severity || ""} on ${threat.hostname || obj.hostName || ""}`
+        + `${tExtras.riskScore ? ` score=${tExtras.riskScore}` : ""}`
         + `${remediation ? ` action=${remediation}` : ""}`,
       sourceIp: safeIp(threat.sourceIp || obj.sourceIpAddress),
       user: safeUser(obj.userName || threat.userName), hostname: threat.hostname || obj.hostName,

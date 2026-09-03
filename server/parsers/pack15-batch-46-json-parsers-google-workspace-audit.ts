@@ -3914,8 +3914,20 @@ export function parseMend(obj: any): NormalizedLog | null {
   if (!obj?.product?.name && !obj?.project?.name && !obj?.library) return null;
   const vulnName = String(obj.vulnerability?.name ?? obj.cve ?? "");
   const severity = String(obj.vulnerability?.severity ?? obj.severity ?? "").toUpperCase();
-  const cvss = Number(obj.vulnerability?.cvss3_score ?? obj.vulnerability?.cvssScore ?? 0);
-  const product = String(obj.product?.name ?? obj.project?.name ?? "");
+  // Mend's own API spells these `cvss3Score` and `score`; only the snake and
+  // lowerCamel-with-lowercase-S forms were read, so `cvss` was 0 on real
+  // payloads and the "(CVSS …)" segment never rendered. Log4Shell — CVSS 10.0,
+  // the record's own cvss3Severity "critical" — shipped as a bare "[HIGH]",
+  // which is the flattering direction of a severity error.
+  const cvss = Number(obj.vulnerability?.cvss3_score ?? obj.vulnerability?.cvss3Score
+    ?? obj.vulnerability?.cvssScore ?? obj.vulnerability?.score ?? 0);
+  const cvss3Sev = String(obj.vulnerability?.cvss3Severity ?? obj.vulnerability?.cvss3_severity ?? "").toUpperCase();
+  // `product` and `project` are plain strings in Mend's alert payload, not
+  // nested objects, so reading only `.name` dropped WHICH codebase carries the
+  // vulnerable library — the one field that decides who has to fix it.
+  const asName = (v: any) => typeof v === "string" ? v : String(v?.name ?? "");
+  const product = asName(obj.product) || asName(obj.project);
+  const project = asName(obj.project);
   const library = String(obj.library?.artifactId ?? obj.library?.name ?? "");
   const policy = String(obj.policy?.name ?? "");
   const level: "error" | "warn" | "info" = cvss >= 9 || severity === "CRITICAL" ? "error"
@@ -3926,7 +3938,24 @@ export function parseMend(obj: any): NormalizedLog | null {
     source: "mend",
     level,
     category: "vulnerability_management",
-    message: `Mend/WhiteSource: [${severity}] ${vulnName}${cvss ? ` (CVSS ${cvss})` : ""}${library ? ` in ${library}` : ""}${product ? ` — ${product}` : ""}${policy ? ` [policy: ${policy}]` : ""}`,
+    // State both ratings when the record carries two that disagree, rather than
+    // silently picking one: Mend's own band and the CVSS v3 band are both the
+    // vendor's, and "[HIGH] (CVSS 10.0 critical)" is what the record says.
+    message: `Mend/WhiteSource: [${severity}] ${vulnName}`
+      + `${cvss ? ` (CVSS ${cvss}${cvss3Sev && cvss3Sev !== severity ? ` ${cvss3Sev.toLowerCase()}` : ""})` : ""}`
+      + `${library ? ` in ${library}` : ""}`
+      + `${project && project !== product ? ` project=${project}` : ""}`
+      + `${product ? ` — ${product}` : ""}`
+      + `${policy ? ` [policy: ${policy}]` : ""}`,
+    fields: {
+      ...(cvss ? { riskScore: String(cvss) } : {}),
+      ...(severity ? { vendorSeverity: severity.slice(0, 16) } : {}),
+      // No fileName here: `library` is an artifactId ("log4j-core"), and the
+      // shared post-parse extractor already finds the real artefact name
+      // ("log4j-core-2.14.1.jar"). A parser value wins per key, so setting one
+      // would replace the filename with something that is not a filename.
+      ...(project ? { targetObject: project.slice(0, 128) } : {}),
+    },
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "mend-json",

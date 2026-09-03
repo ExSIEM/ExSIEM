@@ -372,8 +372,38 @@ export function parseCiscoSecureX(obj: any): NormalizedLog | null {
     source: "cisco-securex",
     level: disp === 2 ? "error" : disp === 3 ? "warn" : "info",
     category: "threat_intelligence",
-    message: `${obj.type} ${obj.observable?.type}=${obj.observable?.value} disposition=${dispLabels[disp] || disp}`,
+    // CTIA grades a judgement on 0-100 (`priority`) and states its `confidence`
+    // separately from `severity`; both decided nothing and reached nothing, so a
+    // priority-90 Talos verdict on a live C2 address and a priority-10 stale
+    // sighting produced the same row.
+    message: [`${obj.type} ${obj.observable?.type}=${obj.observable?.value}`,
+              `disposition=${dispLabels[disp] || disp}`,
+              obj.priority !== undefined && obj.priority !== null ? `priority=${obj.priority}` : "",
+              obj.confidence ? `confidence=${obj.confidence}` : "",
+             ].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.observable?.type === "ip" ? obj.observable?.value : undefined),
+    // A threat-intel record exists to deliver an INDICATOR, and this one reached
+    // no `iocs` list — the same gap the Cisco Talos parser in this repo already
+    // had. Nothing could match a SecureX observable against an observed lookup
+    // or connection, which is the entire use of a verdict feed.
+    iocs: (() => {
+      const t = String(obj.observable?.type ?? "").toLowerCase();
+      const v = String(obj.observable?.value ?? "");
+      if (!v) return undefined;
+      const kind = t === "ip" || t === "ipv6" ? "ip"
+        : t === "domain" || t === "hostname" ? "domain"
+        : t === "url" ? "url"
+        : t === "sha256" || /^[0-9a-f]{64}$/i.test(v) ? "sha256"
+        : t === "md5" || /^[0-9a-f]{32}$/i.test(v) ? "md5"
+        : t === "sha1" || /^[0-9a-f]{40}$/i.test(v) ? "sha1"
+        : t === "email" ? "email" : undefined;
+      return kind ? [`${kind}:${v.slice(0, 300)}`] : undefined;
+    })(),
+    fields: {
+      ...(obj.priority !== undefined && obj.priority !== null ? { riskScore: String(obj.priority) } : {}),
+      ...(obj.confidence ? { confidence: String(obj.confidence).slice(0, 16) } : {}),
+      ...(obj.severity ? { vendorSeverity: String(obj.severity).slice(0, 16) } : {}),
+    },
     // The disposition IS the judgement — "malicious" vs "clean" is the entire
     // content of a SecureX verdict — and it was rendered into the message and
     // set as no field, so an intel feed could not be filtered to the malicious

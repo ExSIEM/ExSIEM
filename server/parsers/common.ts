@@ -1388,6 +1388,15 @@ export const _MSG_PRIORITY = ["event_name", "eventName", "event_type", "eventTyp
   "policy", "policy_name", "policyName", "policyId", "policy_id",
   "threat", "threat_name", "threatName", "detection", "detectionName", "signature",
   "status", "state", "result", "outcome", "severity", "priority", "risk", "score",
+  // The list carries `risk` and `score` separately but not the COMPOUND
+  // spelling, which is what products actually ship — `risk_score`, `riskScore`,
+  // `threat_score`, `confidence`. Every other entry here is listed in both its
+  // snake and camel forms (`event_name`/`eventName`, `policy_name`/`policyName`);
+  // these were simply missed, and the omission runs across the 850+ parsers
+  // that compose their message through this list. A numeric score is what RANKS
+  // a queue: without it every "high" sorts identically, and PerimeterX's
+  // risk_score=95 bot block was indistinguishable from a borderline one.
+  "risk_score", "riskScore", "threat_score", "threatScore", "confidence",
   "user", "username", "user_name", "userName", "account", "actor", "principal",
   "src_ip", "source_ip", "sourceIp", "client_ip", "dst_ip", "dest_ip", "destination_ip",
   "host", "hostname", "device", "device_name", "resource", "target",
