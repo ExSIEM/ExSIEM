@@ -61,6 +61,7 @@ import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
+import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
@@ -18104,6 +18105,17 @@ Be specific, actionable, and concise. Use security terminology.`;
           validOperators: RULE_CONDITION_OPERATORS,
         });
       }
+      // A catalogued field used in a way the engine cannot evaluate is inert in
+      // exactly the same way an unknown operator is — the rule stores, lists as
+      // enabled, and never fires (V87-001). Refuse it with the reason.
+      const _badFields = unsupportedRuleFieldUses(
+        (ruleBody.ruleLogic as any)?.conditions ?? b.conditions, b.groupBy, b.uniqueField);
+      if (_badFields.length) {
+        return res.status(400).json({
+          message: `Unsupported field/operator combination(s): ${_badFields.map((f) => `${f.field} ${f.use}`).join(", ")}. A rule using one would never match.`,
+          unsupported: _badFields,
+        });
+      }
       // `match` is not a field this API accepts; conditions go in `conditions[]`.
       // Zod strips unknown keys, so a caller sending `match` previously got a 201
       // for a rule with NO conditions at all — silently discarded intent.
@@ -18153,6 +18165,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({
           message: `Unknown condition operator(s): ${_patchBadOps.join(", ")}. A rule using an operator the engine cannot evaluate would never match.`,
           validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
+      const _patchBadFields = unsupportedRuleFieldUses(
+        (rawUpdate as any)?.ruleLogic?.conditions ?? (rawUpdate as any)?.conditions,
+        (rawUpdate as any)?.groupBy, (rawUpdate as any)?.uniqueField);
+      if (_patchBadFields.length) {
+        return res.status(400).json({
+          message: `Unsupported field/operator combination(s): ${_patchBadFields.map((f) => `${f.field} ${f.use}`).join(", ")}. A rule using one would never match.`,
+          unsupported: _patchBadFields,
         });
       }
       const parsed = insertDetectionRuleSchema.partial().safeParse(rawUpdate);

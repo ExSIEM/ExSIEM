@@ -1,0 +1,16 @@
+-- Audit seal format v4: record the oldest transaction open at seal time.
+--
+-- v3 tried to tell an honest late commit from a back-dated insert using the
+-- row's xmin, on the premise that xmin records when the inserting transaction
+-- STARTED. It does not — PostgreSQL assigns an xid on a transaction's first
+-- WRITE. An ordinary request that opens a transaction, reads, and writes its
+-- audit event last therefore carries a created_at from before the seal and an
+-- xmin from after it, and verification reported that honest row as a forgery:
+-- a clean, non-empty trail failing verification (HTTP 409) on a busy system.
+--
+-- v4 records the oldest transaction actually in flight at seal time instead.
+-- NULL means the sealer could not bound it (insufficient privilege to observe
+-- other backends, or the checkpoint was row-limited) and verification must not
+-- judge on this axis. Existing v2/v3 checkpoints keep NULL and keep verifying
+-- under their own semantics.
+ALTER TABLE audit_checkpoints ADD COLUMN IF NOT EXISTS oldest_open_xact timestamp;

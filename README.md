@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1222.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,364 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1223.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,364 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -170,7 +170,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1222.0):** CVSS **10.0** — the highest score the scale defines — was not matched. One rule read `CVSS.*[9-9]\.[0-9]`, a character class holding a single digit, so it covered 9.0 through 9.9 and stopped; its near-twin covered 9.5–9.9 and 10.0 but skipped **9.0–9.4**. Between them a 9.2 and a perfect 10 on an internet-facing asset were both invisible. Plus **five** rules on cryptomining, four of them prose — and the two cloud-cryptojacking ones are retired rather than rewritten, because what separates cryptojacking from an ML team's Tuesday is a principal launching GPU capacity it does not normally launch, which is a baseline question and not a pattern one.
+> **Latest (2.1223.0)** — **a transaction that opens before an audit seal and writes after it was reported as a forgery, and 51 catalogued fields could not match a rule.** The v85 seal told an honest late arrival from a back-dated write using the row's `xmin`, reasoning that xmin is assigned by PostgreSQL rather than by the writer and so records when the inserting transaction *started*. The first half is true; the second is not. **PostgreSQL assigns a transaction its xid when it first WRITES, not when it begins** — so the ordinary shape of a request (open, read, write the audit event last) produces a row whose `created_at` is from before the seal, because `NOW()` is transaction-start time, and whose xmin is from after it. Verification called that row a forgery. Measured on identical inputs, an honest slow writer and a real forgery returned *the same sentence*, which is the whole defect: `…was WRITTEN after the checkpoint was sealed — a back-dated event`, and a clean, non-empty trail answered **HTTP 409**. Two consecutive external validations hit it. Nothing in the row can settle it — an attacker with database write access chooses every ordinary column — so **format v4 records a fact about the server instead: the oldest transaction still OPEN when the checkpoint was cut**, signed. An honest late arrival must come from a transaction open at that moment, so it cannot be stamped before the bound; a row that is was written into a window already closed. Reading it needs `pg_read_all_stats` or superuser — **measured: on a plain app role every other backend's `xact_start` reads NULL**, which would make the bound the sealer's own transaction and turn every honest arrival into an alarm — so when the sealer cannot observe backends, or when a checkpoint hit its row limit and left eligible rows inside its own range, it records **no bound** and verification *reports* rather than judges (`unprovableLateArrivals`). v3 checkpoints keep verifying under v3, with their xmin-era findings surfaced the same way instead of re-raised. Every sound detection is untouched: modification, deletion, unmarking, and checkpoint removal, reordering or forgery. Separately, the field catalog advertised **1,065 fields while 51 of them could not match a rule condition**: `resolveEntryField` funnels every tier through `scalarKey`, which rejects arrays and objects — right for an entity key, wrong for a condition — so an external validation measured **0/41 array `contains` and 0/8 object `exists`** through both the compiled matcher and the interpreted recount, on rules the editor had accepted and listed as **enabled**. Arrays now match by **member** and objects answer **`exists`**, through one function shared by both matchers so trigger and recount cannot diverge; negations are deliberately *not* widened, because vendor-supplied list content must never satisfy a `not_contains` and suppress an alert. All 51 still fail closed as `groupBy`/`uniqueField` keys — collapsing one into an entity key merges unrelated entities — and a rule using an unsupported combination is now **refused with the reason** rather than stored inert. The same defect on the search side: `tags` and `labels` were the 2 of 1,065 catalogued fields the ExQL validator rejected as unknown, and an array reaching SQL was compared against the JSON *text* of the whole list, so `= "prod"` never matched `["prod","eu"]` while `contains ","` matched every list. Both now route to the column they are stored in and match by **JSONB array membership**. New gates `tests/audit-seal-slow-writer.test.ts` (**25 checks**, red-proved at 12 failures against the old code) and `tests/non-scalar-field-capability.test.ts` (**38 checks**, red-proved reproducing 0/41, 0/8 and the two rejected fields); `audit-seal-late-arrival` **42/42**, `audit-seal-live-wiring` **13/13**, `audit-tamper-evidence` **22/22**, `exql-search` **134/134**, `security-regression` **10,875/0**; tsc clean, build clean.
+
+> **2.1222.0**: CVSS **10.0** — the highest score the scale defines — was not matched. One rule read `CVSS.*[9-9]\.[0-9]`, a character class holding a single digit, so it covered 9.0 through 9.9 and stopped; its near-twin covered 9.5–9.9 and 10.0 but skipped **9.0–9.4**. Between them a 9.2 and a perfect 10 on an internet-facing asset were both invisible. Plus **five** rules on cryptomining, four of them prose — and the two cloud-cryptojacking ones are retired rather than rewritten, because what separates cryptojacking from an ML team's Tuesday is a principal launching GPU capacity it does not normally launch, which is a baseline question and not a pattern one.
 
 > **2.1221.0**: Eight parsers kept the word a product graded a finding with and dropped the number — severity "High" without score 80, level MAJOR without CVSS 10.0. The number is what orders a queue. Box Shield alerts were also attributed to Box Shield's own service account rather than the user they are about, so every one in a tenant named the same robot.
 
@@ -7113,6 +7115,20 @@ logs | where cloud.provider = "aws" and aws.cloudtrail.error_code = "AccessDenie
 
 The catalog is the curated vocabulary, **not a storage ceiling**: every event keeps its complete source attributes in the raw and normalized payloads, and anything — catalogued or not — can be queried directly with `np.<path>` (normalized) or `rp.<path>` (raw).
 
+### What a field's type lets it do
+
+Not every field can do every job, and the difference is enforced rather than left to be discovered. Of the 1,065 fields, **1,014 are scalars**, **42 are lists** and **9 are structured objects**:
+
+| Type | Search | Rule condition | `groupBy` / `uniqueField` |
+|---|---|---|---|
+| scalar | yes | every operator | yes |
+| list (array) | yes, by **membership** | by **member** — `contains`, `equals`, `in`, `regex`, … | **no** |
+| object | yes, by **child path** | `exists` only | **no** |
+
+A list matches by member, not by the text of the whole list: `tags = "prod"` matches `["prod","eu"]`, while `tags = "prod,eu"` matches nothing. Negations over a list are deliberately unsupported — vendor-supplied list content must never be able to satisfy a `not_contains` and *suppress* an alert.
+
+Non-scalars are refused as grouping and distinct-count keys because collapsing one into an entity key merges unrelated entities: a distinct count reads 1 instead of N, and a threshold rule lumps unrelated hosts together. The rule API **rejects an unsupported field/operator combination with the reason** rather than storing a rule that lists as enabled and can never fire.
+
 ### Managing fields
 
 The **Data Fields** page (admin) is where the catalog lives at runtime:
@@ -9134,6 +9150,14 @@ EXSIEM_OFFLINE=false               # set true via --offline flag; disables phone
 EXSIEM_REGISTRATION_URL=           # webhook to POST registration payload (optional)
                                    # e.g. a Zapier/HubSpot/Airtable endpoint
 ```
+
+**Audit tamper-evidence** seals `security_audit_events` into signed checkpoints automatically — no variable turns it on, only `FIELD_ENCRYPTION_KEY` or `SESSION_SECRET` to sign with. One optional database grant is worth knowing about:
+
+```sql
+GRANT pg_read_all_stats TO exsiem;   -- the role in your DATABASE_URL
+```
+
+Without it, verification can still detect every modification, deletion and forged checkpoint, but it cannot tell a **back-dated write** from an **honest slow transaction** — one that opened before a checkpoint and wrote afterwards, which `NOW()` stamps *inside* the range already sealed — so it reports those rows instead of failing on them. The grant lets it convict. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#audit-tamper-evidence) for the sealing interval, settle lag and row cap.
 
 `EXSIEM_INSTALL_ID` is generated once at install time and preserved on reinstall. `EXSIEM_REGISTRATION_URL` is empty by default — set it to receive a JSON payload when admins register their installation (company name, email, version, mode). This is completely optional; the software runs 100% without it.
 

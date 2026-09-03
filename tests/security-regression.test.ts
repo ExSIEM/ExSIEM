@@ -10555,7 +10555,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and only settled rows are sealed, so an honest concurrent write cannot fall into a closed range and cry wolf");
   ok(/LOCALTIMESTAMP/.test(a) && !/created_at <= NOW\(\)/.test(a),
     "…compared on the same clock basis as the column, so the settle lag cannot silently become a timezone offset");
-  ok(/EXSIEM-AUDIT-CHECKPOINT-v\$\{version\}/.test(a) && /const CHECKPOINT_FORMAT = 3/.test(a),
+  ok(/EXSIEM-AUDIT-CHECKPOINT-v\$\{version\}/.test(a) && /const CHECKPOINT_FORMAT = 4/.test(a),
     "…with the payload version in the signed bytes, so a signature can never be replayed across formats");
   // v3: a checkpoint commits to the SET of rows it sealed, not to the interval
   // they span. `created_at` is NOW(), which is TRANSACTION-START time, so a
@@ -10564,14 +10564,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // "events were deleted or inserted" on an honest trail.
   ok(/WHERE sealed_seq = \$\{seq\}/.test(a) && /WHERE sealed_seq IS NULL/.test(a),
     "…and v3 seals and verifies by SET MEMBERSHIP (sealed_seq), so a transaction that outlives the seal is an unsealed row rather than a tamper alarm");
-  ok(/for \(const v of \[CHECKPOINT_FORMAT, 2\]\)/.test(a),
+  ok(/const VERIFIABLE_FORMATS = \[4, 3, 2\]/.test(a) && /for \(const v of VERIFIABLE_FORMATS\)/.test(a),
     "…while a pre-upgrade v2 checkpoint still verifies under v2, so an upgrade raises no alarm on history it cannot re-derive");
   // The set commitment must not have bought quiet by retiring the back-dating
-  // check. It is preserved by evidence the writer does not control — the row's
-  // xmin — and, because marking a row rewrites xmin, judged before the mark and
-  // carried in the SIGNED payload thereafter.
-  ok(/age\(xmin\) < age\(\$\{sealXid\}::xid\)/.test(a) && /pg_snapshot_xmax\(pg_current_snapshot\(\)\)/.test(a),
-    "…a row written into an already-sealed window is still caught, by its inserting transaction's id against the sealed horizon");
+  // check. v3 tried to preserve it with the row's xmin, on the premise that xmin
+  // records when the inserting transaction STARTED. It records when that
+  // transaction first WROTE — so an ordinary request that reads before writing
+  // its audit event was reported as a forgery, and a clean trail 409ed
+  // (V87-003). The bound that actually separates the two is the oldest
+  // transaction OPEN at seal time: an honest late arrival cannot be stamped
+  // before it. The xmin test must be GONE, not merely supplemented.
+  ok(/min\(xact_start\) FROM pg_stat_activity/.test(a) && !/age\(xmin\)/.test(a),
+    "…a row written into an already-sealed window is still caught, by its timestamp against the oldest transaction open at seal time — and the unsound xmin test is gone");
+  // …and the bound is only recorded when it can be observed. Without
+  // pg_read_all_stats every other backend's xact_start reads NULL, so min()
+  // collapses to the sealer's own transaction — a bound so new that every honest
+  // late arrival would fail. Recording nothing is the only safe alternative.
+  ok(/pg_has_role\(current_user, 'pg_read_all_stats', 'MEMBER'\)/.test(a)
+     && /canObserveBackends && horizon\.oldest_open_xact \? String\(horizon\.oldest_open_xact\) : null/.test(a),
+    "…recorded only when the sealer can actually observe other backends, so a bound is never wrong-but-confident");
+  ok(/if \(version >= 4\) body\.push\(String\(c\.oldest_open_xact \?\? ""\)\)/.test(a),
+    "…and it is SIGNED, so an attacker cannot move the bound onto the honest side of their own insert");
   ok(/backdated_count: backdated\.length/.test(a) && /body\.push\(String\(c\.seal_xid \?\? ""\), String\(c\.backdated_count \?\? 0\)\)/.test(a),
     "…and that finding is signed, so clearing the column breaks the signature rather than the finding");
   ok(/await db\.transaction\(async \(tx: any\) => \{/.test(a) && /throw new Error\(`sealed \$\{rows\.length\} rows but marked/.test(a),

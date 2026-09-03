@@ -128,6 +128,7 @@ function verifySourceToken(presented: string, stored: string | null | undefined)
 }
 import os from "os";
 import { promises as fsp } from "fs";
+import { unsupportedRuleFieldUses } from "../dataFieldCatalog";
 import {
   parseMultipleSigmaYaml,
   convertSigmaToCorrelationRule,
@@ -2491,6 +2492,24 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
     
+    // A catalogued field used in a way the engine cannot evaluate is inert in
+    // exactly the same way an unknown operator is: the rule stores, lists as
+    // enabled, and never fires (V87-001). Refuse it, and say which use is the
+    // problem — this is the canonical correlation-rule table, so it is the path
+    // the rule editor actually writes through.
+    {
+      const d = validation.data as any;
+      const bad = unsupportedRuleFieldUses(
+        d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField);
+      if (bad.length) {
+        return res.status(400).json({
+          error: "Unsupported field/operator combination",
+          message: `${bad.map((f) => `${f.field} ${f.use}`).join(", ")} — a rule using one would never match.`,
+          unsupported: bad,
+        });
+      }
+    }
+
     const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, ...rest } = validation.data as any;
 
     const [rule] = await db.insert(correlationRules).values({
@@ -2537,6 +2556,25 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
+
+    // A catalogued field used in a way the engine cannot evaluate is inert in
+    // exactly the same way an unknown operator is: the rule stores, lists as
+    // enabled, and never fires (V87-001). Refuse it, and say which use is the
+    // problem — this is the canonical correlation-rule table, so it is the path
+    // the rule editor actually writes through.
+    {
+      const d = validation.data as any;
+      const bad = unsupportedRuleFieldUses(
+        d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField);
+      if (bad.length) {
+        return res.status(400).json({
+          error: "Unsupported field/operator combination",
+          message: `${bad.map((f) => `${f.field} ${f.use}`).join(", ")} — a rule using one would never match.`,
+          unsupported: bad,
+        });
+      }
+    }
+
 
     const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, ...rest } = validation.data as any;
     const updateFields: any = { ...rest, updatedAt: new Date() };

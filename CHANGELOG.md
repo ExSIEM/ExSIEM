@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1223.0] - 2026-09-03
+
+### Fixed
+
+- **V87-003 (High) — the periodic audit seal wrote a checkpoint that failed clean verification.** `xmin` records when a transaction first *writes*, not when it starts, so an ordinary read-then-write request produced a row stamped (via `NOW()`, which is transaction-start time) inside an already-sealed range with an xid from after the seal — indistinguishable from a back-dated insert under the v3 test, and reported as one. Reproduced deterministically: an honest slow writer and a genuine forgery returned identical failure text. Checkpoint format **v4** records and signs the oldest transaction open at seal time, which an honest late arrival cannot precede.
+- **The bound is recorded only when it can be observed.** Without `pg_read_all_stats` (or superuser) every other backend's `xact_start` reads NULL, so a bound derived from it would be the sealer's own transaction. Measured on a plain app role: 7 backends visible, 6 with every column but `pid` NULL. In that case, and when a checkpoint hits `AUDIT_SEAL_MAX_ROWS` and leaves eligible rows inside its own range, no bound is written and verification reports (`unprovableLateArrivals`) instead of failing.
+- **v3 checkpoints are no longer failed on their xmin-era findings.** They still verify fully for modification, deletion and unmarking, and their signatures are still validated under v3 semantics; the unsound back-dating count is surfaced as unprovable rather than re-raised on history that cannot be re-derived.
+- **V87-001 (Medium) — 51 catalogued array/object fields could not match a rule condition.** Measured 0/41 array `contains` and 0/8 object `exists` through both the compiled matcher and the interpreted recount, while the rule editor stored and listed such rules as enabled. Arrays now match by member and objects answer `exists`, via one helper shared by both matchers. Negations are not widened. All 51 still fail closed as `groupBy`/`uniqueField` keys.
+- **A rule the engine cannot evaluate is refused at save time**, on both the correlation-rule and detection-rule create and update paths, with the reason and the supported operators — instead of being stored as an enabled rule that can never fire.
+- **V87-002 (Medium) — `tags` and `labels` were rejected by the ExQL validator** although the catalogue lists both as built-in searchable system fields; they were the only 2 of 1,065 that failed. Both are dotless non-scalars living at the root of the normalized tree, which the dotted-family routing rule could not reach.
+- **An array field reaching SQL was compared against the JSON text of the whole list.** `= "prod"` never matched `["prod","eu"]`, and `contains ","` matched every non-empty list. Normalized-payload paths now match by JSONB array membership, with non-array values behaving exactly as before.
+
+### Added
+
+- `tests/audit-seal-slow-writer.test.ts` — 25 checks: an honest slow transaction verifies clean, a genuine back-dated write is still caught, the bound is signed, a v3 checkpoint's finding is reported not failed, and a row-limited checkpoint records no bound. Red-proved at 12 failures against the previous code.
+- `tests/non-scalar-field-capability.test.ts` — 38 checks across both matchers, the entity-key refusal, negation monotonicity, the save-time refusal, ExQL validation of all 1,065 catalogued fields, and live SQL membership semantics. Red-proved reproducing 0/41, 0/8 and the two rejected fields.
+- `migrations/0022_audit_seal_open_xact_bound.sql` — `audit_checkpoints.oldest_open_xact`.
+- `docs/CONFIGURATION.md` — an Audit Tamper-Evidence section covering `AUDIT_SEAL_INTERVAL_MS`, `AUDIT_SEAL_SETTLE_MS`, `AUDIT_SEAL_MAX_ROWS` and the `pg_read_all_stats` grant, which were previously documented nowhere; README carries a pointer and a field-type capability table.
+
 ## [2.1222.0] - 2026-09-03
 
 ### Two vulnerability rules, two gaps, in opposite directions

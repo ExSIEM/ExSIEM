@@ -354,9 +354,17 @@ ok(v.ok && v.checkpoints === 2 && v.eventsVerified === 8,
 console.log("\n── 5. A back-dated write is still caught, and the finding survives sealing ──");
 // The whole risk of committing to a set instead of an interval: a row dropped
 // into an already-sealed window stops being a count divergence. It must not
-// stop being a finding. What separates it from section 1's honest late commit is
-// the one thing the writer does not choose — the transaction that inserted it
-// started AFTER the checkpoint was sealed.
+// stop being a finding.
+//
+// What separates it from section 1's honest late commit is NOT xmin. v3 assumed
+// xmin recorded when the inserting transaction started; it records when that
+// transaction first WROTE, so an ordinary request that reads before it writes
+// its audit event looked identical to a forgery and was reported as one (V87-003
+// — see tests/audit-seal-slow-writer.test.ts, which pins both sides). The
+// separator is the checkpoint's recorded bound: the oldest transaction still
+// open when it was sealed. This row is stamped a millisecond after the OLDEST
+// row in the sealed range, minutes before any transaction was open, so no slow
+// writer can account for it.
 await reset();
 await seedSettled(9, 600);
 const cpB = await sealAuditLog();
@@ -369,19 +377,21 @@ await client.query(
    FROM security_audit_events e WHERE e.tenant_id = $2::varchar ORDER BY e.created_at LIMIT 1`,
   [`${TAG} retroactively authorised`, TAG]);
 v = await verifyAuditLog();
-ok(!v.ok && v.failures.some((f) => /WRITTEN after the checkpoint was sealed/.test(f.reason)),
+ok(!v.ok && v.failures.some((f) => /older than the oldest transaction open when it was sealed/.test(f.reason)),
   `a back-dated insert is caught while it is still unsealed (${JSON.stringify(v.failures)})`);
 ok((v.lateArrivals ?? []).length === 0,
   "and it is NOT filed as an honest late arrival");
 
-// Sealing it marks the row, and marking is an UPDATE — which rewrites xmin and
-// destroys the evidence above. The finding has to outlive that.
+// Sealing it marks the row. The finding has to outlive that — under v3 marking
+// rewrote xmin and destroyed the evidence outright; under v4 created_at is not
+// rewritten, but the count is still signed so that clearing the column is a
+// signature break rather than a quiet retraction.
 const cpB2 = await sealAuditLog();
 ok(cpB2?.rowCount === 1, `the next checkpoint seals the back-dated row (got ${cpB2?.rowCount})`);
 const stored = (await client.query("SELECT backdated_count FROM audit_checkpoints WHERE seq = $1", [cpB2!.seq])).rows[0];
 ok(Number(stored.backdated_count) === 1, `the sealer recorded the finding it could still see (${stored.backdated_count})`);
 v = await verifyAuditLog();
-ok(!v.ok && v.failures.some((f) => /written into a window an earlier checkpoint had already closed/.test(f.reason)),
+ok(!v.ok && v.failures.some((f) => /written into a window that had already closed/.test(f.reason)),
   `the finding survives the row being sealed (${JSON.stringify(v.failures)})`);
 
 // Load-bearing: the finding is anchored by the HMAC, not by a column an
