@@ -3,7 +3,7 @@ import { createChildLogger } from "./logger";
 const secLog = createChildLogger("security-routes");
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation, createRateLimiter } from './security';
-import { requireAdmin, roleAtLeast } from './rbac';
+import { requireAdmin, roleAtLeast, effectiveRoleFor } from './rbac';
 
 // Tight rate limiter for security-mutation endpoints (session revoke, account unlock)
 const securityMutationLimiter = createRateLimiter(
@@ -279,9 +279,13 @@ router.get('/sessions/active', isAuthenticated, async (req: any, res) => {
 router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
-    const currentUser = await storage.getUser(req.user?.claims?.sub);
-
-    if (!roleAtLeast(currentUser?.role, 'admin')) {
+    // The EFFECTIVE role, not the account's stored one. This route reads
+    // `req.tenantId` — which in a switched MSSP view is the CUSTOMER's tenant —
+    // so authorizing against the caller's home role handed a view-only grant
+    // the customer's full session audit with a 200 (V88-001). Re-fetching the
+    // user was the bug: it reached past the clamp that enforceTenantIsolation
+    // had already applied to req.user.role.
+    if (!roleAtLeast(effectiveRoleFor(req), 'admin')) {
       return res.status(403).json({ error: 'Admin access required' });
     }
 

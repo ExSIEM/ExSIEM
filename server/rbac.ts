@@ -36,16 +36,67 @@ export function hasAnyRole(userRole: string | undefined, ...roles: Role[]): bool
 }
 
 /**
+ * The role this request may actually act with, INDEPENDENT OF MIDDLEWARE ORDER.
+ *
+ * An MSSP grant is view/triage only, so `enforceTenantIsolation` clamps a
+ * switched request's role to at most analyst (server/security.ts). But that
+ * clamp is a middleware, and a role guard registered BEFORE it has already
+ * decided by the time it runs — `requireAdmin, enforceTenantIsolation` admits
+ * the caller as their HOME admin and only then narrows the tenant to the
+ * customer's. Measured on `GET /api/backups`: admitted_as_home_admin=true,
+ * role_after_isolation=analyst, request continued. That ordering appears on
+ * ~250 route registrations across 16 modules, so reordering them one by one
+ * would leave the property depending on a convention nothing enforces.
+ *
+ * This derives the answer from the REQUEST rather than from what has run so
+ * far: if a tenant switch is being asked for, the effective role is at most
+ * analyst, whether or not the clamp has happened yet. Order stops mattering.
+ *
+ * The switch conditions mirror server/security.ts exactly — same header, same
+ * "all"/"*" handling, same api_key exemption — because two places deciding what
+ * "switched" means is how they drift apart.
+ */
+export function effectiveRoleFor(req: Request): Role {
+  const user = (req as any).user as { role?: string; tenantId?: string } | undefined;
+  const rawRole = user?.role;
+  const role = ((rawRole && ROLE_ORDER.includes(rawRole as Role) ? rawRole : "viewer") as Role);
+
+  // superadmin is cross-tenant by definition and never reaches the clamp in
+  // enforceTenantIsolation either.
+  if (role === "superadmin") return role;
+  // Nothing above analyst to give up.
+  if (!roleAtLeast(role, "content_developer")) return role;
+
+  const sel = String((req.headers as any)?.["x-selected-tenant"] ?? "");
+  if (!sel) return role;
+  // "all"/"*" is a superadmin-only view; for anyone else it is not a grant
+  // switch and security.ts rejects it separately.
+  if (sel === "all" || sel === "*") return role;
+  // An API key is confined to its own tenant and cannot switch, so a header on
+  // one is not a switch — matching security.ts, which skips the branch too.
+  if ((req as any).authMethod === "api_key") return role;
+
+  // homeTenantId is set by the isolation middleware; before it runs, the user
+  // object still carries the home tenant. Reading both makes this correct on
+  // either side of that middleware. If neither is known, treat it as a switch:
+  // the unknown case fails closed.
+  const home = (req as any).homeTenantId ?? user?.tenantId;
+  if (home && sel === home) return role;
+
+  return "analyst";
+}
+
+/**
  * Express middleware factory.
- * Passes if the authenticated user's role is in the allowed list.
+ * Passes if the authenticated user's EFFECTIVE role is in the allowed list.
  * Always allows superadmin.
  */
 export function requireRole(...allowedRoles: Role[]) {
   return (req: Request, res: Response, next: NextFunction) => {
-    const user = (req as any).user as { role?: string } | undefined;
-    const rawRole = user?.role;
-    // Default missing/unknown roles to viewer (fail-safe: minimal privilege)
-    const role = ((rawRole && ROLE_ORDER.includes(rawRole as Role) ? rawRole : "viewer") as Role);
+    // The effective role, not the stored one: a guard registered before
+    // enforceTenantIsolation would otherwise authorize the caller's HOME role
+    // against the CUSTOMER tenant the handler goes on to read (V88-001).
+    const role = effectiveRoleFor(req);
 
     // superadmin bypasses all role checks
     if (role === "superadmin") return next();

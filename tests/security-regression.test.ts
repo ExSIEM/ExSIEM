@@ -3963,14 +3963,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const eq = read("server/exqlEngine.ts");
   // The multi-match branches of severity:/category:/level: shortcuts ignored NOT and
   // emitted a positive filter, so `NOT severity:low NOT severity:info` returned ONLY the
-  // excluded values (inverted). Each multi branch must compute the negation flag and emit
-  // the exclusion operator, and not_or_contains must exist as a NULL-inclusive complement.
-  ok(/sevNegated \? "not_in" : "in"/.test(eq),
+  // excluded values (inverted). Each family still has to emit the exclusion operator —
+  // but the per-field negation flags those checks named are gone: polarity is now carried
+  // per TOKEN, because one boolean for the whole field collapsed a MIXED query into a
+  // single NOT IN over both groups and returned nothing (V88-002). The behaviour is
+  // asserted end-to-end in tests/exql-shortcut-polarity.test.ts; these pin the shape.
+  ok(/pushPolarised\("severity", pos, neg, \{ one: "=", notOne: "!=", many: "in", notMany: "not_in" \}\)/.test(eq),
     "exqlEngine.ts: multi-value severity: shortcut must emit not_in when negated");
-  ok(/catNegated \? "not_or_contains" : "or_contains"/.test(eq),
+  ok(/pushPolarised\("category", pos, neg,\s*\{ one: "contains", notOne: "not_contains", many: "or_contains", notMany: "not_or_contains" \}\)/.test(eq),
     "exqlEngine.ts: multi-value category: shortcut must emit not_or_contains when negated");
-  ok(/levelNegated \? "not_in" : "in"/.test(eq),
+  ok(/pushPolarised\("level", pos, neg, \{ one: "=", notOne: "!=", many: "in", notMany: "not_in" \}\)/.test(eq),
     "exqlEngine.ts: multi-value level: shortcut must emit not_in when negated");
+  // Load-bearing for the above: a negative group must never be merged with a
+  // positive one. `byPolarity` is what keeps them apart.
+  ok(/const byPolarity = \(/.test(eq) && /\(tokenNegated\(m\) \? neg : pos\)\.push/.test(eq),
+    "exqlEngine.ts: shortcut polarity is per-token, not one boolean per field");
   ok(/case "not_or_contains":/.test(eq),
     "exqlEngine.ts: not_or_contains operator must be handled (NULL-inclusive exclude-any) in both SQL and in-memory paths");
 }
@@ -8595,7 +8602,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (no message fallback), and numeric ops must read `Number(raw)` (absent → NaN, not
   // Number("")===0) to match compileRule.
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/const fieldValue = String\(raw \?\? ""\);/.test(rp),
+  // `fieldValue` is now the TRUSTED resolution rather than the bare flat column:
+  // negations that read only the column could not see a structured value and so
+  // matched the very thing they excluded (V88-003). What this pin protects is
+  // unchanged — the value must come from the field, never from log.message.
+  ok(/const negValue = negationValue\(log, cond\.field\);/.test(rp) &&
+     /const fieldValue = negValue;/.test(rp),
     "realtimePipeline.ts: evaluateCondition must resolve String(raw ?? '') — no log.message fallback (matches compileRule)");
   ok(!/String\(raw \?\? log\.message \?\? ""\)/.test(rp),
     "realtimePipeline.ts: evaluateCondition must NOT fall back to log.message for an absent field");
@@ -9228,13 +9240,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Runtime-proven vs live Postgres: NOT user:alice → the bob rows (not alice);
   // NOT action:allow → the deny/block rows (not allow); positive forms unaffected.
   const eng = stripComments(read("server/exqlEngine.ts"));
-  ok(/const userNegated = \/\\bNOT\\s\+user:\/i\.test\(baseSegment\)/.test(eng) &&
-     /operator: userNegated \? "!=" : "="/.test(eng) &&
-     /operator: userNegated \? "not_in" : "in"/.test(eng),
+  // The per-field negation flags these named are gone — polarity is per token now
+  // (V88-002) — but the property is the same and stronger: a NOT-prefixed token
+  // must reach a negated operator, and a positive one beside it must not be
+  // dragged along with it.
+  ok(/emitUser\(pos, false\);/.test(eng) && /emitUser\(neg, true\);/.test(eng) &&
+     /operator: negated \? "!=" : "="/.test(eng) &&
+     /operator: negated \? "not_in" : "in"/.test(eng),
     "exqlEngine.ts: user: shortcut must flip to negated operators under a NOT prefix");
-  ok(/const actionNegated = \/\\bNOT\\s\+action:\/i\.test\(baseSegment\)/.test(eng) &&
-     /operator: actionNegated \? "!=" : "="/.test(eng) &&
-     /operator: actionNegated \? "not_in" : "in"/.test(eng),
+  ok(/pushPolarised\("action", pos, neg, \{ one: "=", notOne: "!=", many: "in", notMany: "not_in" \}\)/.test(eng),
     "exqlEngine.ts: action: shortcut must flip to negated operators under a NOT prefix");
 }
 

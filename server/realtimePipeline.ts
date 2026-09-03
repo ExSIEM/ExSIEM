@@ -392,8 +392,17 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
       const resolved = resolveEntryField(log, field);
       return resolved === "" ? direct : resolved;
     };
-    const lcVal = (log: BatchLogEntry, lc: Record<string, string>): string =>
-      lc[field] ?? (((log as any)[field] == null) ? "" : String((log as any)[field]).toLowerCase());
+    // Negations read the TRUSTED tiers (column → curated ECS path → catalogued
+    // normalized path), never rawPayload or labels. Before this they read the
+    // flat column alone, so an exclusion on a structured field saw nothing and
+    // matched everything it was written to exclude (V88-003). The lowered cache
+    // still short-circuits the nine standard fields.
+    const lcVal = (log: BatchLogEntry, lc: Record<string, string>): string => {
+      const cached = lc[field];
+      if (cached != null && cached !== "") return cached;
+      const v = negationValue(log, field);
+      return v === "" ? "" : v.toLowerCase();
+    };
     const lcValWide = (log: BatchLogEntry, lc: Record<string, string>): string => {
       const cached = lc[field];
       if (cached != null && cached !== "") return cached;
@@ -419,7 +428,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         checks.push((log) => String(rawVal(log) ?? "") === value);
         break;
       case "not_equals":
-        checks.push((log) => String((log as any)[field] ?? "") !== value);
+        checks.push((log) => negationValue(log, field) !== value);
         break;
       case "starts_with":
         checks.push((log, lc) => lcValWide(log, lc).startsWith(cLower));
@@ -459,7 +468,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         const rx = c.regex;
         checks.push((log, lc) => {
           const s = isMsg ? (lc[SEARCHABLE_KEY] ?? String((log as any)[field] ?? ""))
-                          : String((log as any)[field] ?? "");
+                          : negationValue(log, field);
           return !regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s);
         });
         break;
@@ -529,7 +538,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         checks.push((log) => { const v = rawVal(log); return v !== undefined && v !== null && v !== ""; });
         break;
       case "not_exists":
-        checks.push((log) => { const v = (log as any)[field]; return v === undefined || v === null || v === ""; });
+        checks.push((log) => negationValue(log, field) === "");
         break;
       default:
         // An UNRECOGNIZED operator (author typo like "not-contains"/"regexp", or a
@@ -1929,6 +1938,70 @@ function usesNonScalarSemantics(field: string): boolean {
   return NON_SCALAR_CATALOG_FIELDS.has((field || "").toLowerCase());
 }
 
+/**
+ * Resolve a field through the TRUSTED tiers only — for negated operators.
+ *
+ * resolveEntryField walks four tiers: first-class column → curated ECS alias
+ * path → catalogued dotted normalized path → rawPayload key → vendor labels.
+ * Negations used none of them; they read the flat column alone. So an exclusion
+ * written against a structured field saw nothing, concluded the value differed,
+ * and matched: a controlled log carrying Windows event id 4625 only at its
+ * normalized path satisfied `eventId not_equals 4625`, `not_contains 4625` AND
+ * `not_regex 4625` (V88-003). A suppression that cannot suppress is worse than
+ * no suppression — it produces a permanent false-positive stream that looks
+ * like it was already ruled out.
+ *
+ * The reason negations were kept narrow was real and is kept: the LABELS tier
+ * is a residual key/value sweep of whatever the vendor line contained, so an
+ * attacker who can get `user=...` into a log line can invent a key that was
+ * never meant to fill that field. Letting that satisfy a negation would let
+ * log content SUPPRESS an alert — the one direction a detector must never move
+ * in. rawPayload has the same property.
+ *
+ * The tiers above them do not: which normalized path a value lands at is chosen
+ * by the PARSER, not by the line. An attacker can put text in a field; they
+ * cannot invent `process.name` out of a syslog message unless the parser maps
+ * it there. So the split is by TIER, not by polarity — columns and the
+ * catalogued normalized tree serve both, rawPayload and labels serve positives
+ * only.
+ */
+function resolveTrustedEntryField(entry: any, field: string): string {
+  if (!entry || !field) return "";
+  const mapped = normalizeGroupByField(field) ?? field;
+  if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
+    const v = entry[mapped];
+    return v != null && v !== "" ? String(v) : "";
+  }
+  const np = entry.normalizedPayload;
+  const snakeField = field.replace(/([A-Z])/g, "_$1").toLowerCase();
+  for (const path of (ownGet(PAYLOAD_FIELD_PATHS, field) ?? ownGet(PAYLOAD_FIELD_PATHS, mapped)
+                      ?? ownGet(PAYLOAD_FIELD_PATHS, snakeField) ?? [])) {
+    const s = scalarKey(getByPath(np, path));
+    if (s !== "") return s;
+  }
+  if (np && field.indexOf(".") > 0) {
+    const family = field.slice(0, field.indexOf(".")).toLowerCase();
+    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) {
+      const s = scalarKey(getByPath(np, field));
+      if (s !== "") return s;
+    }
+  }
+  // Deliberately stops here. rawPayload and labels are vendor-controlled key
+  // surfaces and are positive-only.
+  return "";
+}
+
+/** The value a NEGATED operator compares against: the flat column if the entry
+ *  carries one, otherwise the trusted resolution. Absence still yields "" — a
+ *  log with no such field genuinely is not the excluded value, and making
+ *  absence fail closed instead would silently stop ~1,750 shipped rules whose
+ *  negations sit beside positive conditions that already scope them. */
+function negationValue(entry: any, field: string): string {
+  const direct = (entry as any)?.[field];
+  if (direct != null && direct !== "") return String(direct);
+  return resolveTrustedEntryField(entry, field);
+}
+
 // Case-folded group/threshold key. Threshold rules count "N events sharing an entity"
 // (user/host/source/…) and the entities we group by are case-INSENSITIVE in AD, DNS and
 // most IdPs — `admin`, `Admin`, `ADMIN` are ONE account. The rule CONDITION matcher
@@ -2278,7 +2351,11 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
   // → spurious offenses with unrelated rows written as evidence. A field:"message"
   // rule already reads message via raw, so removing the fallback is a no-op for it.
   const raw = (log as any)[cond.field];
-  const fieldValue = String(raw ?? "");
+  // Negations compare against the TRUSTED resolution, exactly as compileRule
+  // does — the two must agree or a threshold rule matches once at trigger time
+  // and then counts zero survivors in the window recount.
+  const negValue = negationValue(log, cond.field);
+  const fieldValue = negValue;
   const lower = fieldValue.toLowerCase();
   // POSITIVE operators resolve through the SAME tiers compileRule's rawVal uses
   // (column → ECS alias path → catalogued dotted path → rawPayload key → label).
@@ -2336,7 +2413,7 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), posLower);
     case "not_in_referenceset": return !referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
     case "exists":        return resolvedRaw !== undefined && resolvedRaw !== null && resolvedRaw !== "";
-    case "not_exists":    return raw === undefined || raw === null || raw === "";
+    case "not_exists":    return negValue === "";
     // Unknown operator (author typo / not-yet-wired op) MUST fail closed here to
     // agree with compileRule's default case (which pushes () => false). This
     // interpreted path is the threshold-window recount (fireIfThresholdMet →
