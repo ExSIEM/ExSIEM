@@ -1201,21 +1201,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Batch 73: Insider Threat Indicators ──────────────────────────────────
   {
-    name: "Data Staging Before Departure",
-    description: "Detects data staging patterns consistent with an employee planning to leave.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(data.*stage.*departure|employee.*data.*copy.*resign|bulk.*download.*employee.*leaving|intellectual.*property.*copy.*termination|source.*code.*download.*before.*leave|file.*mass.*copy.*resign.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Insider Threat",
-    alertTitle: "Data Staging Before Employee Departure",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1074"],
-  },
-  {
     name: "After-Hours Admin Activity",
     description: "Detects administrative access or privileged operations outside normal business hours.",
     ruleType: "pattern_match",

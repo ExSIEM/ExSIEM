@@ -16,7 +16,18 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects data staging behavior from employees who have submitted resignation or are on notice period.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(departing.*employee.*data.*copy|resignation.*user.*bulk.*download|offboarding.*employee.*data.*stage|notice.*period.*user.*data.*collect|terminating.*employee.*file.*copy.*anomaly|ex-employee.*data.*exfil)" },
+      // Absorbs `Data Staging Before Departure` -- the same six words
+      // reordered, same technique, same severity, and both all-prose. Between
+      // them they wanted departing, resignation, offboarding, notice period,
+      // terminating, ex-employee, resign, leaving and termination to appear
+      // beside a copy verb in one free-text line. A file server does not know
+      // somebody resigned. What DOES carry that fact is the DLP or UEBA product
+      // that was told: Code42 puts its watchlist type in the event type field,
+      // and every product in this space has a departing-employee or flight-risk
+      // list. So the rule reads a product's own departure tag beside a
+      // data-movement event, in either order, rather than an English sentence
+      // correlating HR with the filesystem.
+      { field: "message", operator: "regex", value: "(?i)((?:departing|resigning|offboard\\w{0,4}|terminat\\w{0,4}|notice[\\s_-]?period|flight[\\s_-]?risk|leaver)[\\s_-]{0,3}(?:employee|user|watchlist|list)?[^\\n]{0,130}(?:\\bupload|\\bdownload|\\bexfil|\\bcopie|\\bcopy\\b|\\bsync\\b|removable|\\bUSB\\b|\\barchiv|\\bzip\\b|\\bfile=)|(?:\\bupload|\\bdownload|\\bexfil|\\bcopie|removable|\\bUSB\\b|\\bfile=)[^\\n]{0,130}(?:departing|resigning|offboard\\w{0,4}|notice[\\s_-]?period|flight[\\s_-]?risk|leaver)[\\s_-]{0,3}(?:employee|user|watchlist))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

@@ -1707,7 +1707,22 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects file writes to common APT staging directories before exfiltration.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file.*write.*\\\\ProgramData\\\\\\w{6,}|file.*stage.*\\\\Temp\\\\\\w{8}|APT.*staging.*directory|file.*collect.*\\\\Users.*Public|exfil.*stage.*hidden.*directory)" },
+      // Three of five branches were verdict relays -- APT.*staging.*directory
+      // and exfil.*stage.*hidden.*directory need the log to have named the
+      // campaign. The other two matched ANY file write into ProgramData or
+      // Temp, which every host does hundreds of times an hour; the threshold of
+      // 10 distinct paths per host was carrying a condition that fires on all
+      // of them, so the counter was measuring ordinary activity. Narrowed to
+      // the artefact staging actually leaves: an archive, dump or blob sitting
+      // in a world-writable directory. Ten distinct ones on a host is
+      // collection; ten temp files is Tuesday. The run between the directory
+      // and the extension excludes DOTS rather than slashes. Excluding slashes
+      // was the first draft and it missed C:\ProgramData\svc\collect-01.7z
+      // outright, because real staging paths have a subdirectory. Excluding
+      // dots instead keeps the property that matters -- the first extension
+      // after the directory is the one matched -- so a .txt in Temp cannot
+      // reach an unrelated .dat later on the same record.
+      { field: "message", operator: "regex", value: "(?i)(?:\\\\ProgramData\\\\|\\\\Users\\\\Public\\\\|\\\\Windows\\\\Tasks\\\\|\\\\Temp\\\\|\\\\AppData\\\\Local\\\\Temp\\\\|/tmp/|/dev/shm/|/var/tmp/)[^\\n.]{0,60}\\.(?:7z|rar|zip|cab|tar|gz|tgz|bz2|bak|dmp|dat|bin|enc)\\b" },
     ],
     ruleLogic: { threshold: 10, groupBy: "host", uniqueField: "file_path" },
     timeWindowMinutes: 30,

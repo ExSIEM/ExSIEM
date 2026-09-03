@@ -1590,4 +1590,13 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1190", desc: "CVSS 9.2 on an internal workstation — the band the old pattern skipped", line: "<14>Aug 31 14:30:02 vuln01 tenable: plugin 55555 CVE-2024-9999 CVSS 9.2 host 10.2.3.9 internal workstation" },
   { technique: "T1078", desc: "Recovery email rewritten during a session Okta flagged as high risk", line: "<134>Aug 31 14:10:05 okta01 system: eventType=user.account.update_profile riskLevel=high behaviors.newDevice=true target=email address changed to attacker@evil.tld actor=bob@corp.com" },
   { technique: "T1078", desc: "MFA method enrolled during an at-risk Entra session", line: "<134>Aug 31 14:10:06 aad01 audit: riskState=atRisk StrongAuthenticationMethod registered for user bob@corp.com - MFA device added" },
+
+  // ── 2.1223.0 — the data-staging cluster ───────────────────────────────
+  // Five rules on staging. A file server does not know somebody resigned; the
+  // DLP product that was told does, and puts it in its event type.
+  { technique: "T1074", desc: "Code42 departing-employee watchlist exfiltration event", line: "<134>Aug 31 15:10:01 dlp01 code42: event_id=C42-9912 type=DEPARTING_EMPLOYEE_EXFIL risk_score=88 user=bob@corp.com file_name=customer-list.xlsx dest=GoogleDrive" },
+  { technique: "T1074", desc: "Departing-employee watchlist alert on a bulk personal-cloud upload", line: "<134>Aug 31 15:10:02 dlp01 incydr: departing employee watchlist alert - user carol@corp.com upload of 412 files to personal Dropbox" },
+  { technique: "T1074.001", desc: "Archive staged in ProgramData under a service subdirectory", line: "<134>Aug 31 15:10:03 win11 sysmon: FileCreate Image: C:\\Windows\\System32\\cmd.exe TargetFilename: C:\\ProgramData\\svc\\collect-01.7z" },
+  { technique: "T1074.001", desc: "Tar archive staged in /dev/shm", line: "<134>Aug 31 15:10:04 lin04 auditd: file created /dev/shm/stage-004.tar.gz by /bin/bash uid=1001" },
+  { technique: "T1560.001", desc: "Password-protected RAR written to a world-writable directory", line: "<134>Aug 31 15:10:05 win11 sysmon: Process Create CommandLine: rar.exe a -hpS3cret C:\\Users\\Public\\out.rar C:\\Users\\bob\\Documents" },
 ];
