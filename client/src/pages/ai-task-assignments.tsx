@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -602,10 +603,10 @@ export default function AiTaskAssignmentsPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation title="AI Task Assignments" icon={Brain} backTo="/ai-models" />
       
-      <div className="container mx-auto px-4 py-8">
+      <PageContainer wide>
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-4">
             <Button variant="ghost" size="sm" data-testid="button-back" onClick={() => window.history.back()}>
@@ -613,11 +614,11 @@ export default function AiTaskAssignmentsPage() {
               AI Models
             </Button>
             <div>
-              <h1 className="text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
+              <h1 className="text-3xl font-bold text-foreground flex items-center gap-3">
                 <Brain className="h-8 w-8 text-purple-600" />
                 AI Task Assignments
               </h1>
-              <p className="text-gray-600 dark:text-gray-300 mt-1">
+              <p className="text-foreground/80 mt-1">
                 Assign different AI models to specific security analysis tasks
               </p>
             </div>
@@ -667,7 +668,7 @@ export default function AiTaskAssignmentsPage() {
                     {budget.used.toLocaleString()} / {budget.limit.toLocaleString()} tokens
                   </span>
                 </div>
-                <div className="h-2 w-full rounded bg-gray-100 dark:bg-gray-800 overflow-hidden">
+                <div className="h-2 w-full rounded bg-muted overflow-hidden">
                   <div
                     className={`h-full ${budget.over ? "bg-red-500" : "bg-purple-500"}`}
                     style={{ width: `${Math.min(100, (budget.used / budget.limit) * 100)}%` }}
@@ -724,7 +725,7 @@ export default function AiTaskAssignmentsPage() {
               <Collapsible key={category} open={isExpanded} onOpenChange={() => toggleCategory(category)}>
                 <Card className="overflow-hidden">
                   <CollapsibleTrigger asChild>
-                    <CardHeader className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+                    <CardHeader className="cursor-pointer hover:bg-muted/50 transition-colors">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-3">
                           {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
@@ -749,12 +750,12 @@ export default function AiTaskAssignmentsPage() {
                           return (
                             <div 
                               key={task.id}
-                              className="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700"
+                              className="flex items-center justify-between p-4 bg-muted rounded-lg border border-border"
                               data-testid={`task-row-${task.id}`}
                             >
                               <div className="flex-1">
                                 <div className="flex items-center gap-2">
-                                  <h4 className="font-medium text-gray-900 dark:text-white">{task.name}</h4>
+                                  <h4 className="font-medium text-foreground">{task.name}</h4>
                                   {assignment?.isEnabled ? (
                                     <CheckCircle className="h-4 w-4 text-green-500" />
                                   ) : assignment ? (
@@ -765,7 +766,7 @@ export default function AiTaskAssignmentsPage() {
                                       <button
                                         type="button"
                                         onClick={() => setDetailsTask(task)}
-                                        className="text-gray-400 hover:text-purple-600 transition-colors"
+                                        className="text-muted-foreground hover:text-purple-600 transition-colors"
                                         aria-label={`What does ${task.name} control?`}
                                         data-testid={`button-task-info-${task.id}`}
                                       >
@@ -778,10 +779,10 @@ export default function AiTaskAssignmentsPage() {
                                     </TooltipContent>
                                   </Tooltip>
                                 </div>
-                                <p className="text-sm text-gray-600 dark:text-gray-400">{task.description}</p>
+                                <p className="text-sm text-muted-foreground">{task.description}</p>
                                 
                                 {assignment && (
-                                  <div className="mt-2 flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
+                                  <div className="mt-2 flex items-center gap-4 text-xs text-muted-foreground">
                                     <span className="flex items-center gap-1">
                                       <Brain className="h-3 w-3" />
                                       Model: {getModelName(assignment.modelId)}
@@ -872,7 +873,7 @@ export default function AiTaskAssignmentsPage() {
             <Activity className="h-8 w-8 animate-spin text-purple-600" />
           </div>
         )}
-      </div>
+      </PageContainer>
 
       <Dialog open={createDialogOpen} onOpenChange={(open) => !open && closeDialog()}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -935,7 +936,7 @@ export default function AiTaskAssignmentsPage() {
                   fallback={1}
                   data-testid="input-priority"
                 />
-                <p className="text-xs text-gray-500 dark:text-gray-400">Higher priority models are used first</p>
+                <p className="text-xs text-muted-foreground">Higher priority models are used first</p>
               </div>
 
               <div className="space-y-2">
@@ -1030,9 +1031,9 @@ export default function AiTaskAssignmentsPage() {
                     <p className="text-xs text-amber-600">No templates available for this task. Use custom prompt instead.</p>
                   )}
                   {selectedTemplate && (
-                    <div className="mt-2 p-3 bg-gray-100 dark:bg-gray-800 rounded-lg border">
-                      <Label className="text-xs text-gray-500 dark:text-gray-400 mb-1 block">Preview:</Label>
-                      <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap max-h-32 overflow-y-auto">
+                    <div className="mt-2 p-3 bg-muted rounded-lg border">
+                      <Label className="text-xs text-muted-foreground mb-1 block">Preview:</Label>
+                      <p className="text-sm text-foreground/80 whitespace-pre-wrap max-h-32 overflow-y-auto">
                         {PROMPT_TEMPLATES[selectedTaskType]?.find(t => t.name === selectedTemplate)?.prompt}
                       </p>
                     </div>
@@ -1050,7 +1051,7 @@ export default function AiTaskAssignmentsPage() {
                     rows={8}
                     data-testid="textarea-system-prompt"
                   />
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                  <p className="text-xs text-muted-foreground">
                     Define how the AI should behave for this specific task. Be specific about the expected output format, analysis depth, and any special considerations.
                   </p>
                 </div>
@@ -1100,7 +1101,7 @@ export default function AiTaskAssignmentsPage() {
           </DialogHeader>
 
           <div className="space-y-3 text-sm">
-            <p className="text-gray-700 dark:text-gray-300">
+            <p className="text-foreground/80">
               {activeDetail?.details || "Controls which AI model handles this task."}
             </p>
             {activeDetail?.unassigned && (

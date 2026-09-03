@@ -164,14 +164,14 @@ export default function SuppressionRules() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Suppression Rules" icon={Filter} />
 
         <div className="container mx-auto py-6 px-4">
           {/* Header */}
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Suppression Rules</h2>
+              <h2 className="text-2xl font-bold text-foreground">Suppression Rules</h2>
               <p className="text-sm text-gray-500 dark:text-gray-400">
                 Manage false-positive suppression and noise reduction rules
               </p>
@@ -300,7 +300,7 @@ export default function SuppressionRules() {
                         </TableCell>
                         <TableCell>
                           {rule.isActive ? (
-                            <Badge className="bg-green-500 text-white">Active</Badge>
+                            <Badge className="bg-green-500 text-zinc-50">Active</Badge>
                           ) : (
                             <Badge variant="secondary">Expired</Badge>
                           )}

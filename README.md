@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1219.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,367 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1222.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,364 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,367 detection rules mapped to MITRE ATT&CK
-(1,289 out-of-box · 47 cloud · 31 AI/MCP), of which **1,346 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,364 detection rules mapped to MITRE ATT&CK
+(1,286 out-of-box · 47 cloud · 31 AI/MCP), of which **1,343 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -170,7 +170,13 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1219.0):** Last release's multiplicity went **up** — 1.43 to 1.44 — when five newly-firing cloud rules landed beside the broader IAM rules that already covered the same events. Reporting that and moving on would have been the easy half. **Three** GCP IAM rules fired on one `SetIamPolicy`, at two severities, saying the same thing; the two survivors now hold **disjoint lanes** (a public principal vs a privileged role granted to a *named* one), and `AWS IAM User Created (Cloud Audit)` existed only because two rules shared a name and one was **suffixed rather than merged** — both fired on one onboarding, one at high and one at medium, disagreeing about how much it mattered. Multiplicity back to **1.43** with coverage up. The multiplicity bench could not gate this: restoring the overlap prints 1.43 either way, because one extra alert among 1,046 detections is below the resolution of a mean printed to two decimals.
+> **Latest (2.1222.0):** CVSS **10.0** — the highest score the scale defines — was not matched. One rule read `CVSS.*[9-9]\.[0-9]`, a character class holding a single digit, so it covered 9.0 through 9.9 and stopped; its near-twin covered 9.5–9.9 and 10.0 but skipped **9.0–9.4**. Between them a 9.2 and a perfect 10 on an internet-facing asset were both invisible. Plus **five** rules on cryptomining, four of them prose — and the two cloud-cryptojacking ones are retired rather than rewritten, because what separates cryptojacking from an ML team's Tuesday is a principal launching GPU capacity it does not normally launch, which is a baseline question and not a pattern one.
+
+> **2.1221.0**: Eight parsers kept the word a product graded a finding with and dropped the number — severity "High" without score 80, level MAJOR without CVSS 10.0. The number is what orders a queue. Box Shield alerts were also attributed to Box Shield's own service account rather than the user they are about, so every one in a tenant named the same robot.
+
+> **2.1220.0** — **the Go fast path invented users the reference parser refused, and the parity gate was built so it could not see it.** `parser-parity` had been red on main on six lines where Go emitted `DOMAIN\\alice` and Node emitted `DOMAIN\alice`. CEF and LEEF both escape a backslash in an extension value, so a Windows principal arrives doubled — and `CORP\\jdoe` and `CORP\jdoe` are **different strings**, so one person lands in storage as two identities: a rule grouped by user counts one principal as two and neither half reaches its threshold, and a search for the account returns half its activity. Node has fixed this since `safeUser()`; **the Go lane had no user normalizer at all**, assigning `kv["suser"]` raw at nine sites. It therefore also skipped the other two things `safeUser` does — trimming, and refusing placeholder principals — so a device writing `suser=-` or `usrName=N/A` had "no user" stored as a **real account** that alerts and dashboards then grouped by. **The corpus only ever exercised the backslash third**, and the gate could not have caught the rest: its comparison required BOTH lanes to be non-empty, which exempted precisely the dangerous direction — the fast path inventing a field the reference withholds. Tightening it surfaced **four more pre-existing divergences on the first run**, two of them real: CloudTrail's `sourceIPAddress` holds a **service DNS name** (`ec2.amazonaws.com`) for service-initiated calls and Go put it in an **IP column**, and a GreyNoise IP-context document — a dossier about an address, not an event — had its `actor` field read as a principal, so **`Mirai` became a user**. Both fixed, plus IP validation on the generic JSON reader; the two that remain are flattened synthetic fixtures and are now **reported rather than silently exempted**. Parity **0 mis-claims over 3,198 corpus lines**, a 26-case Go unit test, four new corpus lines pinning all three thirds. **The page walk is NOT fixed, and a theory about it was tested and discarded rather than shipped:** its stalls looked like the server's singleton engines competing for a two-core runner, two of them on 60-second cycles matching the `~60-75s` period `page-walk.mjs` records in its own comment. Suppressing every one of them, measured end to end on the runner, moved the walk from **28m59s to 28m04s — 3.2%**, and it failed identically. The period matching was a coincidence read as a cause; the change was reverted rather than carried for a gain that fixes nothing. What the numbers do say is that a route costs **~18s on a two-core runner against ~1.1s locally**, which is not the engines. `classifyVisit` and its budgets remain untouched, because a starved renderer and a wedged one look identical and widening them would blind the check.
+
+> **2.1219.0**: Last release's multiplicity went **up** — 1.43 to 1.44 — when five newly-firing cloud rules landed beside the broader IAM rules that already covered the same events. Reporting that and moving on would have been the easy half. **Three** GCP IAM rules fired on one `SetIamPolicy`, at two severities, saying the same thing; the two survivors now hold **disjoint lanes** (a public principal vs a privileged role granted to a *named* one), and `AWS IAM User Created (Cloud Audit)` existed only because two rules shared a name and one was **suffixed rather than merged** — both fired on one onboarding, one at high and one at medium, disagreeing about how much it mattered. Multiplicity back to **1.43** with coverage up. The multiplicity bench could not gate this: restoring the overlap prints 1.43 either way, because one extra alert among 1,046 detections is below the resolution of a mean printed to two decimals.
 
 > **2.1218.0**: Six parsers filled absent fields with a placeholder — `key=?`, `key=unknown`, a Zeek null token of `-` — which reads as an extracted value rather than a missing one. Zeek DNS was the sharp case: where the optional `rtt` column is absent the payload shifts one column left, so the queried domain was replaced by `-` and a malicious-domain lookup arrived as a lookup for nothing.
 
@@ -6311,8 +6317,9 @@ it (pnpm enforces this and tells you to upgrade rather than failing obscurely). 
 > primitives `PageContainer`/`PageHeader` (`client/src/components/layout/`) give
 > migrated pages one canvas and one header row instead of 74 hand-rolled page shells.
 > A **ratchet gate** (`tests/ui-theme-baseline.json`) pins every page's hardcoded-color
-> count: it can only go down, so the remaining page debt cannot silently grow while
-> pages await migration.
+> count at **zero**: the migration is complete (the baseline started at 1,703
+> occurrences across 86 pages and is now empty), so any page that reintroduces a
+> hardcoded dark-only class goes red in CI.
 
 The UI accent (buttons, links, focus rings, active nav, badges, chart accents) is
 driven by a **single source of truth** — an 11-step accent scale — so you can
@@ -6763,7 +6770,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,289 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,286 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6891,7 +6898,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,289 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,286 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7068,7 +7075,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,289 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,286 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **47 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

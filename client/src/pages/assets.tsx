@@ -447,7 +447,7 @@ export default function AssetsPage() {
 
   if (assetsError || segmentsError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <p className="text-red-500 text-lg">Failed to load assets. Please refresh the page.</p>
       </div>
     );
@@ -455,7 +455,7 @@ export default function AssetsPage() {
 
   if (assetsLoading || segmentsLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
+      <div className="p-6">
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div>
@@ -477,7 +477,7 @@ export default function AssetsPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
+      <div className="p-6">
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-4">
@@ -508,7 +508,7 @@ export default function AssetsPage() {
                   {uploadType === 'assets' ? (
                     <div className="text-sm space-y-2">
                       <p className="text-gray-600">Required columns for assets:</p>
-                      <div className="bg-gray-50 dark:bg-gray-800 p-2 rounded text-xs space-y-1">
+                      <div className="bg-muted p-2 rounded text-xs space-y-1">
                         <div><code className="font-semibold">name</code> - Asset name (required)</div>
                         <div><code className="font-semibold">assetType</code> - one of: server, workstation, router, switch, firewall, load_balancer, database, application, iot_device, mobile_device, domain_controller, endpoint, unknown</div>
                         <div><code>ipAddress</code> - IP address</div>
@@ -522,7 +522,7 @@ export default function AssetsPage() {
                   ) : (
                     <div className="text-sm space-y-2">
                       <p className="text-gray-600">Required columns for segments:</p>
-                      <div className="bg-gray-50 dark:bg-gray-800 p-2 rounded text-xs space-y-1">
+                      <div className="bg-muted p-2 rounded text-xs space-y-1">
                         <div><code className="font-semibold">name</code> - Segment name (required)</div>
                         <div><code className="font-semibold">networkRange</code> - CIDR notation (e.g., 192.168.1.0/24)</div>
                         <div><code>segmentType</code> - dmz, internal, guest, production, etc.</div>

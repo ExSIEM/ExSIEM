@@ -14,7 +14,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 // ── Tier badge ────────────────────────────────────────────────────────────────
 
 const TIER_STYLE: Record<string, string> = {
-  cpu_small: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
+  cpu_small: "bg-muted text-muted-foreground",
   gpu_small: "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300",
   gpu_medium: "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300",
   gpu_large: "bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300",
@@ -150,7 +150,7 @@ export default function AiHarnessPage() {
 
   return (
     <RoleGuard minimum="content_developer" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation title="AI Harness" icon={Cpu} />
     <div className="container mx-auto p-6 space-y-6 max-w-7xl">
       <div className="flex items-center justify-between">
@@ -530,7 +530,7 @@ export default function AiHarnessPage() {
                   <div className="flex gap-2 flex-wrap">
                     <Button
                       size="sm"
-                      className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                      className="bg-indigo-600 hover:bg-indigo-700 text-zinc-50"
                       onClick={() => applyMutation.mutate(rec.id)}
                       disabled={applyMutation.isPending}
                       title={isApplicable(rec.recommendationType)

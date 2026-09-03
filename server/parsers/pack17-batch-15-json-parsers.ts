@@ -4241,9 +4241,30 @@ export function parseBoxEvents(obj: any): NormalizedLog | null {
   // file IS the finding, you could see that jane@contoso.com shared something and
   // never what. (The FAILED_LOGIN control worked, which is what hid it: its
   // source is a user object.)
-  const itemName = obj.source?.item_name || obj.source?.name;
+  //
+  // …but a `source` whose own type is "user" is a PRINCIPAL, not an item, and
+  // reading `.name` off it filed a person as the file that was touched: a Box
+  // Shield alert about Jane Smith arrived with fileName="Jane Smith". The
+  // comment above already says only a user object has `.name`; the code then
+  // used it as the item anyway.
+  const srcIsUser = String(obj.source?.type ?? "") === "user";
+  const itemName = obj.source?.item_name || (srcIsUser ? undefined : obj.source?.name);
   const itemType = obj.source?.item_type || obj.source?.type;
   const parent = obj.source?.parent?.name;
+  // On an ordinary Box event `created_by` is the person who acted. On a
+  // SHIELD_ALERT it is Box Shield itself — the service account that raised the
+  // alert — and the user the alert is ABOUT sits in `source`. Reading
+  // created_by there attributed every Shield alert in the tenant to the same
+  // robot, so "who is exfiltrating" returned the detector, and the alerted
+  // user's login reached no field at all.
+  const isShield = /SHIELD_ALERT/i.test(String(obj.event_type));
+  const principal = (isShield && srcIsUser ? obj.source?.login : undefined) || obj.created_by?.login;
+  const shield = obj.additional_details?.shield_alert ?? obj.additional_details?.shield;
+  // `SHIELD_ALERT` is the envelope type. What the alert IS — "Anomalous
+  // Download", "Suspicious Location" — lives in rule_category, and it reached
+  // neither the message nor a field, so every Shield alert read identically.
+  const shieldRule = shield?.rule_category ?? shield?.rule_name ?? shield?.alert_type;
+  const shieldScore = shield?.risk_score ?? shield?.riskScore;
   // An "open" shared link is a public, unauthenticated URL to the object.
   const linkAccess = obj.additional_details?.shared_link?.access
     ?? obj.additional_details?.shared_link_access;
@@ -4254,12 +4275,14 @@ export function parseBoxEvents(obj: any): NormalizedLog | null {
     level: isRisky ? "warn" : publicLink ? "warn" : "info",
     category: "application",
     message: [`${obj.event_type}:`,
+              shieldRule ? `${shieldRule}` : "",
               itemName || "",
               parent ? `in ${parent}` : "",
-              `user=${obj.created_by?.login || ""}`,
+              principal ? `user=${principal}` : "",
+              shieldScore !== undefined && shieldScore !== null ? `risk_score=${shieldScore}` : "",
               linkAccess ? `shared_link_access=${linkAccess}` : ""].filter(Boolean).join(" ").substring(0, 400),
     sourceIp: safeIp(obj.ip_address),
-    user: safeUser(obj.created_by?.login),
+    user: safeUser(principal),
     // The Slack and Dropbox parsers keep the event type as the action; this one
     // overwrote it with allow/deny, so no rule could key on the SHARE itself and
     // an open public link to Q3-Forecast-FINAL.xlsx was field-for-field identical
@@ -4269,6 +4292,8 @@ export function parseBoxEvents(obj: any): NormalizedLog | null {
       ...(itemName ? { fileName: String(itemName).slice(0, 300) } : {}),
       ...(itemType ? { targetClass: String(itemType) } : {}),
       ...(linkAccess ? { sharedLinkAccess: String(linkAccess) } : {}),
+      ...(shieldRule ? { findingType: String(shieldRule).slice(0, 96) } : {}),
+      ...(shieldScore !== undefined && shieldScore !== null ? { riskScore: String(shieldScore) } : {}),
       outcome: isRisky ? "failure" : "success",
     },
     rawLine: JSON.stringify(obj).substring(0, 500),

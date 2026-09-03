@@ -12344,8 +12344,25 @@ Be specific, actionable, and concise. Use security terminology.`;
             return res.status(403).json({ message: "Tenant context required" });
           }
         }
-        const artifacts = await storage.getAllArtifacts(tenantId);
-        res.json(artifacts);
+        // Paged mode (?limit= / ?offset=): envelope with rows + tenant-wide
+        // aggregate stats, so the Artifacts page can walk past the first 2000
+        // rows and show true totals. The bare-array response (no params) is
+        // kept byte-compatible for existing API consumers — it remains the
+        // newest 2000. NaN guard mirrors the ueba-profiles limit line: `|| 500`
+        // must sit AFTER parseInt so ?limit=abc falls back instead of binding
+        // NaN into SQL LIMIT.
+        const paged = req.query.limit !== undefined || req.query.offset !== undefined;
+        if (!paged) {
+          const artifacts = await storage.getAllArtifacts(tenantId);
+          return res.json(artifacts);
+        }
+        const limit = Math.min(Math.max(parseInt(req.query.limit as string || "500", 10) || 500, 1), 2000);
+        const offset = Math.max(parseInt(req.query.offset as string || "0", 10) || 0, 0);
+        const [artifacts, stats] = await Promise.all([
+          storage.getAllArtifacts(tenantId, { limit, offset }),
+          storage.getArtifactStats(tenantId),
+        ]);
+        res.json({ artifacts, total: stats.total, limit, offset, stats });
       }
     } catch (error: any) {
       routeLog.error(`Error fetching offense artifacts: ${error?.message ?? String(error)}`, { stack: error?.stack });

@@ -930,11 +930,22 @@ export function parseCode42IncydrJson(obj: any): NormalizedLog | null {
     source: "code42-incydr",
     level: score >= 80 ? "error" : score >= 50 ? "warn" : "info",
     category: "dlp",
+    // Incydr's riskScore is the product's whole triage model — it is what an
+    // analyst sorts the queue by — and it decided `level` here while reaching
+    // no output field at all. Two exfiltration events at 88 and 81 both land on
+    // "error" and were then indistinguishable, so the ranking the product exists
+    // to provide could not be reconstructed downstream.
     message: [`[Code42] ${obj.type || "event"}`,
               obj.eventId ? `id=${obj.eventId}` : "", userEmail ? `user=${userEmail}` : "",
-              fileName ? `file=${fileName}` : "", dest ? `dest=${dest}` : ""].filter(Boolean).join(" "),
+              fileName ? `file=${fileName}` : "", dest ? `dest=${dest}` : "",
+              Number.isFinite(score) && score > 0 ? `riskScore=${score}` : ""].filter(Boolean).join(" "),
     user: safeUser(userEmail),
     action: /exfiltration|upload|sync/i.test(obj.type || "") ? "deny" : "allow",
+    fields: {
+      ...(fileName ? { fileName: String(fileName).slice(0, 300) } : {}),
+      ...(Number.isFinite(score) && score > 0 ? { riskScore: String(score) } : {}),
+      ...(dest ? { targetObject: String(dest).slice(0, 128) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "code42-incydr-json",
   };

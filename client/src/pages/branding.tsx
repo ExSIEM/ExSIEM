@@ -96,13 +96,13 @@ export default function BrandingPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
+      <div className="p-6">
         <div className="max-w-4xl mx-auto space-y-6">
           {/* Header */}
           <div className="flex items-center gap-3">
             <Paintbrush className="h-6 w-6 text-sky-400" />
             <div>
-              <h1 className="text-xl font-bold text-gray-900 dark:text-white">Branding Settings</h1>
+              <h1 className="text-xl font-bold text-foreground">Branding Settings</h1>
               <p className="text-sm text-gray-500 dark:text-gray-400">
                 Customize your tenant's appearance and white-label settings
               </p>
@@ -274,7 +274,7 @@ export default function BrandingPage() {
                     <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                       Sidebar Logo
                     </p>
-                    <div className="flex items-center h-12 px-4 gap-2 rounded bg-[#080d1c] border border-white/10">
+                    <div className="flex items-center h-12 px-4 gap-2 rounded bg-sidebar border border-sidebar-border">
                       {form.logoUrl ? (
                         <img
                           src={form.logoUrl}
@@ -290,7 +290,7 @@ export default function BrandingPage() {
                             className="h-5 w-5 rounded-sm flex items-center justify-center shrink-0"
                             style={{ backgroundColor: form.primaryColor ?? "#3b82f6" }}
                           >
-                            <span className="text-white text-[8px] font-bold">
+                            <span className="text-zinc-50 text-[8px] font-bold">
                               {(form.companyName?.trim() || "E").charAt(0).toUpperCase()}
                             </span>
                           </div>
@@ -348,7 +348,7 @@ export default function BrandingPage() {
                       <button
                         type="button"
                         onClick={() => toast({ title: "Preview only", description: "Live preview of your primary color — nothing is saved." })}
-                        className="px-3 py-1.5 rounded text-xs font-medium text-white transition-opacity"
+                        className="px-3 py-1.5 rounded text-xs font-medium text-zinc-50 transition-opacity"
                         style={{ backgroundColor: form.primaryColor ?? "#3b82f6" }}
                       >
                         Primary Button
@@ -356,7 +356,7 @@ export default function BrandingPage() {
                       <button
                         type="button"
                         onClick={() => toast({ title: "Preview only", description: "Live preview of your accent color — nothing is saved." })}
-                        className="px-3 py-1.5 rounded text-xs font-medium text-white transition-opacity"
+                        className="px-3 py-1.5 rounded text-xs font-medium text-zinc-50 transition-opacity"
                         style={{ backgroundColor: form.accentColor ?? "#10b981" }}
                       >
                         Accent Button

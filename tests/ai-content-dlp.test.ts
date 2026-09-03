@@ -150,6 +150,27 @@ function main(): void {
       ok(!evaluate({ message: byUser.message, category: "general" }),
         "…and the same message under a non-AI category does not, so the category condition is load-bearing");
     }
+    // The ASSISTANT-direction twin, gated the same way and for the same reason:
+    // it is critical, it reads the same ingest, and no scenario in the efficacy
+    // suite can reach it either. A model echoing a key back into a chat is a
+    // different incident from a person pasting one in — the credential is
+    // already in the transcript and the fix is rotation plus finding out where
+    // the model read it — so the two rules must not fire on each other's event.
+    const echoRule = ALL_AI_SECURITY_RULES.find(
+      (r: any) => r.name === "AI Response Contained Credential Material");
+    ok(!!echoRule, "the AI credential-echo rule is still shipped and was found by name");
+    if (echoRule) {
+      const evalEcho = (ev: { message: string; category: string }) =>
+        (echoRule as any).conditions.every((c: any) => {
+          const hay = c.field === "category" ? ev.category : ev.message;
+          const re = new RegExp(String(c.value).replace(/^\(\?i\)/, ""), "i");
+          return c.operator === "not_regex" ? !re.test(hay) : re.test(hay);
+        });
+      ok(evalEcho({ message: byModel.message, category: byModel.category }),
+        "a model echoing an AWS key MATCHES the credential-echo rule end to end");
+      ok(!evalEcho({ message: byUser.message, category: byUser.category }),
+        "…and a USER paste does not, so the two directions stay separate incidents");
+    }
   }
 
   console.log("\n═══════════════════════════════════════════════════");

@@ -10,6 +10,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Search, Play, Clock, HelpCircle, Terminal, BarChart3,
   ChevronRight, ChevronDown, Loader2, AlertTriangle, Zap,
@@ -70,7 +71,7 @@ const CATEGORY_META: Record<string, { icon: React.ElementType; color: string }> 
   "Detection Engineering": { icon: FileCode,  color: "text-emerald-400" },
   "IOC / Threat Intel":    { icon: Database,  color: "text-orange-400" },
   "Infrastructure":        { icon: Server,    color: "text-blue-400" },
-  "Compliance":            { icon: Layers,    color: "text-slate-400" },
+  "Compliance":            { icon: Layers,    color: "text-muted-foreground" },
   "Lateral Movement":      { icon: Activity,  color: "text-pink-400" },
   "Persistence":           { icon: Lock,      color: "text-yellow-400" },
   "Exfiltration":          { icon: Globe,     color: "text-rose-400" },
@@ -91,19 +92,19 @@ const CATEGORY_META: Record<string, { icon: React.ElementType; color: string }> 
   "API Security":          { icon: Globe,     color: "text-sky-500" },
   "DLP":                   { icon: Shield,    color: "text-rose-500" },
   "NetFlow":               { icon: Network,   color: "text-indigo-400" },
-  "CDN":                   { icon: Globe,     color: "text-slate-500 dark:text-slate-400" },
-  "Audit":                 { icon: Layers,    color: "text-gray-400" },
+  "CDN":                   { icon: Globe,     color: "text-muted-foreground" },
+  "Audit":                 { icon: Layers,    color: "text-muted-foreground" },
   "Field Transform":       { icon: Activity,  color: "text-emerald-500" },
   "Risk Scoring":          { icon: BarChart3, color: "text-red-500" },
   "Sigma / ATT&CK":        { icon: FileCode,  color: "text-purple-500" },
   "Threat Actor":          { icon: Bug,       color: "text-red-600" },
   "Application":           { icon: Server,    color: "text-lime-400" },
-  "cdn":                   { icon: Globe,     color: "text-slate-500 dark:text-slate-400" },
+  "cdn":                   { icon: Globe,     color: "text-muted-foreground" },
   "Session Analysis":      { icon: Activity,  color: "text-cyan-400" },
   "Sequence Detection":    { icon: Search,    color: "text-fuchsia-500" },
   "Multi-Field Analytics": { icon: BarChart3, color: "text-violet-400" },
   "Eval Expressions":      { icon: FileCode,  color: "text-lime-500" },
-  "Tenant Management":     { icon: Layers,    color: "text-slate-300" },
+  "Tenant Management":     { icon: Layers,    color: "text-foreground/80" },
 };
 
 // ── severity coloring ──────────────────────────────────────────────────────
@@ -113,9 +114,9 @@ function severityClass(val: string): string {
   if (v === "critical" || v === "error")   return "text-red-400 bg-red-500/10 border border-red-500/20";
   if (v === "high" || v === "warn")        return "text-amber-400 bg-amber-500/10 border border-amber-500/20";
   if (v === "medium" || v === "info")      return "text-cyan-400 bg-cyan-500/10 border border-cyan-500/20";
-  if (v === "low" || v === "informational") return "text-slate-400 bg-slate-500/10 border border-slate-500/20";
+  if (v === "low" || v === "informational") return "text-muted-foreground bg-muted/50 border border-border";
   if (v === "true" || v === "active" || v === "open") return "text-emerald-400 bg-emerald-500/10 border border-emerald-500/20";
-  if (v === "false" || v === "inactive" || v === "closed") return "text-slate-500 dark:text-slate-400 bg-slate-600/10 border border-slate-600/20";
+  if (v === "false" || v === "inactive" || v === "closed") return "text-muted-foreground bg-muted/40 border border-border";
   return "";
 }
 
@@ -205,10 +206,10 @@ const ResultsTable = React.memo(function ResultsTable({
     <div className="overflow-x-auto">
       <table className="w-full text-xs">
         <thead>
-          <tr className="bg-[#080d1c] border-b border-slate-700/50">
-            <th className="text-left px-2 py-2 font-medium text-slate-500 dark:text-slate-400 w-8">#</th>
+          <tr className="bg-muted/60 border-b border-border">
+            <th className="text-left px-2 py-2 font-medium text-muted-foreground w-8">#</th>
             {(showAllColumns ? result.columns : result.columns.slice(0, COLUMN_PREVIEW)).map(col => (
-              <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
+              <th key={col} className="text-left px-2 py-2 font-medium text-muted-foreground whitespace-nowrap">
                 {col}
               </th>
             ))}
@@ -221,7 +222,7 @@ const ResultsTable = React.memo(function ResultsTable({
                   title={showAllColumns
                     ? "Show only the first columns"
                     : `Show the remaining ${result.columns.length - COLUMN_PREVIEW} columns`}
-                  className="text-slate-400 hover:text-cyan-400 underline decoration-dotted underline-offset-2 font-medium transition-colors"
+                  className="text-muted-foreground hover:text-cyan-400 underline decoration-dotted underline-offset-2 font-medium transition-colors"
                   data-testid="button-toggle-columns"
                 >
                   {showAllColumns
@@ -236,14 +237,14 @@ const ResultsTable = React.memo(function ResultsTable({
           {result.rows.slice(0, 200).map((row, i) => (
             <React.Fragment key={i}>
               <tr
-                className={`border-b border-slate-700/30 cursor-pointer transition-colors ${
+                className={`border-b border-border/50 cursor-pointer transition-colors ${
                   expandedRow === i
                     ? "bg-cyan-500/5 border-cyan-500/20"
-                    : "hover:bg-slate-700/20"
+                    : "hover:bg-muted/40"
                 }`}
                 onClick={() => onToggleRow(i)}
               >
-                <td className="px-2 py-1.5 text-slate-600 font-mono w-8">
+                <td className="px-2 py-1.5 text-muted-foreground/70 font-mono w-8">
                   {expandedRow === i
                     ? <ChevronUp className="h-3 w-3 text-cyan-400" />
                     : <ChevronRight className="h-3 w-3" />
@@ -256,14 +257,14 @@ const ResultsTable = React.memo(function ResultsTable({
                       {isBadge && badgeClass ? (
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badgeClass}`}>{display}</span>
                       ) : (
-                        <span className="text-slate-300">{display}</span>
+                        <span className="text-foreground/80">{display}</span>
                       )}
                     </td>
                   );
                 })}
               </tr>
               {expandedRow === i && (
-                <tr key={`${i}-expand`} className="bg-[#080d1c] border-b border-cyan-500/20">
+                <tr key={`${i}-expand`} className="bg-muted/40 border-b border-cyan-500/20">
                   <td
                     colSpan={(showAllColumns ? result.columns.length : Math.min(result.columns.length, COLUMN_PREVIEW))
                       + (result.columns.length > COLUMN_PREVIEW ? 1 : 0) + 1}
@@ -273,12 +274,12 @@ const ResultsTable = React.memo(function ResultsTable({
                       <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
                       <button
                         onClick={() => copyText(JSON.stringify(row, null, 2))}
-                        className="text-slate-500 dark:text-slate-400 hover:text-cyan-400 text-xs flex items-center gap-1"
+                        className="text-muted-foreground hover:text-cyan-400 text-xs flex items-center gap-1"
                       >
                         <Copy className="h-3 w-3" /> Copy JSON
                       </button>
                     </div>
-                    <pre className="text-xs font-mono text-slate-300 bg-[#070b14] rounded p-3 overflow-x-auto max-h-64 whitespace-pre-wrap">
+                    <pre className="text-xs font-mono text-sidebar-foreground/80 bg-sidebar rounded p-3 overflow-x-auto max-h-64 whitespace-pre-wrap">
                       {JSON.stringify(row, null, 2)}
                     </pre>
                   </td>
@@ -289,7 +290,7 @@ const ResultsTable = React.memo(function ResultsTable({
         </tbody>
       </table>
       {result.rows.length === 0 && (
-        <div className="py-12 text-center text-slate-500 dark:text-slate-400 text-sm">
+        <div className="py-12 text-center text-muted-foreground text-sm">
           No results matched your query.
         </div>
       )}
@@ -297,7 +298,7 @@ const ResultsTable = React.memo(function ResultsTable({
           hides paging exactly when there is more to page through. */}
       {(result.totalCount > PAGE_SIZE
         || (result.plan?.totalCountIsLowerBound && result.rows.length >= PAGE_SIZE)) && (
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 py-3 px-4 border-t border-slate-700/30">
+        <div className="flex items-center justify-between text-xs text-muted-foreground py-3 px-4 border-t border-border/50">
           <span>
             Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{result.totalCount.toLocaleString()} results
           </span>
@@ -305,9 +306,9 @@ const ResultsTable = React.memo(function ResultsTable({
             <button
               onClick={onPrevPage}
               disabled={offset === 0 || isPending}
-              className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              className="px-3 py-1 rounded border border-border hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >← Prev</button>
-            <span className="text-slate-600">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
+            <span className="text-muted-foreground/70">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
             <button
               onClick={onNextPage}
               // With a lower-bound total, `offset + rows >= totalCount`
@@ -317,7 +318,7 @@ const ResultsTable = React.memo(function ResultsTable({
               disabled={isPending || (result.plan?.totalCountIsLowerBound
                 ? result.rows.length < PAGE_SIZE
                 : offset + result.rows.length >= result.totalCount)}
-              className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              className="px-3 py-1 rounded border border-border hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >Next →</button>
           </div>
         </div>
@@ -458,10 +459,10 @@ export default function ExQLExplorer() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-white dark:bg-[#070b14] text-gray-800 dark:text-slate-200">
+      <div>
         <SIEMNavigation title="ExQL Query Explorer" />
 
-        <div className="max-w-screen-2xl mx-auto py-4 px-4 space-y-3">
+        <PageContainer className="max-w-screen-2xl py-4 space-y-3">
           {syntaxError && (
             <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
               Failed to load query syntax data. Please refresh the page.
@@ -469,7 +470,7 @@ export default function ExQLExplorer() {
           )}
 
           {/* ── Query Input ─────────────────────────────────────────────── */}
-          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
+          <div className="bg-card border border-border rounded-lg p-4">
             <div className="flex items-start gap-3">
               <Terminal className="h-5 w-5 text-cyan-400 mt-2.5 shrink-0" />
               <div className="flex-1 space-y-2">
@@ -480,23 +481,23 @@ export default function ExQLExplorer() {
                   onKeyDown={handleKeyDown}
                   placeholder="source=firewall action=block last 1h | count by sourceIp | head 20"
                   maxLength={8000}
-                  className="font-mono text-sm min-h-[72px] resize-none bg-[#080d1c] border-slate-600/50
-                             focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-slate-100
-                             placeholder:text-slate-600"
+                  className="font-mono text-sm min-h-[72px] resize-none border-border
+                             focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-foreground
+                             placeholder:text-muted-foreground/60"
                   rows={3}
                 />
                 <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                    <kbd className="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 font-mono text-[10px]">Ctrl+Enter</kbd>
+                  <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                    <kbd className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono text-[10px]">Ctrl+Enter</kbd>
                     <span>to run</span>
-                    <span className="text-slate-600">•</span>
+                    <span className="text-muted-foreground/70">•</span>
                     <button onClick={() => setShowHelp(!showHelp)} className="flex items-center gap-1 hover:text-cyan-400 transition-colors">
                       <HelpCircle className="h-3 w-3" />
                       {showHelp ? "Hide" : "Syntax"} help
                     </button>
                     {query && (
                       <>
-                        <span className="text-slate-600">•</span>
+                        <span className="text-muted-foreground/70">•</span>
                         <button onClick={() => setQuery("")} className="hover:text-red-400 transition-colors flex items-center gap-1">
                           <X className="h-3 w-3" /> Clear
                         </button>
@@ -511,11 +512,11 @@ export default function ExQLExplorer() {
                   <div className="flex items-center gap-2">
                     {result?.success && (
                       <>
-                        <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
+                        <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-cyan-400"
                           onClick={() => exportCSV(result)}>
                           <Download className="h-3.5 w-3.5 mr-1" /> CSV
                         </Button>
-                        <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
+                        <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-cyan-400"
                           onClick={() => exportJSON(result)}>
                           <Download className="h-3.5 w-3.5 mr-1" /> JSON
                         </Button>
@@ -541,21 +542,21 @@ export default function ExQLExplorer() {
 
           {/* ── Syntax Help ─────────────────────────────────────────────── */}
           {showHelp && syntax && (
-            <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-4">
+            <div className="bg-card border border-border rounded-lg p-4 space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
                   <BookOpen className="h-4 w-4 text-cyan-400" /> ExQL Syntax Reference v{syntax.version}
                 </h3>
-                <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-slate-500 dark:text-slate-400 hover:text-slate-300"
+                <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-muted-foreground hover:text-foreground/80"
                   aria-label="Close syntax reference"
                   onClick={() => setShowHelp(false)}><X className="h-3.5 w-3.5" /></Button>
               </div>
 
               <Tabs defaultValue="shortcuts">
-                <TabsList className="bg-slate-800/50 border border-slate-700/50 h-8">
+                <TabsList className="bg-muted border border-border h-8">
                   {["shortcuts", "pipes", "sources", "operators"].map(t => (
                     <TabsTrigger key={t} value={t}
-                      className="text-xs capitalize text-slate-400 data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400 h-7">
+                      className="text-xs capitalize text-muted-foreground data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400 h-7">
                       {t}
                     </TabsTrigger>
                   ))}
@@ -565,7 +566,7 @@ export default function ExQLExplorer() {
                   {(syntax.shortcuts ?? []).map(s => (
                     <div key={s.shortcut} className="flex gap-2 text-xs">
                       <code className="font-mono text-cyan-400 shrink-0 min-w-[160px]">{s.shortcut}</code>
-                      <span className="text-slate-500 dark:text-slate-400">{s.description}</span>
+                      <span className="text-muted-foreground">{s.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -574,7 +575,7 @@ export default function ExQLExplorer() {
                   {(syntax.pipes ?? []).map(p => (
                     <div key={p.name} className="flex gap-3 text-xs">
                       <code className="font-mono text-emerald-400 shrink-0 w-[280px]">{p.syntax}</code>
-                      <span className="text-slate-500 dark:text-slate-400">— {p.description}</span>
+                      <span className="text-muted-foreground">— {p.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -583,7 +584,7 @@ export default function ExQLExplorer() {
                   {(syntax.sources ?? []).map(s => (
                     <div key={s.source} className="flex gap-2 text-xs">
                       <code className="font-mono text-violet-400 shrink-0 min-w-[140px]">{s.source}</code>
-                      <span className="text-slate-500 dark:text-slate-400">{s.description}</span>
+                      <span className="text-muted-foreground">{s.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -592,7 +593,7 @@ export default function ExQLExplorer() {
                   {(syntax.operators ?? []).map(o => (
                     <div key={o.op} className="flex gap-2 text-xs">
                       <code className="font-mono text-amber-400 shrink-0 min-w-[120px]">{o.op}</code>
-                      <span className="text-slate-500 dark:text-slate-400">— {o.description}</span>
+                      <span className="text-muted-foreground">— {o.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -601,9 +602,9 @@ export default function ExQLExplorer() {
           )}
 
           {/* ── Query Templates ──────────────────────────────────────────── */}
-          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-3">
+          <div className="bg-card border border-border rounded-lg p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-300 flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground/80 flex items-center gap-2">
                 <Zap className="h-4 w-4 text-amber-400" /> Query Templates
               </h3>
               <div className="flex gap-1.5 flex-wrap">
@@ -611,8 +612,8 @@ export default function ExQLExplorer() {
                   onClick={() => setActiveCategory(null)}
                   className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
                     activeCategory === null
-                      ? "bg-slate-600/60 text-slate-200"
-                      : "text-slate-500 dark:text-slate-400 hover:text-slate-300"
+                      ? "bg-muted text-foreground"
+                      : "text-muted-foreground hover:text-foreground/80"
                   }`}
                 >All</button>
                 {categories.map(cat => {
@@ -624,11 +625,11 @@ export default function ExQLExplorer() {
                       onClick={() => setActiveCategory(activeCategory === cat ? null : cat)}
                       className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] transition-colors ${
                         activeCategory === cat
-                          ? "bg-slate-600/60 text-slate-200"
-                          : "text-slate-500 dark:text-slate-400 hover:text-slate-300"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:text-foreground/80"
                       }`}
                     >
-                      <Icon className={`h-3 w-3 ${meta?.color ?? "text-slate-400"}`} />
+                      <Icon className={`h-3 w-3 ${meta?.color ?? "text-muted-foreground"}`} />
                       {cat}
                     </button>
                   );
@@ -644,23 +645,23 @@ export default function ExQLExplorer() {
                   <button
                     key={ex.query}
                     onClick={() => loadQuery(ex.query)}
-                    className="text-left p-2.5 rounded border border-slate-700/50 hover:border-cyan-500/30
+                    className="text-left p-2.5 rounded border border-border hover:border-cyan-500/30
                                hover:bg-cyan-500/5 transition-all group"
                   >
                     <div className="flex items-start justify-between gap-2 mb-1">
-                      <div className={`flex items-center gap-1 text-[10px] ${meta?.color ?? "text-slate-400"}`}>
+                      <div className={`flex items-center gap-1 text-[10px] ${meta?.color ?? "text-muted-foreground"}`}>
                         <Icon className="h-3 w-3 shrink-0" /> {ex.category}
                       </div>
                       <button
                         onClick={e => { e.stopPropagation(); copyQuery(ex.query); }}
-                        className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-500 dark:text-slate-400 hover:text-cyan-400"
+                        className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-cyan-400"
                         title="Copy query"
                       >
                         {copiedQuery === ex.query ? <ChevronDown className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                       </button>
                     </div>
                     <code className="text-[11px] font-mono text-cyan-300 block truncate">{ex.query}</code>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-tight">{ex.description}</p>
+                    <p className="text-[10px] text-muted-foreground mt-0.5 leading-tight">{ex.description}</p>
                   </button>
                 );
               })}
@@ -669,15 +670,15 @@ export default function ExQLExplorer() {
 
           {/* ── Results ─────────────────────────────────────────────────── */}
           {result && (
-            <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg overflow-hidden">
+            <div className="bg-card border border-border rounded-lg overflow-hidden">
               {/* Result header */}
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-700/50">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-border">
                 <div className="flex items-center gap-3">
                   {result.success ? (
                     <>
                       <Zap className="h-4 w-4 text-cyan-400" />
                       <span
-                        className="text-sm font-medium text-slate-200"
+                        className="text-sm font-medium text-foreground"
                         title={result.plan?.totalCountIsLowerBound ? result.plan.reason : undefined}
                       >
                         {result.plan?.totalCountIsLowerBound && "at least "}
@@ -693,7 +694,7 @@ export default function ExQLExplorer() {
                         </span>
                       )}
                       {result.rows.length < result.totalCount && (
-                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                        <span className="text-xs text-muted-foreground">
                           (showing {result.rows.length.toLocaleString()})
                         </span>
                       )}
@@ -705,11 +706,11 @@ export default function ExQLExplorer() {
                     </>
                   )}
                 </div>
-                <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
                   <Clock className="h-3 w-3" />
                   <span>{result.executionMs ?? 0}ms</span>
                   {(result.columns ?? []).length > 0 && (
-                    <span className="text-slate-600">• {(result.columns ?? []).length} col{(result.columns ?? []).length !== 1 ? "s" : ""}</span>
+                    <span className="text-muted-foreground/70">• {(result.columns ?? []).length} col{(result.columns ?? []).length !== 1 ? "s" : ""}</span>
                   )}
                 </div>
               </div>
@@ -736,7 +737,7 @@ export default function ExQLExplorer() {
               ) : result.aggregation ? (
                 /* ── Aggregation bar chart ── */
                 <div className="p-4 space-y-2">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                  <p className="text-xs text-muted-foreground mb-3">
                     Grouped by <span className="text-cyan-400 font-mono">{result.aggregation.groupBy}</span>
                     {" · "}{Object.keys(result.aggregation.values).length} groups
                   </p>
@@ -753,12 +754,12 @@ export default function ExQLExplorer() {
                       const bar = COLORS[i % COLORS.length];
                       return (
                         <div key={key} className="flex items-center gap-3 text-xs">
-                          <span className="w-44 truncate font-mono text-slate-300 shrink-0">{key || "(empty)"}</span>
-                          <div className="flex-1 bg-slate-800 rounded h-5 overflow-hidden">
+                          <span className="w-44 truncate font-mono text-foreground/80 shrink-0">{key || "(empty)"}</span>
+                          <div className="flex-1 bg-muted rounded h-5 overflow-hidden">
                             <div className={`h-full ${bar} rounded opacity-70`} style={{ width: `${pct}%` }} />
                           </div>
-                          <span className="w-16 text-right font-mono text-slate-400 shrink-0">{count.toLocaleString()}</span>
-                          <span className="w-10 text-right text-slate-600 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
+                          <span className="w-16 text-right font-mono text-muted-foreground shrink-0">{count.toLocaleString()}</span>
+                          <span className="w-10 text-right text-muted-foreground/70 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
                         </div>
                       );
                     });
@@ -784,14 +785,14 @@ export default function ExQLExplorer() {
 
           {/* ── Bottom tabs: History & Bookmarks ────────────────────────── */}
           {history.length > 0 && (
-            <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
+            <div className="bg-card border border-border rounded-lg p-4">
               <div className="flex items-center gap-2 mb-3">
-                <Clock className="h-4 w-4 text-slate-400" />
-                <span className="text-sm font-medium text-slate-300">Recent Queries</span>
-                <span className="text-xs text-slate-600">({history.length})</span>
+                <Clock className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm font-medium text-foreground/80">Recent Queries</span>
+                <span className="text-xs text-muted-foreground/70">({history.length})</span>
                 <button
                   onClick={() => setHistory([])}
-                  className="ml-auto text-xs text-slate-600 hover:text-red-400 transition-colors"
+                  className="ml-auto text-xs text-muted-foreground/70 hover:text-red-400 transition-colors"
                 >Clear</button>
               </div>
               <div className="space-y-1 max-h-48 overflow-y-auto">
@@ -799,22 +800,22 @@ export default function ExQLExplorer() {
                   <div key={`${i}-${h.slice(0, 30)}`} className="flex items-center gap-2 group">
                     <button
                       onClick={() => { setOffset(0); setQuery(h); executeMutation.mutate({ q: h, off: 0 }); }}
-                      className="flex-1 text-left py-1 px-2 rounded text-xs font-mono hover:bg-slate-700/30
-                                 flex items-center gap-2 text-slate-400 hover:text-cyan-300 transition-colors"
+                      className="flex-1 text-left py-1 px-2 rounded text-xs font-mono hover:bg-muted/40
+                                 flex items-center gap-2 text-muted-foreground hover:text-cyan-300 transition-colors"
                     >
                       <ChevronRight className="h-3 w-3 text-cyan-600 shrink-0" />
                       <span className="truncate">{h}</span>
                     </button>
                     <button
                       onClick={() => copyQuery(h)}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 dark:text-slate-400 hover:text-cyan-400 transition-all"
+                      className="opacity-0 group-hover:opacity-100 p-1 text-muted-foreground hover:text-cyan-400 transition-all"
                       title="Copy"
                     >
                       {copiedQuery === h ? <Zap className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                     </button>
                     <button
                       onClick={() => loadQuery(h)}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 dark:text-slate-400 hover:text-amber-400 transition-all"
+                      className="opacity-0 group-hover:opacity-100 p-1 text-muted-foreground hover:text-amber-400 transition-all"
                       title="Load without running"
                     >
                       <Bookmark className="h-3 w-3" />
@@ -825,7 +826,7 @@ export default function ExQLExplorer() {
             </div>
           )}
 
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );

@@ -1431,11 +1431,20 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Threat Detection - Cloud Native ──────────────────────────────────────
   {
-    name: "AWS GuardDuty Finding - Cryptocurrency Mining",
+    name: "Cloud Provider Cryptomining Finding",
     description: "Detects AWS GuardDuty findings related to cryptocurrency mining activity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GuardDuty.*CryptoCurrency.*Mining|AWS.*GuardDuty.*bitcoin.*mine|GuardDuty.*finding.*mining.*pool|AWS.*GuardDuty.*Unauthori[sz]edAccess.*cryptominer|GuardDuty.*CryptoCurrency)" },
+      // Renamed and rewritten. Every branch was prose needing GuardDuty and
+      // CryptoCurrency and Mining as separate words in one line; GuardDuty does
+      // not write English, it writes a finding TYPE --
+      // CryptoCurrency:EC2/BitcoinTool.B!DNS -- and that string is the whole
+      // detection. Broadened to the other two providers at the same time,
+      // because the lane this rule occupies is a PROVIDER'S OWN VERDICT about
+      // mining, and Defender and Security Command Center both emit one. The
+      // miner itself, wherever it runs including inside a cloud VM, belongs to
+      // `Cryptomining Activity`.
+      { field: "message", operator: "regex", value: "(?i)(CryptoCurrency:(?:EC2|Lambda|ECS|EKS|Runtime|Kubernetes|S3)/[A-Za-z]{0,20}(?:BitcoinTool|CryptoMiner)|\\bBitcoinTool\\.[A-Z]\\b|Digital\\s+currency\\s+mining|(?:Malware|Execution)[\\s:_-]{1,4}(?:Cryptomining|Crypto[\\s_-]?mining)[^\\n]{0,40}(?:bad\\s+domain|detect|finding)|GuardDuty[^\\n]{0,60}CryptoCurrency)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

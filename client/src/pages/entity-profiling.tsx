@@ -5,6 +5,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -91,11 +92,11 @@ const entityTypeIcons: Record<string, typeof Network> = {
 
 const getRiskColor = (level: string) => {
   switch (level) {
-    case "critical": return "bg-red-600 text-white";
-    case "high": return "bg-orange-600 text-white";
-    case "medium": return "bg-yellow-600 text-gray-900";
-    case "low": return "bg-green-600 text-white";
-    default: return "bg-gray-600 text-white";
+    case "critical": return "bg-red-600 text-zinc-50";
+    case "high": return "bg-orange-600 text-zinc-50";
+    case "medium": return "bg-yellow-600 text-yellow-950";
+    case "low": return "bg-green-600 text-zinc-50";
+    default: return "bg-muted text-foreground";
   }
 };
 
@@ -111,8 +112,8 @@ const getStatusBadge = (status: string) => {
     case "active": return "bg-blue-900/30 text-blue-400 border-blue-500/30";
     case "resolved": return "bg-green-900/30 text-green-400 border-green-500/30";
     case "watchlisted": return "bg-purple-900/30 text-purple-400 border-purple-500/30";
-    case "whitelisted": return "bg-gray-700/30 text-gray-400 border-gray-500/30";
-    default: return "bg-gray-700/30 text-gray-400 border-gray-500/30";
+    case "whitelisted": return "bg-muted text-muted-foreground border-border";
+    default: return "bg-muted text-muted-foreground border-border";
   }
 };
 
@@ -200,57 +201,57 @@ function EntityProfilesTab() {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        <Card className="bg-gray-900 border-gray-800">
+        <Card>
           <CardContent className="p-4">
             <div className="flex items-center gap-2">
               <Shield className="h-4 w-4 text-cyan-400" />
               <div>
-                <p className="text-2xl font-bold text-gray-100">{stats?.totalProfiles ?? 0}</p>
-                <p className="text-xs text-gray-400">Total Profiles</p>
+                <p className="text-2xl font-bold text-foreground">{stats?.totalProfiles ?? 0}</p>
+                <p className="text-xs text-muted-foreground">Total Profiles</p>
               </div>
             </div>
           </CardContent>
         </Card>
-        <Card className="bg-gray-900 border-gray-800">
+        <Card>
           <CardContent className="p-4">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-red-400" />
               <div>
                 <p className="text-2xl font-bold text-red-400">{stats?.byRiskLevel?.critical ?? 0}</p>
-                <p className="text-xs text-gray-400">Critical</p>
+                <p className="text-xs text-muted-foreground">Critical</p>
               </div>
             </div>
           </CardContent>
         </Card>
-        <Card className="bg-gray-900 border-gray-800">
+        <Card>
           <CardContent className="p-4">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-orange-400" />
               <div>
                 <p className="text-2xl font-bold text-orange-400">{stats?.byRiskLevel?.high ?? 0}</p>
-                <p className="text-xs text-gray-400">High</p>
+                <p className="text-xs text-muted-foreground">High</p>
               </div>
             </div>
           </CardContent>
         </Card>
-        <Card className="bg-gray-900 border-gray-800">
+        <Card>
           <CardContent className="p-4">
             <div className="flex items-center gap-2">
               <Brain className="h-4 w-4 text-purple-400" />
               <div>
                 <p className="text-2xl font-bold text-purple-400">{stats?.aiEnrichedCount ?? 0}</p>
-                <p className="text-xs text-gray-400">AI-Enriched</p>
+                <p className="text-xs text-muted-foreground">AI-Enriched</p>
               </div>
             </div>
           </CardContent>
         </Card>
-        <Card className="bg-gray-900 border-gray-800">
+        <Card>
           <CardContent className="p-4">
             <div className="flex items-center gap-2">
               <Shield className="h-4 w-4 text-blue-400" />
               <div>
                 <p className="text-2xl font-bold text-blue-400">{stats?.avgRiskScore?.toFixed(1) ?? "0.0"}</p>
-                <p className="text-xs text-gray-400">Avg Risk</p>
+                <p className="text-xs text-muted-foreground">Avg Risk</p>
               </div>
             </div>
           </CardContent>
@@ -258,9 +259,9 @@ function EntityProfilesTab() {
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Filter className="h-4 w-4 text-gray-400" />
+        <Filter className="h-4 w-4 text-muted-foreground" />
         <Select value={entityTypeFilter} onValueChange={setEntityTypeFilter}>
-          <SelectTrigger className="w-40 bg-gray-900 border-gray-700 text-gray-100">
+          <SelectTrigger className="w-40">
             <SelectValue placeholder="Entity Type" />
           </SelectTrigger>
           <SelectContent>
@@ -271,7 +272,7 @@ function EntityProfilesTab() {
           </SelectContent>
         </Select>
         <Select value={riskLevelFilter} onValueChange={setRiskLevelFilter}>
-          <SelectTrigger className="w-36 bg-gray-900 border-gray-700 text-gray-100">
+          <SelectTrigger className="w-36">
             <SelectValue placeholder="Risk Level" />
           </SelectTrigger>
           <SelectContent>
@@ -283,7 +284,7 @@ function EntityProfilesTab() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-36 bg-gray-900 border-gray-700 text-gray-100">
+          <SelectTrigger className="w-36">
             <SelectValue placeholder="Status" />
           </SelectTrigger>
           <SelectContent>
@@ -298,7 +299,7 @@ function EntityProfilesTab() {
           onClick={() => aggregateMutation.mutate()}
           disabled={aggregateMutation.isPending || !canWrite}
           title={writeGate}
-          className="bg-cyan-600 hover:bg-cyan-700 text-white ml-auto"
+          className="bg-cyan-600 hover:bg-cyan-700 text-zinc-50 ml-auto"
         >
           {aggregateMutation.isPending ? (
             <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -309,7 +310,7 @@ function EntityProfilesTab() {
         </Button>
       </div>
 
-      <Card className="bg-gray-900 border-gray-800">
+      <Card>
         <CardContent className="p-0">
           {isLoading ? (
             <div className="flex items-center justify-center py-16">
@@ -320,61 +321,61 @@ function EntityProfilesTab() {
               <p>Failed to load entity profiles. Please refresh the page.</p>
             </div>
           ) : profiles.length === 0 ? (
-            <div className="text-center py-16 text-gray-400">
+            <div className="text-center py-16 text-muted-foreground">
               <Shield className="h-10 w-10 mx-auto mb-3 opacity-50" />
               <p>No entity profiles found. Run aggregation to discover entities.</p>
             </div>
           ) : (
-            <div className="divide-y divide-gray-800">
+            <div className="divide-y divide-border">
               {profiles.map((profile) => {
                 const Icon = entityTypeIcons[profile.entityType] || Network;
                 const isExpanded = expandedId === profile.id;
                 return (
                   <div key={profile.id}>
                     <div
-                      className="flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 cursor-pointer transition-colors"
+                      className="flex items-center gap-4 px-4 py-3 hover:bg-muted/50 cursor-pointer transition-colors"
                       onClick={() => setExpandedId(isExpanded ? null : profile.id)}
                     >
                       {isExpanded ? (
-                        <ChevronDown className="h-4 w-4 text-gray-500 dark:text-gray-400 shrink-0" />
+                        <ChevronDown className="h-4 w-4 text-muted-foreground dark:text-muted-foreground shrink-0" />
                       ) : (
-                        <ChevronRight className="h-4 w-4 text-gray-500 dark:text-gray-400 shrink-0" />
+                        <ChevronRight className="h-4 w-4 text-muted-foreground dark:text-muted-foreground shrink-0" />
                       )}
                       <div className="flex items-center gap-2 w-32 shrink-0">
                         <Icon className="h-4 w-4 text-cyan-400" />
-                        <span className="text-xs text-gray-400">{profile.entityType.replace(/_/g, " ")}</span>
+                        <span className="text-xs text-muted-foreground">{profile.entityType.replace(/_/g, " ")}</span>
                       </div>
-                      <span className="text-sm text-gray-100 font-mono flex-1 truncate">{profile.normalizedValue}</span>
+                      <span className="text-sm text-foreground font-mono flex-1 truncate">{profile.normalizedValue}</span>
                       <span className={`text-sm font-bold w-12 text-right ${getScoreColor(profile.riskScore)}`}>
                         {profile.riskScore?.toFixed(0) ?? 0}
                       </span>
                       <Badge className={`${getRiskColor(profile.riskLevel)} text-xs w-20 justify-center`}>
                         {profile.riskLevel}
                       </Badge>
-                      <span className="text-xs text-gray-400 w-16 text-center">{profile.totalSightings} hits</span>
-                      <span className="text-xs text-gray-500 dark:text-gray-400 w-20 hidden lg:block">
+                      <span className="text-xs text-muted-foreground w-16 text-center">{profile.totalSightings} hits</span>
+                      <span className="text-xs text-muted-foreground dark:text-muted-foreground w-20 hidden lg:block">
                         {profile.firstSeen && !isNaN(new Date(profile.firstSeen).getTime()) ? new Date(profile.firstSeen).toLocaleDateString() : "—"}
                       </span>
-                      <span className="text-xs text-gray-500 dark:text-gray-400 w-20 hidden lg:block">
+                      <span className="text-xs text-muted-foreground dark:text-muted-foreground w-20 hidden lg:block">
                         {profile.lastSeen && !isNaN(new Date(profile.lastSeen).getTime()) ? new Date(profile.lastSeen).toLocaleDateString() : "—"}
                       </span>
                       <Badge variant="outline" className={`${getStatusBadge(profile.status)} text-xs w-24 justify-center`}>
                         {profile.status}
                       </Badge>
-                      <span className="text-xs text-gray-500 dark:text-gray-400 w-40 truncate hidden xl:block">
+                      <span className="text-xs text-muted-foreground dark:text-muted-foreground w-40 truncate hidden xl:block">
                         {profile.mlSummary || "—"}
                       </span>
                     </div>
                     {isExpanded && (
-                      <div className="bg-gray-950 border-t border-gray-800 px-8 py-4 space-y-3">
+                      <div className="bg-muted/30 border-t border-border px-8 py-4 space-y-3">
                         <div className="flex items-center gap-2 mb-3">
-                          <span className="text-xs text-gray-400">Change status:</span>
+                          <span className="text-xs text-muted-foreground">Change status:</span>
                           {["active", "resolved", "watchlisted", "whitelisted"].map(s => (
                             <Button
                               key={s}
                               size="sm"
                               variant={profile.status === s ? "default" : "outline"}
-                              className={profile.status === s ? "bg-cyan-600 text-white text-xs h-7" : "text-xs h-7 border-gray-700 text-gray-300"}
+                              className={profile.status === s ? "bg-cyan-600 text-zinc-50 text-xs h-7" : "text-xs h-7 border-border text-foreground/80"}
                               onClick={(e) => { e.stopPropagation(); updateStatusMutation.mutate({ id: profile.id, status: s }); }}
                               disabled={updateStatusMutation.isPending || !canWrite}
                               title={writeGate}
@@ -384,18 +385,18 @@ function EntityProfilesTab() {
                           ))}
                         </div>
                         {sightings.length === 0 ? (
-                          <p className="text-xs text-gray-500 dark:text-gray-400">No sightings recorded.</p>
+                          <p className="text-xs text-muted-foreground dark:text-muted-foreground">No sightings recorded.</p>
                         ) : (
                           <div className="space-y-2">
-                            <p className="text-xs text-gray-400 font-medium">Sightings ({sightings.length})</p>
+                            <p className="text-xs text-muted-foreground font-medium">Sightings ({sightings.length})</p>
                             {sightings.map((s) => (
-                              <div key={s.id} className="flex items-center gap-4 text-xs bg-gray-900 rounded px-3 py-2">
-                                <Badge variant="outline" className="border-gray-700 text-gray-300 shrink-0">{s.sourceType}</Badge>
-                                <span className="text-gray-400 w-24 truncate">{s.sourceId}</span>
-                                <span className="text-gray-300 flex-1 truncate">{s.context}</span>
-                                <span className="text-gray-400 w-12">conf: {(s.confidence ?? 0).toFixed(0)}%</span>
+                              <div key={s.id} className="flex items-center gap-4 text-xs bg-card border border-border rounded px-3 py-2">
+                                <Badge variant="outline" className="border-border text-foreground/80 shrink-0">{s.sourceType}</Badge>
+                                <span className="text-muted-foreground w-24 truncate">{s.sourceId}</span>
+                                <span className="text-foreground/80 flex-1 truncate">{s.context}</span>
+                                <span className="text-muted-foreground w-12">conf: {(s.confidence ?? 0).toFixed(0)}%</span>
                                 <Badge className={`${getRiskColor(s.severity)} text-xs`}>{s.severity}</Badge>
-                                <span className="text-gray-500 dark:text-gray-400 w-20">{s.seenAt && !isNaN(new Date(s.seenAt).getTime()) ? new Date(s.seenAt).toLocaleDateString() : "—"}</span>
+                                <span className="text-muted-foreground dark:text-muted-foreground w-20">{s.seenAt && !isNaN(new Date(s.seenAt).getTime()) ? new Date(s.seenAt).toLocaleDateString() : "—"}</span>
                               </div>
                             ))}
                           </div>
@@ -410,7 +411,7 @@ function EntityProfilesTab() {
 
           {/* Server-side pagination — page through the full filtered set. */}
           {totalProfiles > 0 && (
-            <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+            <div className="flex items-center justify-between border-t border-border pt-4 mt-4">
               <p className="text-sm text-muted-foreground">
                 Showing {profilePage * PROFILES_PAGE_SIZE + 1}–{Math.min((profilePage + 1) * PROFILES_PAGE_SIZE, totalProfiles)} of {totalProfiles.toLocaleString()}
               </p>
@@ -469,20 +470,20 @@ function ConfigurationTab() {
 
         if (!config) {
           return (
-            <Card key={entityType} className="bg-gray-900 border-gray-800">
+            <Card key={entityType}>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm text-gray-300 flex items-center gap-2">
+                <CardTitle className="text-sm text-foreground/80 flex items-center gap-2">
                   <Icon className="h-4 w-4 text-cyan-400" />
                   {entityType.replace(/_/g, " ")}
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">No configuration found for this entity type.</p>
+                <p className="text-xs text-muted-foreground dark:text-muted-foreground mb-3">No configuration found for this entity type.</p>
                 <Button
                   size="sm"
                   onClick={() => createConfigMutation.mutate(entityType)}
                   disabled={createConfigMutation.isPending}
-                  className="bg-cyan-600 hover:bg-cyan-700 text-white"
+                  className="bg-cyan-600 hover:bg-cyan-700 text-zinc-50"
                 >
                   <Settings className="h-3 w-3 mr-1" />
                   Configure
@@ -533,10 +534,10 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
   };
 
   return (
-    <Card className="bg-gray-900 border-gray-800">
+    <Card>
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
-          <CardTitle className="text-sm text-gray-300 flex items-center gap-2">
+          <CardTitle className="text-sm text-foreground/80 flex items-center gap-2">
             <Icon className="h-4 w-4 text-cyan-400" />
             {config.entityType.replace(/_/g, " ")}
           </CardTitle>
@@ -548,7 +549,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
       </CardHeader>
       <CardContent className="space-y-4 text-xs">
         <div>
-          <p className="text-gray-400 mb-2 font-medium">Sources & Weights</p>
+          <p className="text-muted-foreground mb-2 font-medium">Sources & Weights</p>
           <div className="space-y-2">
             {SOURCE_KEYS.map(src => (
               <div key={src} className="flex items-center gap-3">
@@ -559,7 +560,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
                   }
                   className="scale-75"
                 />
-                <span className="text-gray-400 w-28 truncate">{src.replace(/_/g, " ")}</span>
+                <span className="text-muted-foreground w-28 truncate">{src.replace(/_/g, " ")}</span>
                 <Slider
                   value={[localConfig.weights?.[src] ?? 1.0]}
                   min={0}
@@ -570,18 +571,18 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
                     setLocalConfig(prev => ({ ...prev, weights: { ...prev.weights, [src]: val } }))
                   }
                 />
-                <span className="text-gray-500 dark:text-gray-400 w-8 text-right">{(localConfig.weights?.[src] ?? 1.0).toFixed(1)}</span>
+                <span className="text-muted-foreground dark:text-muted-foreground w-8 text-right">{(localConfig.weights?.[src] ?? 1.0).toFixed(1)}</span>
               </div>
             ))}
           </div>
         </div>
 
         <div>
-          <p className="text-gray-400 mb-2 font-medium">Risk Thresholds</p>
+          <p className="text-muted-foreground mb-2 font-medium">Risk Thresholds</p>
           <div className="grid grid-cols-4 gap-2">
             {(["low", "medium", "high", "critical"] as const).map(level => (
               <div key={level}>
-                <label className="text-gray-500 dark:text-gray-400 capitalize block mb-1">{level}</label>
+                <label className="text-muted-foreground dark:text-muted-foreground capitalize block mb-1">{level}</label>
                 <NumberInput
                   value={localConfig.riskThresholds?.[level] ?? 0}
                   onValueChange={(v) =>
@@ -591,7 +592,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
                     }))
                   }
                   fallback={{ low: 25, medium: 50, high: 75, critical: 90 }[level]}
-                  className="bg-gray-800 border-gray-700 text-gray-100 h-8 text-xs"
+                  className="h-8 text-xs"
                 />
               </div>
             ))}
@@ -600,17 +601,17 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
 
         <div className="flex items-center gap-4">
           <div className="flex-1">
-            <label className="text-gray-500 dark:text-gray-400 block mb-1">Min Sightings</label>
+            <label className="text-muted-foreground dark:text-muted-foreground block mb-1">Min Sightings</label>
             <NumberInput
               value={localConfig.minSightingsForProfile ?? 2}
               onValueChange={(v) => setLocalConfig(prev => ({ ...prev, minSightingsForProfile: v }))}
               fallback={2}
-              className="bg-gray-800 border-gray-700 text-gray-100 h-8 text-xs"
+              className="h-8 text-xs"
             />
           </div>
           <div className="flex items-center gap-2 pt-4">
             <Brain className="h-3 w-3 text-purple-400" />
-            <span className="text-gray-400">AI Enrichment</span>
+            <span className="text-muted-foreground">AI Enrichment</span>
             <Switch
               checked={localConfig.aiEnriched ?? false}
               onCheckedChange={(checked) => setLocalConfig(prev => ({ ...prev, aiEnriched: checked }))}
@@ -619,11 +620,11 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
         </div>
 
         <div>
-          <label className="text-gray-500 dark:text-gray-400 block mb-1">Custom Prompt Suffix</label>
+          <label className="text-muted-foreground dark:text-muted-foreground block mb-1">Custom Prompt Suffix</label>
           <Textarea
             value={localConfig.customPromptSuffix ?? ""}
             onChange={(e) => setLocalConfig(prev => ({ ...prev, customPromptSuffix: e.target.value }))}
-            className="bg-gray-800 border-gray-700 text-gray-100 text-xs min-h-[60px]"
+            className="text-xs min-h-[60px]"
             placeholder="Additional context for AI enrichment..."
           />
         </div>
@@ -632,7 +633,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
           size="sm"
           onClick={handleSave}
           disabled={updateMutation.isPending}
-          className="bg-cyan-600 hover:bg-cyan-700 text-white w-full"
+          className="bg-cyan-600 hover:bg-cyan-700 text-zinc-50 w-full"
         >
           {updateMutation.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : null}
           Save Configuration
@@ -650,18 +651,18 @@ export default function EntityProfilingPage() {
   const { isAdmin } = useRole();
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+      <div>
         <SIEMNavigation title="ML Entity Profiling" icon={Brain} backTo="/" />
 
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <PageContainer wide>
           <Tabs defaultValue="profiles" className="space-y-4">
-            <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
-              <TabsTrigger value="profiles" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
+            <TabsList className="bg-muted border border-border">
+              <TabsTrigger value="profiles" className="data-[state=active]:bg-cyan-600 data-[state=active]:text-zinc-50">
                 <Shield className="h-4 w-4 mr-2" />
                 Entity Profiles
               </TabsTrigger>
               {isAdmin && (
-                <TabsTrigger value="configuration" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
+                <TabsTrigger value="configuration" className="data-[state=active]:bg-cyan-600 data-[state=active]:text-zinc-50">
                   <Settings className="h-4 w-4 mr-2" />
                   Configuration
                 </TabsTrigger>
@@ -678,7 +679,7 @@ export default function EntityProfilingPage() {
               </TabsContent>
             )}
           </Tabs>
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );

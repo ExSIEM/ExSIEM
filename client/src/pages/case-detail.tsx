@@ -45,6 +45,7 @@ import {
   XCircle,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { CaseInvestigationPanel } from "@/components/CaseInvestigationPanel";
 import { CaseInfoRequestPanel } from "@/components/CaseInfoRequestPanel";
@@ -191,7 +192,7 @@ function StatusBadge({ status }: { status: string }) {
     in_progress: "bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
     pending: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
     resolved: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
-    closed: "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300",
+    closed: "bg-muted text-muted-foreground",
   };
   const label: Record<string, string> = {
     open: "Open",
@@ -224,13 +225,13 @@ function activityIcon(type: string) {
     case "escalation":
       return <ArrowUpCircle className="h-4 w-4 text-red-500" />;
     case "note":
-      return <StickyNote className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
+      return <StickyNote className="h-4 w-4 text-muted-foreground" />;
     case "playbook_run":
       return <Zap className="h-4 w-4 text-amber-500" />;
     case "ai_summary":
       return <Bot className="h-4 w-4 text-purple-500" />;
     default:
-      return <FileText className="h-4 w-4 text-gray-400" />;
+      return <FileText className="h-4 w-4 text-muted-foreground" />;
   }
 }
 
@@ -245,7 +246,7 @@ function DispositionBadge({ disposition }: { disposition?: string | null }) {
   if (!disposition) return null;
   const map: Record<string, string> = {
     true_positive: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200 border-red-300",
-    false_positive: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 border-gray-300",
+    false_positive: "bg-muted text-muted-foreground border-border",
     benign: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 border-green-300",
     duplicate: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200 border-yellow-300",
   };
@@ -263,8 +264,8 @@ function runStatusBadge(status: string) {
     failed: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
     running: "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200",
     waiting_approval: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
-    cancelled: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
-    pending: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
+    cancelled: "bg-muted text-muted-foreground",
+    pending: "bg-muted text-muted-foreground",
   };
   const label: Record<string, string> = {
     completed: "Completed",
@@ -293,13 +294,13 @@ function evidenceTypeIcon(type: string) {
     case "screenshot":
       return <Image className="h-4 w-4 text-pink-500" />;
     case "file":
-      return <File className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
+      return <File className="h-4 w-4 text-muted-foreground" />;
     case "log_snippet":
       return <FileText className="h-4 w-4 text-green-500" />;
     case "artifact":
       return <Shield className="h-4 w-4 text-orange-500" />;
     default:
-      return <StickyNote className="h-4 w-4 text-gray-400" />;
+      return <StickyNote className="h-4 w-4 text-muted-foreground" />;
   }
 }
 
@@ -768,7 +769,7 @@ function SoarRunItem({ run, caseId }: { run: SoarRun; caseId: string }) {
                 {s.status === "failed"
                   ? <XCircle className="h-3.5 w-3.5 text-red-500 shrink-0 mt-0.5" />
                   : s.status === "skipped"
-                  ? <Ban className="h-3.5 w-3.5 text-gray-400 shrink-0 mt-0.5" />
+                  ? <Ban className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
                   : <CheckCircle className="h-3.5 w-3.5 text-green-500 shrink-0 mt-0.5" />}
                 <div className="min-w-0">
                   <span className="font-medium">{s.stepName ?? s.actionType ?? `Step ${i + 1}`}</span>
@@ -1086,7 +1087,7 @@ export default function CaseDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Case Detail" icon={FolderOpen} backTo="/cases" />
         <div className="flex justify-center py-20">
           <Loader2 className="h-10 w-10 animate-spin text-muted-foreground" />
@@ -1097,7 +1098,7 @@ export default function CaseDetailPage() {
 
   if (isError || !caseData) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Case Detail" icon={FolderOpen} backTo="/cases" />
         <div className="container mx-auto px-4 py-12 text-center space-y-3">
           <AlertTriangle className="h-12 w-12 text-red-500 mx-auto" />
@@ -1114,10 +1115,10 @@ export default function CaseDetailPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Case Detail" icon={FolderOpen} backTo="/cases" />
 
-        <main className="container mx-auto px-4 py-6 space-y-4">
+        <PageContainer wide className="space-y-4">
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div className="space-y-1">
@@ -1523,7 +1524,7 @@ export default function CaseDetailPage() {
               </Card>
             </div>
           </div>
-        </main>
+        </PageContainer>
 
         <AddEvidenceDialog
           open={addEvidenceOpen}

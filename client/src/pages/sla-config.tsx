@@ -23,6 +23,7 @@ import {
   Target
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 
 interface SLAConfig {
   id: string;
@@ -73,10 +74,10 @@ const defaultForm = {
 };
 
 const severities = [
-  { key: "critical" as const, label: "Critical", color: "bg-red-500 text-white" },
-  { key: "high" as const, label: "High", color: "bg-orange-500 text-white" },
+  { key: "critical" as const, label: "Critical", color: "bg-red-500 text-zinc-50" },
+  { key: "high" as const, label: "High", color: "bg-orange-500 text-zinc-50" },
   { key: "medium" as const, label: "Medium", color: "bg-yellow-500 text-black" },
-  { key: "low" as const, label: "Low", color: "bg-blue-500 text-white" },
+  { key: "low" as const, label: "Low", color: "bg-blue-500 text-zinc-50" },
 ];
 
 function formatTime(minutes: number) {
@@ -170,16 +171,16 @@ export default function SLAConfiguration() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation title="SLA Configuration" />
 
-      <div className="container mx-auto py-6 px-4">
+      <PageContainer wide>
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+            <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">
               SLA Configuration
             </h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">
+            <p className="text-sm text-muted-foreground">
               Set response and resolution time targets by severity
             </p>
           </div>
@@ -200,7 +201,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">SLA Policies</p>
+                  <p className="text-sm font-medium text-muted-foreground">SLA Policies</p>
                   <p className="text-3xl font-bold text-blue-600">{configs.length}</p>
                 </div>
                 <Clock className="h-8 w-8 text-blue-500" />
@@ -211,7 +212,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Ack Compliance</p>
+                  <p className="text-sm font-medium text-muted-foreground">Ack Compliance</p>
                   <p className="text-3xl font-bold text-green-600">
                     {(metrics?.overall?.slaCompliance?.acknowledge ?? 0)}%
                   </p>
@@ -224,7 +225,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Resolve Compliance</p>
+                  <p className="text-sm font-medium text-muted-foreground">Resolve Compliance</p>
                   <p className="text-3xl font-bold text-purple-600">
                     {(metrics?.overall?.slaCompliance?.resolve ?? 0)}%
                   </p>
@@ -237,7 +238,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">SLA Breaches</p>
+                  <p className="text-sm font-medium text-muted-foreground">SLA Breaches</p>
                   <p className="text-3xl font-bold text-red-600">{metrics?.breached || 0}</p>
                 </div>
                 <AlertTriangle className="h-8 w-8 text-red-500" />
@@ -254,11 +255,11 @@ export default function SLAConfiguration() {
           <CardContent>
             {isLoading ? (
               <div className="flex items-center justify-center py-12">
-                <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
               </div>
             ) : configs.length === 0 ? (
-              <div className="text-center py-12 text-gray-500 dark:text-gray-400">
-                <Clock className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
+              <div className="text-center py-12 text-muted-foreground">
+                <Clock className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
                 <p>No SLA policies defined</p>
                 <Button className="mt-4" onClick={() => { setSelectedConfig(null); setFormData(defaultForm); setIsCreateOpen(true); }}>
                   <Plus className="h-4 w-4 mr-2" />
@@ -270,15 +271,15 @@ export default function SLAConfiguration() {
                 {configs.map((config: SLAConfig) => (
                   <div
                     key={config.id}
-                    className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                    className="border rounded-lg p-4 hover:bg-muted/50 transition-colors"
                     data-testid={`sla-row-${config.id}`}
                   >
                     <div className="flex items-start justify-between mb-3">
                       <div>
-                        <span className="font-medium text-gray-900 dark:text-white">{config.name}</span>
+                        <span className="font-medium text-foreground">{config.name}</span>
                         {config.isDefault && <Badge variant="secondary" className="ml-2">Default</Badge>}
                         {config.description && (
-                          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">{config.description}</p>
+                          <p className="text-sm text-muted-foreground mt-0.5">{config.description}</p>
                         )}
                       </div>
                       <div className="flex items-center gap-2">
@@ -311,12 +312,12 @@ export default function SLAConfiguration() {
                       {severities.map(({ key, label, color }) => (
                         <div key={key} className="border rounded p-2">
                           <Badge className={`${color} mb-2 text-xs`}>{label}</Badge>
-                          <div className="flex items-center gap-1 text-gray-600 dark:text-gray-300">
+                          <div className="flex items-center gap-1 text-foreground/80">
                             <Timer className="h-3 w-3 text-yellow-500 flex-shrink-0" />
                             <span>Resp: </span>
                             <span className="font-medium">{formatTime(config[`${key}ResponseMinutes` as keyof SLAConfig] as number)}</span>
                           </div>
-                          <div className="flex items-center gap-1 text-gray-600 dark:text-gray-300 mt-1">
+                          <div className="flex items-center gap-1 text-foreground/80 mt-1">
                             <CheckCircle className="h-3 w-3 text-green-500 flex-shrink-0" />
                             <span>Res: </span>
                             <span className="font-medium">{formatTime(config[`${key}ResolutionMinutes` as keyof SLAConfig] as number)}</span>
@@ -324,7 +325,7 @@ export default function SLAConfiguration() {
                         </div>
                       ))}
                     </div>
-                    <div className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                    <div className="mt-2 text-xs text-muted-foreground">
                       Business hours: {config.businessHoursOnly ? `${config.businessHoursStart}–${config.businessHoursEnd} (${config.timezone})` : 'All hours'}
                     </div>
                   </div>
@@ -333,7 +334,7 @@ export default function SLAConfiguration() {
             )}
           </CardContent>
         </Card>
-      </div>
+      </PageContainer>
 
       <Dialog open={isCreateOpen} onOpenChange={(open) => {
         if (!open) {
@@ -368,18 +369,18 @@ export default function SLAConfiguration() {
             </div>
 
             <div>
-              <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              <p className="text-sm font-medium text-foreground/80 mb-2">
                 Response &amp; Resolution Targets (minutes)
               </p>
               <div className="border rounded-lg overflow-hidden">
                 <table className="w-full text-sm">
-                  <thead className="bg-gray-50 dark:bg-gray-800">
+                  <thead className="bg-muted">
                     <tr>
-                      <th className="px-3 py-2 text-left font-medium text-gray-600">Severity</th>
-                      <th className="px-3 py-2 text-left font-medium text-gray-600">
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">Severity</th>
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">
                         <span className="flex items-center gap-1"><Timer className="h-3.5 w-3.5 text-yellow-500" /> Response (min)</span>
                       </th>
-                      <th className="px-3 py-2 text-left font-medium text-gray-600">
+                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">
                         <span className="flex items-center gap-1"><CheckCircle className="h-3.5 w-3.5 text-green-500" /> Resolution (min)</span>
                       </th>
                     </tr>

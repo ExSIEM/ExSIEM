@@ -703,7 +703,7 @@ DELETE /api/offense-notes/:id           — delete
 **Artifacts** (IOC-like items attached to an offense, analyst+ to write):
 
 ```
-GET    /api/offense-artifacts        — list (?offenseId=)
+GET    /api/offense-artifacts        — list (?offenseId=). Without params: newest 2000 as a bare array (legacy shape). With ?limit= (1–2000, default 500) and/or ?offset=: paged envelope { artifacts, total, limit, offset, stats: { total, malicious, threatIntelMatches, expiringSoon } } — pages past the 2000-row window
 POST   /api/offense-artifacts        — add: { "offenseId" (required), "value" (required), "artifactType"?: "ip_address", "description"?, "confidence"?: 80, "isMalicious"? }
 GET    /api/offense-artifacts/:id    — one
 PATCH  /api/offense-artifacts/:id    — update ({ "description"?, "confidence"?, "isMalicious"?, "retentionDays"?: 1–3650, "expiresAt"? })

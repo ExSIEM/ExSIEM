@@ -134,7 +134,11 @@ console.log("\n=== migrated pages stay clean; unmigrated pages cannot get dirtie
 {
   // Wave-B pages are appended here as they migrate; each must import
   // PageContainer and carry zero hardcoded dark-only styling.
-  const MIGRATED_PAGES: string[] = ["dashboard.tsx", "data-fields.tsx", "storage-settings.tsx"];
+  const MIGRATED_PAGES: string[] = ["dashboard.tsx", "data-fields.tsx", "storage-settings.tsx", "offenses.tsx", "offense-detail.tsx", "log-search.tsx", "billing-dashboard.tsx", "soc-metrics.tsx", "security-audit-logs.tsx", "ip-access-rules.tsx", "api-keys.tsx", "backup-dashboard.tsx", "breach-calculator.tsx", "retention-settings.tsx", "entity-profiling.tsx", "executive-dashboard.tsx", "security-dashboard.tsx", "soar-playbooks.tsx", "tenants.tsx", "update-center.tsx", "data-export.tsx", "edr-integrations.tsx", "deception.tsx", "hunt-workbench.tsx", "correlation-rules.tsx", "sigma-rules.tsx", "cluster-management.tsx", "network-baseline.tsx", "network-hierarchy.tsx", "fleet-dashboard.tsx", "live-logs.tsx", "soc-command-center.tsx", "log-sources.tsx", "supply-chain.tsx", "exql-explorer.tsx", "detection-rules.tsx", "mfa-setup.tsx", "observability.tsx", "siem-alerts.tsx", "compliance.tsx", "users.tsx", "notifications.tsx", "ueba.tsx", "zero-trust.tsx", "integrations.tsx", "sla-config.tsx", "ai-task-assignments.tsx", "attack-chains.tsx", "case-detail.tsx"];
+  // login.tsx (standalone branded splash, no app shell) and home.tsx (the
+  // full-height command-center landing layout) don't take PageContainer;
+  // their baseline entries are retired instead, which pins each at a
+  // hardcoded-color score of zero through the ratchet below.
   const HARDCODED = [
     /\[#[0-9a-fA-F]{3,8}\]/g,
     /\bbg-white\b/g,

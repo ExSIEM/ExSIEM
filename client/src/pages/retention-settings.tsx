@@ -36,6 +36,7 @@ import {
   Loader2
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import type { RetentionPolicy } from "@shared/schema";
 
 interface StorageUsageSummary {
@@ -151,18 +152,18 @@ const RetentionCard = ({
   description: string; 
   color: string;
 }) => (
-  <Card className="border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/50">
+  <Card>
     <CardContent className="p-4">
       <div className="flex items-center gap-3 mb-2">
         <div className={`p-2 rounded-lg ${color}`}>
           <Icon className="h-4 w-4" />
         </div>
         <div className="flex-1">
-          <h4 className="text-sm font-medium text-gray-900 dark:text-white">{title}</h4>
-          <p className="text-xs text-gray-500 dark:text-gray-400">{description}</p>
+          <h4 className="text-sm font-medium text-foreground">{title}</h4>
+          <p className="text-xs text-muted-foreground">{description}</p>
         </div>
       </div>
-      <div className="text-2xl font-bold text-gray-900 dark:text-white">{formatDays(days)}</div>
+      <div className="text-2xl font-bold text-foreground">{formatDays(days)}</div>
     </CardContent>
   </Card>
 );
@@ -278,16 +279,16 @@ export default function RetentionSettings() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+    <div>
       <SIEMNavigation title="Data Retention Settings" icon={Calendar} />
-      <main className="container mx-auto py-6 px-4">
+      <PageContainer wide>
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
               <Calendar className="h-6 w-6 text-cyan-400" />
               Data Retention Settings
             </h1>
-            <p className="text-gray-500 dark:text-gray-400 mt-1">
+            <p className="text-muted-foreground mt-1">
               Configure global and tenant-specific data retention policies
             </p>
           </div>
@@ -302,28 +303,28 @@ export default function RetentionSettings() {
         </div>
 
         {usage && (
-          <Card className="mb-6 border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/50">
+          <Card className="mb-6">
             <CardContent className="p-4">
               <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                 <div>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Total Logs</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-total-logs">{formatCount(usage.totalLogCount)}</p>
+                  <p className="text-sm text-muted-foreground">Total Logs</p>
+                  <p className="text-2xl font-bold text-foreground" data-testid="text-retention-total-logs">{formatCount(usage.totalLogCount)}</p>
                 </div>
                 <div>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Hot Tier</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-hot-logs">{formatCount(usage.hotTierLogs)}</p>
+                  <p className="text-sm text-muted-foreground">Hot Tier</p>
+                  <p className="text-2xl font-bold text-foreground" data-testid="text-retention-hot-logs">{formatCount(usage.hotTierLogs)}</p>
                 </div>
                 <div>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Warm Tier</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-warm-logs">{formatCount(usage.warmTierLogs)}</p>
+                  <p className="text-sm text-muted-foreground">Warm Tier</p>
+                  <p className="text-2xl font-bold text-foreground" data-testid="text-retention-warm-logs">{formatCount(usage.warmTierLogs)}</p>
                 </div>
                 <div>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Cold Tier</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-cold-logs">{formatCount(usage.coldTierLogs)}</p>
+                  <p className="text-sm text-muted-foreground">Cold Tier</p>
+                  <p className="text-2xl font-bold text-foreground" data-testid="text-retention-cold-logs">{formatCount(usage.coldTierLogs)}</p>
                 </div>
                 <div>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Archived</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-archive-logs">{formatCount(usage.archiveTierLogs)}</p>
+                  <p className="text-sm text-muted-foreground">Archived</p>
+                  <p className="text-2xl font-bold text-foreground" data-testid="text-retention-archive-logs">{formatCount(usage.archiveTierLogs)}</p>
                 </div>
               </div>
             </CardContent>
@@ -337,7 +338,7 @@ export default function RetentionSettings() {
                 <div className="flex items-center gap-3">
                   <Star className="h-5 w-5 text-cyan-400" />
                   <div>
-                    <CardTitle className="text-gray-900 dark:text-white">Active Policy: {activePolicy.name}</CardTitle>
+                    <CardTitle className="text-foreground">Active Policy: {activePolicy.name}</CardTitle>
                     <CardDescription>{activePolicy.description || "Platform default retention settings"}</CardDescription>
                   </div>
                 </div>
@@ -404,10 +405,10 @@ export default function RetentionSettings() {
           </Card>
         )}
 
-        <Card className="border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/50">
+        <Card>
           <CardHeader>
-            <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
-              <Archive className="h-5 w-5 text-gray-500 dark:text-gray-400" />
+            <CardTitle className="text-foreground flex items-center gap-2">
+              <Archive className="h-5 w-5 text-muted-foreground" />
               All Retention Policies
             </CardTitle>
             <CardDescription>
@@ -417,7 +418,7 @@ export default function RetentionSettings() {
           <CardContent>
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
-                <Clock className="h-6 w-6 text-gray-500 dark:text-gray-400 animate-spin" />
+                <Clock className="h-6 w-6 text-muted-foreground animate-spin" />
               </div>
             ) : policiesError ? (
               <div className="text-center py-8 text-red-500">
@@ -425,9 +426,9 @@ export default function RetentionSettings() {
               </div>
             ) : policies.length === 0 ? (
               <div className="text-center py-8">
-                <Archive className="h-12 w-12 mx-auto text-gray-600 mb-3" />
-                <h3 className="text-lg font-medium text-gray-600 dark:text-gray-400">No Retention Policies</h3>
-                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                <Archive className="h-12 w-12 mx-auto text-muted-foreground mb-3" />
+                <h3 className="text-lg font-medium text-muted-foreground">No Retention Policies</h3>
+                <p className="text-sm text-muted-foreground mt-1">
                   Create your first retention policy to manage data lifecycle
                 </p>
                 <Button 
@@ -442,20 +443,20 @@ export default function RetentionSettings() {
             ) : (
               <Table>
                 <TableHeader>
-                  <TableRow className="border-gray-200 dark:border-gray-700">
-                    <TableHead className="text-gray-500 dark:text-gray-400">Name</TableHead>
-                    <TableHead className="text-gray-500 dark:text-gray-400">Compliance</TableHead>
-                    <TableHead className="text-gray-500 dark:text-gray-400">IOCs</TableHead>
-                    <TableHead className="text-gray-500 dark:text-gray-400">Offenses</TableHead>
-                    <TableHead className="text-gray-500 dark:text-gray-400">Logs</TableHead>
-                    <TableHead className="text-gray-500 dark:text-gray-400">Auto-Delete</TableHead>
-                    <TableHead className="text-gray-500 dark:text-gray-400">Actions</TableHead>
+                  <TableRow className="border-border">
+                    <TableHead className="text-muted-foreground">Name</TableHead>
+                    <TableHead className="text-muted-foreground">Compliance</TableHead>
+                    <TableHead className="text-muted-foreground">IOCs</TableHead>
+                    <TableHead className="text-muted-foreground">Offenses</TableHead>
+                    <TableHead className="text-muted-foreground">Logs</TableHead>
+                    <TableHead className="text-muted-foreground">Auto-Delete</TableHead>
+                    <TableHead className="text-muted-foreground">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {policies.map((policy) => (
-                    <TableRow key={policy.id} className="border-gray-200 dark:border-gray-700" data-testid={`row-policy-${policy.id}`}>
-                      <TableCell className="text-gray-900 dark:text-white">
+                    <TableRow key={policy.id} className="border-border" data-testid={`row-policy-${policy.id}`}>
+                      <TableCell className="text-foreground">
                         <div className="flex items-center gap-2">
                           {policy.isDefault && <Star className="h-4 w-4 text-yellow-400" />}
                           <span>{policy.name}</span>
@@ -467,17 +468,17 @@ export default function RetentionSettings() {
                             {policy.complianceMode}
                           </Badge>
                         ) : (
-                          <span className="text-gray-500 dark:text-gray-400">Custom</span>
+                          <span className="text-muted-foreground">Custom</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-gray-600 dark:text-gray-300">{formatDays(policy.iocRetentionDays || 90)}</TableCell>
-                      <TableCell className="text-gray-600 dark:text-gray-300">{formatDays(policy.offenseRetentionDays || 365)}</TableCell>
-                      <TableCell className="text-gray-600 dark:text-gray-300">{formatDays(policy.logRetentionDays || 90)}</TableCell>
+                      <TableCell className="text-foreground/80">{formatDays(policy.iocRetentionDays || 90)}</TableCell>
+                      <TableCell className="text-foreground/80">{formatDays(policy.offenseRetentionDays || 365)}</TableCell>
+                      <TableCell className="text-foreground/80">{formatDays(policy.logRetentionDays || 90)}</TableCell>
                       <TableCell>
                         {policy.autoDeleteEnabled ? (
                           <CheckCircle className="h-4 w-4 text-green-400" />
                         ) : (
-                          <span className="text-gray-500 dark:text-gray-400">-</span>
+                          <span className="text-muted-foreground">-</span>
                         )}
                       </TableCell>
                       <TableCell>
@@ -486,7 +487,7 @@ export default function RetentionSettings() {
                             size="sm"
                             variant="ghost"
                             onClick={() => handleEdit(policy)}
-                            className="text-gray-400 hover:text-white"
+                            className="text-muted-foreground hover:text-foreground"
                             data-testid={`button-edit-policy-${policy.id}`}
                             aria-label="Edit retention policy"
                             title="Edit policy"
@@ -507,15 +508,15 @@ export default function RetentionSettings() {
                                   <Trash2 className="h-4 w-4" />
                                 </Button>
                               </AlertDialogTrigger>
-                              <AlertDialogContent className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+                              <AlertDialogContent>
                                 <AlertDialogHeader>
-                                  <AlertDialogTitle className="text-gray-900 dark:text-white">Delete Retention Policy</AlertDialogTitle>
+                                  <AlertDialogTitle className="text-foreground">Delete Retention Policy</AlertDialogTitle>
                                   <AlertDialogDescription>
                                     Are you sure you want to delete "{policy.name}"? This action cannot be undone.
                                   </AlertDialogDescription>
                                 </AlertDialogHeader>
                                 <AlertDialogFooter>
-                                  <AlertDialogCancel className="bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-white border-gray-300 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700">
+                                  <AlertDialogCancel >
                                     Cancel
                                   </AlertDialogCancel>
                                   <AlertDialogAction
@@ -542,9 +543,9 @@ export default function RetentionSettings() {
         </Card>
 
         <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
-          <DialogContent className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700 max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle className="text-gray-900 dark:text-white">
+              <DialogTitle className="text-foreground">
                 {editingPolicy ? 'Edit Retention Policy' : 'Create Retention Policy'}
               </DialogTitle>
               <DialogDescription>
@@ -555,19 +556,19 @@ export default function RetentionSettings() {
             <div className="space-y-6 py-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label className="text-gray-700 dark:text-gray-300">Policy Name</Label>
+                  <Label className="text-foreground/80">Policy Name</Label>
                   <Input
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     placeholder="e.g., HIPAA Compliant, Standard, etc."
-                    className=""
+                   
                     data-testid="input-policy-name"
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-gray-700 dark:text-gray-300">Compliance Preset</Label>
+                  <Label className="text-foreground/80">Compliance Preset</Label>
                   <Select onValueChange={applyCompliancePreset}>
-                    <SelectTrigger className="" data-testid="select-compliance-preset">
+                    <SelectTrigger data-testid="select-compliance-preset">
                       <SelectValue placeholder="Apply preset..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -581,21 +582,21 @@ export default function RetentionSettings() {
               </div>
 
               <div className="space-y-2">
-                <Label className="text-gray-700 dark:text-gray-300">Description</Label>
+                <Label className="text-foreground/80">Description</Label>
                 <Textarea
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   placeholder="Describe the purpose of this retention policy..."
-                  className=""
+                 
                   data-testid="input-policy-description"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
-                <div className="flex items-center justify-between p-4 bg-gray-100 dark:bg-gray-800 rounded-lg">
+                <div className="flex items-center justify-between p-4 bg-muted rounded-lg">
                   <div>
-                    <Label className="text-gray-700 dark:text-gray-300">Set as Default</Label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">Use for all new data</p>
+                    <Label className="text-foreground/80">Set as Default</Label>
+                    <p className="text-xs text-muted-foreground">Use for all new data</p>
                   </div>
                   <Switch
                     checked={formData.isDefault}
@@ -603,10 +604,10 @@ export default function RetentionSettings() {
                     data-testid="switch-is-default"
                   />
                 </div>
-                <div className="flex items-center justify-between p-4 bg-gray-100 dark:bg-gray-800 rounded-lg">
+                <div className="flex items-center justify-between p-4 bg-muted rounded-lg">
                   <div>
-                    <Label className="text-gray-700 dark:text-gray-300">Auto-Delete</Label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">Purge expired data</p>
+                    <Label className="text-foreground/80">Auto-Delete</Label>
+                    <p className="text-xs text-muted-foreground">Purge expired data</p>
                   </div>
                   <Switch
                     checked={formData.autoDeleteEnabled}
@@ -617,14 +618,14 @@ export default function RetentionSettings() {
               </div>
 
               <div className="space-y-4">
-                <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2">
+                <h4 className="text-sm font-medium text-foreground/80 flex items-center gap-2">
                   <Clock className="h-4 w-4" />
                   Retention Periods (days)
                 </h4>
                 
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                   <div className="space-y-2">
-                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-muted-foreground text-xs flex items-center gap-1">
                       <Shield className="h-3 w-3" /> IOC Artifacts
                     </Label>
                     <NumberInput
@@ -633,12 +634,12 @@ export default function RetentionSettings() {
                       fallback={90}
                       value={formData.iocRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, iocRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-ioc-retention"
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-muted-foreground text-xs flex items-center gap-1">
                       <AlertTriangle className="h-3 w-3" /> Offenses
                     </Label>
                     <NumberInput
@@ -647,12 +648,12 @@ export default function RetentionSettings() {
                       fallback={365}
                       value={formData.offenseRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, offenseRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-offense-retention"
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-muted-foreground text-xs flex items-center gap-1">
                       <Database className="h-3 w-3" /> Raw Logs
                     </Label>
                     <NumberInput
@@ -661,12 +662,12 @@ export default function RetentionSettings() {
                       fallback={90}
                       value={formData.logRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, logRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-log-retention"
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-muted-foreground text-xs flex items-center gap-1">
                       <Bell className="h-3 w-3" /> Alerts
                     </Label>
                     <NumberInput
@@ -675,12 +676,12 @@ export default function RetentionSettings() {
                       fallback={180}
                       value={formData.alertRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, alertRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-alert-retention"
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-muted-foreground text-xs flex items-center gap-1">
                       <FileText className="h-3 w-3" /> Reports
                     </Label>
                     <NumberInput
@@ -689,12 +690,12 @@ export default function RetentionSettings() {
                       fallback={730}
                       value={formData.reportRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, reportRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-report-retention"
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-muted-foreground text-xs flex items-center gap-1">
                       <Brain className="h-3 w-3" /> AI Insights
                     </Label>
                     <NumberInput
@@ -703,7 +704,7 @@ export default function RetentionSettings() {
                       fallback={365}
                       value={formData.aiInsightRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, aiInsightRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-ai-retention"
                     />
                   </div>
@@ -715,7 +716,7 @@ export default function RetentionSettings() {
                   <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-medium text-amber-400">Auto-Delete Warning</h4>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                    <p className="text-xs text-muted-foreground mt-1">
                       When enabled, data will be permanently deleted after the retention period expires.
                       Ensure this complies with your organization's data retention requirements.
                     </p>
@@ -728,7 +729,7 @@ export default function RetentionSettings() {
               <Button
                 variant="outline"
                 onClick={resetForm}
-                className="border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                
                 data-testid="button-cancel-policy"
               >
                 Cancel
@@ -745,7 +746,7 @@ export default function RetentionSettings() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
-      </main>
+      </PageContainer>
     </div>
     </RoleGuard>
   );

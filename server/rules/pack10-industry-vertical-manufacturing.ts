@@ -1237,21 +1237,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── MITRE T1496 Resource Hijacking Sub-Techniques ────────────────────────────
   {
-    name: "Cloud Compute Resource Hijacking for Cryptomining",
-    description: "Detects unauthorized use of cloud compute resources for cryptocurrency mining at massive scale.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*instance.*spin.*up.*mining|EC2.*GPU.*instance.*cryptomining|azure.*VM.*crypto.*mine.*detected|cloud.*compute.*hijack.*mine|spot.*instance.*mass.*launch.*mining|cloud.*bill.*spike.*cryptomining)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 15,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Cloud Resource Hijacking for Cryptomining",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
     name: "Container Escape for Host Resource Hijacking",
     description: "Detects container escapes followed by access to host GPU/CPU resources for unauthorized computation.",
     ruleType: "sequence",

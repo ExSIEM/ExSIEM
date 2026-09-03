@@ -1,6 +1,8 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageContainer } from "@/components/layout/PageContainer";
+import { severityColor } from "@/lib/chartTheme";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -68,16 +70,8 @@ interface ActiveSession {
   isCurrent: boolean;
 }
 
-const SEVERITY_COLORS: Record<string, string> = {
-  critical: "#ef4444",
-  high: "#f97316",
-  medium: "#eab308",
-  low: "#22d3ee",
-  info: "#3b82f6",
-};
-
 function getSeverityColor(severity?: string): string {
-  return SEVERITY_COLORS[severity?.toLowerCase() || "info"] || "#3b82f6";
+  return severityColor(severity);
 }
 
 function parseDevice(userAgent?: string, deviceInfo?: string): string {
@@ -155,10 +149,10 @@ export default function SecurityDashboard() {
 
   if (summaryError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <ShieldAlert className="h-8 w-8 text-red-500 mx-auto mb-2" />
-          <p className="text-gray-500 dark:text-gray-400">Failed to load security dashboard.</p>
+          <p className="text-muted-foreground">Failed to load security dashboard.</p>
         </div>
       </div>
     );
@@ -166,7 +160,7 @@ export default function SecurityDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-400"></div>
       </div>
     );
@@ -209,8 +203,8 @@ export default function SecurityDashboard() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
-        <div className="border-b border-gray-800 bg-gray-900/80 dark:bg-gray-900/80 backdrop-blur">
+      <div>
+        <div className="border-b border-border bg-background/80 backdrop-blur">
           <div className="container mx-auto px-6 py-4 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Shield className="h-6 w-6 text-cyan-400" />
@@ -221,7 +215,7 @@ export default function SecurityDashboard() {
             <Button
               variant="outline"
               size="sm"
-              className="border-cyan-400/30 text-cyan-400 hover:bg-cyan-400/10 dark:border-cyan-400/30 dark:text-cyan-400"
+              className="border-cyan-400/30 text-cyan-500 dark:text-cyan-400 hover:bg-cyan-400/10"
               onClick={() => {
                 refetchSummary();
                 refetchSessions();
@@ -233,15 +227,15 @@ export default function SecurityDashboard() {
           </div>
         </div>
 
-        <main className="container mx-auto px-6 py-6 space-y-6">
+        <PageContainer wide>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {summaryCards.map((card) => (
               <Card
                 key={card.title}
-                className={`bg-gray-900 dark:bg-gray-900 border-l-4 ${card.accent} border-gray-800 dark:border-gray-800 ${card.bgGlow}`}
+                className={`border-l-4 ${card.accent} ${card.bgGlow}`}
               >
                 <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
-                  <CardTitle className="text-sm font-medium text-gray-400 dark:text-gray-400">
+                  <CardTitle className="text-sm font-medium text-muted-foreground">
                     {card.title}
                   </CardTitle>
                   <card.icon className={`h-5 w-5 ${card.textColor}`} />
@@ -253,7 +247,7 @@ export default function SecurityDashboard() {
             ))}
           </div>
 
-          <Card className="bg-gray-900 dark:bg-gray-900 border-gray-800 dark:border-gray-800">
+          <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0">
               <CardTitle className="text-cyan-400 dark:text-cyan-400 flex items-center gap-2">
                 <Monitor className="h-5 w-5" />
@@ -273,12 +267,12 @@ export default function SecurityDashboard() {
             <CardContent>
               <Table>
                 <TableHeader>
-                  <TableRow className="border-gray-800 dark:border-gray-800 hover:bg-transparent">
-                    <TableHead className="text-gray-400 dark:text-gray-400">Device</TableHead>
-                    <TableHead className="text-gray-400 dark:text-gray-400">IP Address</TableHead>
-                    <TableHead className="text-gray-400 dark:text-gray-400">Last Active</TableHead>
-                    <TableHead className="text-gray-400 dark:text-gray-400">Status</TableHead>
-                    <TableHead className="text-gray-400 dark:text-gray-400">Actions</TableHead>
+                  <TableRow className="border-border hover:bg-transparent">
+                    <TableHead className="text-muted-foreground">Device</TableHead>
+                    <TableHead className="text-muted-foreground">IP Address</TableHead>
+                    <TableHead className="text-muted-foreground">Last Active</TableHead>
+                    <TableHead className="text-muted-foreground">Status</TableHead>
+                    <TableHead className="text-muted-foreground">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -286,15 +280,15 @@ export default function SecurityDashboard() {
                     sessions.map((session) => (
                       <TableRow
                         key={session.id}
-                        className="border-gray-800 dark:border-gray-800 hover:bg-gray-800/50"
+                        className="border-border hover:bg-muted/50"
                       >
-                        <TableCell className="text-gray-300 dark:text-gray-300">
+                        <TableCell className="text-foreground/80">
                           {parseDevice(session.userAgent, session.deviceInfo)}
                         </TableCell>
-                        <TableCell className="text-gray-300 dark:text-gray-300 font-mono text-sm">
+                        <TableCell className="text-foreground/80 font-mono text-sm">
                           {session.ipAddress || "N/A"}
                         </TableCell>
-                        <TableCell className="text-gray-400 dark:text-gray-400">
+                        <TableCell className="text-muted-foreground">
                           {timeAgo(session.lastSeenAt)}
                         </TableCell>
                         <TableCell>
@@ -303,7 +297,7 @@ export default function SecurityDashboard() {
                               Current
                             </Badge>
                           ) : (
-                            <Badge variant="outline" className="text-gray-400 border-gray-600">
+                            <Badge variant="outline" className="text-muted-foreground border-border">
                               Active
                             </Badge>
                           )}
@@ -325,8 +319,8 @@ export default function SecurityDashboard() {
                       </TableRow>
                     ))
                   ) : (
-                    <TableRow className="border-gray-800">
-                      <TableCell colSpan={5} className={`text-center py-8 ${sessionsError ? "text-red-500" : "text-gray-500 dark:text-gray-400"}`}>
+                    <TableRow className="border-border">
+                      <TableCell colSpan={5} className={`text-center py-8 ${sessionsError ? "text-red-500" : "text-muted-foreground"}`}>
                         {sessionsError
                           ? "Couldn't load active sessions — session status is unknown, not empty."
                           : "No active sessions found"}
@@ -339,7 +333,7 @@ export default function SecurityDashboard() {
           </Card>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card className="bg-gray-900 dark:bg-gray-900 border-gray-800 dark:border-gray-800">
+            <Card>
               <CardHeader>
                 <CardTitle className="text-cyan-400 dark:text-cyan-400 flex items-center gap-2">
                   <AlertTriangle className="h-5 w-5 text-yellow-400" />
@@ -352,25 +346,25 @@ export default function SecurityDashboard() {
                     summary.suspiciousLogins.map((login, idx) => (
                       <div
                         key={login.id ?? `login-${idx}`}
-                        className="flex items-start gap-3 p-3 rounded-lg bg-gray-800/50 dark:bg-gray-800/50 border border-yellow-500/20"
+                        className="flex items-start gap-3 p-3 rounded-lg bg-muted/50 border border-yellow-500/20"
                       >
                         <AlertTriangle className="h-5 w-5 text-yellow-400 mt-0.5 shrink-0" />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between">
-                            <span className="text-sm font-medium text-gray-200 dark:text-gray-200">
+                            <span className="text-sm font-medium text-foreground">
                               {login.username || login.ipAddress || "Unknown"}
                             </span>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">{timeAgo(login.timestamp)}</span>
+                            <span className="text-xs text-muted-foreground">{timeAgo(login.timestamp)}</span>
                           </div>
                           <p className="text-xs text-yellow-400/80 mt-1">{login.reason || "Suspicious activity detected"}</p>
                           {login.ipAddress && (
-                            <p className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-1">{login.ipAddress}</p>
+                            <p className="text-xs text-muted-foreground font-mono mt-1">{login.ipAddress}</p>
                           )}
                         </div>
                       </div>
                     ))
                   ) : (
-                    <div className="text-center text-gray-500 dark:text-gray-400 py-6">
+                    <div className="text-center text-muted-foreground py-6">
                       No suspicious logins detected
                     </div>
                   )}
@@ -378,7 +372,7 @@ export default function SecurityDashboard() {
               </CardContent>
             </Card>
 
-            <Card className="bg-gray-900 dark:bg-gray-900 border-gray-800 dark:border-gray-800">
+            <Card>
               <CardHeader>
                 <CardTitle className="text-cyan-400 dark:text-cyan-400 flex items-center gap-2">
                   <ShieldAlert className="h-5 w-5 text-red-400" />
@@ -391,30 +385,30 @@ export default function SecurityDashboard() {
                     summary.recentCriticalEvents.slice(0, 5).map((event, idx) => (
                       <div
                         key={event.id ?? `event-${idx}`}
-                        className="flex items-start gap-3 p-3 rounded-lg bg-gray-800/50 dark:bg-gray-800/50 border border-red-500/20"
+                        className="flex items-start gap-3 p-3 rounded-lg bg-muted/50 border border-red-500/20"
                       >
                         <ShieldAlert className="h-5 w-5 text-red-400 mt-0.5 shrink-0" />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between">
-                            <span className="text-sm font-medium text-gray-200 dark:text-gray-200">
+                            <span className="text-sm font-medium text-foreground">
                               {event.type || "Critical Event"}
                             </span>
                             <Badge className="bg-red-500/20 text-red-400 border-red-500/30 text-xs">
                               {event.severity || "critical"}
                             </Badge>
                           </div>
-                          <p className="text-xs text-gray-400 mt-1">{event.message || "No details available"}</p>
+                          <p className="text-xs text-muted-foreground mt-1">{event.message || "No details available"}</p>
                           <div className="flex items-center gap-2 mt-1">
                             {event.source && (
-                              <span className="text-xs text-gray-500 dark:text-gray-400">Source: {event.source}</span>
+                              <span className="text-xs text-muted-foreground">Source: {event.source}</span>
                             )}
-                            <span className="text-xs text-gray-500 dark:text-gray-400">{timeAgo(event.timestamp)}</span>
+                            <span className="text-xs text-muted-foreground">{timeAgo(event.timestamp)}</span>
                           </div>
                         </div>
                       </div>
                     ))
                   ) : (
-                    <div className="text-center text-gray-500 dark:text-gray-400 py-6">
+                    <div className="text-center text-muted-foreground py-6">
                       No critical events in the last 24 hours
                     </div>
                   )}
@@ -423,7 +417,7 @@ export default function SecurityDashboard() {
             </Card>
           </div>
 
-          <Card className="bg-gray-900 dark:bg-gray-900 border-gray-800 dark:border-gray-800">
+          <Card>
             <CardHeader>
               <CardTitle className="text-cyan-400 dark:text-cyan-400 flex items-center gap-2">
                 <Shield className="h-5 w-5" />
@@ -436,21 +430,21 @@ export default function SecurityDashboard() {
                   <BarChart data={summary.eventSummary}>
                     <XAxis
                       dataKey="type"
-                      tick={{ fill: "#9ca3af", fontSize: 12 }}
-                      axisLine={{ stroke: "#374151" }}
-                      tickLine={{ stroke: "#374151" }}
+                      tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
+                      axisLine={{ stroke: "hsl(var(--border))" }}
+                      tickLine={{ stroke: "hsl(var(--border))" }}
                     />
                     <YAxis
-                      tick={{ fill: "#9ca3af", fontSize: 12 }}
-                      axisLine={{ stroke: "#374151" }}
-                      tickLine={{ stroke: "#374151" }}
+                      tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
+                      axisLine={{ stroke: "hsl(var(--border))" }}
+                      tickLine={{ stroke: "hsl(var(--border))" }}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: "#1f2937",
-                        border: "1px solid #374151",
+                        backgroundColor: "hsl(var(--popover))",
+                        border: "1px solid hsl(var(--border))",
                         borderRadius: "8px",
-                        color: "#e5e7eb",
+                        color: "hsl(var(--foreground))",
                       }}
                     />
                     {/* Cap bar width so a single event category doesn't balloon
@@ -463,13 +457,13 @@ export default function SecurityDashboard() {
                   </BarChart>
                 </ResponsiveContainer>
               ) : (
-                <div className="text-center text-gray-500 dark:text-gray-400 py-12">
+                <div className="text-center text-muted-foreground py-12">
                   No event data available
                 </div>
               )}
             </CardContent>
           </Card>
-        </main>
+        </PageContainer>
       </div>
     </RoleGuard>
   );

@@ -99,7 +99,7 @@ const LOG_LEVELS = [
   { value: 'warn', label: 'Warning', color: 'bg-yellow-100 text-yellow-800' },
   { value: 'info', label: 'Info', color: 'bg-blue-100 text-blue-800' },
   { value: 'http', label: 'HTTP', color: 'bg-purple-100 text-purple-800' },
-  { value: 'debug', label: 'Debug', color: 'bg-gray-100 text-gray-800 dark:text-gray-200' }
+  { value: 'debug', label: 'Debug', color: 'bg-muted text-muted-foreground' }
 ];
 
 const TIME_RANGES = [
@@ -279,7 +279,7 @@ export default function LogManagementPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation 
         title="Log Management" 
         icon={FileText}
@@ -552,7 +552,7 @@ export default function LogManagementPage() {
                     {logs.map((log) => (
                       <div key={log.id} className="border rounded-lg">
                         <div 
-                          className="flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer"
+                          className="flex items-center justify-between p-4 hover:bg-muted/50 cursor-pointer"
                           onClick={() => toggleRowExpansion(log.id)}
                           data-testid={`log-entry-${log.id}`}
                         >
@@ -623,7 +623,7 @@ export default function LogManagementPage() {
                         </div>
                         
                         {expandedRows.has(log.id) && (
-                          <div className="border-t bg-gray-50 dark:bg-gray-800 p-4">
+                          <div className="border-t bg-muted p-4">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
                               <div>
                                 <h4 className="font-semibold mb-2">Log Details</h4>
@@ -673,7 +673,7 @@ export default function LogManagementPage() {
                             {log.metadata && (
                               <div className="mt-4">
                                 <h4 className="font-semibold mb-2">Metadata</h4>
-                                <pre className="text-xs bg-white dark:bg-gray-900 p-2 rounded border overflow-x-auto">
+                                <pre className="text-xs bg-background p-2 rounded border overflow-x-auto">
                                   {JSON.stringify(log.metadata, null, 2)}
                                 </pre>
                               </div>
@@ -740,7 +740,7 @@ export default function LogManagementPage() {
                 
                 <div>
                   <label className="text-sm font-semibold">Message</label>
-                  <p className="bg-gray-50 dark:bg-gray-800 p-3 rounded text-sm font-mono">
+                  <p className="bg-muted p-3 rounded text-sm font-mono">
                     {selectedLog.message}
                   </p>
                 </div>
@@ -807,7 +807,7 @@ export default function LogManagementPage() {
                 {selectedLog.metadata && (
                   <div>
                     <label className="text-sm font-semibold">Metadata</label>
-                    <pre className="bg-gray-50 dark:bg-gray-800 p-3 rounded text-xs font-mono overflow-x-auto mt-2">
+                    <pre className="bg-muted p-3 rounded text-xs font-mono overflow-x-auto mt-2">
                       {JSON.stringify(selectedLog.metadata, null, 2)}
                     </pre>
                   </div>

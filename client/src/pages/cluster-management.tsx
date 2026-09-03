@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Server,
   Database,
@@ -99,7 +100,7 @@ function getNodeIcon(nodeType: ClusterNode["nodeType"]) {
     // The server may add node types this build has never heard of; render a
     // neutral icon rather than nothing at all.
     default:
-      return <Server className="w-5 h-5 text-gray-400" />;
+      return <Server className="w-5 h-5 text-muted-foreground" />;
   }
 }
 
@@ -112,7 +113,7 @@ function getNodeTypeBadgeClass(nodeType: ClusterNode["nodeType"]): string {
     case "database":
       return "bg-purple-500/20 text-purple-300 border-purple-500/30";
     default:
-      return "bg-gray-500/20 text-gray-300 border-gray-500/30";
+      return "bg-muted text-foreground/80 border-border";
   }
 }
 
@@ -125,7 +126,7 @@ function getStatusDot(status: ClusterNode["status"]): string {
     case "offline":
       return "bg-red-400";
     default:
-      return "bg-gray-400";
+      return "bg-muted-foreground/60";
   }
 }
 
@@ -133,15 +134,15 @@ function getStatusDot(status: ClusterNode["status"]): string {
 
 function SkeletonCard() {
   return (
-    <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-5 animate-pulse">
+    <div className="rounded-xl border border-border bg-muted/40 p-5 animate-pulse">
       <div className="flex items-center gap-3 mb-4">
-        <div className="w-8 h-8 rounded-lg bg-gray-700" />
-        <div className="h-4 w-32 bg-gray-700 rounded" />
+        <div className="w-8 h-8 rounded-lg bg-muted" />
+        <div className="h-4 w-32 bg-muted rounded" />
       </div>
       <div className="space-y-2">
-        <div className="h-3 w-24 bg-gray-700 rounded" />
-        <div className="h-3 w-16 bg-gray-700 rounded" />
-        <div className="h-3 w-20 bg-gray-700 rounded" />
+        <div className="h-3 w-24 bg-muted rounded" />
+        <div className="h-3 w-16 bg-muted rounded" />
+        <div className="h-3 w-20 bg-muted rounded" />
       </div>
     </div>
   );
@@ -230,14 +231,14 @@ function StatsCards({ status, aiPool }: { status: ClusterStatus; aiPool: AiPool 
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
       {cards.map((card) => (
-        <Card key={card.label} className={`bg-gray-800/50 border ${card.accent}`}>
+        <Card key={card.label} className={`border ${card.accent}`}>
           <CardContent className="pt-5">
             <div className="flex items-center gap-2 mb-2">
               {card.icon}
-              <p className="text-xs text-gray-400 font-medium uppercase tracking-wider">{card.label}</p>
+              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">{card.label}</p>
             </div>
-            <p className="text-2xl font-bold text-white tabular-nums">{card.value}</p>
-            {card.sub && <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{card.sub}</p>}
+            <p className="text-2xl font-bold text-foreground tabular-nums">{card.value}</p>
+            {card.sub && <p className="text-xs text-muted-foreground mt-1">{card.sub}</p>}
           </CardContent>
         </Card>
       ))}
@@ -249,15 +250,15 @@ function StatsCards({ status, aiPool }: { status: ClusterStatus; aiPool: AiPool 
 
 function NodeCard({ node }: { node: ClusterNode }) {
   return (
-    <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-5 flex flex-col gap-3 hover:border-gray-600 transition-colors">
+    <div className="rounded-xl border border-border bg-card p-5 flex flex-col gap-3 hover:border-muted-foreground/50 transition-colors">
       {/* Header row */}
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded-lg bg-gray-700/60">
+          <div className="p-1.5 rounded-lg bg-muted/60">
             {getNodeIcon(node.nodeType)}
           </div>
           <div>
-            <p className="text-sm font-semibold text-white leading-tight">{node.nodeName}</p>
+            <p className="text-sm font-semibold text-foreground leading-tight">{node.nodeName}</p>
             <span
               className={`inline-block text-xs px-2 py-0.5 rounded-full border font-medium mt-0.5 ${getNodeTypeBadgeClass(node.nodeType)}`}
             >
@@ -268,15 +269,15 @@ function NodeCard({ node }: { node: ClusterNode }) {
         {/* Status dot */}
         <div className="flex items-center gap-1.5 mt-1">
           <span className={`inline-block w-2.5 h-2.5 rounded-full ${getStatusDot(node.status)}`} />
-          <span className="text-xs text-gray-400 capitalize">{node.status}</span>
+          <span className="text-xs text-muted-foreground capitalize">{node.status}</span>
         </div>
       </div>
 
       {/* Info rows */}
-      <div className="space-y-1.5 text-xs text-gray-400">
+      <div className="space-y-1.5 text-xs text-muted-foreground">
         <div className="flex items-center gap-1.5">
           <Network className="w-3.5 h-3.5 shrink-0" />
-          <span className="font-mono text-gray-300">
+          <span className="font-mono text-foreground/80">
             {node.ipAddress}:{node.port}
           </span>
         </div>
@@ -284,7 +285,7 @@ function NodeCard({ node }: { node: ClusterNode }) {
         <div className="flex items-center gap-1.5">
           <Activity className="w-3.5 h-3.5 shrink-0" />
           <span>
-            <span className={`font-semibold ${node.epsCurrent > 0 ? "text-green-400" : "text-gray-400"}`}>
+            <span className={`font-semibold ${node.epsCurrent > 0 ? "text-green-400" : "text-muted-foreground"}`}>
               {formatWithCommas(node.epsCurrent)}
             </span>
             {node.epsCurrent > 0 && (
@@ -297,7 +298,7 @@ function NodeCard({ node }: { node: ClusterNode }) {
         <div className="flex items-center gap-1.5">
           <Server className="w-3.5 h-3.5 shrink-0" />
           <span>
-            <span className="text-gray-300">{formatWithCommas(node.logsForwardedTotal)}</span>
+            <span className="text-foreground/80">{formatWithCommas(node.logsForwardedTotal)}</span>
             <span className="ml-1">logs forwarded</span>
           </span>
         </div>
@@ -333,13 +334,13 @@ function AiPoolPanel({ pool, isLoading, isError, refetch }: {
   refetch: () => void;
 }) {
   return (
-    <Card className="bg-gray-800/50 border-gray-700 flex flex-col">
+    <Card className="flex flex-col">
       <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+        <CardTitle className="text-sm font-semibold text-foreground flex items-center gap-2">
           <Wifi className="w-4 h-4 text-purple-400" />
           AI Endpoint Pool
           {pool && (
-            <span className="ml-auto text-xs font-normal text-gray-400">
+            <span className="ml-auto text-xs font-normal text-muted-foreground">
               {pool.healthy}/{pool.configured} healthy
             </span>
           )}
@@ -347,7 +348,7 @@ function AiPoolPanel({ pool, isLoading, isError, refetch }: {
       </CardHeader>
       <CardContent className="flex-1">
         {isLoading ? (
-          <div className="flex items-center justify-center h-24 text-gray-400">
+          <div className="flex items-center justify-center h-24 text-muted-foreground">
             <Loader2 className="w-4 h-4 animate-spin mr-2" />
             Loading endpoints...
           </div>
@@ -358,33 +359,33 @@ function AiPoolPanel({ pool, isLoading, isError, refetch }: {
               variant="outline"
               size="sm"
               onClick={refetch}
-              className="border-gray-600 text-gray-300 hover:bg-gray-700"
+              
             >
               <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
               Retry
             </Button>
           </div>
         ) : !pool || pool.endpoints.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-24 text-gray-500 dark:text-gray-400">
+          <div className="flex flex-col items-center justify-center h-24 text-muted-foreground">
             <WifiOff className="w-6 h-6 mb-2 opacity-40" />
             <p className="text-sm">No AI endpoints configured</p>
           </div>
         ) : (
-          <div className="rounded-lg border border-gray-700 overflow-hidden">
+          <div className="rounded-lg border border-border overflow-hidden">
             <Table>
               <TableHeader>
-                <TableRow className="border-gray-700 bg-gray-900/60">
-                  <TableHead className="text-gray-400 text-xs py-2">URL</TableHead>
-                  <TableHead className="text-gray-400 text-xs py-2">Status</TableHead>
-                  <TableHead className="text-gray-400 text-xs py-2 text-right">Latency</TableHead>
-                  <TableHead className="text-gray-400 text-xs py-2 text-right">Requests</TableHead>
+                <TableRow className="border-border bg-muted/50">
+                  <TableHead className="text-muted-foreground text-xs py-2">URL</TableHead>
+                  <TableHead className="text-muted-foreground text-xs py-2">Status</TableHead>
+                  <TableHead className="text-muted-foreground text-xs py-2 text-right">Latency</TableHead>
+                  <TableHead className="text-muted-foreground text-xs py-2 text-right">Requests</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {pool.endpoints.map((ep, i) => (
-                  <TableRow key={ep.url ?? i} className="border-gray-700 hover:bg-gray-800/50">
+                  <TableRow key={ep.url ?? i} className="border-border hover:bg-muted/50">
                     <TableCell className="py-2">
-                      <span className="font-mono text-xs text-gray-300 break-all">{ep.url}</span>
+                      <span className="font-mono text-xs text-foreground/80 break-all">{ep.url}</span>
                     </TableCell>
                     <TableCell className="py-2">
                       <div className="flex items-center gap-1.5">
@@ -407,7 +408,7 @@ function AiPoolPanel({ pool, isLoading, isError, refetch }: {
                       </span>
                     </TableCell>
                     <TableCell className="py-2 text-right">
-                      <span className="text-xs text-gray-300 tabular-nums">{formatWithCommas(ep.requestCount)}</span>
+                      <span className="text-xs text-foreground/80 tabular-nums">{formatWithCommas(ep.requestCount)}</span>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -469,21 +470,21 @@ function EnrollNodePanel() {
   };
 
   return (
-    <div className="mb-4 rounded-lg border border-gray-700 bg-gray-900/40 p-3">
-      <p className="text-xs font-medium uppercase tracking-wider text-gray-400 flex items-center gap-2 mb-2">
+    <div className="mb-4 rounded-lg border border-border bg-muted/40 p-3">
+      <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground flex items-center gap-2 mb-2">
         <KeyRound className="w-3.5 h-3.5 text-yellow-400" />
         Enrollment token
       </p>
-      <p className="text-xs text-gray-400 mb-3">
-        Binds the new node to <span className="text-gray-200">your tenant</span>. Single-use and
+      <p className="text-xs text-muted-foreground mb-3">
+        Binds the new node to <span className="text-foreground">your tenant</span>. Single-use and
         expiring — paste it into the installer's enrollment-token prompt.
       </p>
       <div className="flex items-center gap-2 mb-2">
-        <label className="text-xs text-gray-400">Expires in</label>
+        <label className="text-xs text-muted-foreground">Expires in</label>
         <select
           value={ttl}
           onChange={(e) => setTtl(parseInt(e.target.value, 10))}
-          className="bg-gray-800 border border-gray-700 rounded px-2 py-1 text-xs text-gray-200"
+          className="bg-background border border-border rounded px-2 py-1 text-xs text-foreground"
           data-testid="select-enroll-ttl"
         >
           <option value={15}>15 minutes</option>
@@ -495,7 +496,7 @@ function EnrollNodePanel() {
           size="sm"
           onClick={() => mint.mutate()}
           disabled={mint.isPending}
-          className="bg-green-600 hover:bg-green-700 text-white"
+          className="bg-green-600 hover:bg-green-700 text-zinc-50"
           data-testid="button-mint-enrollment-token"
         >
           {mint.isPending ? (
@@ -509,7 +510,7 @@ function EnrollNodePanel() {
       {token && (
         <div className="flex items-center gap-2">
           <code
-            className="flex-1 px-2 py-1.5 rounded bg-gray-900 border border-gray-700 text-xs text-yellow-300 font-mono break-all"
+            className="flex-1 px-2 py-1.5 rounded bg-sidebar border border-sidebar-border text-xs text-yellow-300 font-mono break-all"
             data-testid="text-enrollment-token"
           >
             {token}
@@ -518,7 +519,7 @@ function EnrollNodePanel() {
             variant="outline"
             size="sm"
             onClick={copy}
-            className="border-gray-600 text-gray-300 hover:bg-gray-700 shrink-0"
+            className="shrink-0"
             data-testid="button-copy-enrollment-token"
           >
             <Copy className="w-3.5 h-3.5" />
@@ -533,61 +534,61 @@ function EnrollNodePanel() {
 
 function AddNodeCard({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   return (
-    <Card className="bg-gray-800/50 border-gray-700 flex flex-col">
+    <Card className="flex flex-col">
       <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+        <CardTitle className="text-sm font-semibold text-foreground flex items-center gap-2">
           <Plus className="w-4 h-4 text-green-400" />
           Add an Ingest Node
         </CardTitle>
       </CardHeader>
       <CardContent className="flex-1">
         {isSuperAdmin && <EnrollNodePanel />}
-        <p className="text-xs text-gray-400 mb-3 font-medium uppercase tracking-wider">How to expand your cluster:</p>
-        <ol className="space-y-3 text-sm text-gray-300">
+        <p className="text-xs text-muted-foreground mb-3 font-medium uppercase tracking-wider">How to expand your cluster:</p>
+        <ol className="space-y-3 text-sm text-foreground/80">
           <li className="flex gap-2">
-            <span className="shrink-0 w-5 h-5 rounded-full bg-gray-700 text-gray-300 text-xs flex items-center justify-center font-bold">1</span>
-            <span>Provision a new <span className="text-white font-medium">Ubuntu 22.04/24.04</span> server</span>
+            <span className="shrink-0 w-5 h-5 rounded-full bg-muted text-foreground/80 text-xs flex items-center justify-center font-bold">1</span>
+            <span>Provision a new <span className="text-foreground font-medium">Ubuntu 22.04/24.04</span> server</span>
           </li>
           <li className="flex gap-2">
-            <span className="shrink-0 w-5 h-5 rounded-full bg-gray-700 text-gray-300 text-xs flex items-center justify-center font-bold">2</span>
+            <span className="shrink-0 w-5 h-5 rounded-full bg-muted text-foreground/80 text-xs flex items-center justify-center font-bold">2</span>
             <div>
               <p>Copy the ExSIEM installer to the new host:</p>
-              <code className="block mt-1 px-3 py-1.5 rounded bg-gray-900 border border-gray-700 text-xs text-green-300 font-mono break-all">
+              <code className="block mt-1 px-3 py-1.5 rounded bg-sidebar border border-sidebar-border text-xs text-green-300 font-mono break-all">
                 scp install.sh user@&lt;new-host&gt;:~/
               </code>
             </div>
           </li>
           <li className="flex gap-2">
-            <span className="shrink-0 w-5 h-5 rounded-full bg-gray-700 text-gray-300 text-xs flex items-center justify-center font-bold">3</span>
+            <span className="shrink-0 w-5 h-5 rounded-full bg-muted text-foreground/80 text-xs flex items-center justify-center font-bold">3</span>
             <div>
               <p>Run:</p>
-              <code className="block mt-1 px-3 py-1.5 rounded bg-gray-900 border border-gray-700 text-xs text-green-300 font-mono">
+              <code className="block mt-1 px-3 py-1.5 rounded bg-sidebar border border-sidebar-border text-xs text-green-300 font-mono">
                 sudo bash install.sh --mode ingest
               </code>
             </div>
           </li>
           <li className="flex gap-2">
-            <span className="shrink-0 w-5 h-5 rounded-full bg-gray-700 text-gray-300 text-xs flex items-center justify-center font-bold">4</span>
+            <span className="shrink-0 w-5 h-5 rounded-full bg-muted text-foreground/80 text-xs flex items-center justify-center font-bold">4</span>
             <div>
               <p>When prompted, enter:</p>
-              <div className="mt-1 px-3 py-2 rounded bg-gray-900 border border-gray-700 text-xs font-mono space-y-1">
+              <div className="mt-1 px-3 py-2 rounded bg-sidebar border border-sidebar-border text-xs font-mono space-y-1">
                 <p>
-                  <span className="text-gray-500 dark:text-gray-400">Manager URL: </span>
+                  <span className="text-muted-foreground">Manager URL: </span>
                   <span className="text-blue-300">http://&lt;this-server-ip&gt;:5000</span>
                 </p>
                 <p>
-                  <span className="text-gray-500 dark:text-gray-400">Cluster Key: </span>
+                  <span className="text-muted-foreground">Cluster Key: </span>
                   <span className="text-yellow-300">&lt;shown in Manager .env as CLUSTER_KEY&gt;</span>
                 </p>
                 <p>
-                  <span className="text-gray-500 dark:text-gray-400">Enrollment Token: </span>
+                  <span className="text-muted-foreground">Enrollment Token: </span>
                   <span className="text-yellow-300">&lt;generated above — binds the node to your tenant&gt;</span>
                 </p>
               </div>
             </div>
           </li>
           <li className="flex gap-2">
-            <span className="shrink-0 w-5 h-5 rounded-full bg-green-600 text-white text-xs flex items-center justify-center font-bold">5</span>
+            <span className="shrink-0 w-5 h-5 rounded-full bg-green-600 text-zinc-50 text-xs flex items-center justify-center font-bold">5</span>
             <span>
               The new node appears in this dashboard within{" "}
               <span className="text-green-400 font-medium">60 seconds</span>
@@ -643,13 +644,14 @@ export default function ClusterManagement() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="flex flex-col h-screen bg-gray-900">
+    <div className="flex flex-col h-screen">
       <SIEMNavigation title="Cluster Management" />
-      <div className="flex-1 overflow-auto p-6">
+      <div className="flex-1 overflow-auto">
+      <PageContainer wide>
 
         {/* ── Status Banner ──────────────────────────────────────── */}
         {statusLoading ? (
-          <div className="h-12 rounded-lg bg-gray-800/50 border border-gray-700 animate-pulse mb-6" />
+          <div className="h-12 rounded-lg bg-muted/40 border border-border animate-pulse mb-6" />
         ) : statusError ? (
           <div className="flex items-center gap-3 px-4 py-3 rounded-lg border border-red-500/30 bg-red-500/10 mb-6">
             <XCircle className="w-5 h-5 text-red-400 shrink-0" />
@@ -658,7 +660,7 @@ export default function ClusterManagement() {
               variant="outline"
               size="sm"
               onClick={() => refetchStatus()}
-              className="border-gray-600 text-gray-300 hover:bg-gray-700"
+              
             >
               <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
               Retry
@@ -672,7 +674,7 @@ export default function ClusterManagement() {
         {statusLoading ? (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-24 rounded-xl bg-gray-800/50 border border-gray-700 animate-pulse" />
+              <div key={i} className="h-24 rounded-xl bg-muted/40 border border-border animate-pulse" />
             ))}
           </div>
         ) : status ? (
@@ -682,11 +684,11 @@ export default function ClusterManagement() {
         {/* ── Node Grid ──────────────────────────────────────────── */}
         <div className="mb-6">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider flex items-center gap-2">
-              <Server className="w-4 h-4 text-gray-400" />
+            <h2 className="text-sm font-semibold text-foreground/80 uppercase tracking-wider flex items-center gap-2">
+              <Server className="w-4 h-4 text-muted-foreground" />
               Cluster Nodes
               {!nodesLoading && !nodesError && (
-                <span className="ml-1 text-gray-500 dark:text-gray-400 font-normal normal-case tracking-normal">
+                <span className="ml-1 text-muted-foreground font-normal normal-case tracking-normal">
                   ({nodes.length} registered)
                 </span>
               )}
@@ -696,7 +698,7 @@ export default function ClusterManagement() {
                 variant="outline"
                 size="sm"
                 onClick={() => refetchNodes()}
-                className="border-gray-600 text-gray-300 hover:bg-gray-700"
+                
               >
                 <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
                 Retry
@@ -705,7 +707,7 @@ export default function ClusterManagement() {
           </div>
 
           {!isSuperAdmin ? (
-            <div className="flex flex-col items-center justify-center h-32 text-gray-500 dark:text-gray-400 gap-2 border border-dashed border-gray-700 rounded-xl">
+            <div className="flex flex-col items-center justify-center h-32 text-muted-foreground gap-2 border border-dashed border-border rounded-xl">
               <Server className="w-7 h-7 opacity-30" />
               <p className="text-sm">The per-node registry is visible to superadmins only.</p>
             </div>
@@ -721,7 +723,7 @@ export default function ClusterManagement() {
               <p className="text-sm">Failed to load nodes</p>
             </div>
           ) : nodes.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-32 text-gray-500 dark:text-gray-400 gap-2 border border-dashed border-gray-700 rounded-xl">
+            <div className="flex flex-col items-center justify-center h-32 text-muted-foreground gap-2 border border-dashed border-border rounded-xl">
               <Server className="w-7 h-7 opacity-30" />
               <p className="text-sm">No nodes registered yet</p>
             </div>
@@ -745,6 +747,7 @@ export default function ClusterManagement() {
           <AddNodeCard isSuperAdmin={isSuperAdmin} />
         </div>
 
+      </PageContainer>
       </div>
     </div>
     </RoleGuard>

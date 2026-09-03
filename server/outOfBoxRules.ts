@@ -136,6 +136,27 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1220.0 ─────────────────────────────────────────────────────────────
+  // FIVE rules on cryptomining, four of them prose. `Cryptomining Activity` is
+  // the one that was built on evidence — miner binaries, pool domains, the
+  // stratum protocol, cryptonight — and it catches the miner wherever it runs,
+  // including inside a cloud VM. `Cryptocurrency Miner Process Detected` was a
+  // strict subset of it: xmrig.*mining.*detected where the survivor reads xmrig.
+  //
+  // The two CLOUD cryptojacking rules are retired into it for a harder reason
+  // than redundancy. Both were prose, and there is no honest pattern to replace
+  // them with: what separates cryptojacking from an ML team's Tuesday is a
+  // principal launching GPU instances it does not normally launch, which is a
+  // baseline question, not a pattern question — the same trap as the hypervisor
+  // rule that promised to know which IP was unexpected. The provider's own
+  // verdict IS a pattern, and that lane now belongs to `Cloud Provider
+  // Cryptomining Finding` (renamed from the GuardDuty-specific rule and taught
+  // the finding-type strings all three clouds actually emit).
+  "Cryptocurrency Miner Process Detected": "Cryptomining Activity",
+  "Cryptojacking via Cloud Resources": "Cryptomining Activity",
+  "Cloud Compute Resource Hijacking for Cryptomining": "Cryptomining Activity",
+  "AWS GuardDuty Finding - Cryptocurrency Mining": "Cloud Provider Cryptomining Finding",
+
   // ── 2.1216.0 ─────────────────────────────────────────────────────────────
   // The cloud IAM overlaps, taken on because last release's multiplicity went
   // UP — 1.43 to 1.44 — when five newly-firing cloud rules landed beside the

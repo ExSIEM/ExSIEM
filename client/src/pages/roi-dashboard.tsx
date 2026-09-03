@@ -160,7 +160,7 @@ export default function RoiDashboardPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation 
           title="ROI Dashboard" 
           icon={DollarSign}

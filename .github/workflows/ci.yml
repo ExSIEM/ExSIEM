@@ -275,6 +275,8 @@ jobs:
         run: npx tsx tests/ingest-spool-accounting.test.ts
       - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
         run: npx tsx tests/offense-triage-context.test.ts
+      - name: Artifacts list pages past 2000 rows (no hard stop at the storage window)
+        run: npx tsx tests/artifact-pagination.test.ts
       - name: Search fallback is a result mode (no "0 matches" beside rendered rows)
         run: npx tsx tests/search-fallback-result-mode.test.ts
       - name: Onboarding follows the chosen deployment model (an internal SOC has a true answer)

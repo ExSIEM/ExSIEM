@@ -13,6 +13,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson, apiRequest, tenantHeaders } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   AreaChart,
   Area,
@@ -185,7 +186,7 @@ function PeerComparisonWidget({ userId, username }: { userId: string; username: 
               <span className="font-medium">{username}</span>
               <span className="font-bold">{data.userScore}</span>
             </div>
-            <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+            <div className="h-3 bg-muted rounded-full overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
                   data.userScore >= 70 ? "bg-red-500" : data.userScore >= 30 ? "bg-yellow-500" : "bg-green-500"
@@ -200,7 +201,7 @@ function PeerComparisonWidget({ userId, username }: { userId: string; username: 
               <span className="text-muted-foreground">Peer Average</span>
               <span>{data.avgPeerScore}</span>
             </div>
-            <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+            <div className="h-3 bg-muted rounded-full overflow-hidden">
               <div
                 className="h-full rounded-full bg-blue-400 transition-all"
                 style={{ width: `${(data.avgPeerScore / maxBar) * 100}%` }}
@@ -213,9 +214,9 @@ function PeerComparisonWidget({ userId, username }: { userId: string; username: 
               <span className="text-muted-foreground">Peer Max</span>
               <span>{data.maxPeerScore}</span>
             </div>
-            <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+            <div className="h-3 bg-muted rounded-full overflow-hidden">
               <div
-                className="h-full rounded-full bg-gray-400 transition-all"
+                className="h-full rounded-full bg-muted-foreground/60 transition-all"
                 style={{ width: `${(data.maxPeerScore / maxBar) * 100}%` }}
               />
             </div>
@@ -239,7 +240,7 @@ function RiskScoreBar({ score }: { score: number }) {
     score >= 70 ? "bg-red-500" : score >= 30 ? "bg-yellow-500" : "bg-green-500";
   return (
     <div className="flex items-center gap-2">
-      <div className="h-2 w-20 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+      <div className="h-2 w-20 bg-muted rounded-full overflow-hidden">
         <div className={`h-full rounded-full ${color}`} style={{ width: `${Math.min(score, 100)}%` }} />
       </div>
       <span className={`text-xs font-medium ${score >= 70 ? "text-red-600" : score >= 30 ? "text-yellow-600" : "text-green-600"}`}>
@@ -482,7 +483,7 @@ function EntityTimelineTab() {
                       <span className={`shrink-0 font-mono px-1.5 py-0.5 rounded text-[10px] ${
                         log.level === "error" ? "bg-red-100 text-red-700" :
                         log.level === "warn" ? "bg-yellow-100 text-yellow-700" :
-                        "bg-gray-100 text-gray-600"
+                        "bg-muted text-muted-foreground"
                       }`}>
                         {log.level?.toUpperCase() ?? "INFO"}
                       </span>
@@ -634,7 +635,7 @@ export default function UebaPage() {
       case "high": return "text-orange-600 bg-orange-100 dark:bg-orange-900/20";
       case "medium": return "text-yellow-600 bg-yellow-100 dark:bg-yellow-900/20";
       case "low": return "text-green-600 bg-green-100 dark:bg-green-900/20";
-      default: return "text-gray-600 bg-gray-100";
+      default: return "text-muted-foreground bg-muted";
     }
   };
 
@@ -673,14 +674,14 @@ export default function UebaPage() {
   const activeRules = riskRules.filter(r => r.isEnabled).length;
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation
         title="User Behavior Analytics"
         icon={User}
         backTo="/"
       />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <PageContainer>
         <div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-2xl font-bold">User & Entity Behavior Analytics (UEBA)</h2>
@@ -801,7 +802,7 @@ export default function UebaPage() {
                       className={`cursor-pointer transition-colors ${
                         selectedUser?.id === user.id
                           ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20"
-                          : "hover:bg-gray-50 dark:hover:bg-gray-800"
+                          : "hover:bg-muted/50"
                       }`}
                       onClick={() => setSelectedUser(user)}
                     >
@@ -882,19 +883,19 @@ export default function UebaPage() {
                       </CardHeader>
                       <CardContent>
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-                          <div className="text-center p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                          <div className="text-center p-3 bg-muted rounded-lg">
                             <p className="text-2xl font-bold">{( selectedUser.riskScore ?? 0).toFixed(0)}</p>
                             <p className="text-xs text-muted-foreground">Risk Score</p>
                           </div>
-                          <div className="text-center p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                          <div className="text-center p-3 bg-muted rounded-lg">
                             <p className="text-2xl font-bold">{selectedUser.anomalyCount30Days || 0}</p>
                             <p className="text-xs text-muted-foreground">Anomalies (30d)</p>
                           </div>
-                          <div className="text-center p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                          <div className="text-center p-3 bg-muted rounded-lg">
                             <p className="text-2xl font-bold">{selectedUser.normalDevices?.length || 0}</p>
                             <p className="text-xs text-muted-foreground">Known Devices</p>
                           </div>
-                          <div className="text-center p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                          <div className="text-center p-3 bg-muted rounded-lg">
                             <p className="text-2xl font-bold">{selectedUser.normalLocations?.length || 0}</p>
                             <p className="text-xs text-muted-foreground">Known Locations</p>
                           </div>
@@ -1048,9 +1049,9 @@ export default function UebaPage() {
                                   <Badge variant="outline">threat {Math.round((triageById[anomaly.id].triage?.threatLikelihood ?? 0) * 100)}%</Badge>
                                   <Badge variant="outline">false-positive {Math.round((triageById[anomaly.id].triage?.falsePositiveLikelihood ?? 0) * 100)}%</Badge>
                                 </div>
-                                <p className="text-gray-700 dark:text-gray-300">{triageById[anomaly.id].triage?.explanation}</p>
+                                <p className="text-foreground/80">{triageById[anomaly.id].triage?.explanation}</p>
                                 {(triageById[anomaly.id].triage?.recommendations ?? []).length > 0 && (
-                                  <ul className="list-disc ml-5 mt-1 text-gray-600 dark:text-gray-400">
+                                  <ul className="list-disc ml-5 mt-1 text-muted-foreground">
                                     {triageById[anomaly.id].triage.recommendations.map((r: string, i: number) => <li key={i}>{r}</li>)}
                                   </ul>
                                 )}
@@ -1171,7 +1172,7 @@ export default function UebaPage() {
                             )}
                           </div>
                         </div>
-                        <Badge className={rule.isEnabled ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-800"}>
+                        <Badge className={rule.isEnabled ? "bg-green-100 text-green-800" : "bg-muted text-muted-foreground"}>
                           {rule.isEnabled ? "Enabled" : "Disabled"}
                         </Badge>
                       </div>
@@ -1228,7 +1229,7 @@ export default function UebaPage() {
             </Card>
           </TabsContent>
         </Tabs>
-      </div>
+      </PageContainer>
     </div>
   );
 }

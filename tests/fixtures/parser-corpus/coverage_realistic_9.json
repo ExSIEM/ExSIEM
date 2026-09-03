@@ -11,10 +11,10 @@
   {
     "label": "asimily",
     "line": "{\"alert_type\":\"Vulnerability\",\"device_type\":\"Ultrasound\",\"device\":\"GE Vivid E95\",\"department\":\"Radiology\",\"ip_address\":\"10.90.3.44\",\"cve_id\":\"CVE-2025-27113\",\"severity\":\"HIGH\",\"risk_score\":8.5,\"timestamp\":\"2026-08-08T14:22:31Z\"}",
-    "wantSourceIp": "10.90.3.44",
     "wantFields": {
       "parserUsed": "asimily-json",
-      "category": "*"
+      "category": "*",
+      "destinationIp": "10.90.3.44"
     }
   },
   {

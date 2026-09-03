@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 
 export default function MFASetup() {
   const { user, isLoading: authLoading } = useAuth();
@@ -289,10 +290,10 @@ export default function MFASetup() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading MFA settings...</p>
+          <p className="mt-4 text-muted-foreground dark:text-muted-foreground">Loading MFA settings...</p>
         </div>
       </div>
     );
@@ -303,19 +304,19 @@ export default function MFASetup() {
   // load and could prompt an unnecessary re-enrollment.
   if (mfaStatusError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center max-w-md px-6">
           <p className="text-red-600 dark:text-red-400 font-medium">Couldn't load your two-factor status.</p>
-          <p className="mt-2 text-gray-600 dark:text-gray-400">This is a temporary error — your MFA settings are unchanged. Please refresh to try again.</p>
+          <p className="mt-2 text-muted-foreground dark:text-muted-foreground">This is a temporary error — your MFA settings are unchanged. Please refresh to try again.</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       {/* Header */}
-      <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
+      <header className="border-b border-border bg-background/80 backdrop-blur shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
           <div className="flex items-center space-x-4">
             <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
@@ -324,7 +325,7 @@ export default function MFASetup() {
             </Button>
             <div className="flex items-center space-x-2">
               <Shield className="h-8 w-8 text-green-600" />
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+              <h1 className="text-2xl font-bold text-foreground">
                 Multi-Factor Authentication
               </h1>
             </div>
@@ -332,7 +333,7 @@ export default function MFASetup() {
         </div>
       </header>
 
-      <main className="container mx-auto px-4 py-8 max-w-2xl">
+      <PageContainer className="max-w-2xl">
         {/* MFA Status Overview */}
         <Card className="mb-8">
           <CardHeader>
@@ -396,7 +397,7 @@ export default function MFASetup() {
                         <Shield className="h-6 w-6 text-orange-600" />
                       </div>
                       <h3 className="font-semibold">Okta Verify</h3>
-                      <p className="text-sm text-gray-600 dark:text-gray-400">
+                      <p className="text-sm text-muted-foreground dark:text-muted-foreground">
                         Push notifications, TOTP, and adaptive MFA with ThreatInsight protection
                       </p>
                       <Badge variant="outline" className="text-xs">OAuth 2.0 + OIDC</Badge>
@@ -413,7 +414,7 @@ export default function MFASetup() {
                         <Smartphone className="h-6 w-6 text-blue-600" />
                       </div>
                       <h3 className="font-semibold">Cisco Duo</h3>
-                      <p className="text-sm text-gray-600 dark:text-gray-400">
+                      <p className="text-sm text-muted-foreground dark:text-muted-foreground">
                         Phishing-resistant 2FA with device trust and SSO integration
                       </p>
                       <Badge variant="outline" className="text-xs">Web SDK v4</Badge>
@@ -430,7 +431,7 @@ export default function MFASetup() {
                         <Key className="h-6 w-6 text-green-600" />
                       </div>
                       <h3 className="font-semibold">Azure AD MFA</h3>
-                      <p className="text-sm text-gray-600 dark:text-gray-400">
+                      <p className="text-sm text-muted-foreground dark:text-muted-foreground">
                         Microsoft Graph API integration with conditional access policies
                       </p>
                       <Badge variant="outline" className="text-xs">Graph API</Badge>
@@ -525,7 +526,7 @@ export default function MFASetup() {
                   <CardContent>
                     <div className="text-center space-y-4">
                       {(generatedSecret?.qrCodeUrl || mfaStatus?.qrCodeUrl) && (
-                        <div className="bg-white p-4 rounded-lg inline-block">
+                        <div className="bg-zinc-50 p-4 rounded-lg inline-block">
                           <img
                             src={generatedSecret?.qrCodeUrl || mfaStatus?.qrCodeUrl}
                             alt="MFA QR Code"
@@ -533,11 +534,11 @@ export default function MFASetup() {
                           />
                         </div>
                       )}
-                      <div className="bg-gray-50 dark:bg-gray-800 p-3 rounded-lg">
-                        <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
+                      <div className="bg-muted p-3 rounded-lg">
+                        <p className="text-sm text-muted-foreground dark:text-muted-foreground mb-2">
                           Manual Entry Code:
                         </p>
-                        <code className="text-sm font-mono bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded break-all">
+                        <code className="text-sm font-mono bg-muted px-2 py-1 rounded break-all">
                           {generatedSecret?.secret || "—"}
                         </code>
                       </div>
@@ -811,12 +812,12 @@ export default function MFASetup() {
                 </div>
               )}
 
-              <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded-lg">
+              <div className="bg-muted p-4 rounded-lg">
                 <div className="flex items-start space-x-2">
                   <Shield className="h-4 w-4 text-blue-600 mt-0.5" />
                   <div className="text-sm">
-                    <p className="font-medium text-gray-900 dark:text-gray-100">Security Notice</p>
-                    <p className="text-gray-700 dark:text-gray-300 mt-1">
+                    <p className="font-medium text-foreground">Security Notice</p>
+                    <p className="text-foreground/80 mt-1">
                       All credentials are encrypted and stored securely. They're only used for MFA authentication requests and are never shared or exposed.
                     </p>
                   </div>
@@ -873,7 +874,7 @@ export default function MFASetup() {
                   </div>
                 </div>
 
-                <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded-lg">
+                <div className="bg-muted p-4 rounded-lg">
                   <div className="flex justify-between items-center mb-3">
                     <h4 className="font-medium">Your Backup Codes</h4>
                     <Button
@@ -894,7 +895,7 @@ export default function MFASetup() {
                     {backupCodes.map((code: string) => (
                       <code
                         key={code}
-                        className="block bg-white dark:bg-gray-700 p-2 rounded border text-center font-mono text-sm tracking-widest"
+                        className="block bg-background p-2 rounded border border-border text-center font-mono text-sm tracking-widest"
                       >
                         {code}
                       </code>
@@ -921,7 +922,7 @@ export default function MFASetup() {
               <div className="flex items-center justify-between">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <ShieldAlert className={`h-4 w-4 ${mfaPolicy?.mfaRequired ? "text-green-600 dark:text-green-400" : "text-gray-400"}`} />
+                    <ShieldAlert className={`h-4 w-4 ${mfaPolicy?.mfaRequired ? "text-green-600 dark:text-green-400" : "text-muted-foreground"}`} />
                     <span className="font-medium text-amber-900 dark:text-amber-100">
                       {mfaPolicy?.mfaRequired ? "MFA enforcement is ON" : "MFA enforcement is OFF"}
                     </span>
@@ -943,7 +944,7 @@ export default function MFASetup() {
             </CardContent>
           </Card>
         )}
-      </main>
+      </PageContainer>
     </div>
   );
 }

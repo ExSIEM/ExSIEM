@@ -97,7 +97,7 @@ function DashboardListView() {
       {/* Page Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
             <LayoutDashboard className="h-6 w-6 text-blue-600" />
             Dashboard Hub
           </h1>
@@ -191,7 +191,7 @@ function DashboardListView() {
           data-testid="empty-dashboards"
         >
           <LayoutDashboard className="h-12 w-12 mx-auto text-gray-400 mb-4" />
-          <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+          <h3 className="text-lg font-medium text-foreground mb-2">
             {searchQuery ? "No dashboards found" : "No custom dashboards yet"}
           </h3>
           <p className="text-gray-500 dark:text-gray-400 mb-6">
@@ -509,7 +509,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
             </div>
           ) : (
             <h1
-              className="text-xl font-bold text-gray-900 dark:text-white truncate cursor-pointer hover:text-blue-600 transition-colors"
+              className="text-xl font-bold text-foreground truncate cursor-pointer hover:text-blue-600 transition-colors"
               onClick={() => {
                 setNameValue(dashboard.name);
                 setEditingName(true);

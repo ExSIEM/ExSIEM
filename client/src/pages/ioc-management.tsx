@@ -312,9 +312,9 @@ export default function IOCManagement() {
 
   const getTLPColor = (tlp: string) => {
     switch (tlp) {
-      case 'red': return 'bg-red-600 text-white';
-      case 'amber': return 'bg-amber-500 text-gray-900';
-      case 'green': return 'bg-green-600 text-white';
+      case 'red': return 'bg-red-600 text-zinc-50';
+      case 'amber': return 'bg-amber-500 text-amber-950';
+      case 'green': return 'bg-green-600 text-zinc-50';
       case 'white': return 'bg-muted text-foreground';
       default: return 'bg-muted text-foreground';
     }
@@ -539,7 +539,7 @@ export default function IOCManagement() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-    <div className="min-h-screen bg-background">
+    <div className="bg-background">
       {/* Header */}
       <header className="border-b bg-card shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">

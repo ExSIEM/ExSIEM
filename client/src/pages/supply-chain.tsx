@@ -34,6 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import {
   AlertTriangle,
@@ -155,7 +156,7 @@ const STATUS_COLORS: Record<RiskStatus, string> = {
   active: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400",
   investigating: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400",
   resolved: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400",
-  false_positive: "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400",
+  false_positive: "bg-muted text-muted-foreground",
 };
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
@@ -202,7 +203,7 @@ function EvidenceExpander({ evidence }: { evidence: Record<string, any> }) {
         View evidence
       </button>
       {open && (
-        <pre className="mt-2 p-2 bg-gray-50 dark:bg-gray-900 rounded text-xs overflow-auto max-h-40 whitespace-pre-wrap break-all">
+        <pre className="mt-2 p-2 bg-muted rounded text-xs overflow-auto max-h-40 whitespace-pre-wrap break-all">
           {JSON.stringify(evidence, null, 2)}
         </pre>
       )}
@@ -333,13 +334,13 @@ export default function SupplyChainPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="flex h-screen">
         <SIEMNavigation title="Supply Chain Risk Monitor" />
 
         <div className="flex-1 flex flex-col overflow-hidden">
           {/* Critical Risk Banner */}
           {hasCritical && (
-            <div className="relative overflow-hidden bg-red-600 text-white px-6 py-3 flex items-center gap-3">
+            <div className="relative overflow-hidden bg-red-600 text-zinc-50 px-6 py-3 flex items-center gap-3">
               <div className="absolute inset-0 bg-red-500 opacity-0 animate-pulse" />
               <AlertTriangle className="h-5 w-5 flex-shrink-0 animate-bounce" />
               <span className="font-bold tracking-wide text-sm">
@@ -351,15 +352,16 @@ export default function SupplyChainPage() {
             </div>
           )}
 
-          <div className="flex-1 overflow-auto p-6 space-y-6">
+          <div className="flex-1 overflow-auto">
+          <PageContainer wide>
             {/* Header */}
             <div className="flex items-center justify-between">
               <div>
-                <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
                   <GitBranch className="h-7 w-7 text-orange-500" />
                   Supply Chain Risk Monitor
                 </h1>
-                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                <p className="text-sm text-muted-foreground mt-1">
                   Detects supply chain compromise indicators in your log data — typosquats, CI/CD
                   compromise, dependency confusion, and more.
                 </p>
@@ -384,10 +386,10 @@ export default function SupplyChainPage() {
                 <CardContent className="pt-5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
                         Active Risks
                       </p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white mt-1">
+                      <p className="text-3xl font-bold text-foreground mt-1">
                         {statsLoading ? "—" : stats?.activeRisks ?? 0}
                       </p>
                     </div>
@@ -400,14 +402,14 @@ export default function SupplyChainPage() {
                 <CardContent className="pt-5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
                         Critical Risks
                       </p>
                       <p
                         className={`text-3xl font-bold mt-1 ${
                           hasCritical
                             ? "text-red-600 dark:text-red-400"
-                            : "text-gray-900 dark:text-white"
+                            : "text-foreground"
                         }`}
                       >
                         {statsLoading ? "—" : stats?.criticalRisks ?? 0}
@@ -415,7 +417,7 @@ export default function SupplyChainPage() {
                     </div>
                     <Shield
                       className={`h-9 w-9 ${
-                        hasCritical ? "text-red-500 animate-pulse" : "text-gray-500 dark:text-gray-400"
+                        hasCritical ? "text-red-500 animate-pulse" : "text-muted-foreground"
                       }`}
                     />
                   </div>
@@ -426,10 +428,10 @@ export default function SupplyChainPage() {
                 <CardContent className="pt-5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
                         Components Monitored
                       </p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white mt-1">
+                      <p className="text-3xl font-bold text-foreground mt-1">
                         {statsLoading ? "—" : stats?.componentsAffected ?? 0}
                       </p>
                     </div>
@@ -442,14 +444,14 @@ export default function SupplyChainPage() {
                 <CardContent className="pt-5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
                         Last Scan
                       </p>
-                      <p className="text-sm font-semibold text-gray-900 dark:text-white mt-1">
+                      <p className="text-sm font-semibold text-foreground mt-1">
                         {statsLoading ? "—" : lastScanTime}
                       </p>
                       {lastScan && (
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                        <p className="text-xs text-muted-foreground mt-0.5">
                           {(lastScan.logs_analyzed ?? 0).toLocaleString()} logs analyzed
                         </p>
                       )}
@@ -469,7 +471,7 @@ export default function SupplyChainPage() {
                 </CardHeader>
                 <CardContent>
                   {donutData.length === 0 ? (
-                    <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
+                    <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">
                       No active risks detected
                     </div>
                   ) : (
@@ -501,7 +503,7 @@ export default function SupplyChainPage() {
                           iconType="circle"
                           iconSize={8}
                           formatter={(value) => (
-                            <span className="text-xs text-gray-600 dark:text-gray-400">{value}</span>
+                            <span className="text-xs text-muted-foreground">{value}</span>
                           )}
                         />
                       </PieChart>
@@ -517,7 +519,7 @@ export default function SupplyChainPage() {
                 </CardHeader>
                 <CardContent>
                   {scanHistory.length === 0 ? (
-                    <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
+                    <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">
                       No scans recorded yet. Click "Scan Now" to run the first scan.
                     </div>
                   ) : (
@@ -564,7 +566,7 @@ export default function SupplyChainPage() {
                 <TabsTrigger value="risks">
                   Active Risks{" "}
                   {(stats?.activeRisks ?? 0) > 0 && (
-                    <span className="ml-1.5 bg-red-500 text-white text-xs rounded-full px-1.5 py-0.5">
+                    <span className="ml-1.5 bg-red-500 text-zinc-50 text-xs rounded-full px-1.5 py-0.5">
                       {stats?.activeRisks}
                     </span>
                   )}
@@ -625,13 +627,13 @@ export default function SupplyChainPage() {
                         <XCircle className="h-5 w-5" /> Failed to load risks.
                       </div>
                     ) : risksLoading ? (
-                      <div className="flex items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
+                      <div className="flex items-center justify-center py-16 gap-2 text-muted-foreground">
                         <Loader2 className="h-5 w-5 animate-spin" /> Loading risks...
                       </div>
                     ) : risks.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
+                      <div className="flex flex-col items-center justify-center py-16 gap-2 text-muted-foreground">
                         <CheckCircle className="h-10 w-10 text-green-400" />
-                        <p className="font-medium text-gray-600 dark:text-gray-300">No risks found</p>
+                        <p className="font-medium text-foreground/80">No risks found</p>
                         <p className="text-sm">
                           {statusFilter === "all"
                             ? "No supply chain risks detected. Run a scan to check."
@@ -656,20 +658,20 @@ export default function SupplyChainPage() {
                           <TableBody>
                             {risks.map((risk) => (
                               <Fragment key={risk.id}>
-                                <TableRow className="hover:bg-gray-50/50 dark:hover:bg-gray-800/50">
+                                <TableRow className="hover:bg-muted/40">
                                   <TableCell>
                                     <SeverityBadge severity={risk.severity} />
                                   </TableCell>
                                   <TableCell>
                                     <RiskTypeBadge riskType={risk.riskType} />
                                   </TableCell>
-                                  <TableCell className="text-xs font-mono text-gray-700 dark:text-gray-300 max-w-xs truncate">
+                                  <TableCell className="text-xs font-mono text-foreground/80 max-w-xs truncate">
                                     {risk.affectedComponent}
                                   </TableCell>
-                                  <TableCell className="text-xs text-gray-600 dark:text-gray-400 max-w-xs">
+                                  <TableCell className="text-xs text-muted-foreground max-w-xs">
                                     <span className="line-clamp-2">{risk.description}</span>
                                   </TableCell>
-                                  <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                                  <TableCell className="text-xs text-muted-foreground">
                                     {risk.detectedAt && !isNaN(new Date(risk.detectedAt).getTime()) ? new Date(risk.detectedAt).toLocaleString() : "—"}
                                   </TableCell>
                                   <TableCell>
@@ -679,7 +681,7 @@ export default function SupplyChainPage() {
                                     {risk.evidence && Object.keys(risk.evidence).length > 0 ? (
                                       <EvidenceExpander evidence={risk.evidence} />
                                     ) : (
-                                      <span className="text-xs text-gray-500 dark:text-gray-400">—</span>
+                                      <span className="text-xs text-muted-foreground">—</span>
                                     )}
                                   </TableCell>
                                   <TableCell>
@@ -718,7 +720,7 @@ export default function SupplyChainPage() {
                     <div className="flex items-center justify-between">
                       <div>
                         <CardTitle className="text-sm font-semibold">Trusted Package Sources</CardTitle>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                        <p className="text-xs text-muted-foreground mt-1">
                           Hosts on this list will not trigger supply chain alerts. The built-in list covers
                           all major package registries.
                         </p>
@@ -736,7 +738,7 @@ export default function SupplyChainPage() {
                     <div className="space-y-4">
                       {/* Built-in */}
                       <div>
-                        <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2 flex items-center gap-1.5">
                           <Lock className="h-3.5 w-3.5" /> Built-in (read-only)
                         </h3>
                         <div className="flex flex-wrap gap-2">
@@ -754,11 +756,11 @@ export default function SupplyChainPage() {
 
                       {/* Custom */}
                       <div>
-                        <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2 flex items-center gap-1.5">
                           <Shield className="h-3.5 w-3.5" /> Custom (tenant-specific)
                         </h3>
                         {!allowlistData?.custom?.length ? (
-                          <p className="text-sm text-gray-500 dark:text-gray-400 py-4 text-center">
+                          <p className="text-sm text-muted-foreground py-4 text-center">
                             No custom sources added yet.
                           </p>
                         ) : (
@@ -775,10 +777,10 @@ export default function SupplyChainPage() {
                               {allowlistData.custom.map((entry) => (
                                 <TableRow key={entry.id}>
                                   <TableCell className="text-xs font-mono">{entry.hostname}</TableCell>
-                                  <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                                  <TableCell className="text-xs text-muted-foreground">
                                     {entry.description || "—"}
                                   </TableCell>
-                                  <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                                  <TableCell className="text-xs text-muted-foreground">
                                     {entry.created_at && !isNaN(new Date(entry.created_at).getTime()) ? new Date(entry.created_at).toLocaleDateString() : "—"}
                                   </TableCell>
                                   <TableCell>
@@ -803,6 +805,7 @@ export default function SupplyChainPage() {
                 </Card>
               </TabsContent>
             </Tabs>
+          </PageContainer>
           </div>
         </div>
 
@@ -821,7 +824,7 @@ export default function SupplyChainPage() {
                   value={newHostname}
                   onChange={(e) => setNewHostname(e.target.value)}
                 />
-                <p className="text-xs text-gray-500 dark:text-gray-400">
+                <p className="text-xs text-muted-foreground">
                   Enter the hostname only (no https:// or trailing slashes).
                 </p>
               </div>

@@ -13,6 +13,7 @@ import {
   ClipboardCheck, Loader2, Download, CheckCircle, XCircle, AlertCircle, RefreshCw, FileSearch, ShieldCheck,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
 
 type Framework = "SOC2" | "HIPAA" | "PCI_DSS" | "NIST_CSF" | "ISO27001";
@@ -79,9 +80,9 @@ function fimActionBadge(action?: string) {
     case "modified":
       return <Badge className="bg-yellow-500 text-black">Modified</Badge>;
     case "deleted":
-      return <Badge className="bg-red-500 text-white">Deleted</Badge>;
+      return <Badge className="bg-red-500 text-zinc-50">Deleted</Badge>;
     case "added":
-      return <Badge className="bg-blue-500 text-white">Added</Badge>;
+      return <Badge className="bg-blue-500 text-zinc-50">Added</Badge>;
     default:
       return <Badge variant="secondary">Unknown</Badge>;
   }
@@ -97,9 +98,9 @@ interface ScaLogEntry {
 function scaResultBadge(result?: string) {
   switch (result) {
     case "passed":
-      return <Badge className="bg-green-500 text-white gap-1"><CheckCircle className="h-3 w-3" />Passed</Badge>;
+      return <Badge className="bg-green-500 text-zinc-50 gap-1"><CheckCircle className="h-3 w-3" />Passed</Badge>;
     case "failed":
-      return <Badge className="bg-red-500 text-white gap-1"><XCircle className="h-3 w-3" />Failed</Badge>;
+      return <Badge className="bg-red-500 text-zinc-50 gap-1"><XCircle className="h-3 w-3" />Failed</Badge>;
     case "not_applicable":
       return <Badge variant="secondary">N/A</Badge>;
     default:
@@ -110,9 +111,9 @@ function scaResultBadge(result?: string) {
 function statusBadge(status: string) {
   switch (status) {
     case "pass":
-      return <Badge className="bg-green-500 text-white gap-1"><CheckCircle className="h-3 w-3" />Pass</Badge>;
+      return <Badge className="bg-green-500 text-zinc-50 gap-1"><CheckCircle className="h-3 w-3" />Pass</Badge>;
     case "fail":
-      return <Badge className="bg-red-500 text-white gap-1"><XCircle className="h-3 w-3" />Fail</Badge>;
+      return <Badge className="bg-red-500 text-zinc-50 gap-1"><XCircle className="h-3 w-3" />Fail</Badge>;
     case "partial":
       return <Badge className="bg-yellow-500 text-black gap-1"><AlertCircle className="h-3 w-3" />Partial</Badge>;
     default:
@@ -215,13 +216,13 @@ export default function Compliance() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Compliance Reports" icon={ClipboardCheck} />
 
-        <div className="container mx-auto py-6 px-4 space-y-6">
+        <PageContainer wide>
           <div>
-            <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Compliance Reports</h2>
-            <p className="text-sm text-gray-500 dark:text-gray-400">
+            <h2 className="text-2xl font-bold text-foreground">Compliance Reports</h2>
+            <p className="text-sm text-muted-foreground">
               Generate compliance assessment reports for major security frameworks.
             </p>
           </div>
@@ -258,12 +259,12 @@ export default function Compliance() {
                   <TableBody>
                     {fimEvents.map((evt) => (
                       <TableRow key={evt.id}>
-                        <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                        <TableCell className="text-xs text-muted-foreground">
                           {formatDateTime(evt.timestamp)}
                         </TableCell>
                         <TableCell>{fimActionBadge(evt.metadata?.action)}</TableCell>
                         <TableCell className="text-sm font-mono">{evt.metadata?.path ?? "—"}</TableCell>
-                        <TableCell className="text-xs font-mono text-gray-500 dark:text-gray-400 truncate">
+                        <TableCell className="text-xs font-mono text-muted-foreground truncate">
                           {evt.metadata?.hash ? evt.metadata.hash.slice(0, 12) : "—"}
                         </TableCell>
                       </TableRow>
@@ -271,7 +272,7 @@ export default function Compliance() {
                   </TableBody>
                 </Table>
               ) : (
-                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">
+                <p className="text-sm text-muted-foreground text-center py-6">
                   No file integrity changes detected in the last 30 days. Install the ExSIEM agent with FIM
                   enabled to monitor critical system files.
                 </p>
@@ -316,7 +317,7 @@ export default function Compliance() {
 
                   return (
                     <>
-                      <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">
+                      <p className="text-sm text-muted-foreground mb-3">
                         {passedCount}/{latest.length} checks passing (most recent scan per check)
                       </p>
                       <Table>
@@ -332,7 +333,7 @@ export default function Compliance() {
                             <TableRow key={`${evt.metadata?.policyId}:${evt.metadata?.checkId}`}>
                               <TableCell className="text-sm">{evt.metadata?.title ?? evt.metadata?.checkId}</TableCell>
                               <TableCell>{scaResultBadge(evt.metadata?.result)}</TableCell>
-                              <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                              <TableCell className="text-xs text-muted-foreground">
                                 {formatDateTime(evt.timestamp)}
                               </TableCell>
                             </TableRow>
@@ -343,7 +344,7 @@ export default function Compliance() {
                   );
                 })()
               ) : (
-                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">
+                <p className="text-sm text-muted-foreground text-center py-6">
                   No configuration assessment results in the last 30 days. Enable SCA scanning for an agent
                   from the Agents page to start benchmarking endpoint configuration.
                 </p>
@@ -369,13 +370,13 @@ export default function Compliance() {
                       "relative rounded-lg border-2 p-4 text-left transition-all",
                       selectedFramework === fw.id
                         ? "border-sky-500 bg-sky-50 dark:bg-sky-900/20"
-                        : "border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600 bg-white dark:bg-gray-800",
+                        : "border-border hover:border-muted-foreground/50 bg-card",
                     ].join(" ")}
                   >
-                    <div className={`inline-block rounded px-2 py-0.5 text-xs font-bold text-white mb-2 ${fw.color}`}>
+                    <div className={`inline-block rounded px-2 py-0.5 text-xs font-bold text-zinc-50 mb-2 ${fw.color}`}>
                       {fw.label}
                     </div>
-                    <p className="text-xs text-gray-600 dark:text-gray-400">{fw.description}</p>
+                    <p className="text-xs text-muted-foreground">{fw.description}</p>
                     {selectedFramework === fw.id && (
                       <span className="absolute top-2 right-2">
                         <CheckCircle className="h-4 w-4 text-sky-500" />
@@ -415,7 +416,7 @@ export default function Compliance() {
             <Card>
               <CardContent className="py-12 flex flex-col items-center gap-4">
                 <Loader2 className="h-10 w-10 animate-spin text-sky-500" />
-                <p className="text-sm text-gray-500 dark:text-gray-400">Generating compliance report. This may take a moment...</p>
+                <p className="text-sm text-muted-foreground">Generating compliance report. This may take a moment...</p>
               </CardContent>
             </Card>
           )}
@@ -440,25 +441,25 @@ export default function Compliance() {
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
                     <div className="text-center">
                       <p className={`text-4xl font-bold ${scoreColor}`}>{scorePercent}%</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Overall Score</p>
+                      <p className="text-xs text-muted-foreground mt-1">Overall Score</p>
                     </div>
                     <div className="text-center">
                       <p className="text-4xl font-bold text-green-600">{report.passedControls}</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Passed</p>
+                      <p className="text-xs text-muted-foreground mt-1">Passed</p>
                     </div>
                     <div className="text-center">
                       <p className="text-4xl font-bold text-red-600">
                         {report.controls.filter((c) => c.status === "fail").length}
                       </p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Failed</p>
+                      <p className="text-xs text-muted-foreground mt-1">Failed</p>
                     </div>
                     <div className="text-center">
-                      <p className="text-4xl font-bold text-gray-600">{report.totalControls}</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Total Controls</p>
+                      <p className="text-4xl font-bold text-muted-foreground">{report.totalControls}</p>
+                      <p className="text-xs text-muted-foreground mt-1">Total Controls</p>
                     </div>
                   </div>
                   {report.generatedAt && !isNaN(new Date(report.generatedAt).getTime()) && (
-                    <p className="text-xs text-gray-400">
+                    <p className="text-xs text-muted-foreground">
                       Generated: {new Date(report.generatedAt).toLocaleString()}
                     </p>
                   )}
@@ -489,7 +490,7 @@ export default function Compliance() {
                             </TableCell>
                             <TableCell className="text-sm">{ctrl.description}</TableCell>
                             <TableCell>{statusBadge(ctrl.status)}</TableCell>
-                            <TableCell className="text-xs text-gray-500 dark:text-gray-400 max-w-xs truncate">
+                            <TableCell className="text-xs text-muted-foreground max-w-xs truncate">
                               {ctrl.evidence ?? "—"}
                             </TableCell>
                           </TableRow>
@@ -497,13 +498,13 @@ export default function Compliance() {
                       </TableBody>
                     </Table>
                   ) : (
-                    <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">No control data returned.</p>
+                    <p className="text-sm text-muted-foreground text-center py-6">No control data returned.</p>
                   )}
                 </CardContent>
               </Card>
             </>
           )}
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );

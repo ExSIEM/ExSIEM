@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -35,9 +36,9 @@ interface LiveLogEntry {
 
 /** Threat-level bands over the gate's security score. */
 const SCORE_BANDS = [
-  { min: 8, label: "CRIT", className: "bg-red-700 text-white" },
-  { min: 5, label: "HIGH", className: "bg-orange-600 text-white" },
-  { min: 3, label: "SUSP", className: "bg-yellow-700 text-white" },
+  { min: 8, label: "CRIT", className: "bg-red-700 text-zinc-50" },
+  { min: 5, label: "HIGH", className: "bg-orange-600 text-zinc-50" },
+  { min: 3, label: "SUSP", className: "bg-yellow-700 text-zinc-50" },
 ] as const;
 function scoreBand(score?: number) {
   if (typeof score !== "number") return null;
@@ -49,15 +50,15 @@ const LEVEL_COLORS: Record<string, string> = {
   warn:    "text-yellow-400 bg-yellow-950/30 border-yellow-900",
   warning: "text-yellow-400 bg-yellow-950/30 border-yellow-900",
   info:    "text-blue-400 bg-blue-950/30 border-blue-900",
-  debug:   "text-gray-400 bg-gray-900/30 border-gray-800",
+  debug:   "text-muted-foreground bg-muted/40 border-border",
 };
 
 const LEVEL_BADGE: Record<string, string> = {
-  error:   "bg-red-600 text-white",
-  warn:    "bg-yellow-600 text-white",
-  warning: "bg-yellow-600 text-white",
-  info:    "bg-blue-600 text-white",
-  debug:   "bg-gray-600 text-white",
+  error:   "bg-red-600 text-zinc-50",
+  warn:    "bg-yellow-600 text-zinc-50",
+  warning: "bg-yellow-600 text-zinc-50",
+  info:    "bg-blue-600 text-zinc-50",
+  debug:   "bg-muted text-foreground",
 };
 
 const LEVEL_ICON: Record<string, typeof AlertTriangle> = {
@@ -89,11 +90,11 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
   const band = scoreBand(log.score);
   return (
     <div
-      className={`border-b border-gray-900 px-3 py-1 cursor-pointer hover:bg-gray-900/50 transition-colors ${isExpanded ? "bg-gray-900/70" : ""}`}
+      className={`border-b border-sidebar-border px-3 py-1 cursor-pointer hover:bg-sidebar-foreground/5 transition-colors ${isExpanded ? "bg-sidebar-foreground/10" : ""}`}
       onClick={() => onToggle(isExpanded ? null : (log.id ?? null))}
     >
       <div className="flex items-start gap-2 min-w-0">
-        <span className="text-gray-600 shrink-0 w-20 text-right">
+        <span className="text-muted-foreground shrink-0 w-20 text-right">
           {log.timeStr ?? "—"}
         </span>
         <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
@@ -124,23 +125,23 @@ const LogRow = memo(function LogRow({ log, isExpanded, onToggle, onFilterCategor
           >{log.sourceType}</span>
         )}
         {log.sourceIp && (
-          <span className="shrink-0 text-gray-500 dark:text-gray-400 w-20 truncate">{log.sourceIp}</span>
+          <span className="shrink-0 text-muted-foreground w-20 truncate">{log.sourceIp}</span>
         )}
         <span className={`flex-1 truncate ${isExpanded ? "whitespace-normal break-all" : ""}`}>
           {log.message}
         </span>
-        <ChevronRight className={`h-3 w-3 shrink-0 text-gray-600 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
+        <ChevronRight className={`h-3 w-3 shrink-0 text-muted-foreground transition-transform ${isExpanded ? "rotate-90" : ""}`} />
       </div>
       {isExpanded && (
-        <div className="mt-2 ml-24 p-2 rounded bg-gray-900 text-gray-300 space-y-1">
-          <div><span className="text-gray-500 dark:text-gray-400">Timestamp: </span>{log.timestamp}</div>
-          <div><span className="text-gray-500 dark:text-gray-400">Level: </span>{log.level}</div>
-          <div><span className="text-gray-500 dark:text-gray-400">Category: </span>{log.category}</div>
-          {typeof log.score === "number" && <div><span className="text-gray-500 dark:text-gray-400">Security score: </span>{log.score}</div>}
-          {log.sourceType && <div><span className="text-gray-500 dark:text-gray-400">Source type: </span>{log.sourceType}</div>}
-          <div><span className="text-gray-500 dark:text-gray-400">Source: </span>{log.source}</div>
-          {log.sourceIp && <div><span className="text-gray-500 dark:text-gray-400">Source IP: </span>{log.sourceIp}</div>}
-          <div className="mt-1"><span className="text-gray-500 dark:text-gray-400">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
+        <div className="mt-2 ml-24 p-2 rounded bg-sidebar text-sidebar-foreground/80 space-y-1">
+          <div><span className="text-muted-foreground">Timestamp: </span>{log.timestamp}</div>
+          <div><span className="text-muted-foreground">Level: </span>{log.level}</div>
+          <div><span className="text-muted-foreground">Category: </span>{log.category}</div>
+          {typeof log.score === "number" && <div><span className="text-muted-foreground">Security score: </span>{log.score}</div>}
+          {log.sourceType && <div><span className="text-muted-foreground">Source type: </span>{log.sourceType}</div>}
+          <div><span className="text-muted-foreground">Source: </span>{log.source}</div>
+          {log.sourceIp && <div><span className="text-muted-foreground">Source IP: </span>{log.sourceIp}</div>}
+          <div className="mt-1"><span className="text-muted-foreground">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
         </div>
       )}
     </div>
@@ -417,7 +418,7 @@ export default function LiveLogs() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="space-y-4 p-6">
+      <PageContainer wide className="space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className={`h-2.5 w-2.5 rounded-full ${!isConnected ? "bg-red-500" : streamNotice ? "bg-yellow-500" : "bg-green-500 animate-pulse"}`} />
@@ -533,7 +534,7 @@ export default function LiveLogs() {
                       data-testid={`chip-level-${level}`}
                       className={`px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase border transition-colors ${
                         active ? (LEVEL_BADGE[level] || LEVEL_BADGE.info) + " border-transparent" :
-                        "bg-transparent text-muted-foreground border-gray-700 opacity-50"
+                        "bg-transparent text-muted-foreground border-border opacity-50"
                       }`}
                     >
                       {level}{count !== undefined ? ` ${count.toLocaleString()}` : ""}
@@ -556,8 +557,8 @@ export default function LiveLogs() {
                     data-testid={`chip-score-${v}`}
                     className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
                       minScore === Number(v)
-                        ? (Number(v) >= 8 ? "bg-red-700 text-white" : Number(v) >= 5 ? "bg-orange-600 text-white" : Number(v) >= 3 ? "bg-yellow-700 text-white" : "bg-blue-600 text-white") + " border-transparent"
-                        : "bg-transparent text-muted-foreground border-gray-700"
+                        ? (Number(v) >= 8 ? "bg-red-700 text-zinc-50" : Number(v) >= 5 ? "bg-orange-600 text-zinc-50" : Number(v) >= 3 ? "bg-yellow-700 text-zinc-50" : "bg-blue-600 text-zinc-50") + " border-transparent"
+                        : "bg-transparent text-muted-foreground border-border"
                     }`}
                   >
                     {label}
@@ -659,7 +660,7 @@ export default function LiveLogs() {
           <CardContent className="p-0">
             <div
               ref={scrollRef}
-              className="h-[calc(100vh-420px)] overflow-y-auto font-mono text-xs bg-gray-950 rounded-lg"
+              className="h-[calc(100vh-420px)] overflow-y-auto font-mono text-xs bg-sidebar rounded-lg"
             >
               {logs.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 text-muted-foreground gap-2">
@@ -693,7 +694,7 @@ export default function LiveLogs() {
             </div>
           </CardContent>
         </Card>
-      </div>
+      </PageContainer>
     </RoleGuard>
   );
 }

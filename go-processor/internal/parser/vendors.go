@@ -359,7 +359,7 @@ func parsePaloAltoCSV(line string) *ParsedLog {
 		Timestamp: time.Now().UTC(), Source: "paloalto", Hostname: f[2],
 		Level: level, Category: category,
 		Message:  "PAN-OS " + f[3] + "/" + f[4] + ": " + f[len(f)-1],
-		SourceIP: f[7], DestIP: f[8], User: f[12],
+		SourceIP: f[7], DestIP: f[8], User: safeUser(f[12]),
 		Protocol: normProto(f[29]), Action: firstNonEmpty(f[30], f[4]),
 		ParserUsed: "paloalto", RawLine: line,
 	}
@@ -437,7 +437,7 @@ func parseFortiGateKV(line string) *ParsedLog {
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "fortigate", Hostname: kv["devname"],
 		Level: level, Category: category, Message: line,
-		SourceIP: ipOrEmpty(kv["srcip"]), DestIP: ipOrEmpty(kv["dstip"]), User: kv["user"],
+		SourceIP: ipOrEmpty(kv["srcip"]), DestIP: ipOrEmpty(kv["dstip"]), User: safeUser(kv["user"]),
 		Action: kv["action"], ParserUsed: "fortigate", RawLine: line,
 	}
 	if n, err := strconv.Atoi(kv["dstport"]); err == nil && n > 0 && n < 65536 {

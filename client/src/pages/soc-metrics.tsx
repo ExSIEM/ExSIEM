@@ -10,6 +10,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
+import { chartColor } from "@/lib/chartTheme";
 import {
   Trophy,
   Zap,
@@ -214,7 +216,7 @@ function MyStatsCard({ myStats }: { myStats: MyStats }) {
     : 0;
 
   return (
-    <Card className="bg-gray-900 border-gray-700 mb-6">
+    <Card className="mb-6">
       <CardContent className="pt-6">
         <div className="flex flex-wrap gap-6 items-start">
           {/* Rank badge */}
@@ -227,24 +229,24 @@ function MyStatsCard({ myStats }: { myStats: MyStats }) {
                RANK_TIERS[m.rank] >= 5 ? "⚔️" :
                RANK_TIERS[m.rank] >= 3 ? "🛡️" : "🔰"}
             </div>
-            <p className="text-sm font-bold text-white" style={{ color: rankColor }}>{m.rank}</p>
-            <p className="text-xs text-gray-400">Rank</p>
+            <p className="text-sm font-bold text-foreground" style={{ color: rankColor }}>{m.rank}</p>
+            <p className="text-xs text-muted-foreground">Rank</p>
           </div>
 
           {/* Score + progress */}
           <div className="flex-1 min-w-[200px]">
             <div className="flex items-end gap-2 mb-1">
-              <span className="text-3xl font-bold text-white tabular-nums">
+              <span className="text-3xl font-bold text-foreground tabular-nums">
                 {formatNumber(m.score)}
               </span>
-              <span className="text-sm text-gray-400 mb-1">XP</span>
+              <span className="text-sm text-muted-foreground mb-1">XP</span>
             </div>
             <div className="mb-1">
-              <div className="flex items-center justify-between text-xs text-gray-400 mb-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
                 <span>{m.rank}</span>
                 <span>{nextLabel}</span>
               </div>
-              <div className="h-3 bg-gray-800 rounded-full overflow-hidden">
+              <div className="h-3 bg-muted rounded-full overflow-hidden">
                 <div
                   className="h-full rounded-full transition-all"
                   style={{
@@ -253,7 +255,7 @@ function MyStatsCard({ myStats }: { myStats: MyStats }) {
                   }}
                 />
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{rank.progress}% to next rank</p>
+              <p className="text-xs text-muted-foreground mt-1">{rank.progress}% to next rank</p>
             </div>
           </div>
 
@@ -261,7 +263,7 @@ function MyStatsCard({ myStats }: { myStats: MyStats }) {
           <div className="text-center px-4 py-3 rounded-lg bg-orange-500/10 border border-orange-500/20">
             <div className="text-3xl mb-1">🔥</div>
             <p className="text-xl font-bold text-orange-400">{m.streakDays}</p>
-            <p className="text-xs text-gray-400">Day Streak</p>
+            <p className="text-xs text-muted-foreground">Day Streak</p>
           </div>
 
           {/* Key stats */}
@@ -272,11 +274,11 @@ function MyStatsCard({ myStats }: { myStats: MyStats }) {
               { label: "Hunts Completed", value: formatNumber(m.threatHuntsCompleted), icon: <Crosshair className="w-4 h-4 text-orange-400" /> },
               { label: "Avg MTTR", value: formatMttr(m.meanTimeToResolve), icon: <Clock className="w-4 h-4 text-purple-400" /> },
             ].map(stat => (
-              <div key={stat.label} className="flex items-center gap-2 p-2 rounded-lg bg-gray-800/50">
+              <div key={stat.label} className="flex items-center gap-2 p-2 rounded-lg bg-muted/50">
                 {stat.icon}
                 <div>
-                  <p className="text-sm font-bold text-white">{stat.value}</p>
-                  <p className="text-xs text-gray-400">{stat.label}</p>
+                  <p className="text-sm font-bold text-foreground">{stat.value}</p>
+                  <p className="text-xs text-muted-foreground">{stat.label}</p>
                 </div>
               </div>
             ))}
@@ -303,12 +305,12 @@ function LeaderboardTab({
   return (
     <div>
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-semibold text-gray-300 uppercase tracking-wider">Top Analysts</h3>
-        <div className="flex gap-1 bg-gray-800 rounded-lg p-1">
+        <h3 className="text-sm font-semibold text-foreground/80 uppercase tracking-wider">Top Analysts</h3>
+        <div className="flex gap-1 bg-muted rounded-lg p-1">
           <button
             onClick={() => setPeriod("monthly")}
             className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              period === "monthly" ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"
+              period === "monthly" ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground"
             }`}
           >
             This Month
@@ -316,7 +318,7 @@ function LeaderboardTab({
           <button
             onClick={() => setPeriod("all_time")}
             className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              period === "all_time" ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"
+              period === "all_time" ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground"
             }`}
           >
             All Time
@@ -325,7 +327,7 @@ function LeaderboardTab({
       </div>
 
       {isLoading ? (
-        <div className="flex items-center justify-center h-40 text-gray-400">
+        <div className="flex items-center justify-center h-40 text-muted-foreground">
           <Loader2 className="w-5 h-5 animate-spin mr-2" />
           Loading leaderboard...
         </div>
@@ -334,28 +336,28 @@ function LeaderboardTab({
         // not triaged anything yet. It used to be filled by the server inserting
         // ten invented analysts into soc_analyst_metrics on first view.
         <div
-          className="rounded-lg border border-gray-700 p-12 text-center text-gray-400"
+          className="rounded-lg border border-border p-12 text-center text-muted-foreground"
           data-testid="leaderboard-empty"
         >
           <Trophy className="w-10 h-10 mx-auto mb-3 opacity-40" />
-          <p className="font-medium text-gray-300 mb-1">No analyst activity yet</p>
+          <p className="font-medium text-foreground/80 mb-1">No analyst activity yet</p>
           <p className="text-sm">
             Analysts appear here once they triage alerts, resolve offenses or complete threat hunts.
           </p>
         </div>
       ) : (
-        <div className="rounded-lg border border-gray-700 overflow-hidden">
+        <div className="rounded-lg border border-border overflow-hidden">
           <Table>
             <TableHeader>
-              <TableRow className="border-gray-700 bg-gray-800">
-                <TableHead className="text-gray-400 w-12">Rank</TableHead>
-                <TableHead className="text-gray-400">Analyst</TableHead>
-                <TableHead className="text-gray-400">Title</TableHead>
-                <TableHead className="text-gray-400 text-right">Score</TableHead>
-                <TableHead className="text-gray-400 text-right">Alerts</TableHead>
-                <TableHead className="text-gray-400 text-right">Offenses</TableHead>
-                <TableHead className="text-gray-400 text-right">Hunts</TableHead>
-                <TableHead className="text-gray-400 text-right">MTTR</TableHead>
+              <TableRow className="border-border bg-muted">
+                <TableHead className="text-muted-foreground w-12">Rank</TableHead>
+                <TableHead className="text-muted-foreground">Analyst</TableHead>
+                <TableHead className="text-muted-foreground">Title</TableHead>
+                <TableHead className="text-muted-foreground text-right">Score</TableHead>
+                <TableHead className="text-muted-foreground text-right">Alerts</TableHead>
+                <TableHead className="text-muted-foreground text-right">Offenses</TableHead>
+                <TableHead className="text-muted-foreground text-right">Hunts</TableHead>
+                <TableHead className="text-muted-foreground text-right">MTTR</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -365,10 +367,10 @@ function LeaderboardTab({
                 return (
                   <TableRow
                     key={entry.userId}
-                    className={`border-gray-700 transition-colors ${
+                    className={`border-border transition-colors ${
                       isMe
                         ? "bg-yellow-500/10 hover:bg-yellow-500/15"
-                        : "hover:bg-gray-800/50"
+                        : "hover:bg-muted/50"
                     }`}
                   >
                     <TableCell>
@@ -383,11 +385,11 @@ function LeaderboardTab({
                           {entry.displayName.charAt(0)}
                         </div>
                         <div>
-                          <p className="text-sm font-medium text-white">
+                          <p className="text-sm font-medium text-foreground">
                             {entry.displayName}
                             {isMe && <span className="ml-2 text-xs text-yellow-400">(You)</span>}
                           </p>
-                          <p className="text-xs text-gray-400">TP Rate: {entry.truePositiveRate}%</p>
+                          <p className="text-xs text-muted-foreground">TP Rate: {entry.truePositiveRate}%</p>
                         </div>
                       </div>
                     </TableCell>
@@ -400,12 +402,12 @@ function LeaderboardTab({
                       </span>
                     </TableCell>
                     <TableCell className="text-right">
-                      <span className="font-bold text-white">{formatNumber(entry.score)}</span>
+                      <span className="font-bold text-foreground">{formatNumber(entry.score)}</span>
                     </TableCell>
-                    <TableCell className="text-right text-gray-300">{entry.alertsTriaged}</TableCell>
-                    <TableCell className="text-right text-gray-300">{entry.offensesResolved}</TableCell>
-                    <TableCell className="text-right text-gray-300">{entry.threatHuntsCompleted}</TableCell>
-                    <TableCell className="text-right text-gray-300">{formatMttr(entry.meanTimeToResolve)}</TableCell>
+                    <TableCell className="text-right text-foreground/80">{entry.alertsTriaged}</TableCell>
+                    <TableCell className="text-right text-foreground/80">{entry.offensesResolved}</TableCell>
+                    <TableCell className="text-right text-foreground/80">{entry.threatHuntsCompleted}</TableCell>
+                    <TableCell className="text-right text-foreground/80">{formatMttr(entry.meanTimeToResolve)}</TableCell>
                   </TableRow>
                 );
               })}
@@ -430,48 +432,48 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
     : 0;
 
   const donutData = [
-    { name: "True Positives", value: m.truePositivesFound, fill: "#34D399" },
-    { name: "False Positives", value: m.falsePositives, fill: "#EF4444" },
-    { name: "Correctly Closed", value: m.alertsCorrectlyClosed, fill: "#60A5FA" },
+    { name: "True Positives", value: m.truePositivesFound, fill: "hsl(var(--success))" },
+    { name: "False Positives", value: m.falsePositives, fill: "hsl(var(--destructive))" },
+    { name: "Correctly Closed", value: m.alertsCorrectlyClosed, fill: chartColor(0) },
   ];
 
   const mttrGaugeData = [
     {
       name: "MTTR",
       value: Math.min(100, Math.max(0, 100 - (m.meanTimeToResolve / 120) * 100)),
-      fill: m.meanTimeToResolve < 30 ? "#34D399" : m.meanTimeToResolve < 60 ? "#F59E0B" : "#EF4444",
+      fill: m.meanTimeToResolve < 30 ? "hsl(var(--success))" : m.meanTimeToResolve < 60 ? "hsl(var(--sev-medium))" : "hsl(var(--destructive))",
     },
   ];
 
   return (
     <div className="space-y-6">
       {/* Score over time */}
-      <Card className="bg-gray-800/50 border-gray-700">
+      <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium text-gray-300">XP Progress — Last 30 Days</CardTitle>
+          <CardTitle className="text-sm font-medium text-foreground/80">XP Progress — Last 30 Days</CardTitle>
         </CardHeader>
         <CardContent>
           {history.length === 0 ? (
-            <div className="h-[180px] flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">No XP history yet</div>
+            <div className="h-[180px] flex items-center justify-center text-muted-foreground text-sm">No XP history yet</div>
           ) : (
             <ResponsiveContainer width="100%" height={180}>
               <LineChart data={history}>
                 <XAxis
                   dataKey="date"
-                  tick={{ fill: "#6B7280", fontSize: 10 }}
+                  tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
                   tickFormatter={(v) => v.slice(5)}
                   interval={6}
                 />
-                <YAxis tick={{ fill: "#6B7280", fontSize: 10 }} width={40} />
+                <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }} width={40} />
                 <Tooltip
-                  contentStyle={{ backgroundColor: "#1F2937", border: "1px solid #374151", borderRadius: "8px" }}
-                  labelStyle={{ color: "#9CA3AF" }}
-                  itemStyle={{ color: "#60A5FA" }}
+                  contentStyle={{ backgroundColor: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: "8px" }}
+                  labelStyle={{ color: "hsl(var(--muted-foreground))" }}
+                  itemStyle={{ color: chartColor(0) }}
                 />
                 <Line
                   type="monotone"
                   dataKey="score"
-                  stroke="#60A5FA"
+                  stroke={chartColor(0)}
                   strokeWidth={2}
                   dot={false}
                   activeDot={{ r: 4 }}
@@ -494,10 +496,10 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
           { label: "Playbooks Run", value: m.playbooksExecuted, icon: <Zap className="w-4 h-4" />, color: "text-cyan-400" },
           { label: "Threat Hunts", value: m.threatHuntsCompleted, icon: <Crosshair className="w-4 h-4" />, color: "text-red-400" },
         ].map(stat => (
-          <div key={stat.label} className="p-3 rounded-lg bg-gray-800 border border-gray-700">
+          <div key={stat.label} className="p-3 rounded-lg bg-muted border border-border">
             <div className={`mb-1 ${stat.color}`}>{stat.icon}</div>
-            <p className="text-xl font-bold text-white">{stat.value.toLocaleString()}</p>
-            <p className="text-xs text-gray-400">{stat.label}</p>
+            <p className="text-xl font-bold text-foreground">{stat.value.toLocaleString()}</p>
+            <p className="text-xs text-muted-foreground">{stat.label}</p>
           </div>
         ))}
       </div>
@@ -505,9 +507,9 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
       {/* Charts row */}
       <div className="grid grid-cols-2 gap-4">
         {/* MTTR gauge */}
-        <Card className="bg-gray-800/50 border-gray-700">
+        <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-gray-300">MTTR Performance</CardTitle>
+            <CardTitle className="text-sm font-medium text-foreground/80">MTTR Performance</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="flex items-center justify-center">
@@ -529,13 +531,13 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
                     <RadialBar
                       dataKey="value"
                       cornerRadius={8}
-                      background={{ fill: "#374151" }}
+                      background={{ fill: "hsl(var(--muted))" }}
                     />
                   </RadialBarChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <p className="text-xl font-bold text-white">{formatMttr(m.meanTimeToResolve)}</p>
-                  <p className="text-xs text-gray-400">Avg MTTR</p>
+                  <p className="text-xl font-bold text-foreground">{formatMttr(m.meanTimeToResolve)}</p>
+                  <p className="text-xs text-muted-foreground">Avg MTTR</p>
                 </div>
               </div>
             </div>
@@ -550,9 +552,9 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
         </Card>
 
         {/* Accuracy donut */}
-        <Card className="bg-gray-800/50 border-gray-700">
+        <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-gray-300">Alert Accuracy</CardTitle>
+            <CardTitle className="text-sm font-medium text-foreground/80">Alert Accuracy</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="flex items-center gap-4">
@@ -572,7 +574,7 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
                     ))}
                   </Pie>
                   <Tooltip
-                    contentStyle={{ backgroundColor: "#1F2937", border: "1px solid #374151", borderRadius: "8px", fontSize: "12px" }}
+                    contentStyle={{ backgroundColor: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: "8px", fontSize: "12px" }}
                   />
                 </PieChart>
               </ResponsiveContainer>
@@ -581,8 +583,8 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
                   <div key={d.name} className="flex items-center gap-2">
                     <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: d.fill }} />
                     <div>
-                      <p className="text-xs font-medium text-white">{d.value}</p>
-                      <p className="text-xs text-gray-400">{d.name}</p>
+                      <p className="text-xs font-medium text-foreground">{d.value}</p>
+                      <p className="text-xs text-muted-foreground">{d.name}</p>
                     </div>
                   </div>
                 ))}
@@ -620,23 +622,23 @@ function AchievementsTab({
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-gray-400">
+        <p className="text-sm text-muted-foreground">
           {myEarned.size} / {allAchievements.length} achievements unlocked
         </p>
         <div className="flex gap-2">
-          <div className="h-2 flex-1 w-32 bg-gray-800 rounded-full overflow-hidden">
+          <div className="h-2 flex-1 w-32 bg-muted rounded-full overflow-hidden">
             <div
               className="h-full bg-gradient-to-r from-yellow-500 to-orange-500 rounded-full"
               style={{ width: `${allAchievements.length > 0 ? (myEarned.size / allAchievements.length) * 100 : 0}%` }}
             />
           </div>
-          <span className="text-xs text-gray-400">{allAchievements.length > 0 ? Math.round((myEarned.size / allAchievements.length) * 100) : 0}%</span>
+          <span className="text-xs text-muted-foreground">{allAchievements.length > 0 ? Math.round((myEarned.size / allAchievements.length) * 100) : 0}%</span>
         </div>
       </div>
 
       {categories.map(category => (
         <div key={category}>
-          <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3 capitalize">
+          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 capitalize">
             {category}
           </h4>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -648,8 +650,8 @@ function AchievementsTab({
                   key={achievement.achievementId}
                   className={`p-4 rounded-lg border transition-all ${
                     isUnlocked
-                      ? ACHIEVEMENT_CATEGORY_COLORS[category] || "border-gray-600 bg-gray-800"
-                      : "border-gray-700 bg-gray-900 opacity-50"
+                      ? ACHIEVEMENT_CATEGORY_COLORS[category] || "border-border bg-muted"
+                      : "border-border bg-card opacity-50"
                   }`}
                   title={achievement.description}
                 >
@@ -658,10 +660,10 @@ function AchievementsTab({
                       {achievement.iconEmoji}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className={`text-sm font-semibold truncate ${isUnlocked ? "text-white" : "text-gray-500 dark:text-gray-400"}`}>
+                      <p className={`text-sm font-semibold truncate ${isUnlocked ? "text-foreground" : "text-muted-foreground"}`}>
                         {achievement.achievementName}
                       </p>
-                      <p className={`text-xs mt-0.5 ${isUnlocked ? "text-gray-300" : "text-gray-600"}`}>
+                      <p className={`text-xs mt-0.5 ${isUnlocked ? "text-foreground/80" : "text-muted-foreground/70"}`}>
                         {isUnlocked ? achievement.description : achievement.requirement}
                       </p>
                       {isUnlocked && earned && (
@@ -691,12 +693,12 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
   const maxCount = Math.max(...(teamSummary.coverageGrid || []).map(c => c.count), 1);
 
   const getHeatColor = (count: number): string => {
-    if (count === 0) return "#111827";
+    if (count === 0) return "hsl(var(--muted))";
     const intensity = count / maxCount;
-    if (intensity < 0.25) return "#1E3A5F";
-    if (intensity < 0.5) return "#1D4ED8";
-    if (intensity < 0.75) return "#2563EB";
-    return "#3B82F6";
+    if (intensity < 0.25) return "hsl(var(--chart-1) / 0.3)";
+    if (intensity < 0.5) return "hsl(var(--chart-1) / 0.55)";
+    if (intensity < 0.75) return "hsl(var(--chart-1) / 0.8)";
+    return "hsl(var(--chart-1))";
   };
 
   return (
@@ -718,19 +720,19 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
             color: "text-yellow-400",
           },
         ].map(stat => (
-          <div key={stat.label} className="p-3 rounded-lg bg-gray-800 border border-gray-700">
+          <div key={stat.label} className="p-3 rounded-lg bg-muted border border-border">
             <div className={`mb-1 ${stat.color}`}>{stat.icon}</div>
-            <p className="text-lg font-bold text-white truncate">{stat.value}</p>
-            <p className="text-xs text-gray-400">{stat.label}</p>
+            <p className="text-lg font-bold text-foreground truncate">{stat.value}</p>
+            <p className="text-xs text-muted-foreground">{stat.label}</p>
           </div>
         ))}
       </div>
 
       {/* Coverage heatmap */}
-      <Card className="bg-gray-800/50 border-gray-700">
+      <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium text-gray-300">Analyst Coverage Heatmap (7-Day)</CardTitle>
-          <CardDescription className="text-xs text-gray-400">Number of active analysts per hour</CardDescription>
+          <CardTitle className="text-sm font-medium text-foreground/80">Analyst Coverage Heatmap (7-Day)</CardTitle>
+          <CardDescription className="text-xs text-muted-foreground">Number of active analysts per hour</CardDescription>
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto">
@@ -740,7 +742,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
                 <div className="h-5 w-8" />
                 {hours.filter(h => h % 3 === 0).map(h => (
                   <div key={h} className="h-[calc(18px*3+2px*3)] flex items-start">
-                    <span className="text-xs text-gray-500 dark:text-gray-400 w-7 text-right">{h}:00</span>
+                    <span className="text-xs text-muted-foreground w-7 text-right">{h}:00</span>
                   </div>
                 ))}
               </div>
@@ -748,7 +750,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
               {days.map(day => (
                 <div key={day} className="flex flex-col gap-0.5">
                   <div className="h-5 w-10 flex items-center justify-center">
-                    <span className="text-xs text-gray-400">{day}</span>
+                    <span className="text-xs text-muted-foreground">{day}</span>
                   </div>
                   {hours.map(hour => {
                     const cell = (teamSummary.coverageGrid || []).find(c => c.day === day && c.hour === hour);
@@ -765,7 +767,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
                 </div>
               ))}
             </div>
-            <div className="flex items-center gap-2 mt-3 text-xs text-gray-400">
+            <div className="flex items-center gap-2 mt-3 text-xs text-muted-foreground">
               <span>Low coverage</span>
               {[0, 0.25, 0.5, 0.75, 1].map(i => (
                 <div
@@ -782,7 +784,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
 
       {/* Weaknesses */}
       {(teamSummary.weaknesses || []).length > 0 && (
-        <Card className="bg-gray-800/50 border-gray-700">
+        <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-red-400 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4" />
@@ -794,7 +796,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
               {(teamSummary.weaknesses || []).map((w, i) => (
                 <div key={`weakness-${i}`} className="flex items-start gap-2 p-3 rounded-lg bg-red-500/10 border border-red-500/20">
                   <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                  <p className="text-sm text-gray-300">{w}</p>
+                  <p className="text-sm text-foreground/80">{w}</p>
                 </div>
               ))}
             </div>
@@ -866,33 +868,33 @@ export default function SOCMetrics() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
+      <div>
         <SIEMNavigation title="SOC Analyst Metrics & Gamification" />
-        <div className="max-w-[1400px] mx-auto px-4 py-6">
+        <PageContainer className="max-w-[1400px]">
           {/* Header */}
           <div className="mb-6">
             <div className="flex items-center gap-3 mb-1">
               <div className="p-2 rounded-lg bg-yellow-500/20 border border-yellow-500/30">
                 <Trophy className="w-5 h-5 text-yellow-400" />
               </div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">SOC Analyst Metrics & Gamification</h1>
+              <h1 className="text-2xl font-bold text-foreground">SOC Analyst Metrics & Gamification</h1>
             </div>
-            <p className="text-gray-500 dark:text-gray-400 ml-12">Track performance, earn achievements, and compete with your team</p>
+            <p className="text-muted-foreground ml-12">Track performance, earn achievements, and compete with your team</p>
           </div>
 
           {/* My stats hero card */}
           {myStatsError ? (
-            <Card className="bg-gray-900 border-gray-700 mb-6">
+            <Card className="mb-6">
               <CardContent className="pt-6 flex items-center justify-center h-32">
                 <AlertTriangle className="w-6 h-6 text-red-400 mr-2" />
-                <span className="text-gray-400">Failed to load your stats.</span>
+                <span className="text-muted-foreground">Failed to load your stats.</span>
               </CardContent>
             </Card>
           ) : meLoading ? (
-            <Card className="bg-gray-900 border-gray-700 mb-6">
+            <Card className="mb-6">
               <CardContent className="pt-6 flex items-center justify-center h-32">
                 <Loader2 className="w-6 h-6 animate-spin text-yellow-400 mr-2" />
-                <span className="text-gray-400">Loading your stats...</span>
+                <span className="text-muted-foreground">Loading your stats...</span>
               </CardContent>
             </Card>
           ) : (
@@ -901,27 +903,27 @@ export default function SOCMetrics() {
 
           {/* Tabs */}
           <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList className="bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 mb-6">
-              <TabsTrigger value="leaderboard" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+            <TabsList className="bg-muted border border-border mb-6">
+              <TabsTrigger value="leaderboard">
                 <Trophy className="w-4 h-4 mr-2" />
                 Leaderboard
               </TabsTrigger>
-              <TabsTrigger value="mystats" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+              <TabsTrigger value="mystats">
                 <BarChart3 className="w-4 h-4 mr-2" />
                 My Stats
               </TabsTrigger>
-              <TabsTrigger value="achievements" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+              <TabsTrigger value="achievements">
                 <Award className="w-4 h-4 mr-2" />
                 Achievements
               </TabsTrigger>
-              <TabsTrigger value="team" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+              <TabsTrigger value="team">
                 <Users className="w-4 h-4 mr-2" />
                 Team Performance
               </TabsTrigger>
             </TabsList>
 
             <TabsContent value="leaderboard">
-              <Card className="bg-gray-900 border-gray-700">
+              <Card>
                 <CardContent className="pt-6">
                   <LeaderboardTab myUserId={myUserId} />
                 </CardContent>
@@ -929,10 +931,10 @@ export default function SOCMetrics() {
             </TabsContent>
 
             <TabsContent value="mystats">
-              <Card className="bg-gray-900 border-gray-700">
+              <Card>
                 <CardContent className="pt-6">
                   {meLoading ? (
-                    <div className="flex items-center justify-center h-40 text-gray-400">
+                    <div className="flex items-center justify-center h-40 text-muted-foreground">
                       <Loader2 className="w-5 h-5 animate-spin mr-2" />
                       Loading...
                     </div>
@@ -944,10 +946,10 @@ export default function SOCMetrics() {
             </TabsContent>
 
             <TabsContent value="achievements">
-              <Card className="bg-gray-900 border-gray-700">
+              <Card>
                 <CardContent className="pt-6">
                   {achievementsLoading || earnedLoading ? (
-                    <div className="flex items-center justify-center h-40 text-gray-400">
+                    <div className="flex items-center justify-center h-40 text-muted-foreground">
                       <Loader2 className="w-5 h-5 animate-spin mr-2" />
                       Loading achievements...
                     </div>
@@ -963,17 +965,17 @@ export default function SOCMetrics() {
             </TabsContent>
 
             <TabsContent value="team">
-              <Card className="bg-gray-900 border-gray-700">
+              <Card>
                 <CardContent className="pt-6">
                   {teamLoading ? (
-                    <div className="flex items-center justify-center h-40 text-gray-400">
+                    <div className="flex items-center justify-center h-40 text-muted-foreground">
                       <Loader2 className="w-5 h-5 animate-spin mr-2" />
                       Loading team data...
                     </div>
                   ) : teamSummary ? (
                     <TeamPerformanceTab teamSummary={teamSummary} />
                   ) : (
-                    <div className="text-center py-12 text-gray-400">
+                    <div className="text-center py-12 text-muted-foreground">
                       <Users className="w-8 h-8 mx-auto mb-3 opacity-30" />
                       <p>No team data available</p>
                     </div>
@@ -982,7 +984,7 @@ export default function SOCMetrics() {
               </Card>
             </TabsContent>
           </Tabs>
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );
