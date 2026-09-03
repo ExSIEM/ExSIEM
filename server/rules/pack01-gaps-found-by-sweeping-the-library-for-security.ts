@@ -1496,19 +1496,18 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Potential LFI attack with path traversal indicators in web requests",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message",       // Bare "/etc/shadow" / "/proc/self" fired on ANY log naming those paths — an
-      // auditd type=PATH record, a monitoring agent reading /proc/self/status, a
-      // config-management run. None of those is a Local File Inclusion, and the
-      // alert title sent the analyst hunting a web attack that never happened.
-      // `\.\.\\.` was equally loose: it matched "..\m" inside a rundll32
-      // command line. An LFI needs a traversal SEQUENCE, an encoded one, a null
-      // byte, or the sensitive path arriving as a REQUEST PARAMETER.
-      //
-      // The parameter branch anchors on the value's FIRST characters. A draft
-      // that allowed the slash anywhere within 10 characters matched
-      // "?page=2 HTTP/1.1" — every paginated URL on the internet — and the
-      // false-positive gate caught it at 100/100 before it shipped.
-operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\.\\.|%252e%252e|\\.\\.%5c|%00|[?&][a-z0-9_]{1,32}=[^&\\s\\n]{0,40}(/etc/(\\bpasswd|\\bshadow)|/proc/self)|[?&](file|page|template|include|path|doc|document|folder|root)=(\\.\\.|/[a-z]|%2e|%2f))" },
+      // The first branch was a bare \.\./ at THRESHOLD 1 and HIGH severity, so
+      // any relative path anywhere in any log raised an alert: a webpack
+      // module-not-found error, a node stack trace naming '../lib/config', and
+      // npm reporting a patched ../node_modules path all fired in testing.
+      // Meanwhile the classic PHP wrapper technique --
+      // php://filter/convert.base64-encode/resource= -- MISSED entirely. A rule
+      // firing on every build log and missing the textbook exploit is worse
+      // than absent. Bare traversal sequences belong to `Path Traversal
+      // Attack`, which counts five in sixty seconds; what stays here is
+      // unambiguous at one: a traversal or system path inside a request
+      // PARAMETER, and the stream wrappers that exist for nothing else.
+      { field: "message", operator: "regex", value: "(?i)([?&][a-z0-9_]{1,32}=[^&\\s\\n]{0,60}(?:\\.\\./|\\.\\.%2[fF]|%2e%2e[%/]|\\.\\.\\\\|%252e%252e|\\.\\.%5[cC])|[?&][a-z0-9_]{1,32}=[^&\\s\\n]{0,60}(?:/etc/(?:passwd|shadow)|/proc/self|boot\\.ini|win\\.ini)|(?:php|data|expect|zip|phar|glob)://[^\\s\\n&]{1,60}|[?&](?:file|page|template|include|path|doc|document|folder|root|view|lang)=(?:\\.\\.|%2e|%2f|/[a-z]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1722,14 +1721,14 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Directory traversal sequence detected in web request",
     ruleType: "pattern_match",
     conditions: [
+      // Unchanged detection; the exclusion is extended. This rule counts five
+      // traversal sequences in sixty seconds, which is the right bar for bare
+      // ../ -- but a failing build emits module-resolution errors in bursts,
+      // and five of those inside a minute is an ordinary CI run rather than a
+      // scan. The auditd guard was already here for the same reason: a PATH
+      // record is not a request. Module-resolution vocabulary joins it.
       { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|\\.\\.\\\\\\.\\.|%2e%2e%2f|%2e%2e/|\\.\\.%2[Ff]|%252e%252e|\\.\\.%5[Cc]|/etc/(\\bpasswd|\\bshadow)|\\bwin\\.ini\\b|boot\\.ini|directory.*traversal|path.*traversal|dotdot.*path|\\.\\.%252f)" },
-      // The bare `/etc/(passwd|shadow)` alternative is a traversal indicator in a URL
-      // and nothing at all in a host audit record — but the rule had no context
-      // guard, so `cat /etc/shadow` logged by auditd raised "Path Traversal Attack —
-      // Directory traversal sequence detected in web request". A local file read is
-      // not a web request. Host audit records are excluded; every genuine web
-      // traversal (../../, %2e%2e, LFI on a real URL) still matches.
-      { field: "message", operator: "not_regex", value: "(?i)type=(?:SYSCALL|EXECVE|PATH|AVC|USER_[A-Z]+)\\b" },
+      { field: "message", operator: "not_regex", value: "(?i)(type=(?:SYSCALL|EXECVE|PATH|AVC|USER_[A-Z]+)\\b|Cannot find module|Module not found|node_modules|\\bwebpack\\b|\\brollup\\b|\\bvite\\b|tsconfig|Traceback\\s+\\(most recent|\\bimport\\b[^\\n]{0,40}\\bfrom\\b)" },
     ],
     ruleLogic: { threshold: 5, timeWindowSeconds: 60 },
     timeWindowMinutes: 2,

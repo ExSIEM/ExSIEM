@@ -13020,12 +13020,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // one, a null byte, or the sensitive path arriving as a REQUEST PARAMETER.
   const lfi = ob.slice(ob.indexOf('name: "Local File Inclusion (LFI) Attempt"'),
                        ob.indexOf("\n  },", ob.indexOf('name: "Local File Inclusion (LFI) Attempt"')));
-  ok(!/\|\/etc\/shadow\|/.test(lfi) && !/\|\/proc\/self\|/.test(lfi),
-    "outOfBoxRules: the LFI rule no longer fires on a bare sensitive PATH with no traversal or parameter");
-  ok(lfi.includes("(file|page|template|include|path|doc|document|folder|root)="),
-    "…the parameter branch is present…");
-  ok(lfi.includes("=(\\\\.\\\\.|/[a-z]|%2e|%2f)"),
-    "…and anchors on the value's FIRST characters, so \"?page=2 HTTP/1.1\" cannot match it");
+  // Behavioural, not textual. These three were spelled as substring checks on the
+  // regex — the parameter list verbatim, the anchor group verbatim, the pipe
+  // characters around /etc/shadow — and all three went red when the rule was
+  // rewritten to DROP its bare `../` branch, which is a strict improvement: that
+  // branch fired at HIGH on any relative path, so a webpack module-not-found
+  // error, a node stack trace and npm output all raised LFI alerts, while
+  // php://filter — the textbook exploit — missed entirely. An assertion that
+  // cannot tell an improvement from a regression is not protecting anything.
+  {
+    const conds = [...lfi.matchAll(/operator: "(regex|not_regex)", value: ("(?:[^"\\\n]|\\.)*")/g)];
+    const evalRule = (line: string) => conds.length > 0 && conds.every(([, op, raw]) => {
+      const re = new RegExp((JSON.parse(raw) as string).replace(/^\(\?i\)/, ""), "i");
+      return op === "not_regex" ? !re.test(line) : re.test(line);
+    });
+    ok(!evalRule('type=PATH msg=audit(1234.5:678): item=0 name="/etc/shadow" nametype=NORMAL'),
+      "outOfBoxRules: the LFI rule no longer fires on a bare sensitive PATH with no traversal or parameter");
+    ok(!evalRule("agent read /proc/self/status rss=41204kB"),
+      "…nor on a monitoring agent reading /proc/self");
+    ok(evalRule("GET /view.php?file=../../../../etc/passwd HTTP/1.1 200 4120"),
+      "…the parameter branch fires on a traversal arriving as a request parameter…");
+    ok(!evalRule("GET /articles?page=2 HTTP/1.1 200 812"),
+      "…and anchors on the value's FIRST characters, so \"?page=2 HTTP/1.1\" cannot match it");
+    ok(!evalRule("webpack: Module not found: Can't resolve '../../shared/utils'"),
+      "…and a bare relative path in build output is not a file inclusion");
+    ok(evalRule("GET /index.php?page=php://filter/convert.base64-encode/resource=config HTTP/1.1"),
+      "…while the php:// stream wrapper, which the bare-traversal form missed entirely, now fires");
+  }
 
   // Five IAM rules on one event; the survivor adds two cases none of them caught.
   // Retiring "AWS IAM Privilege Escalation" also removed a false positive: it
@@ -13885,8 +13906,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // "pg_dump --file=/backups/app.dump" is a CLI flag, not a request parameter.
   const lfi = ob.slice(ob.indexOf('name: "Local File Inclusion (LFI) Attempt"'),
                        ob.indexOf("\n  },", ob.indexOf('name: "Local File Inclusion (LFI) Attempt"')));
-  ok(lfi.includes("[?&](file|page|template|include|path|doc|document|folder|root)="),
-    "…and the LFI parameter branch requires a QUERY-STRING marker");
+  // Behavioural for the same reason as the block above: this was a substring
+  // check on the parameter list, and adding two parameter names to it broke the
+  // assertion without touching what it protects. What it protects is that a CLI
+  // FLAG is not a request parameter — `pg_dump --file=/backups/app.dump` must
+  // not read as a file-inclusion attempt.
+  {
+    const conds = [...lfi.matchAll(/operator: "(regex|not_regex)", value: ("(?:[^"\\\n]|\\.)*")/g)];
+    const evalRule = (line: string) => conds.length > 0 && conds.every(([, op, raw]) => {
+      const re = new RegExp((JSON.parse(raw) as string).replace(/^\(\?i\)/, ""), "i");
+      return op === "not_regex" ? !re.test(line) : re.test(line);
+    });
+    ok(!evalRule("pg_dump --file=/backups/app.dump --format=custom appdb"),
+      "…and the LFI parameter branch requires a QUERY-STRING marker, so a CLI flag is not a request parameter");
+  }
 
   // The threshold benchmark must state how little of the library it reached.
   const b = read("tools/bench-threshold-false-positives.ts");
@@ -17029,8 +17062,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // A local file read is not a web request.
   const trav = ruleBody("Path Traversal Attack");
-  ok(/operator: "not_regex", value: "\(\?i\)type=\(\?:SYSCALL\|EXECVE\|PATH\|AVC/.test(trav),
-    "'Path Traversal Attack' excludes host audit records — `cat /etc/shadow` under auditd was reported as a directory-traversal sequence in a web request");
+  // Pinned to the EXCLUSION WORKING, not to how it is spelled. The first form of
+  // this assertion matched the not_regex literally, and went red when the same
+  // guard was widened to also exclude module-resolution noise — with the auditd
+  // behaviour completely intact. Invariant 191's lesson, third occurrence.
+  {
+    const conds = [...trav.matchAll(/operator: "(regex|not_regex)", value: ("(?:[^"\\\n]|\\.)*")/g)];
+    const evalRule = (line: string) => conds.every(([, op, raw]) => {
+      const re = new RegExp((JSON.parse(raw) as string).replace(/^\(\?i\)/, ""), "i");
+      return op === "not_regex" ? !re.test(line) : re.test(line);
+    });
+    ok(conds.length >= 2, "'Path Traversal Attack' still has a detection condition and an exclusion");
+    ok(!evalRule('type=PATH msg=audit(1234.5:678): item=0 name="/etc/shadow" nametype=NORMAL'),
+      "'Path Traversal Attack' excludes host audit records — `cat /etc/shadow` under auditd was reported as a directory-traversal sequence in a web request");
+    ok(evalRule("GET /view.php?file=../../../../etc/passwd HTTP/1.1 200"),
+      "…and still fires on a traversal sequence in a real web request");
+  }
   ok(/%2e%2e/.test(condVals(trav).join("\n")),
     "…while every genuine encoded web traversal still matches");
 

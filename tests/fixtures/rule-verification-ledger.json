@@ -8,8 +8,8 @@
     "dead": 0,
     "untested": 650,
     "accumulatesOnBenign": 12,
-    "attackLines": 1153,
-    "benignEvents": 2217,
+    "attackLines": 1155,
+    "benignEvents": 2226,
     "disabled": [
       {
         "name": "Azure AD Global Admin Added",

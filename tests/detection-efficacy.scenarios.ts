@@ -1607,4 +1607,8 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1110.001", desc: "4625 with RDP logon type from an external address", line: "<134>Aug 31 16:10:03 dc01 security: EventID=4625 An account failed to log on. Logon Type: 10 Source Network Address: 45.9.148.99 Account Name: administrator" },
   { technique: "T1110.001", desc: "Firewall blocking repeated connections to 3389 — the same attack from the network", line: "<134>Aug 31 16:10:04 fw01 ufw: [UFW BLOCK] IN=eth0 SRC=45.9.148.99 DST=10.0.0.5 PROTO=TCP SPT=51204 DPT=3389" },
   { technique: "T1021.001", desc: "fDenyTSConnections set to zero — RDP switched on", line: "<134>Aug 31 16:10:05 win11 sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\fDenyTSConnections Details: DWORD (0x00000000)" },
+
+  // ── 2.1229.0 — LFI and path traversal ─────────────────────────────────
+  { technique: "T1190", desc: "Traversal to /etc/passwd inside a request parameter", line: "<14>Aug 31 17:00:04 web01 nginx: GET /view.php?file=../../../../etc/passwd HTTP/1.1 200 4120" },
+  { technique: "T1190", desc: "php://filter wrapper reading source through an include parameter", line: "<14>Aug 31 17:00:05 web01 nginx: GET /index.php?page=php://filter/convert.base64-encode/resource=config HTTP/1.1 200" },
 ];

@@ -1880,4 +1880,15 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 20:0{i}:00 lin0{i} app: meeting scheduled at 13:00 for the platform team standup` },
   { id: "ufw-allow-https", bucket: "clean", why: "A firewall permitting ordinary HTTPS. The retired brute-force rule's firewall lane was carried into the survivor, so this decoy checks the merge kept the BLOCK verb and the 3389 port both required rather than either alone.",
     line: `<134>Aug 31 20:0{i}:00 fw01 ufw: [UFW ALLOW] IN=eth0 SRC=10.0.0.{i} DST=10.0.0.5 PROTO=TCP SPT=5120{i} DPT=443` },
+
+  // ── 2.1229.0 — LFI and path traversal ─────────────────────────────────
+  // The LFI rule's first branch was a bare ../ at THRESHOLD 1 and HIGH
+  // severity. All three of these fired on it in testing, while the textbook
+  // php:// wrapper exploit missed entirely.
+  { id: "webpack-module-not-found", bucket: "clean", why: "A failing build emits module-resolution errors in bursts. This raised a HIGH 'Local File Inclusion' alert, and five of them inside a minute also cleared the path-traversal rule's threshold — which is why that rule's exclusion now covers module-resolution vocabulary alongside auditd record types.",
+    line: `<134>Aug 31 21:0{i}:00 build01 webpack: ERROR in ./src/app{i}.js Module not found: Can't resolve '../../shared/utils' in /builds/src` },
+  { id: "node-stack-relative-require", bucket: "clean", why: "A node stack trace naming a relative module path. Relative paths are how source code refers to itself; they are not an attack.",
+    line: `<134>Aug 31 21:0{i}:00 app0{i} node: Error: Cannot find module '../lib/config' at Function.Module._resolveFilename` },
+  { id: "npm-install-relative-path", bucket: "clean", why: "npm reporting a patched path under node_modules. The LFI rule now requires the traversal to sit inside a request PARAMETER, which build output does not have.",
+    line: `<134>Aug 31 21:0{i}:00 build01 npm: added 41{i} packages, patched ../node_modules/.bin/tsc` },
 ];
