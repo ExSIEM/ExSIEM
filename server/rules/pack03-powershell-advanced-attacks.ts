@@ -782,8 +782,23 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects when vulnerability scanners identify critical CVEs on internet-exposed assets requiring immediate attention.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(\\bTenable|\\bQualys|\\bRapid7|\\bNessus|\\bOpenVAS)" },
-      { field: "message", operator: "regex", value: "(?i)(CVSS.*[9-9]\\.[0-9]|critical.*CVE.*internet.*facing|critical.*vuln.*external.*asset)" },
+      // CVSS 10.0 -- the highest score the scale defines -- was NOT matched:
+      // the condition read CVSS.*[9-9]\.[0-9], a character class holding a
+      // single digit, so it covered 9.0 through 9.9 and stopped. A perfect-10
+      // finding on an internet-facing asset is the exact event this rule exists
+      // for and it was the one score excluded. THE EXPOSURE MARKER IS NOW
+      // MANDATORY rather than one branch of an OR, because a bare CVSS 9+
+      // branch made this rule and `Critical Vulnerability Detected` fire on the
+      // same scan line at the same severity. The two now hold disjoint lanes:
+      // exposed here, everything else there. The lookbehind stays because
+      // CVSS[^\n]{0,24}10 alone matches the 10 inside a 4.10, which trades one
+      // miss for a worse hit. A trailing \b was not enough on its own: with the
+      // gap in front of it, `CVSS 4.10 host 10.2.3.4` reached the 10 in the
+      // HOST ADDRESS -- preceded by a space so the lookbehind passed, followed
+      // by a dot so \b passed. The lookahead is what stops a score being the
+      // prefix of a longer number.
+      { field: "source", operator: "regex", value: "(?i)(\\bTenable|\\bQualys|\\bRapid7|\\bNessus|\\bOpenVAS|\\bWiz\\b|\\bOrca\\b)" },
+      { field: "message", operator: "regex", value: "(?i)((?:internet[\\s_-]?facing|externally[\\s_-]?(?:exposed|reachable)|public[\\s_-]?facing|perimeter[\\s_-]?scan|external[\\s_-]?scan)[^\\n]{0,140}(?:CVE-\\d{4}-\\d{4,7}|\\bcritical\\b|CVSS[^\\n]{0,20}(?<![.\\d])(?:10(?:\\.0)?|9\\.\\d)(?![.\\d]))|(?:CVE-\\d{4}-\\d{4,7}|\\bcritical\\b|CVSS[^\\n]{0,20}(?<![.\\d])(?:10(?:\\.0)?|9\\.\\d)(?![.\\d]))[^\\n]{0,140}(?:internet[\\s_-]?facing|externally[\\s_-]?(?:exposed|reachable)|public[\\s_-]?facing|external[\\s_-]?scan))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

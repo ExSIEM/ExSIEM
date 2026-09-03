@@ -1437,21 +1437,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Batch 78: Cryptocurrency / Cryptojacking ──────────────────────────────
   {
-    name: "Cryptojacking via Cloud Resources",
-    description: "Detects cryptomining malware hijacking cloud compute resources.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*resource.*cryptomine|EC2.*cryptojack|AWS.*mine.*monero.*detect|Azure.*cryptomining.*detect|GCP.*compute.*mine.*detect|cloud.*GPU.*cryptomine|Lambda.*crypto.*mine.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Cloud Resource Cryptojacking Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
     name: "Cryptocurrency Wallet Key Theft",
     description: "Detects attempts to steal cryptocurrency wallet files or private keys.",
     ruleType: "pattern_match",

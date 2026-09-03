@@ -875,7 +875,20 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects critical severity vulnerabilities (CVSS 9.5+) from scanner outputs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(severity.*Critical.*CVE|CVSS.*9\\.[5-9]|CVSS.*10\\.0|\\blog4shell|\\bLog4Shell|EternalBlue.*CVE|critical.*vulnerability.*CVE|plugin.*critical.*log4j|cvss.*base.*score.*9\\.[5-9])" },
+      // Two gaps, one in each direction. CVSS 9.0 through 9.4 was missing --
+      // the condition read CVSS.*9\.[5-9] and CVSS.*10\.0, so a 9.2 was
+      // neither, while a 9.6 and a 10.0 were both. And the rule overlapped
+      // `Critical Vulnerability Detected on Internet-Facing Asset` on every
+      // exposed finding, at the same critical severity. The not_regex gives the
+      // exposed lane to that rule and keeps this one for everything else, which
+      // is the same disjoint-lane arrangement the GCP IAM pair uses. The
+      // lookbehind is the 4.10 guard again. A trailing \b was not enough on its
+      // own: with the gap in front of it, `CVSS 4.10 host 10.2.3.4` reached the
+      // 10 in the HOST ADDRESS -- preceded by a space so the lookbehind passed,
+      // followed by a dot so \b passed. The lookahead is what stops a score
+      // being the prefix of a longer number.
+      { field: "message", operator: "regex", value: "(?i)(CVSS[^\\n]{0,24}(?<![.\\d])(?:10(?:\\.0)?|9\\.\\d)(?![.\\d])|cvss[^\\n]{0,20}base[^\\n]{0,10}score[^\\n]{0,10}(?<![.\\d])(?:10(?:\\.0)?|9\\.\\d)(?![.\\d])|severity[^\\n]{0,20}critical[^\\n]{0,60}CVE-\\d{4}|CVE-\\d{4}-\\d{4,7}[^\\n]{0,60}severity[^\\n]{0,12}critical|\\blog4shell\\b|EternalBlue[^\\n]{0,40}CVE)" },
+      { field: "message", operator: "not_regex", value: "(?i)(internet[\\s_-]?facing|externally[\\s_-]?(?:exposed|reachable)|public[\\s_-]?facing|external[\\s_-]?scan|perimeter[\\s_-]?scan)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

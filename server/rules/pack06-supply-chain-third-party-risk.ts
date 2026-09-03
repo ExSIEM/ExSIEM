@@ -1160,21 +1160,6 @@ export const RULES_PACK06: SeedRule[] = [
 
   // ── Financial Crime & Fraud Detection ────────────────────────────────────
   {
-    name: "Cryptocurrency Miner Process Detected",
-    description: "Detects unauthorized cryptocurrency mining processes consuming system resources.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xmrig.*mining.*detected|cryptominer.*process|monero.*mining.*cpu|stratum.*mining.*pool.*connect|coinhive.*inject.*web|nicehash.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Unauthorized Cryptocurrency Miner Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
     name: "Unauthorized Wire Transfer Initiation",
     description: "Detects wire transfer initiation outside normal business hours or unusual amounts.",
     ruleType: "pattern_match",
@@ -1194,8 +1179,19 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects account takeover pattern of credential change followed by profile modification.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(password.*changed.*new.*IP|account.*password.*reset.*unusual.*location)" },
-      { field: "message", operator: "regex", value: "(?i)(email.*address.*changed|phone.*number.*changed|MFA.*device.*added|direct.*deposit.*changed)" },
+      // Both conditions were prose, and the first was unreachable:
+      // password.*changed.*new.*IP needs an identity provider to write the
+      // phrase new IP, which none does. The pair also asked for a password
+      // change and a profile change in ONE record, which is a sequence across
+      // events rather than a line. What an IdP does put on one record is its
+      // own RISK assessment of the session alongside the change the session
+      // made -- Entra writes riskLevel and riskState on the sign-in, Okta
+      // writes behaviors.newDevice and its ThreatInsight verdict. So the first
+      // condition is the risk marker and the second is the change worth
+      // committing fraud with: a mail or phone rewrite that redirects recovery,
+      // an MFA method enrolled, or bank and payroll details changed.
+      { field: "message", operator: "regex", value: "(?i)(riskLevel\\w{0,12}[\"'\\s:=]{1,4}(?:high|medium)|riskState[\"'\\s:=]{1,4}(?:atRisk|confirmedCompromised)|behaviors\\.newDevice|newDevice[\"'\\s:=]{1,4}true|unfamiliar[\\s_-]?(?:features|sign)|impossible[\\s_-]?travel|threat[\\s_-]?suspected|ThreatInsight|suspicious[\\s_-]?activity)" },
+      { field: "message", operator: "regex", value: "(?i)(user\\.account\\.update_profile|(?:e-?mail|phone|mobile)[\\s_-]{0,3}(?:address|number)?[\\s_-]{0,3}(?:chang|updat|modif|rewrit)\\w{0,4}|(?:MFA|multi[\\s_-]?factor|StrongAuthentication)\\w{0,12}[^\\n]{0,40}(?:\\badd|\\bregist|\\benrol|\\bupdat)|direct[\\s_-]?deposit|(?:bank|payroll)[\\s_-]?(?:account|detail|info)\\w{0,3}[^\\n]{0,30}(?:chang|updat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,

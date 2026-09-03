@@ -1850,4 +1850,14 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"protoPayload":{"@type":"type.googleapis.com/google.cloud.audit.AuditLog","serviceName":"cloudresourcemanager.googleapis.com","methodName":"SetIamPolicy","resourceName":"projects/acme","authenticationInfo":{"principalEmail":"platform@corp.com"},"request":{"policy":{"bindings":[{"role":"roles/viewer","members":["user:analyst{i}@corp.com"]}]}}}}` },
   { id: "aws-attach-readonly-policy", bucket: "clean", why: "Attaching ReadOnlyAccess is the least-privilege action. The escalation rule reads the policy being attached, not the attach call — an earlier duplicate of it matched only AttachUserPolicy and would have needed the same qualifier anyway.",
     line: `{"eventVersion":"1.08","eventSource":"iam.amazonaws.com","eventName":"AttachUserPolicy","requestParameters":{"userName":"analyst{i}","policyArn":"arn:aws:iam::aws:policy/ReadOnlyAccess"},"userIdentity":{"arn":"arn:aws:iam::111:user/platform"}}` },
+
+  // ── 2.1220.0 — critical rules ─────────────────────────────────────────
+  { id: "vuln-scan-medium-with-ten-in-ip", bucket: "clean", why: "A CVSS 4.10 finding on host 10.2.3.4. A trailing \\b was not enough on its own: with the gap in front of it the pattern reached the 10 in the HOST ADDRESS — preceded by a space so the lookbehind passed, followed by a dot so \\b passed. The lookahead is what stops a score being the prefix of a longer number.",
+    line: `<14>Aug 31 18:0{i}:00 vuln01 tenable: plugin 1234{i} CVE-2021-111{i} CVSS 4.10 host 10.2.3.{i} internal workstation medium` },
+  { id: "okta-routine-phone-change", bucket: "clean", why: "People change their phone number. The rule needs the identity provider's own risk marker on the same record — riskLevel, riskState, newDevice, impossible travel — because a profile change alone is self-service, not fraud.",
+    line: `<134>Aug 31 18:0{i}:00 okta01 system: eventType=user.account.update_profile target=phone number changed actor=user{i}@corp.com outcome=SUCCESS` },
+  { id: "ml-team-gpu-instances", bucket: "clean", why: "An ML team launching GPU instances. This is why both cloud-cryptojacking rules were retired rather than rewritten: what separates cryptojacking from Tuesday is a principal launching GPU capacity it does not normally launch, which is a baseline question and not a pattern one.",
+    line: `<134>Aug 31 18:0{i}:00 aws01 cloudtrail: RunInstances instanceType=p3.8xlarge count={i} userIdentity=arn:aws:iam::111:role/ml-training region=us-east-1` },
+  { id: "cryptojacking-threat-briefing", bucket: "clean", why: "A briefing about cryptojacking names cryptojacking. A rule that reads a NAME reads it in the report ABOUT the name — the class invariant 855 exists for.",
+    line: `<134>Aug 31 18:0{i}:00 soc01 recordedfuture: threat briefing - cryptojacking of cloud GPU instances remains common, 0 detections in your estate` },
 ];
