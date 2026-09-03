@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1221.0] - 2026-09-03
+
+### Fixed
+
+- **A numeric grade dropped in favour of the word next to it.** Code42 Incydr, AWS Macie, Trellix EDR, Cisco SecureX, Asimily and PerimeterX all ship a 0-100 score alongside a severity band; the band was kept only long enough to derive `level` (three values) and the score reached nothing, so every "High" sorted identically.
+- **The shared message composer omitted the compound spelling.** `_MSG_PRIORITY` carried `risk` and `score` but not `risk_score`/`riskScore`/`threat_score`/`confidence` — the forms products actually ship — across the 850+ parsers that compose through it.
+- **Mend read the CVSS key by three spellings, none of them the vendor's.** Log4Shell — CVSS 10.0, the record's own `cvss3Severity` "critical" — shipped as a bare `[HIGH]`. `project` and `product` are plain strings in that payload and were read only as nested objects, dropping which codebase carries the vulnerable library.
+- **Asimily filed the scanned device as the attack source.** A vulnerable medical device is the subject of a finding, not the origin of traffic; it now falls back to the destination, and a stated source still wins. Its make and model ("GE Vivid E95") no longer stands in as a hostname.
+- **Box Shield alerts named the detector, not the user.** `created_by` on a `SHIELD_ALERT` is Box Shield's own service account, so every Shield alert in a tenant was attributed to the same robot and that account was emitted as an email indicator. The user the alert is about now comes from `source`, a person is no longer filed as the file that was touched, and `rule_category` — what the alert IS — reaches the message.
+- **Cisco SecureX delivered no indicator.** A verdict feed whose observable reached no `iocs` list could not be matched against an observed lookup or connection.
+- **Trellix EDR dropped the interpreter path**, which on an "encoded command" detection is the process under investigation.
+
 ## [2.1220.0] - 2026-09-03
 
 ### The Go fast path invented users the reference parser refused
