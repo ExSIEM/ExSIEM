@@ -11910,9 +11910,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers gitlab: the audit_events REST shape is accepted, not left to the generic JSON parser");
   ok(/breaks entity pivoting and enrichment/.test(raw),
     "…and target_details/entity_path name the object instead of a bare numeric id");
-  // Box puts a file's name in source.item_name; only a USER source has .name.
-  ok(/const itemName = obj\.source\?\.item_name \|\| obj\.source\?\.name;/.test(lp),
-    "logParsers box: the target file name is read from source.item_name");
+  // Box puts a file's name in source.item_name; only a USER source has .name —
+  // and reading .name off one filed a PERSON as the file that was touched, so
+  // the `.name` fallback is now taken only when the source is not a user.
+  ok(/const itemName = obj\.source\?\.item_name \|\| \(srcIsUser \? undefined : obj\.source\?\.name\);/.test(lp),
+    "logParsers box: the target file name is read from source.item_name, never off a user object");
+  // On a SHIELD_ALERT, created_by is Box Shield's own service account and the
+  // user the alert is about sits in source — reading created_by attributed
+  // every Shield alert in the tenant to the same robot.
+  ok(/const principal = \(isShield && srcIsUser \? obj\.source\?\.login : undefined\) \|\| obj\.created_by\?\.login;/.test(lp)
+     && /user: safeUser\(principal\)/.test(lp),
+    "…and a Shield alert names the user it is about, not the detector that raised it");
   ok(/action: obj\.event_type,/.test(lp) && /overwrote it with allow\/deny/.test(raw),
     "…and the event type survives as the action, so a SHARE is distinguishable from a preview");
   ok(/const publicLink = \/\^\(\?:open\|company\)\$\/i\.test/.test(lp),

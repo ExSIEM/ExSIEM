@@ -633,12 +633,38 @@ export function parseAsimilyJson(obj: any): NormalizedLog | null {
     source: "asimily",
     level,
     category: "asset_management",
-    message: `Asimily Medical IoT: ${alertType ?? "alert"} device="${device}" [${severity}]${department ? ` dept=${department}` : ""}${cveId ? ` ${cveId}` : ""}`,
-    // The device's own address; without it a medical-device alert cannot be
-    // correlated to the asset it is about, and `src_ip` is the spelling the
-    // product uses.
-    sourceIp: safeIp(ipAddr ?? obj.src_ip ?? obj.source_ip ?? obj.ip),
-    hostname: device,
+    // risk_score is Asimily's 0-10 grading of the finding and it decided the
+    // severity band above, then reached nothing — so a 8.5 and a 7.1 both
+    // rendered as "[HIGH]" and the queue could not be ordered. device_type is
+    // what kind of machine this is, which on a clinical network is the field
+    // that decides whether a finding is urgent.
+    message: [`Asimily Medical IoT: ${alertType ?? "alert"}`,
+              `device="${device}"`,
+              `[${severity}]`,
+              obj.risk_score !== undefined && obj.risk_score !== null ? `risk_score=${obj.risk_score}` : "",
+              obj.device_type ? `type=${obj.device_type}` : "",
+              department ? `dept=${department}` : "",
+              cveId ? `${cveId}` : ""].filter(Boolean).join(" "),
+    // The device's own address was filed as the SOURCE. In Asimily the device is
+    // the asset the finding is ABOUT — a vulnerable ultrasound machine is the
+    // subject, not the origin of traffic — so calling it the source made every
+    // scanned medical device appear in source-IP aggregations as though it were
+    // attacking. The Dragos parser in this repo already refuses this for exactly
+    // this reason. An explicit source spelling still wins; the asset's own
+    // address falls back to the destination.
+    sourceIp: safeIp(obj.src_ip ?? obj.source_ip),
+    destinationIp: safeIp(ipAddr ?? obj.ip),
+    // "GE Vivid E95" is a make and model, not a host identity — no hostname
+    // contains a space — and filing it as one meant asset lookups keyed on a
+    // product name shared by every unit in the hospital.
+    hostname: device && !/\s/.test(String(device)) ? String(device) : undefined,
+    fields: {
+      ...(device ? { targetObject: String(device).slice(0, 128) } : {}),
+      ...(obj.device_type ? { targetClass: String(obj.device_type).slice(0, 64) } : {}),
+      ...(obj.risk_score !== undefined && obj.risk_score !== null ? { riskScore: String(obj.risk_score) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+      ...(alertType ? { findingType: String(alertType).slice(0, 96) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "asimily-json",
   };
@@ -2361,7 +2387,24 @@ export function parseAWSMacieJson(obj: any): NormalizedLog | null {
     source: "aws-macie",
     level: /High|Critical/i.test(severity) ? "error" : "warn",
     category: "cloud",
-    message: `[AWS Macie] type=${obj.type} severity=${severity} bucket=${bucket} account=${account} region=${obj.region || ""}`,
+    // Macie grades a finding on 1-100 and ALSO gives it a word. The parser kept
+    // only the word, so every "High" finding — a bucket with one test credit
+    // card at 51 and one with a customer PII export at 89 — sorted identically.
+    // The bucket and region were rendered even when absent (the guard admits a
+    // record with an accountId and no bucket), which asserted an empty resource.
+    message: [`[AWS Macie] type=${obj.type}`,
+              `severity=${severity}`,
+              obj.severity?.score !== undefined && obj.severity?.score !== null
+                ? `score=${obj.severity.score}` : "",
+              bucket ? `bucket=${bucket}` : "",
+              account ? `account=${account}` : "",
+              obj.region ? `region=${obj.region}` : ""].filter(Boolean).join(" "),
+    fields: {
+      ...(obj.severity?.score !== undefined && obj.severity?.score !== null
+        ? { riskScore: String(obj.severity.score) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+      ...(bucket ? { targetObject: String(bucket).slice(0, 128) } : {}),
+    },
     // NO action. Macie discovers and classifies sensitive data; it denies
     // nothing. A hardcoded "deny" made every Macie record — including a purely
     // informational classification result — assert an enforcement that never

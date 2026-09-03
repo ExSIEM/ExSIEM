@@ -4663,7 +4663,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 364;    // may only grow
+  const FIXED_FLOOR = 378;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9754,6 +9754,129 @@ const covered = new Set<string>();
     ok(offenders.length === 0,
       `3do: no composed message fills an absent field with a placeholder (${[...new Set(offenders)].slice(0, 8).join(", ")})`);
   }
+}
+
+// ── 3dp. The number the vendor graded it with ───────────────────────────────
+// Products that grade a finding ship BOTH a word and a number: severity "High"
+// and score 80, level MAJOR and CVSS 10.0, "s4" and rank 80. Parsers kept the
+// word — often only to derive `level`, which has three values — and dropped the
+// number. The number is what ORDERS a queue: without it every High sorts
+// identically, and the ranking the product exists to produce is gone.
+{
+  // Box Shield: the alert's grade, and — the sharper half — WHO it is about.
+  const boxShield = parseLogLine(JSON.stringify({
+    type: "event", event_type: "SHIELD_ALERT",
+    created_by: { type: "user", id: "2", name: "Box Shield", login: "AutomationUser@example.com" },
+    source: { type: "user", id: "11446498", name: "Jane Smith", login: "jsmith@example.com" },
+    ip_address: "185.220.103.10",
+    additional_details: { shield_alert: { rule_category: "Anomalous Download", risk_score: 85 } } }));
+  ok(boxShield?.user === "jsmith@example.com",
+    `3dp: a Shield alert is about the user, not the detector that raised it (got ${boxShield?.user})`);
+  ok(!/AutomationUser/i.test(String(boxShield?.message)) &&
+     !(boxShield?.iocs ?? []).some((i: string) => /automationuser/i.test(i)),
+    `3dp: …and Box Shield's own service account is not an indicator (got ${JSON.stringify(boxShield?.iocs)})`);
+  ok(String((boxShield as any)?.fields?.fileName ?? "") !== "Jane Smith",
+    `3dp: a person is not a file name (got ${JSON.stringify((boxShield as any)?.fields?.fileName)})`);
+  ok(/Anomalous Download/.test(String(boxShield?.message)),
+    `3dp: what the alert IS, not just the envelope type (got ${JSON.stringify(boxShield?.message)})`);
+  ok(String((boxShield as any)?.fields?.riskScore) === "85",
+    `3dp: …and the grade it was given (got ${JSON.stringify((boxShield as any)?.fields?.riskScore)})`);
+  // An ordinary Box event still reads created_by as the actor and an item
+  // source as the file — the Shield handling must not leak into it.
+  const boxPlain = parseLogLine(JSON.stringify({
+    type: "event", event_type: "DOWNLOAD",
+    created_by: { type: "user", login: "jane@corp.com" },
+    source: { type: "file", item_name: "Q3.xlsx", item_type: "file" }, ip_address: "10.1.1.5" }));
+  ok(boxPlain?.user === "jane@corp.com" && (boxPlain as any)?.fields?.fileName === "Q3.xlsx",
+    `3dp: an ordinary Box event is unchanged (got user=${boxPlain?.user} file=${JSON.stringify((boxPlain as any)?.fields?.fileName)})`);
+
+  // Code42 Incydr: riskScore decided `level` and reached nothing.
+  const c42 = parseLogLine(JSON.stringify({
+    type: "FileExfiltration", riskScore: 88, user: { email: "contractor@corp.com" },
+    file: { fileName: "customer_list.xlsx" }, destination: { name: "Personal Dropbox" },
+    eventTimestamp: "2026-07-21T15:00:00Z" }));
+  ok(String((c42 as any)?.fields?.riskScore) === "88" && /88/.test(String(c42?.message)),
+    `3dp: Incydr's risk score survives (got ${JSON.stringify(c42?.message)})`);
+
+  // AWS Macie grades 1-100 next to the word.
+  const macie = parseLogLine(JSON.stringify({
+    type: "SensitiveData:S3Object/Multiple", severity: { score: 80, description: "High" },
+    resourcesAffected: { s3Bucket: { name: "corp-finance-exports" } }, accountId: "123456789012",
+    region: "us-east-1", createdAt: "2026-07-20T14:03:11.000Z" }));
+  ok(String((macie as any)?.fields?.riskScore) === "80" && /score=80/.test(String(macie?.message)),
+    `3dp: Macie's numeric severity survives (got ${JSON.stringify(macie?.message)})`);
+
+  // Cisco SecureX: a verdict feed that delivered no indicator.
+  const sx = parseLogLine(JSON.stringify({
+    type: "judgement", observable: { type: "ip", value: "203.0.113.45" }, disposition: 2,
+    disposition_name: "Malicious", source: "Talos Intelligence", confidence: "High",
+    severity: "High", priority: 90, start_time: "2026-08-05T00:00:00.000Z" }));
+  ok((sx?.iocs ?? []).includes("ip:203.0.113.45"),
+    `3dp: a threat-intel verdict delivers its observable as an indicator (got ${JSON.stringify(sx?.iocs)})`);
+  ok(String((sx as any)?.fields?.riskScore) === "90" && /confidence=High/.test(String(sx?.message)),
+    `3dp: …with the priority and confidence that rank it (got ${JSON.stringify(sx?.message)})`);
+
+  // Trellix EDR: score/rank next to the s0-s5 band.
+  const trellix = parseLogLine(JSON.stringify({
+    traceId: "9f8e7d6c-5b4a-3928-1706-152433221100", name: "Suspicious PowerShell encoded command",
+    severity: "s4", rank: 80, score: 80, firstDetected: "2026-08-07T15:41:12.000Z",
+    hostName: "FIN-LT-0447", userName: "ACME\\jdoe",
+    interpreterPath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    status: "in-progress" }));
+  ok(String((trellix as any)?.fields?.riskScore) === "80",
+    `3dp: Trellix's 0-100 score survives the s4 band (got ${JSON.stringify((trellix as any)?.fields?.riskScore)})`);
+  ok(/powershell\.exe/i.test(String((trellix as any)?.fields?.processName ?? "")),
+    `3dp: …and the interpreter that ran the block (got ${JSON.stringify((trellix as any)?.fields?.processName)})`);
+
+  // Mend: the CVSS key was spelled three ways and the record's way was not one
+  // of them, so Log4Shell shipped as a bare "[HIGH]".
+  const mend = parseLogLine(JSON.stringify({
+    type: "SECURITY_VULNERABILITY", level: "MAJOR",
+    library: { filename: "log4j-core-2.14.1.jar", name: "log4j-core-2.14.1.jar",
+               artifactId: "log4j-core", version: "2.14.1", sha1: "cf0f5b0f7e1e2f57bd8b5f7f7bbd0c3e5f01a2b3" },
+    project: "payments-api", product: "Acme Platform",
+    vulnerability: { name: "CVE-2021-44228", type: "CVE", score: 9.8, severity: "high",
+                     cvss3Severity: "critical", cvss3Score: "10.0" },
+    date: "2026-07-14" }));
+  ok(/CVSS 10/.test(String(mend?.message)),
+    `3dp: the CVSS score the record states (got ${JSON.stringify(mend?.message)})`);
+  ok(/critical/i.test(String(mend?.message)),
+    `3dp: …and that it disagrees with the headline band (got ${JSON.stringify(mend?.message)})`);
+  ok(/payments-api/.test(String(mend?.message)),
+    `3dp: which codebase carries the vulnerable library (got ${JSON.stringify(mend?.message)})`);
+  ok(String((mend as any)?.fields?.fileName ?? "").includes(".jar"),
+    `3dp: …and the artefact name is a file name, not an artifactId (got ${JSON.stringify((mend as any)?.fields?.fileName)})`);
+
+  // Asimily: the grade, the model, and the asset-as-attacker inversion.
+  const asim = parseLogLine(JSON.stringify({
+    alert_type: "Vulnerability", device_type: "Ultrasound", device: "GE Vivid E95",
+    department: "Radiology", ip_address: "10.90.3.44", cve_id: "CVE-2025-27113",
+    severity: "HIGH", risk_score: 8.5, timestamp: "2026-08-08T14:22:31Z" }));
+  ok(asim?.sourceIp === undefined && asim?.destinationIp === "10.90.3.44",
+    `3dp: the scanned device is the subject of the finding, not the source of an attack ` +
+    `(got src=${asim?.sourceIp} dst=${asim?.destinationIp})`);
+  ok(asim?.hostname === undefined && (asim as any)?.fields?.targetObject === "GE Vivid E95",
+    `3dp: a make and model is not a host identity (got ${JSON.stringify(asim?.hostname)})`);
+  ok(String((asim as any)?.fields?.riskScore) === "8.5" && /Ultrasound/.test(String(asim?.message)),
+    `3dp: …and the grade and the kind of machine survive (got ${JSON.stringify(asim?.message)})`);
+  // An explicit source spelling still wins.
+  const asimSrc = parseLogLine(JSON.stringify({
+    alert_type: "Anomalous Traffic", device_type: "Infusion Pump", device: "Alaris 8015",
+    src_ip: "198.51.100.9", ip_address: "10.90.3.44", severity: "HIGH", risk_score: 7.2 }));
+  ok(asimSrc?.sourceIp === "198.51.100.9" && asimSrc?.destinationIp === "10.90.3.44",
+    `3dp: …and a stated source is still the source (got src=${asimSrc?.sourceIp} dst=${asimSrc?.destinationIp})`);
+
+  // The shared composer: _MSG_PRIORITY listed `risk` and `score` but not the
+  // compound spelling that products actually ship, across 850+ parsers.
+  const pxl = parseLogLine(JSON.stringify({
+    vendor: "perimeterx", app_id: "PXabc1234", timestamp: "2026-08-01T10:05:12Z",
+    type: "block", risk_score: 95, src_ip: "198.51.100.77", http_method: "POST",
+    url: "/checkout/submit", user_agent: "python-requests/2.31.0", severity: "high",
+    message: "PerimeterX blocked automated checkout abuse" }));
+  ok(/risk_score=95/.test(String(pxl?.message)),
+    `3dp: the shared composer carries a compound risk score (got ${JSON.stringify(pxl?.message)})`);
+  ok(/blocked automated checkout abuse/.test(String(pxl?.message)),
+    `3dp: …without displacing the vendor's own prose (got ${JSON.stringify(pxl?.message)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
