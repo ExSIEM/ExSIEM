@@ -13,7 +13,7 @@ import { requireRole } from "./rbac";
 // is cross-tenant — see rbac.ts.)
 const requireSuperAdmin = requireRole("superadmin");
 import { createChildLogger } from "./logger";
-import { getFleetOverview, pollNode } from "./fleetMonitor";
+import { getFleetOverview, getLocalRecentAlerts, pollNode } from "./fleetMonitor";
 import { CacheService } from "./cacheService";
 
 const log = createChildLogger("fleet-routes");
@@ -209,7 +209,11 @@ export function registerFleetRoutes(app: Express): void {
           // EX-007: bracket IPv6 literals for a valid URL.
           const hostSeg = node.ip_address.includes(":") && !node.ip_address.includes(".") && !node.ip_address.startsWith("[")
             ? `[${node.ip_address}]` : node.ip_address;
-          const url = `${clusterScheme()}://${hostSeg}:${node.port}/api/alerts?severity=critical,high&limit=20`;
+          // /api/cluster/alerts is the cluster-key-authenticated alert list
+          // (nodeRegistry.ts). The old target, /api/alerts, is session/API-key
+          // authenticated — every cluster-key fan-out got a 401, so the feed
+          // showed permanent partial coverage with zero alerts.
+          const url = `${clusterScheme()}://${hostSeg}:${node.port}/api/cluster/alerts?severity=critical,high&limit=20`;
           const response = await fetchWithTimeout(url, { headers: authHeaders }, 5_000);
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = (await response.json()) as any[];
@@ -240,6 +244,23 @@ export function registerFleetRoutes(app: Express): void {
         }
       });
 
+      // The manager's own alerts. Detection alerts are created HERE, on the
+      // manager (realtime pipeline) — a "unified" feed built only from remote
+      // fan-out was empty even with a working transport. The manager is
+      // accounted for in coverage like any other node.
+      try {
+        const managerAlerts = await getLocalRecentAlerts(["critical", "high"], 20);
+        allAlerts.push(
+          ...managerAlerts.map((a) => ({ ...a, nodeId: "manager", nodeName: "manager", nodeIp: "local" })),
+        );
+        nodeReports.push({ nodeId: "manager", nodeName: "manager", nodeIp: "local", status: "ok" });
+      } catch (e: any) {
+        nodeReports.push({
+          nodeId: "manager", nodeName: "manager", nodeIp: "local",
+          status: "failed", reason: e?.message ?? "local alert query failed",
+        });
+      }
+
       // Sort by timestamp DESC, return top 100
       allAlerts.sort((a, b) => {
         const ta = new Date(a.timestamp ?? a.createdAt ?? 0).getTime();
@@ -254,8 +275,9 @@ export function registerFleetRoutes(app: Express): void {
         // partial = at least one online node was not successfully queried, so an
         // empty/short alert list may NOT mean the fleet is clean.
         partial: skippedNodes + failedNodes > 0,
-        requestedNodes: onlineNodes.length,
-        queriedNodes: safeNodes.length,
+        // +1: the manager itself, accounted above alongside the cluster nodes.
+        requestedNodes: onlineNodes.length + 1,
+        queriedNodes: safeNodes.length + 1,
         successfulNodes,
         skippedNodes,
         failedNodes,
