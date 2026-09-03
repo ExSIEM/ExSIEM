@@ -3,6 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1228.0] - 2026-09-03
+
+### The lateral-movement cluster — three pairs
+
+**Two rules read the same registry value.** `RDP Enabled via Registry
+Modification` and `Remote Desktop Enabled on a Host` both matched
+`fDenyTSConnections` set to zero, at the same severity and the same threshold.
+Not similar — identical, under two names, raising two alerts for one change. The
+survivor is the one that handles the spellings a real log uses: `(0x0)`,
+`value 0`, `/d 0`, `false`, `-Value 0`.
+
+**Two At.exe rules, both entirely prose.** Between them they wanted `at.exe`
+beside *remote* and *exec*, or *lateral* and *movement*, or *move* and *lateral*,
+as separate words in one command line — and a command line is not a sentence. The
+`at` command has one syntax worth detecting and it is unmistakable: a UNC target.
+`at \\host 13:00 cmd` is the technique, and the double backslash immediately
+after the verb is also what stops a two-letter token matching the English word
+*at* in "meeting scheduled at 13:00".
+
+**Two RDP brute-force rules**, both counting failures per source IP, so one
+password spray raised two alerts eight and ten attempts in. The survivor was the
+better built — 4625 with an RDP logon type rather than a prose chain ending in
+`rdp.*brute.*force.*attack`. The lane it did not have is the retired rule's: a
+firewall counting blocked connections to 3389, the same attack seen from the
+network instead of the host. `DPT=3389` and the BLOCK/DROP/DENY verbs went across
+before deletion.
+
+### A decoy that was bad test data — the third this session
+
+The benign corpus interpolates a counter into each template. Putting it inside
+`DWORD (0x0000000{i})` made the **i=0 variant read `0x00000000`** — which is
+`fDenyTSConnections` set to zero, RDP being switched *on*, the attack the rule
+exists for. The value is fixed at `0x00000001` now and the counter varies the
+hostname instead.
+
+Worth recording where it was caught: the **verification ledger** flagged it as
+NOISY, and the false-positive bench reported 0.00% throughout. Two gates
+measuring the same property disagreed, and the quieter one was right.
+
+### Gates
+
+- Detection efficacy **1,148 → 1,153 scenarios**, all detected (floor 636).
+- Benign corpus **+4 decoys** — RDP being *disabled* (same registry value,
+  opposite direction), a robocopy to a UNC share, "meeting scheduled at 13:00",
+  and a firewall permitting ordinary HTTPS. False-positive rate **0.00%**,
+  NOISY back to **0**.
+- Shown to fail: restoring the At.exe prose misses both new scenarios
+  (**1,151/1,153**).
+- **Prose-chain ratchet 643 → 640**, shown to fail at 639.
+- Alert multiplicity holds at **1.43** with coverage **1,055 → 1,059**.
+- **PROVEN 689 (51.4%)**.
+
+### A concern that did not reproduce
+
+`RDP Lateral Movement - New Host` groups by `source_ip` and counts distinct
+`destination_ip` — snake_case names that would silently fall back to counting
+everything if they did not resolve, turning "three distinct targets" into "three
+RDP logons". Both resolve: `GROUPBY_FIELD_ALIASES` maps them to the real columns.
+Checked rather than assumed, and left alone.
+
 ## [2.1227.0] - 2026-09-03
 
 ### Fixed
