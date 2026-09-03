@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1231.0] - 2026-09-03
+
+### Fixed
+
+- **`fields.outcome` held lifecycle states and remediation verbs.** Measured across the corpus it carried fourteen distinct values: 197 records used success/failure and the rest filed "open", "New", "ACTIVE", "atRisk", "FINISHED" or "Quarantine" in the same column. A finding that is open has no outcome yet, so `outcome=failure` silently skipped every unresolved finding and the column could not be grouped. States now route to `findingState` and remediation verbs to `remediationAction`, at the one place every parser's fields pass through. `blocked` is deliberately left alone — whether a blocked request is a success or a failure depends on whose outcome is asked about, and the record does not say.
+- **Thirty-five sites filed the machine name as the product.** `source` is read by 22 shipped rules and by every per-vendor aggregation, and each of these sites was written as `source: computer ?? "windows"` — the fallback already naming what belongs there. Every endpoint became its own source, so the column stopped identifying the product and no source-keyed rule could match those vendors. All 35 already emitted the machine as `hostname`. Sysmon is the clean case: its text parser always said "sysmon" while its JSON parser said "FIN-WS-2214". `authlog`, `gelf` and `barracuda-waf` remain named exceptions.
+
 ## [2.1230.0] - 2026-09-03
 
 ### A rule that fired on every build log and missed the textbook exploit
