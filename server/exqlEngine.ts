@@ -927,6 +927,51 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     }
   }
 
+  // ── Shortcut polarity ────────────────────────────────────────────────────
+  //
+  // Every shortcut family used to derive ONE boolean for the whole field —
+  // `/\bNOT\s+user:/i.test(baseSegment)` — and then merge every value it found
+  // into a single list. A query mixing polarities therefore collapsed:
+  //
+  //   user:alice NOT user:bob   →   user NOT IN (alice, bob)   →   0 rows
+  //
+  // The analyst asked for alice-but-not-bob and got neither, silently. Measured
+  // on all four families the validation exercised (user, port, proto, action):
+  // one matching record expected, zero returned, every time (V88-002).
+  //
+  // Polarity belongs to the TOKEN, not to the field. This splits the matches by
+  // each one's own polarity so a mixed query emits two filters — which the
+  // caller ANDs — preserving OR within a group and AND between groups.
+  const tokenNegated = (m: RegExpMatchArray): boolean => {
+    // Two regex shapes are in use: some capture an optional leading NOT, others
+    // match the bare `field:` and leave it in the preceding text. Check both, or
+    // half the families would read as positive.
+    if (/^\s*NOT\s+/i.test(m[0] ?? "")) return true;
+    const at = m.index ?? 0;
+    return /\bNOT\s+$/i.test(baseSegment.slice(Math.max(0, at - 8), at));
+  };
+  /** Partition shortcut matches into positive and negative value groups. */
+  const byPolarity = (
+    matches: RegExpMatchArray[],
+    expand: (raw: string) => string[] = (raw) => [raw],
+  ): { pos: string[]; neg: string[] } => {
+    const pos: string[] = [], neg: string[] = [];
+    for (const m of matches) (tokenNegated(m) ? neg : pos).push(...expand(m[1] ?? ""));
+    return { pos: [...new Set(pos)], neg: [...new Set(neg)] };
+  };
+  const commaList = (raw: string) => raw.split(",").map((v) => v.trim()).filter(Boolean);
+  /** Emit at most one positive and one negative filter for a value field. */
+  type FilterOp = Filter["operator"];
+  const pushPolarised = (
+    field: string, pos: string[], neg: string[],
+    ops: { one: FilterOp; notOne: FilterOp; many: FilterOp; notMany: FilterOp },
+  ): void => {
+    if (pos.length === 1) filters.push({ field, operator: ops.one, value: pos[0] });
+    else if (pos.length > 1) filters.push({ field, operator: ops.many, value: pos.join(",") });
+    if (neg.length === 1) filters.push({ field, operator: ops.notOne, value: neg[0] });
+    else if (neg.length > 1) filters.push({ field, operator: ops.notMany, value: neg.join(",") });
+  };
+
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
   // user:* matches any non-null user; user:adm* supports trailing wildcards
   const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
@@ -935,25 +980,23 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // Without this the block pushed a POSITIVE filter and the trailing NOT token was
   // stripped un-applied, so `NOT user:svc` returned ONLY svc's rows — a full
   // inversion / detection-evasion gap, not a no-op.
-  const userNegated = /\bNOT\s+user:/i.test(baseSegment);
   if (userShortcutAll.length >= 1) {
-    const userVals = [...new Set(
-      userShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim()).filter(Boolean))
-    )];
-    if (userVals.length === 1) {
-      const uv = userVals[0];
-      if (uv === "*") {
-        // user:* → any non-null, non-empty user; NOT user:* → null/absent user
-        filters.push({ field: "user", operator: userNegated ? "is_null" : "is_not_null", value: "" });
-      } else if (uv.includes("*") || uv.includes("%") || uv.includes("?")) {
-        // Wildcard: user:adm* → ilike 'adm%' (NOT → not_ilike)
-        filters.push({ field: "user", operator: userNegated ? "not_ilike" : "ilike", value: uv.replace(/\*/g, "%").replace(/\?/g, "_") });
-      } else {
-        filters.push({ field: "user", operator: userNegated ? "!=" : "=", value: uv });
+    const { pos, neg } = byPolarity(userShortcutAll, commaList);
+    // `user:*` and wildcards keep their own operators, per polarity group.
+    const emitUser = (vals: string[], negated: boolean) => {
+      if (vals.length === 0) return;
+      const star = vals.filter((v) => v === "*");
+      const wild = vals.filter((v) => v !== "*" && (v.includes("*") || v.includes("%") || v.includes("?")));
+      const plain = vals.filter((v) => v !== "*" && !wild.includes(v));
+      if (star.length) filters.push({ field: "user", operator: negated ? "is_null" : "is_not_null", value: "" });
+      for (const w of wild) {
+        filters.push({ field: "user", operator: negated ? "not_ilike" : "ilike", value: w.replace(/\*/g, "%").replace(/\?/g, "_") });
       }
-    } else if (userVals.length > 1) {
-      filters.push({ field: "user", operator: userNegated ? "not_in" : "in", value: userVals.join(",") });
-    }
+      if (plain.length === 1) filters.push({ field: "user", operator: negated ? "!=" : "=", value: plain[0] });
+      else if (plain.length > 1) filters.push({ field: "user", operator: negated ? "not_in" : "in", value: plain.join(",") });
+    };
+    emitUser(pos, false);
+    emitUser(neg, true);
   }
 
   // hostname:name / host:name — search source OR message (security_logs has no hostname column)
@@ -965,40 +1008,50 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
   // Multiple port: shortcuts (including a mix of range and single) are all collected and merged.
   const isValidPort = (s: string) => { const n = parseInt(s, 10); return n >= 1 && n <= 65535; };
-  const portNegated = /\bNOT\s+port:/i.test(baseSegment);
   const portRangeMatches = [...baseSegment.matchAll(/\bport:(\d+)-(\d+)/gi)];
   // (?![\d-]) prevents backtracking: ensures no partial digit match before a hyphen or another digit
   const portSingleMatches = [...baseSegment.matchAll(/\bport:([\d,]+)(?![\d-])/gi)];
-  if (portRangeMatches.length === 1 && portSingleMatches.length === 0) {
-    // Single range only
-    const [, lo, hi] = portRangeMatches[0];
-    if (isValidPort(lo) && isValidPort(hi)) {
-      filters.push({ field: "port", operator: portNegated ? "not_between" : "between", value: lo, value2: hi });
+
+  /**
+   * Emit the port filters for ONE polarity group.
+   *
+   * The merge rules (single range → BETWEEN, singles → IN, a mix → expand short
+   * ranges and fall back to BETWEEN for large ones) are unchanged; what changed
+   * is that they now run once for the positive tokens and once for the negative
+   * ones, instead of once over both with a field-wide NOT. `port:80 NOT port:443`
+   * used to become `port NOT IN (80,443)` and return nothing (V88-002).
+   */
+  const emitPortGroup = (
+    ranges: RegExpMatchArray[], singles: RegExpMatchArray[], negated: boolean,
+  ): void => {
+    if (ranges.length === 1 && singles.length === 0) {
+      const [, lo, hi] = ranges[0];
+      if (isValidPort(lo) && isValidPort(hi)) {
+        filters.push({ field: "port", operator: negated ? "not_between" : "between", value: lo, value2: hi });
+      }
+      return;
     }
-  } else if (portRangeMatches.length === 0) {
-    // No range — collect individual ports
-    const allPorts = [...new Set(
-      portSingleMatches.flatMap(m => m[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p)))
+    if (ranges.length === 0) {
+      const allPorts = [...new Set(
+        singles.flatMap(m => m[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p)))
+      )];
+      if (allPorts.length > 1) {
+        filters.push({ field: "port", operator: negated ? "not_in_numeric" : "in_numeric", value: allPorts.join(",") });
+      } else if (allPorts.length === 1) {
+        filters.push({ field: "port", operator: negated ? "!=" : "=", value: allPorts[0] });
+      }
+      return;
+    }
+    // Mix of range(s) and individual ports: expand short ranges, keep large ones
+    // as their own BETWEEN. Negating a mix is De Morgan — "not (range OR singles)"
+    // = "not range AND not singles" — and the filters array is ANDed, so pushing
+    // both negative filters is exactly that.
+    const individualPorts = [...new Set(
+      singles.flatMap(m => m[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p)))
     )];
-    if (allPorts.length > 1) {
-      filters.push({ field: "port", operator: portNegated ? "not_in_numeric" : "in_numeric", value: allPorts.join(",") });
-    } else if (allPorts.length === 1) {
-      filters.push({ field: "port", operator: portNegated ? "!=" : "=", value: allPorts[0] });
-    }
-  } else if (portRangeMatches.length > 0) {
-    // Mix of range(s) and/or individual ports — collect all individual ports from ranges and singles,
-    // then use in_numeric. This handles port:443 port:80-100 correctly.
-    const individualPorts = [...new Set([
-      ...portSingleMatches.flatMap(m => m[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p))),
-    ])];
-    const rangeFilters = portRangeMatches
+    const rangeFilters = ranges
       .filter(m => isValidPort(m[1]) && isValidPort(m[2]))
       .map(m => ({ lo: parseInt(m[1], 10), hi: parseInt(m[2], 10) }));
-    // Build a single OR expression: individual IN list or range BETWEEN clauses
-    // Use a composite filter value encoding: "IN:p1,p2|RANGE:lo-hi"
-    // Simplest correct approach: expand short ranges (≤100 ports) to individual ports;
-    // for larger ranges fall back to the first range BETWEEN filter (query will still work,
-    // it just won't merge properly with individual ports out of the range).
     const expandedPorts = new Set<number>(individualPorts.map(Number));
     let hasLargeRange = false;
     for (const { lo, hi } of rangeFilters) {
@@ -1006,19 +1059,28 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         for (let p = lo; p <= hi; p++) expandedPorts.add(p);
       } else {
         hasLargeRange = true;
-        // For large ranges, add a BETWEEN filter separately. Honor NOT: negating a
-        // mix is De Morgan — "not (range OR singles)" = "not range AND not singles".
-        filters.push({ field: "port", operator: portNegated ? "not_between" : "between", value: String(lo), value2: String(hi) });
+        filters.push({ field: "port", operator: negated ? "not_between" : "between", value: String(lo), value2: String(hi) });
       }
     }
     const allExpanded = [...expandedPorts].map(String);
     if (allExpanded.length > 1) {
-      // The mixed branch previously ignored portNegated, so `NOT port:22 port:80-90`
-      // built a positive inclusion filter — the opposite of intent.
-      filters.push({ field: "port", operator: portNegated ? "not_in_numeric" : "in_numeric", value: allExpanded.join(",") });
+      filters.push({ field: "port", operator: negated ? "not_in_numeric" : "in_numeric", value: allExpanded.join(",") });
     } else if (allExpanded.length === 1 && !hasLargeRange) {
-      filters.push({ field: "port", operator: portNegated ? "!=" : "=", value: allExpanded[0] });
+      filters.push({ field: "port", operator: negated ? "!=" : "=", value: allExpanded[0] });
     }
+  };
+
+  {
+    const posRanges = portRangeMatches.filter((m) => !tokenNegated(m));
+    const negRanges = portRangeMatches.filter((m) => tokenNegated(m));
+    // A range token also matches the singles regex prefix, so drop any "single"
+    // that is really the head of a range at the same offset.
+    const rangeOffsets = new Set(portRangeMatches.map((m) => m.index));
+    const singles = portSingleMatches.filter((m) => !rangeOffsets.has(m.index));
+    const posSingles = singles.filter((m) => !tokenNegated(m));
+    const negSingles = singles.filter((m) => tokenNegated(m));
+    if (posRanges.length || posSingles.length) emitPortGroup(posRanges, posSingles, false);
+    if (negRanges.length || negSingles.length) emitPortGroup(negRanges, negSingles, true);
   }
 
   // hash:MD5orSHA256
@@ -1036,30 +1098,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // proto:tcp/udp/http/dns — supports proto:tcp,udp (comma list) or multiple proto: entries
   const protoShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bproto(?:col)?:([^\s()]+)/gi)];
   if (protoShortcutAll.length >= 1) {
-    const protoNegated = /\bNOT\s+proto(?:col)?:/i.test(baseSegment);
-    // Flatten all captured values; each may be comma-separated (e.g. proto:tcp,udp)
-    const protoVals = [...new Set(
-      protoShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim().toLowerCase())).filter(Boolean)
-    )];
-    if (protoVals.length === 1) {
-      filters.push({ field: "protocol", operator: protoNegated ? "!=" : "=", value: protoVals[0] });
-    } else if (protoVals.length > 1) {
-      filters.push({ field: "protocol", operator: protoNegated ? "not_in" : "in", value: protoVals.join(",") });
-    }
+    const { pos, neg } = byPolarity(protoShortcutAll, (raw) => commaList(raw).map((v) => v.toLowerCase()));
+    pushPolarised("protocol", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   }
 
   // severity:critical/high/medium/low (NOT sev:X negates)
   const sevShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/gi)];
-  if (sevShortcutAll.length === 1) {
-    const sevNegated = /\bNOT\s+sev(?:erity)?:/i.test(baseSegment);
-    filters.push({ field: "severity", operator: sevNegated ? "!=" : "=", value: sevShortcutAll[0][1] });
-  } else if (sevShortcutAll.length > 1) {
-    // Honor negation the same way the single-match branch and the proto: shortcut do.
-    // Without this, `NOT severity:low NOT severity:info` emitted a positive `in` filter —
-    // returning ONLY the severities the analyst tried to exclude (inverted result).
-    const sevNegated = /\bNOT\s+sev(?:erity)?:/i.test(baseSegment);
-    const sevVals = [...new Set(sevShortcutAll.map(m => m[1].toLowerCase()))];
-    filters.push({ field: "severity", operator: sevNegated ? "not_in" : "in", value: sevVals.join(",") });
+  if (sevShortcutAll.length >= 1) {
+    const { pos, neg } = byPolarity(sevShortcutAll, (raw) => [raw.toLowerCase()]);
+    pushPolarised("severity", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   } else {
     // Fallback: sev:X with unrecognized value still adds a filter (returns 0 rows rather than wildcard)
     const unknownSev = baseSegment.match(/\bsev(?:erity)?:(\S+)/i);
@@ -1070,19 +1117,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // category:malware/intrusion/... (NOT category:X negates)
   const catShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
-  if (catShortcutAll.length === 1) {
-    const catNegated = /\bNOT\s+cat(?:egory)?:\S+/i.test(baseSegment);
-    const catVal = catShortcutAll[0][1];
-    // Use contains for partial match (e.g. cat:auth matches "authentication", cat:cmd matches "command_execution")
-    filters.push({ field: "category", operator: catNegated ? "not_contains" : "contains", value: catVal });
-  } else if (catShortcutAll.length > 1) {
-    const catNegated = /\bNOT\s+cat(?:egory)?:/i.test(baseSegment);
-    const catVals = [...new Set(catShortcutAll.map(m => m[1].toLowerCase()))];
-    // Multi-value: each val is ORed as ILIKE contains (partial match like single-cat case).
-    // When negated (`NOT category:a NOT category:b`) it must exclude rows matching ANY value
-    // (NULL-inclusive) — not_or_contains — instead of the previous positive or_contains,
-    // which inverted the result to return only the excluded categories.
-    filters.push({ field: "category", operator: catNegated ? "not_or_contains" : "or_contains", value: catVals.join(",") });
+  if (catShortcutAll.length >= 1) {
+    // Category keeps partial-match semantics (cat:auth matches "authentication"),
+    // so its operators are contains / or_contains rather than = / in.
+    const { pos, neg } = byPolarity(catShortcutAll, (raw) => [raw.toLowerCase()]);
+    pushPolarised("category", pos, neg,
+      { one: "contains", notOne: "not_contains", many: "or_contains", notMany: "not_or_contains" });
   }
 
   // action:value — broad set of action values used in real security logs
@@ -1098,16 +1138,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // `NOT action:allow` must EXCLUDE the allowed traffic (return the blocks/denies) —
   // same negation-omission bug as the user: shortcut above. Without this it pushed a
   // positive filter and returned ONLY the allowed rows.
-  const actionNegated = /\bNOT\s+action:/i.test(baseSegment);
-  if (actionShortcutAll.length === 1) {
-    const rawAct = actionShortcutAll[0][1].toLowerCase();
-    filters.push({ field: "action", operator: actionNegated ? "!=" : "=", value: _actionNorm[rawAct] ?? rawAct });
-  } else if (actionShortcutAll.length > 1) {
-    const actVals = [...new Set(actionShortcutAll.map(m => {
-      const v = m[1].toLowerCase();
-      return _actionNorm[v] ?? v;
-    }))];
-    filters.push({ field: "action", operator: actionNegated ? "not_in" : "in", value: actVals.join(",") });
+  if (actionShortcutAll.length >= 1) {
+    const normAct = (raw: string) => { const v = raw.toLowerCase(); return [_actionNorm[v] ?? v]; };
+    const { pos, neg } = byPolarity(actionShortcutAll, normAct);
+    pushPolarised("action", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   }
 
   // app:nginx/apache/sshd — matches source field
@@ -1286,18 +1320,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const levelShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
   const normalizeLevel = (raw: string) => raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" :
     raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
-  if (levelShortcutAll.length === 1) {
-    const raw = levelShortcutAll[0][1].toLowerCase();
-    const normalized = normalizeLevel(raw);
-    const isNegated = /\bNOT\s+level:/i.test(baseSegment);
-    filters.push({ field: "level", operator: isNegated ? "!=" : "=", value: normalized });
-  } else if (levelShortcutAll.length > 1) {
-    // Multiple level: shortcuts → IN list for OR semantics, or NOT IN when negated
-    // (`NOT level:info NOT level:debug`). The previous unconditional `in` inverted a
-    // pure-exclusion query into an inclusion of exactly the excluded levels.
-    const levelNegated = /\bNOT\s+level:/i.test(baseSegment);
-    const levels = [...new Set(levelShortcutAll.map(m => normalizeLevel(m[1].toLowerCase())))];
-    filters.push({ field: "level", operator: levelNegated ? "not_in" : "in", value: levels.join(",") });
+  if (levelShortcutAll.length >= 1) {
+    const { pos, neg } = byPolarity(levelShortcutAll, (raw) => [normalizeLevel(raw.toLowerCase())]);
+    pushPolarised("level", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   } else {
     // Fallback: level:X with an unrecognized value — still add an equality filter so unknown
     // level values return 0 rows instead of silently becoming a wildcard "*" query.

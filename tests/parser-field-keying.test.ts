@@ -281,8 +281,16 @@ async function main() {
       `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
   }
   const PARTIAL_CASES_3: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
+    // destinationIp, not sourceIp. A Nessus finding says "this asset has this
+    // weakness": the scanned host is the SUBJECT, never the origin of traffic,
+    // and filing it as a source put every scanned box in the estate into
+    // source-IP aggregation as though it had originated something. That
+    // direction was corrected in parseNessusScan (and already held in the
+    // Dragos, nmap and Asimily parsers); this expectation was left behind and
+    // asserted the inversion. What the case is actually for — the affected
+    // service reaching port/protocol — is unchanged.
     { label: "nessus-scan", parser: "nessus",
-      expect: { port: 1521, protocol: "tcp", sourceIp: "10.20.8.44", hostname: "db-ora-03.corp.example" },
+      expect: { port: 1521, protocol: "tcp", destinationIp: "10.20.8.44", hostname: "db-ora-03.corp.example" },
       why: "the affected service was in the line and dropped, so a finding could not be joined to the listener it is about — the same gap already fixed in parseTenableCloud, in the other Nessus shape" },
     { label: "google-cloud-ids", parser: "google-cloud-ids-json",
       expect: { port: 443, protocol: "tcp", sourceIp: "10.44.2.117", destinationIp: "203.0.113.45" },

@@ -318,6 +318,36 @@ const uploadLimiter = rateLimit({
 
 ## Tenant Isolation
 
+### What an MSSP tenant grant can do
+
+An MSSP account can be granted access to a customer tenant and switch into it by
+sending `X-Selected-Tenant: <customer>`. **That grant is view and triage only.**
+While a request is switched, the caller's effective role is clamped to at most
+`analyst`, whatever their role is in their own tenant:
+
+| Home role | Effective role in a switched customer tenant |
+|---|---|
+| `viewer` | `viewer` |
+| `analyst` | `analyst` |
+| `content_developer` | `analyst` |
+| `admin` | `analyst` |
+| `superadmin` | `superadmin` (cross-tenant by definition; not clamped) |
+
+So an MSSP administrator can read, search and triage inside a customer tenant,
+and cannot administer it — no user management, no backups or exports, no
+detection-content changes, no session audit. Their own tenant is unaffected.
+
+The clamp is **derived from the request**, not from middleware order. A role
+guard that happens to run before tenant isolation reaches the same verdict as one
+that runs after, and a handler must never re-read the caller's stored role to
+re-authorize a request — `effectiveRoleFor(req)` in `server/rbac.ts` is the one
+answer. Both mistakes were real: `requireAdmin` registered ahead of the clamp
+admitted an MSSP admin into a customer tenant, and one handler re-fetched its
+user row and served the customer's session audit with a 200.
+
+An API key is confined to the tenant that issued it and cannot switch at all;
+the header is ignored on key-authenticated requests.
+
 ### Multi-Tenant Security Architecture
 
 ExSIEM implements strict tenant isolation to ensure data separation:

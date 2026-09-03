@@ -29,7 +29,7 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set([
   "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
 ]);
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, requireSuperAdmin, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
@@ -4156,8 +4156,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // (tenant-visible). Empty allowlist = unrestricted (inherits tenant models).
   app.get("/api/users/:id/model-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      // Effective role, not the stored one: these handlers act on
+      // (req as any).tenantId, which in a switched MSSP view is the CUSTOMER's
+      // tenant, so a re-fetched home role authorized customer administration
+      // for a view-only grant (V88-001). req.user.role is already re-stamped
+      // from the database on every request, so this also drops a round-trip.
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) return res.status(403).json({ message: "Admin access required" });
       const target = await storage.getUser(req.params.id);
       if (!target) return res.status(404).json({ message: "User not found" });
       if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
@@ -4179,8 +4183,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // array clears the restriction.
   app.put("/api/users/:id/model-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      // Effective role, not the stored one: these handlers act on
+      // (req as any).tenantId, which in a switched MSSP view is the CUSTOMER's
+      // tenant, so a re-fetched home role authorized customer administration
+      // for a view-only grant (V88-001). req.user.role is already re-stamped
+      // from the database on every request, so this also drops a round-trip.
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) return res.status(403).json({ message: "Admin access required" });
       const target = await storage.getUser(req.params.id);
       if (!target) return res.status(404).json({ message: "User not found" });
       if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
@@ -4203,8 +4211,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // allowlist = unrestricted (may use every AI task).
   app.get("/api/users/:id/task-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      // Effective role, not the stored one: these handlers act on
+      // (req as any).tenantId, which in a switched MSSP view is the CUSTOMER's
+      // tenant, so a re-fetched home role authorized customer administration
+      // for a view-only grant (V88-001). req.user.role is already re-stamped
+      // from the database on every request, so this also drops a round-trip.
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) return res.status(403).json({ message: "Admin access required" });
       const target = await storage.getUser(req.params.id);
       if (!target) return res.status(404).json({ message: "User not found" });
       if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
@@ -4219,8 +4231,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // PUT replaces the allowlist. Task types must be from the known catalogue.
   app.put("/api/users/:id/task-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      // Effective role, not the stored one: these handlers act on
+      // (req as any).tenantId, which in a switched MSSP view is the CUSTOMER's
+      // tenant, so a re-fetched home role authorized customer administration
+      // for a view-only grant (V88-001). req.user.role is already re-stamped
+      // from the database on every request, so this also drops a round-trip.
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) return res.status(403).json({ message: "Admin access required" });
       const target = await storage.getUser(req.params.id);
       if (!target) return res.status(404).json({ message: "User not found" });
       if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
@@ -4242,8 +4258,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // restrictions) so an admin can see who-can-use-what at a glance.
   app.get("/api/ai/access-matrix", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      // Effective role, not the stored one: these handlers act on
+      // (req as any).tenantId, which in a switched MSSP view is the CUSTOMER's
+      // tenant, so a re-fetched home role authorized customer administration
+      // for a view-only grant (V88-001). req.user.role is already re-stamped
+      // from the database on every request, so this also drops a round-trip.
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) return res.status(403).json({ message: "Admin access required" });
       const tenantId = (req as any).tenantId;
       const users = await storage.getAllUsers(tenantId);
       const ids = new Set(users.map((u: any) => u.id));
@@ -4892,8 +4912,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       if (!tid) return res.status(404).json({ message: "No tenant context" });
       const tenant = await storage.getTenantById(tid);
       if (!tenant) return res.status(404).json({ message: "Tenant not found" });
-      const me = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
-      res.json(maskForwarderIds(tenant, roleAtLeast(me?.role, "admin")));
+      // Unmasking is a disclosure decision, so it follows the effective role:
+      // a view-only grant into a customer tenant must not reveal that tenant's
+      // forwarder ids just because the caller is an admin back home.
+      res.json(maskForwarderIds(tenant, roleAtLeast(effectiveRoleFor(req), "admin")));
     } catch (error: any) {
       routeLog.error(`GET /api/tenants/current failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch current tenant" });

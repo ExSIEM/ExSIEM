@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1226.0] - 2026-09-03
+
+### Fixed
+
+- **V88-001 (High) — a switched MSSP request was authorized as the caller's home admin.** `requireAdmin` is registered before `enforceTenantIsolation` on ~250 route registrations across 16 modules, so the role guard decided before the effective-role clamp ran; `GET /api/backups` admitted a home admin and continued after the clamp. Separately `GET /sessions/tenant` re-fetched the caller's user row and authorized its un-clamped role, returning the customer's session audit with HTTP 200.
+- **The verdict is now order-independent.** `effectiveRoleFor(req)` derives the effective role from the request — the switch header, the home tenant, the auth method — so a guard reaches the same answer before or after the clamp. Every role guard reads it, and handlers that re-fetched a stored role to re-authorize were converted.
+- **V88-003 (High) — negated rule operators could not see structured values.** `not_equals`, `not_contains` and `not_regex` read the flat column only, so an exclusion on a normalized field matched the very value it excluded. Negations now resolve through the trusted tiers (first-class column, curated ECS alias path, catalogued dotted normalized path); rawPayload and vendor labels remain positive-only, so log content still cannot satisfy a negation and suppress an alert.
+- **V88-002 (Medium) — mixed shortcut polarity returned nothing.** Polarity was one boolean per field, so `user:alice NOT user:bob` became `user NOT IN (alice,bob)`. Each token now carries its own polarity and mixed queries emit separate positive and negative filters, with OR inside a polarity group and AND between groups. Applied to all seven shortcut families — user, port (including ranges), protocol, action, severity, category and level.
+- **`parser-field-keying` was failing on main.** A sibling commit moved the Nessus scanned host from `sourceIp` to `destinationIp` — a vulnerability finding's subject is not the origin of traffic, and filing it as a source put every scanned asset into source-IP aggregation — and left the test expectation behind. Corrected to the deliberate direction, keeping the port/protocol expectation the case exists for.
+
+### Added
+
+- `tests/tenant-switch-authorization-order.test.ts` — 26 checks: order-independence before and after the clamp, every privileged guard refusing a switched request, and what must still work (triage access, home administration, superadmin, the "all" view, API-key confinement, fail-closed on an unknown home tenant, no promotion of a viewer). Red-proved at 5 failures.
+- `tests/structured-negation-resolution.test.ts` — 21 checks across both matchers, including the load-bearing proof that a planted label or rawPayload value still cannot suppress an alert, and the same property on cloud, DNS, process and vulnerability paths. Red-proved at 7 failures.
+- `tests/exql-shortcut-polarity.test.ts` — 31 checks: mixed forms, unchanged pure forms, multi-value groups, ranges, the three unreported families, aliases and token order. Red-proved reproducing `user not_in alice,bob`.
+- `docs/AUTHENTICATION_GUIDE.md` — what an MSSP tenant grant can and cannot do, as a role table, plus the rule that authorization is derived from the request rather than from middleware order.
+
 ## [2.1225.0] - 2026-09-03
 
 ### Fixed
