@@ -777,14 +777,33 @@ export function parseServiceNowAuditJson(obj: any): NormalizedLog | null {
   const cp = String(obj.record_checkpoint ?? "").toUpperCase();
   const privTable = /sys_user_has_role|sys_user_role|sys_security|sys_user_group/i.test(obj.tablename);
   const adminGrant = privTable && /admin|security_admin/i.test(String(obj.newvalue ?? ""));
+  // `user` on a sys_audit row is the person who made the change. On a
+  // sys_user_has_role INSERT the row's `newvalue` names the account that
+  // RECEIVED the role — "role=admin, user=svc_deploy" — and that account
+  // reached no field, so "amcguire granted admin to a service account" and
+  // "amcguire granted read-only to himself" differed only in free text. The
+  // grant is the finding; who received it is the half that matters.
+  const nv = String(obj.newvalue ?? "");
+  const grantedTo = nv.match(/\buser=([^\s,;]+)/)?.[1];
+  const grantedRole = nv.match(/\brole=([^\s,;]+)/)?.[1];
   return {
     timestamp: new Date(obj.sys_created_on.replace(" ", "T") + "Z"),
     source: "servicenow",
     level: adminGrant ? "error" : privTable ? "warn" : "info",
     category: "application",
-    message: `ServiceNow ${cp || "audit"} ${obj.tablename}${obj.fieldname && obj.fieldname !== "*" ? `.${obj.fieldname}` : ""}${obj.newvalue ? `: ${String(obj.newvalue).slice(0, 200)}` : ""} by ${obj.user ?? "?"}`,
+    // `by ${obj.user ?? "?"}` asserted an actor named "?" on every row that
+    // carries no user — a stated value, not a missing one.
+    message: `ServiceNow ${cp || "audit"} ${obj.tablename}`
+      + `${obj.fieldname && obj.fieldname !== "*" ? `.${obj.fieldname}` : ""}`
+      + `${obj.newvalue ? `: ${String(obj.newvalue).slice(0, 200)}` : ""}`
+      + `${typeof obj.user === "string" && obj.user ? ` by ${obj.user}` : ""}`,
     user: safeUser(typeof obj.user === "string" ? obj.user : undefined),
     action: cp === "INSERT" ? "create" : cp === "DELETE" ? "delete" : cp ? "modify" : undefined,
+    fields: {
+      ...(grantedTo ? { targetUser: grantedTo.slice(0, 64) } : {}),
+      ...(grantedRole ? { targetObject: grantedRole.slice(0, 64) } : {}),
+      ...(obj.tablename ? { targetClass: String(obj.tablename).slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "servicenow-audit-json",
   };

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1223.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,364 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1224.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,363 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,364 detection rules mapped to MITRE ATT&CK
-(1,286 out-of-box · 47 cloud · 31 AI/MCP), of which **1,343 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,363 detection rules mapped to MITRE ATT&CK
+(1,285 out-of-box · 47 cloud · 31 AI/MCP), of which **1,342 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -170,7 +170,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1223.0)** — **a transaction that opens before an audit seal and writes after it was reported as a forgery, and 51 catalogued fields could not match a rule.** The v85 seal told an honest late arrival from a back-dated write using the row's `xmin`, reasoning that xmin is assigned by PostgreSQL rather than by the writer and so records when the inserting transaction *started*. The first half is true; the second is not. **PostgreSQL assigns a transaction its xid when it first WRITES, not when it begins** — so the ordinary shape of a request (open, read, write the audit event last) produces a row whose `created_at` is from before the seal, because `NOW()` is transaction-start time, and whose xmin is from after it. Verification called that row a forgery. Measured on identical inputs, an honest slow writer and a real forgery returned *the same sentence*, which is the whole defect: `…was WRITTEN after the checkpoint was sealed — a back-dated event`, and a clean, non-empty trail answered **HTTP 409**. Two consecutive external validations hit it. Nothing in the row can settle it — an attacker with database write access chooses every ordinary column — so **format v4 records a fact about the server instead: the oldest transaction still OPEN when the checkpoint was cut**, signed. An honest late arrival must come from a transaction open at that moment, so it cannot be stamped before the bound; a row that is was written into a window already closed. Reading it needs `pg_read_all_stats` or superuser — **measured: on a plain app role every other backend's `xact_start` reads NULL**, which would make the bound the sealer's own transaction and turn every honest arrival into an alarm — so when the sealer cannot observe backends, or when a checkpoint hit its row limit and left eligible rows inside its own range, it records **no bound** and verification *reports* rather than judges (`unprovableLateArrivals`). v3 checkpoints keep verifying under v3, with their xmin-era findings surfaced the same way instead of re-raised. Every sound detection is untouched: modification, deletion, unmarking, and checkpoint removal, reordering or forgery. Separately, the field catalog advertised **1,065 fields while 51 of them could not match a rule condition**: `resolveEntryField` funnels every tier through `scalarKey`, which rejects arrays and objects — right for an entity key, wrong for a condition — so an external validation measured **0/41 array `contains` and 0/8 object `exists`** through both the compiled matcher and the interpreted recount, on rules the editor had accepted and listed as **enabled**. Arrays now match by **member** and objects answer **`exists`**, through one function shared by both matchers so trigger and recount cannot diverge; negations are deliberately *not* widened, because vendor-supplied list content must never satisfy a `not_contains` and suppress an alert. All 51 still fail closed as `groupBy`/`uniqueField` keys — collapsing one into an entity key merges unrelated entities — and a rule using an unsupported combination is now **refused with the reason** rather than stored inert. The same defect on the search side: `tags` and `labels` were the 2 of 1,065 catalogued fields the ExQL validator rejected as unknown, and an array reaching SQL was compared against the JSON *text* of the whole list, so `= "prod"` never matched `["prod","eu"]` while `contains ","` matched every list. Both now route to the column they are stored in and match by **JSONB array membership**. New gates `tests/audit-seal-slow-writer.test.ts` (**25 checks**, red-proved at 12 failures against the old code) and `tests/non-scalar-field-capability.test.ts` (**38 checks**, red-proved reproducing 0/41, 0/8 and the two rejected fields); `audit-seal-late-arrival` **42/42**, `audit-seal-live-wiring` **13/13**, `audit-tamper-evidence` **22/22**, `exql-search` **134/134**, `security-regression` **10,875/0**; tsc clean, build clean.
+> **Latest (v2.1224.0):** Five parsers named who acted and not who it was done to — sudo never recorded the account it escalated to, and a ServiceNow admin grant never named who received it. Nessus and Tenable filed the scanned asset as the attack source, so every box in the estate appeared to have originated something.
+
+> **2.1223.0**: A threshold rule counting the wrong thing. `APT Staging Directory Usage` counts **10 distinct file paths per host** — and its condition matched *any* file write into ProgramData or Temp, which every host does hundreds of times an hour. The counter was measuring Tuesday. It now needs an archive, dump or blob in a world-writable directory. Plus the departing-employee pair — `Data Staging Before Departure` and `Departing Employee Data Staging`, the same six words reordered — which between them wanted *departing*, *resignation*, *offboarding*, *notice period*, *terminating* and *ex-employee* to appear beside a copy verb in one free-text line. **A file server does not know somebody resigned.** The DLP product that was told does, and puts it in its event type.
 
 > **2.1222.0**: CVSS **10.0** — the highest score the scale defines — was not matched. One rule read `CVSS.*[9-9]\.[0-9]`, a character class holding a single digit, so it covered 9.0 through 9.9 and stopped; its near-twin covered 9.5–9.9 and 10.0 but skipped **9.0–9.4**. Between them a 9.2 and a perfect 10 on an internet-facing asset were both invisible. Plus **five** rules on cryptomining, four of them prose — and the two cloud-cryptojacking ones are retired rather than rewritten, because what separates cryptojacking from an ML team's Tuesday is a principal launching GPU capacity it does not normally launch, which is a baseline question and not a pattern one.
 
@@ -6772,7 +6774,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,286 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,285 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6900,7 +6902,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,286 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,285 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7077,7 +7079,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,286 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,285 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **47 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

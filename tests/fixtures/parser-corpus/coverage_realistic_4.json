@@ -69,9 +69,9 @@
   {
     "label": "nessus-scan",
     "line": "{\"plugin_id\":51192,\"severity\":2,\"plugin_name\":\"SSL Certificate Cannot Be Trusted\",\"host\":{\"hostname\":\"db-ora-03.corp.example\",\"ip\":\"10.20.8.44\"},\"first_found\":\"2026-07-14T04:12:09Z\",\"last_found\":\"2026-08-08T04:15:22Z\",\"state\":\"ACTIVE\",\"port\":1521,\"protocol\":\"TCP\",\"plugin_family\":\"General\",\"cvss3_base_score\":6.5}",
-    "wantSourceIp": "10.20.8.44",
     "wantFields": {
-      "category": "*"
+      "category": "*",
+      "destinationIp": "10.20.8.44"
     }
   },
   {

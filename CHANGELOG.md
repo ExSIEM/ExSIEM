@@ -3,24 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1223.0] - 2026-09-03
+## [2.1224.0] - 2026-09-03
 
 ### Fixed
 
-- **V87-003 (High) — the periodic audit seal wrote a checkpoint that failed clean verification.** `xmin` records when a transaction first *writes*, not when it starts, so an ordinary read-then-write request produced a row stamped (via `NOW()`, which is transaction-start time) inside an already-sealed range with an xid from after the seal — indistinguishable from a back-dated insert under the v3 test, and reported as one. Reproduced deterministically: an honest slow writer and a genuine forgery returned identical failure text. Checkpoint format **v4** records and signs the oldest transaction open at seal time, which an honest late arrival cannot precede.
-- **The bound is recorded only when it can be observed.** Without `pg_read_all_stats` (or superuser) every other backend's `xact_start` reads NULL, so a bound derived from it would be the sealer's own transaction. Measured on a plain app role: 7 backends visible, 6 with every column but `pid` NULL. In that case, and when a checkpoint hits `AUDIT_SEAL_MAX_ROWS` and leaves eligible rows inside its own range, no bound is written and verification reports (`unprovableLateArrivals`) instead of failing.
-- **v3 checkpoints are no longer failed on their xmin-era findings.** They still verify fully for modification, deletion and unmarking, and their signatures are still validated under v3 semantics; the unsound back-dating count is surfaced as unprovable rather than re-raised on history that cannot be re-derived.
-- **V87-001 (Medium) — 51 catalogued array/object fields could not match a rule condition.** Measured 0/41 array `contains` and 0/8 object `exists` through both the compiled matcher and the interpreted recount, while the rule editor stored and listed such rules as enabled. Arrays now match by member and objects answer `exists`, via one helper shared by both matchers. Negations are not widened. All 51 still fail closed as `groupBy`/`uniqueField` keys.
-- **A rule the engine cannot evaluate is refused at save time**, on both the correlation-rule and detection-rule create and update paths, with the reason and the supported operators — instead of being stored as an enabled rule that can never fire.
-- **V87-002 (Medium) — `tags` and `labels` were rejected by the ExQL validator** although the catalogue lists both as built-in searchable system fields; they were the only 2 of 1,065 that failed. Both are dotless non-scalars living at the root of the normalized tree, which the dotted-family routing rule could not reach.
-- **An array field reaching SQL was compared against the JSON text of the whole list.** `= "prod"` never matched `["prod","eu"]`, and `contains ","` matched every non-empty list. Normalized-payload paths now match by JSONB array membership, with non-array values behaving exactly as before.
+- **sudo and su never named the account escalated to.** `USER=root` and `(to root)` reached no field, so "jsmith ran systemctl as root" and "jsmith ran systemctl as jsmith" differed only in free text. The privileged command now reaches `commandLine` as well.
+- **A ServiceNow role grant never named the grantee.** `user` on a sys_audit row is who made the change; the account that received the role sits in `newvalue`. Granting admin to a service account and granting read-only to yourself were the same row shape. Rows with no user no longer render `by ?`.
+- **New Relic filed the tenant as the principal.** `account_name` is the organisation — "Acme Production" — not a person, so every alert answered "who triggered this" with the company and per-user aggregation collapsed to one row.
+- **Nessus and Tenable filed the scanned asset as the attack source.** A vulnerability finding's host is its subject, never the origin of traffic. Tenable also asserted an empty `outcome` on findings with no state, overriding the shared extractor's own value.
+- **The slot-gap gate was demanding one of these.** Its `user` slot matched `account_name`, so it required an organisation be filed as the principal — New Relic complied and SentinelOne Ranger was listed as a gap for refusing to. Gap count drops 9 → 7 and the ratchet tightens with it.
 
-### Added
+## [2.1223.0] - 2026-09-03
 
-- `tests/audit-seal-slow-writer.test.ts` — 25 checks: an honest slow transaction verifies clean, a genuine back-dated write is still caught, the bound is signed, a v3 checkpoint's finding is reported not failed, and a row-limited checkpoint records no bound. Red-proved at 12 failures against the previous code.
-- `tests/non-scalar-field-capability.test.ts` — 38 checks across both matchers, the entity-key refusal, negation monotonicity, the save-time refusal, ExQL validation of all 1,065 catalogued fields, and live SQL membership semantics. Red-proved reproducing 0/41, 0/8 and the two rejected fields.
-- `migrations/0022_audit_seal_open_xact_bound.sql` — `audit_checkpoints.oldest_open_xact`.
-- `docs/CONFIGURATION.md` — an Audit Tamper-Evidence section covering `AUDIT_SEAL_INTERVAL_MS`, `AUDIT_SEAL_SETTLE_MS`, `AUDIT_SEAL_MAX_ROWS` and the `pg_read_all_stats` grant, which were previously documented nowhere; README carries a pointer and a field-type capability table.
+### A threshold rule counting the wrong thing
+
+`APT Staging Directory Usage` counts **10 distinct file paths per host** — a
+volume signal, and the right shape for detecting collection. But its condition
+matched any file write into `ProgramData` or `Temp`, and every host writes
+hundreds of temp files an hour, so the counter was measuring ordinary activity.
+Three of its five branches were verdict relays besides: `APT.*staging.*directory`
+and `exfil.*stage.*hidden.*directory` need the log to have named the campaign.
+
+Narrowed to the artefact staging actually leaves: an archive, dump or blob
+sitting in a world-writable directory. **Ten distinct ones on a host is
+collection; ten temp files is Tuesday.**
+
+The character run between the directory and the extension excludes **dots**
+rather than slashes. Excluding slashes was the first draft and it missed
+`C:\ProgramData\svc\collect-01.7z` outright, because real staging paths have a
+subdirectory. Excluding dots keeps the property that matters — the first
+extension after the directory is the one matched — so a `.txt` in Temp cannot
+reach an unrelated `.dat` later on the same record.
+
+### A file server does not know somebody resigned
+
+`Data Staging Before Departure` and `Departing Employee Data Staging` are the
+same six words reordered: same technique, same severity, both all-prose. Between
+them they wanted *departing*, *resignation*, *offboarding*, *notice period*,
+*terminating*, *ex-employee*, *resign*, *leaving* and *termination* to appear
+beside a copy verb in one free-text line.
+
+That correlation is real but it does not live in a filesystem log. What carries
+it is the DLP or UEBA product that was **told**: Code42 puts its watchlist type
+in the event type field, and every product in this space has a
+departing-employee or flight-risk list. The surviving rule reads a product's own
+departure tag beside a data-movement event, in either order.
+
+### Gates
+
+- Detection efficacy **1,143 → 1,148 scenarios**, all detected (floor 636).
+- Benign corpus **+4 decoys** — a temp manifest write, a nightly backup tarball,
+  an HR system recording a notice period with no data movement anywhere near it,
+  and a CI build packing its own output. False-positive rate **0.00%**.
+- **New invariant 857.** The efficacy gate cannot protect this rule: a scenario
+  counts as detected when ANY rule fires, and the staged-archive lines are also
+  matched by the file-write counter feeding the ransomware rule — so restoring
+  the old prose leaves the suite at 1,148/1,148 and says nothing. 857 asserts the
+  rule directly against both the artefact it exists for and the ordinary write it
+  must ignore, and is shown to fail on each defect shape separately.
+- **Prose-chain ratchet 646 → 643**, shown to fail at 642.
+- Alert multiplicity holds at **1.43** with coverage **1,052 → 1,055**.
 
 ## [2.1222.0] - 2026-09-03
 

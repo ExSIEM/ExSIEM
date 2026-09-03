@@ -3,6 +3,11 @@ import { sql } from "drizzle-orm";
 import { clusterCidrAllows } from "./lib/ssrfGuard";
 import { clusterFetch, clusterScheme, type ClusterResponse } from "./lib/clusterTls";
 import { createChildLogger } from "./logger";
+import { getClusterStats } from "./cluster";
+import { batchLogWriter } from "./batchLogWriter";
+// Gate stats via the registry, not a direct logGate import — logGate has
+// top-level await and cluster.ts already documents avoiding it this way.
+import { getRegisteredGateStats } from "./gateStatsRegistry";
 import ipaddr from "ipaddr.js";
 
 const log = createChildLogger("fleet-monitor");
@@ -82,6 +87,109 @@ export interface FleetOverview {
     lastSeen: string;
     version: string | null;
   }>;
+}
+
+// ── Local (this-process) node stats ────────────────────────────────────────────
+// The poller used to gather a node's stats over HTTP from /api/system/gate-stats
+// and /api/stats/summary with an x-cluster-key header. Neither could ever
+// answer: gate-stats is session-authenticated (401 for a cluster-key caller)
+// and /api/stats/summary does not exist (404) — and even a successful reply
+// would not have carried the epsCurrentWindow/accepted fields the poller read.
+// So every node card, the manager's included, recorded 0 EPS, 0 alerts and no
+// storage, which is the "fleet dashboard shows no stats" defect.
+//
+// These collectors read the real sources in-process. The manager self-poll
+// calls them directly (works in standalone mode too, where no CLUSTER_KEY
+// exists); remote nodes serve the same shape over GET /api/cluster/node-stats
+// (cluster-key auth, registered in nodeRegistry.ts) — poller and endpoint share
+// this one implementation, so the shapes cannot drift apart again.
+
+export interface LocalNodeStats {
+  epsCurrentWindow: number;
+  accepted: number;
+  alertsCritical: number;
+  alertsHigh: number;
+  alertsTotal24h: number;
+  logStorageGb: number | null;
+}
+
+export async function collectLocalNodeStats(): Promise<LocalNodeStats> {
+  // EPS: fleet-wide IPC totals with the local batch writer as the
+  // single-process fallback (same read as productionSiem's ops health).
+  let eps = 0;
+  try {
+    eps = getClusterStats().totalEps || batchLogWriter.getStats().eventsPerSecond || 0;
+  } catch { /* stats subsystems not initialized yet — report 0, never throw */ }
+
+  let accepted = 0;
+  try {
+    accepted = Number((getRegisteredGateStats() as any)?.stored ?? 0) || 0;
+  } catch { /* gate not registered yet */ }
+
+  let alertsCritical = 0, alertsHigh = 0, alertsTotal24h = 0;
+  try {
+    const r = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical,
+        COUNT(*) FILTER (WHERE severity = 'high')::int AS high,
+        COUNT(*)::int AS total
+      FROM alerts
+      WHERE created_at > NOW() - INTERVAL '24 hours'
+    `);
+    const row = r.rows[0] as { critical: number; high: number; total: number } | undefined;
+    alertsCritical = Number(row?.critical ?? 0);
+    alertsHigh = Number(row?.high ?? 0);
+    alertsTotal24h = Number(row?.total ?? 0);
+  } catch (e: any) {
+    log.warn(`Local alert counts unavailable: ${e?.message ?? String(e)}`);
+  }
+
+  // Real on-disk size of the log table (same measurement missingRoutes uses) —
+  // never a bytes-per-log guess. null when it cannot be read.
+  let logStorageGb: number | null = null;
+  try {
+    const sz = await db.execute(sql`SELECT pg_total_relation_size('security_logs')::bigint AS bytes`);
+    const bytes = Number((sz.rows[0] as any)?.bytes);
+    if (Number.isFinite(bytes)) logStorageGb = Math.round((bytes / (1024 * 1024 * 1024)) * 10) / 10;
+  } catch (e: any) {
+    log.warn(`Local storage size unavailable: ${e?.message ?? String(e)}`);
+  }
+
+  return { epsCurrentWindow: Math.round(eps), accepted, alertsCritical, alertsHigh, alertsTotal24h, logStorageGb };
+}
+
+// Recent local alerts in the shape the fleet Unified Alert Feed consumes.
+// Served to peers via GET /api/cluster/alerts (nodeRegistry.ts) and read
+// directly by /api/fleet/alerts for the manager's own alerts — which is where
+// detection alerts are actually created, so a feed built only from remote
+// fan-out was empty even with a working transport.
+const ALERT_SEVERITIES = new Set(["critical", "high", "medium", "low", "informational"]);
+
+export async function getLocalRecentAlerts(
+  severities: string[],
+  limit: number,
+): Promise<Array<{ id: string; title: string; severity: string; category: string | null; createdAt: string }>> {
+  const sevs = severities.filter((s) => ALERT_SEVERITIES.has(s));
+  if (sevs.length === 0) sevs.push("critical", "high");
+  let lim = Math.floor(limit);
+  if (!Number.isFinite(lim) || lim < 1) lim = 20;
+  if (lim > 100) lim = 100;
+  const sevList = sql.join(sevs.map((s) => sql`${s}`), sql`, `);
+  const r = await db.execute(sql`
+    SELECT id, title, severity, category, created_at
+    FROM alerts
+    WHERE severity IN (${sevList})
+      AND created_at > NOW() - INTERVAL '24 hours'
+    ORDER BY created_at DESC
+    LIMIT ${lim}
+  `);
+  return (r.rows as any[]).map((row) => ({
+    id: row.id,
+    title: row.title,
+    severity: row.severity,
+    category: row.category ?? null,
+    createdAt: row.created_at,
+  }));
 }
 
 // ── Fetch helper with AbortController timeout ──────────────────────────────────
@@ -176,6 +284,7 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
   // endpoints require cluster auth which isn't available without a key.
   const hasClusterKey = clusterKey.length > 0;
   const authHeaders: Record<string, string> = hasClusterKey ? { "x-cluster-key": clusterKey } : {};
+  const isManager = node.id === "manager";
 
   const startMs = Date.now();
 
@@ -185,47 +294,55 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
           .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       : Promise.reject(new Error("standalone mode — cluster key not set"));
 
-  const [healthResult, gateResult, statsResult] = await Promise.allSettled([
+  // Stats source:
+  //   manager → in-process collectors. The manager polling its own HTTP API hit
+  //   session-authenticated endpoints it can never satisfy (401), and standalone
+  //   installs have no CLUSTER_KEY at all — both left the manager card at zero.
+  //   remote  → GET /api/cluster/node-stats, the cluster-key-authenticated
+  //   endpoint that serves exactly collectLocalNodeStats() on the peer.
+  const [healthResult, statsResult] = await Promise.allSettled([
     fetchWithTimeout(`${base}/api/health`, {}, 8_000)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
-    protectedFetch(`${base}/api/system/gate-stats`),
-    protectedFetch(`${base}/api/stats/summary`),
+    isManager
+      ? collectLocalNodeStats()
+      : protectedFetch(`${base}/api/cluster/node-stats`),
   ]);
 
   const responseMs = Date.now() - startMs;
 
   let isOnline =
     healthResult.status === "fulfilled" ||
-    gateResult.status === "fulfilled" ||
     statsResult.status === "fulfilled";
 
-  // Record reasons whenever ANY sub-fetch failed, not only when all three did.
+  // Record reasons whenever ANY sub-fetch failed, not only when all did.
   // isOnline is an OR, so a node reachable on one endpoint but failing another
   // stays online — and if errorMessage were only set when fully offline, the
   // "degraded" state (is_online && error_message) in getFleetOverview would be
   // unreachable and a partially-failing node would show as fully "online".
   const reasons: string[] = [];
   if (healthResult.status === "rejected") reasons.push((healthResult.reason as Error)?.message ?? "health failed");
-  // In standalone mode (no cluster key) the protected endpoints are deliberately
-  // NOT polled (protectedFetch rejects immediately), so their "failure" is not a
-  // degradation signal — counting it made a fully-healthy single-node manager
-  // show as "degraded". Only treat protected-fetch rejections as errors when a
-  // cluster key is configured and the poll was genuinely attempted.
-  if (hasClusterKey) {
-    if (gateResult.status === "rejected") reasons.push((gateResult.reason as Error)?.message ?? "gate-stats failed");
-    if (statsResult.status === "rejected") reasons.push((statsResult.reason as Error)?.message ?? "stats failed");
+  // In standalone mode (no cluster key) a remote node's protected endpoint is
+  // deliberately NOT polled (protectedFetch rejects immediately), so that
+  // "failure" is not a degradation signal. The manager's in-process collector is
+  // always attempted, so its failure always counts.
+  if (statsResult.status === "rejected" && (isManager || hasClusterKey)) {
+    reasons.push(`node-stats: ${(statsResult.reason as Error)?.message ?? "failed"}`);
   }
   let errorMessage: string | null = reasons.length ? reasons.join("; ") : null;
 
   const health = healthResult.status === "fulfilled" ? (healthResult.value as any) : null;
-  const gate = gateResult.status === "fulfilled" ? (gateResult.value as any) : null;
-  const stats = statsResult.status === "fulfilled" ? (statsResult.value as any) : null;
+  const stats = statsResult.status === "fulfilled" ? (statsResult.value as LocalNodeStats) : null;
 
-  // If HTTP poll failed, fall back to cluster_nodes heartbeat data.
-  // A node that recently sent a heartbeat (within 90s) is still "online"
-  // even if direct HTTP isn't reachable (e.g. different network segment).
+  // cluster_nodes heartbeat data serves two roles for remote nodes:
+  //   • liveness fallback — a node that heartbeated within 90s is still "online"
+  //     even if direct HTTP isn't reachable (e.g. different network segment);
+  //   • EPS source — an ingest node forwards logs to the manager and never
+  //     touches its own batch writer, so its node-stats EPS is legitimately 0
+  //     while its heartbeat carries the real forwarding rate. Consulting the
+  //     heartbeat ONLY when the node was fully unreachable meant a healthy,
+  //     reachable ingest node recorded 0 EPS forever.
   let heartbeatEps = 0;
-  if (!isOnline && node.id !== "manager") {
+  if (!isManager && (!isOnline || !((stats?.epsCurrentWindow ?? 0) > 0))) {
     const hbResult = await db.execute(sql`
       SELECT status, eps_current, last_heartbeat
       FROM cluster_nodes
@@ -236,11 +353,13 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
     `);
     if (hbResult.rows.length > 0) {
       const hb = hbResult.rows[0] as { status: string; eps_current: number; last_heartbeat: string };
-      isOnline = true;
       heartbeatEps = hb.eps_current;
-      // Reachable only via heartbeat, not direct HTTP — that's a genuinely
-      // degraded node, so keep a reason rather than clearing it to null.
-      errorMessage = "direct HTTP unreachable; heartbeat-only";
+      if (!isOnline) {
+        isOnline = true;
+        // Reachable only via heartbeat, not direct HTTP — that's a genuinely
+        // degraded node, so keep a reason rather than clearing it to null.
+        errorMessage = "direct HTTP unreachable; heartbeat-only";
+      }
     }
   }
 
@@ -277,9 +396,9 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
       ${node.ip},
       ${node.port},
       NOW(),
-      ${gate?.epsCurrentWindow ?? heartbeatEps},
-      ${gate?.epsCurrentWindow ?? heartbeatEps},
-      ${gate?.accepted ?? 0},
+      ${stats?.epsCurrentWindow || heartbeatEps},
+      ${stats?.epsCurrentWindow || heartbeatEps},
+      ${stats?.accepted ?? 0},
       ${0},
       ${stats?.alertsCritical ?? 0},
       ${stats?.alertsHigh ?? 0},

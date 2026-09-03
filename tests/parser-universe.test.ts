@@ -4294,7 +4294,14 @@ const covered = new Set<string>();
   const SLOTS: Array<{ slot: string; key: RegExp; usable: (v: any) => boolean }> = [
     { slot: "sourceIp", key: /^(src_?ip|source_?ip|client_?ip|caller_?ip|callerIpAddress|remote_?addr|srcaddr|sourceIPAddress|ipAddress|ip)$/i, usable: isIp },
     { slot: "destinationIp", key: /^(dst_?ip|dest_?ip|destination_?ip|target_?ip|server_?ip|dstaddr|destinationIp)$/i, usable: isIp },
-    { slot: "user", key: /^(user|username|user_?name|userPrincipalName|upn|account_?name|actor|login|principal)$/i,
+    // `account_?name` used to be here and it was the gate asking for the wrong
+    // thing. In SaaS and cloud telemetry an account name is the TENANT — New
+    // Relic's "Acme Production", SentinelOne Ranger's accountName — not a
+    // person, so this demanded that an organisation be filed as the principal.
+    // New Relic actually complied, and every alert from it answered "who
+    // triggered this" with the company. A product that means a person spells it
+    // user / username / login / principal / actor / upn, all of which remain.
+    { slot: "user", key: /^(user|username|user_?name|userPrincipalName|upn|actor|login|principal)$/i,
       usable: (v) => typeof v === "string" && v.length > 1 && v.length < 128 && !GUIDISH.test(v) },
     { slot: "port", key: /^(dst_?port|dest_?port|destination_?port|server_?port|dport)$/i,
       usable: (v) => (typeof v === "number" || /^\d+$/.test(String(v))) && Number(v) > 0 && Number(v) <= 65535 },
@@ -4352,7 +4359,7 @@ const covered = new Set<string>();
   }
   ok(candidates > 300,
     `3au: the sweep found slot candidates to check (${candidates}) — a sweep over nothing passes vacuously`);
-  const SLOT_GAP_CEILING = 8;   // may only shrink; see the adjudication above
+  const SLOT_GAP_CEILING = 7;   // may only shrink; see the adjudication above
   ok(gaps.length <= SLOT_GAP_CEILING,
     `3au: parsers leaving a canonical slot empty ${gaps.length} <= ceiling ${SLOT_GAP_CEILING} ` +
     `(new: ${gaps.slice(0, 4).join(", ")})`);
@@ -4663,7 +4670,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 378;    // may only grow
+  const FIXED_FLOOR = 386;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9877,6 +9884,80 @@ const covered = new Set<string>();
     `3dp: the shared composer carries a compound risk score (got ${JSON.stringify(pxl?.message)})`);
   ok(/blocked automated checkout abuse/.test(String(pxl?.message)),
     `3dp: …without displacing the vendor's own prose (got ${JSON.stringify(pxl?.message)})`);
+}
+
+// ── 3dq. Who it was done TO ─────────────────────────────────────────────────
+// A privilege record has two principals: the one who acted and the one who was
+// acted upon. `user` correctly held the actor; the target reached no field, so
+// "jsmith ran systemctl as root" and "jsmith ran systemctl as jsmith" were
+// identical apart from free text — and the escalation is the whole record.
+// Found by comparing what the composed message names against what the typed
+// column holds.
+{
+  // sudo: USER= is the account escalated TO.
+  const sudo = parseLogLine(
+    "Oct 15 14:25:11 web01 sudo:   jsmith : TTY=pts/0 ; PWD=/home/jsmith ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx");
+  ok(sudo?.user === "jsmith",
+    `3dq: the invoker stays the user (got ${sudo?.user})`);
+  ok((sudo as any)?.fields?.targetUser === "root",
+    `3dq: …and the account escalated to is the target (got ${JSON.stringify((sudo as any)?.fields?.targetUser)})`);
+  ok(/systemctl restart nginx/.test(String((sudo as any)?.fields?.commandLine ?? "")),
+    `3dq: …with the privileged command as a field, not only in prose (got ${JSON.stringify((sudo as any)?.fields?.commandLine)})`);
+  // su's "(to X)" form names the same target the other way round.
+  const su = parseLogLine("Oct 15 14:26:02 web01 su: (to root) alice on pts/0");
+  ok(su?.user === "alice" && (su as any)?.fields?.targetUser === "root",
+    `3dq: su names both principals (got user=${su?.user} target=${JSON.stringify((su as any)?.fields?.targetUser)})`);
+
+  // ServiceNow: the row's `user` made the change; `newvalue` names who got the role.
+  const snow = parseLogLine(JSON.stringify({
+    sys_created_on: "2026-08-09 14:22:31", tablename: "sys_user_has_role", fieldname: "*",
+    oldvalue: "", newvalue: "role=admin, user=svc_deploy", user: "amcguire",
+    record_checkpoint: "INSERT" }));
+  ok(snow?.user === "amcguire" && (snow as any)?.fields?.targetUser === "svc_deploy",
+    `3dq: an admin grant names both the granter and the grantee ` +
+    `(got user=${snow?.user} target=${JSON.stringify((snow as any)?.fields?.targetUser)})`);
+  ok((snow as any)?.fields?.targetObject === "admin",
+    `3dq: …and the role that was granted (got ${JSON.stringify((snow as any)?.fields?.targetObject)})`);
+  const snowNoUser = parseLogLine(JSON.stringify({
+    sys_created_on: "2026-08-09 14:22:31", tablename: "incident", fieldname: "state",
+    newvalue: "6", record_checkpoint: "UPDATE" }));
+  ok(!/by \?/.test(String(snowNoUser?.message)),
+    `3dq: a row with no user does not name an actor called "?" (got ${JSON.stringify(snowNoUser?.message)})`);
+
+  // New Relic: account_name is the TENANT, not a person.
+  const nr = parseLogLine(JSON.stringify({
+    account_id: 3512345, account_name: "Acme Production", condition_name: "Checkout API error rate above 5%",
+    policy_name: "Production Critical", current_state: "open", condition_id: 1122334 }));
+  ok(nr?.user === undefined,
+    `3dq: an organisation is not a principal (got ${JSON.stringify(nr?.user)})`);
+  ok(/Acme Production/.test(String(nr?.message)),
+    `3dq: …but the tenant it belongs to is still stated (got ${JSON.stringify(nr?.message)})`);
+  const nrUser = parseLogLine(JSON.stringify({
+    account_id: 3512345, account_name: "Acme Production", user_name: "dmartin@acme.example",
+    condition_name: "Deploy marker", policy_name: "Production Critical", current_state: "open",
+    condition_id: 1122334 }));
+  ok(nrUser?.user === "dmartin@acme.example",
+    `3dq: …and a real user_name still reaches the column (got ${nrUser?.user})`);
+
+  // Vulnerability scanners: the scanned asset is the subject, not the source.
+  const ness = parseLogLine(JSON.stringify({
+    plugin_id: 51192, severity: 2, plugin_name: "SSL Certificate Cannot Be Trusted",
+    host: { hostname: "db-ora-03.corp.example", ip: "10.20.8.44" } }));
+  ok(ness?.sourceIp === undefined && ness?.destinationIp === "10.20.8.44",
+    `3dq: a Nessus finding's host is its subject (got src=${ness?.sourceIp} dst=${ness?.destinationIp})`);
+  const ten = parseLogLine(JSON.stringify({
+    plugin: { id: 51192, name: "SSL Certificate Cannot Be Trusted" }, severity: "medium",
+    asset: { hostname: "api-02.corp.example", ipv4: "10.20.30.52" }, state: "REOPENED",
+    last_found: "2026-08-01T00:00:00Z" }));
+  ok(ten?.sourceIp === undefined && ten?.destinationIp === "10.20.30.52",
+    `3dq: …and so is a Tenable asset (got src=${ten?.sourceIp} dst=${ten?.destinationIp})`);
+  const tenNoState = parseLogLine(JSON.stringify({
+    plugin: { id: 51192, name: "SSL Certificate Cannot Be Trusted" }, severity: "medium",
+    asset: { hostname: "api-02.corp.example", ipv4: "10.20.30.52" },
+    last_found: "2026-08-01T00:00:00Z" }));
+  ok((tenNoState as any)?.fields?.outcome !== "",
+    `3dq: a finding with no state does not assert an empty outcome ` +
+    `(got ${JSON.stringify((tenNoState as any)?.fields?.outcome)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

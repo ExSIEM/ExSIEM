@@ -2410,6 +2410,54 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "sudo-and-su-never-named-the-account-escalated-to",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "servicenow-role-grant-never-named-the-grantee",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "servicenow-audit-row-asserted-an-actor-called-question-mark",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "new-relic-filed-the-tenant-name-as-the-principal",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "nessus-scanned-host-filed-as-the-attack-source",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "tenable-cloud-scanned-asset-filed-as-the-attack-source",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "tenable-cloud-asserted-an-empty-outcome-overriding-the-extractor",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "slot-gap-gate-demanded-a-tenant-name-in-the-user-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

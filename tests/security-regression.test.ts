@@ -13430,6 +13430,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       `856: a public IAM grant matches the public lane  [${PUBLIC_LANE}]`);
     ok(matches[NAMED_LANE] === false,
       `856: …and NOT the named-principal lane, so one binding change raises one alert  [${NAMED_LANE}]`);
+
+    // A THRESHOLD RULE'S CONDITION MUST BE NARROWER THAN "ANY EVENT".
+    //
+    // `APT Staging Directory Usage` counts 10 DISTINCT file paths per host, and
+    // its condition matched any file write into ProgramData or Temp — so the
+    // counter was measuring ordinary activity, because every host writes
+    // hundreds of temp files an hour. It now needs an archive, dump or blob.
+    //
+    // THE EFFICACY GATE CANNOT PROTECT THIS. A scenario counts as detected when
+    // ANY rule fires on it, and the staged-archive lines are also matched by the
+    // file-write counter feeding the ransomware rule — so restoring the old
+    // prose leaves the suite at 1,148/1,148 and says nothing. The rule is
+    // therefore asserted directly, against both the artefact it exists for and
+    // the ordinary write it must ignore.
+    {
+      const STAGED = "FileCreate Image: C:\\Windows\\System32\\cmd.exe TargetFilename: C:\\ProgramData\\svc\\collect-01.7z";
+      const ORDINARY = "FileCreate Image: C:\\Program Files\\Corp\\updater.exe TargetFilename: C:\\Users\\bob\\AppData\\Local\\Temp\\update-manifest.json";
+      const NAME = "APT Staging Directory Usage";
+      let seen = false;
+      for (const m of src3.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+        if ((JSON.parse('"' + m[1] + '"') as string) !== NAME) continue;
+        const start = src3.lastIndexOf("{", m.index!);
+        const end = closeBrace3(src3, start);
+        if (end < 0 || end < m.index!) continue;
+        const pos: RegExp[] = [];
+        for (const c of src3.slice(start, end + 1).matchAll(/operator: "regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+          try { pos.push(new RegExp((JSON.parse(c[1]) as string).replace(/^\(\?i\)/, ""), "i")); } catch { /* shape gate owns this */ }
+        }
+        if (!pos.length) continue;
+        seen = true;
+        ok(pos.every((r) => r.test(STAGED)),
+          `857: the staging rule matches an archive dropped in a world-writable directory  [${NAME}]`);
+        ok(!pos.every((r) => r.test(ORDINARY)),
+          `857: …and NOT an ordinary temp write, so its 10-distinct-paths counter measures staging rather than Tuesday`);
+      }
+      ok(seen, `857: ${NAME} is still shipped and was actually examined`);
+    }
   }
 
   // THIRD rule found firing on remediation, after an S3 rule that fired on making
@@ -17885,7 +17922,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 646;
+  const CEILING = 643;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

@@ -1860,4 +1860,14 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 18:0{i}:00 aws01 cloudtrail: RunInstances instanceType=p3.8xlarge count={i} userIdentity=arn:aws:iam::111:role/ml-training region=us-east-1` },
   { id: "cryptojacking-threat-briefing", bucket: "clean", why: "A briefing about cryptojacking names cryptojacking. A rule that reads a NAME reads it in the report ABOUT the name — the class invariant 855 exists for.",
     line: `<134>Aug 31 18:0{i}:00 soc01 recordedfuture: threat briefing - cryptojacking of cloud GPU instances remains common, 0 detections in your estate` },
+
+  // ── 2.1223.0 — the data-staging cluster ───────────────────────────────
+  { id: "temp-manifest-write", bucket: "clean", why: "An updater writing a JSON manifest to Temp. The old staging rule matched ANY file write into ProgramData or Temp, so its threshold of 10 distinct paths per host was counting ordinary activity — every host writes hundreds of temp files an hour. It now needs an archive, dump or blob.",
+    line: `<134>Aug 31 19:0{i}:00 win1{i} sysmon: FileCreate Image: C:\\Program Files\\Corp\\updater.exe TargetFilename: C:\\Users\\user{i}\\AppData\\Local\\Temp\\update-manifest-{i}.json` },
+  { id: "nightly-backup-tarball", bucket: "clean", why: "A backup writing a tarball to /var/backups. An archive alone is not staging — the directory is, and /var/backups is not world-writable.",
+    line: `<134>Aug 31 19:0{i}:00 lin0{i} backup: created /var/backups/nightly-{i}.tar.gz size=4.2G retention=30d` },
+  { id: "hr-notice-period-record", bucket: "clean", why: "An HR system recording a notice period. This is the fact the retired prose rules wanted, arriving exactly as it really does — with no data movement anywhere near it. The rule needs the departure tag and a movement event on the same record.",
+    line: `<134>Aug 31 19:0{i}:00 hr01 workday: employee record updated - notice period recorded for user user{i}@corp.com effective 2025-09-30` },
+  { id: "ci-build-archive", bucket: "clean", why: "A build packing its own output. 7z against a build directory is not staging; the staging rules read where the archive LANDS, and C:\\builds is not a world-writable drop.",
+    line: `<134>Aug 31 19:0{i}:00 win1{i} sysmon: Process Create CommandLine: 7z.exe a C:\\builds\\artifact-{i}.zip C:\\src\\dist` },
 ];

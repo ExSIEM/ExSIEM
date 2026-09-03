@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1223.0 · 1078 endpoints · generated from the live route table.
+> Version 2.1224.0 · 1078 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -589,8 +589,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/cluster/ai-pool` | List ai pools |
+| `GET` | `/api/cluster/alerts` | List recent local alerts (cluster-key auth, fleet feed fan-out) |
 | `POST` | `/api/cluster/enrollment-tokens` | Create enrollment token |
 | `POST` | `/api/cluster/logs/forward` | Forward forward |
+| `GET` | `/api/cluster/node-stats` | Node stats for the fleet poller (cluster-key auth) |
 | `GET` | `/api/cluster/nodes` | List nodes |
 | `DELETE` | `/api/cluster/nodes/:id` | Delete node by id |
 | `POST` | `/api/cluster/nodes/heartbeat` | Heartbeat heartbeat |

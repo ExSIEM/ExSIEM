@@ -565,6 +565,15 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   // analyst sees the privileged command, not just "authentication".
   const sudoCmd = body.match(/\bCOMMAND=(.+?)(?:$|\s+;)/)?.[1];
 
+  // sudo's `USER=` is the account being escalated TO, and su's "(to X)" the
+  // same. `user` correctly holds the INVOKER, so the target reached no field at
+  // all: "jsmith ran systemctl as root" and "jsmith ran systemctl as jsmith"
+  // were field-for-field identical apart from free text, and privilege
+  // escalation is the entire content of a sudo record. The CyberArk parser in
+  // this repo already files the privileged account it names as `targetUser`.
+  const escalationTarget = body.match(/\bUSER=(\S+)/)?.[1]?.replace(/[.,;:]+$/, "")
+    ?? body.match(/^\(to\s+(\S+)\)/i)?.[1];
+
   // Classify the action so ExQL queries like `action=login_failed user=root`
   // hit a structured field instead of relying on full-text scan of message.
   // Order matters: sudo command takes priority (already a security event of
@@ -601,6 +610,10 @@ export function parseAuthLog(line: string): NormalizedLog | null {
     hostname: m[2],
     application: m[3],
     action,
+    fields: {
+      ...(escalationTarget ? { targetUser: escalationTarget.slice(0, 64) } : {}),
+      ...(sudoCmd ? { commandLine: sudoCmd.slice(0, 500) } : {}),
+    },
     rawLine: line,
     parserUsed: "authlog",
   };
