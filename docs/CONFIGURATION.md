@@ -434,10 +434,14 @@ than none, because it looks like protection.
 | `AUDIT_SEAL_SETTLE_MS` | `60000` (60 s) | Only rows at least this old are sealed. Sealing right up to "now" is unsound: a row written a moment later can sort *inside* a range that was just closed. The unsealed tail is at least this long. |
 | `AUDIT_SEAL_MAX_ROWS` | `10000` | Rows per checkpoint. Floored at 100. Bounds memory and keeps one checkpoint verifiable in a single pass. |
 
-### Grant the application role `pg_read_all_stats`
+### `pg_read_all_stats` on the application role
 
-Recommended, not required. Verification has to tell two things apart that look
-identical in the row itself:
+`install.sh` grants this when it creates the database role, so a standard
+install already has it. Grant it by hand on an existing install, or on a managed
+instance that refused it. It confers no data access — only read-only visibility
+of other backends' transaction start times.
+
+Verification has to tell two things apart that look identical in the row itself:
 
 * an **honest slow transaction** — one that opened before a checkpoint was cut
   and wrote its audit event afterwards. `created_at` defaults to `NOW()`, which

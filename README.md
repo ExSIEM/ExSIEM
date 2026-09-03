@@ -9151,13 +9151,13 @@ EXSIEM_REGISTRATION_URL=           # webhook to POST registration payload (optio
                                    # e.g. a Zapier/HubSpot/Airtable endpoint
 ```
 
-**Audit tamper-evidence** seals `security_audit_events` into signed checkpoints automatically — no variable turns it on, only `FIELD_ENCRYPTION_KEY` or `SESSION_SECRET` to sign with. One optional database grant is worth knowing about:
+**Audit tamper-evidence** seals `security_audit_events` into signed checkpoints automatically — no variable turns it on, only `FIELD_ENCRYPTION_KEY` or `SESSION_SECRET` to sign with. One database grant is worth knowing about, which `install.sh` applies for you:
 
 ```sql
 GRANT pg_read_all_stats TO exsiem;   -- the role in your DATABASE_URL
 ```
 
-Without it, verification can still detect every modification, deletion and forged checkpoint, but it cannot tell a **back-dated write** from an **honest slow transaction** — one that opened before a checkpoint and wrote afterwards, which `NOW()` stamps *inside* the range already sealed — so it reports those rows instead of failing on them. The grant lets it convict. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#audit-tamper-evidence) for the sealing interval, settle lag and row cap.
+Without it, verification can still detect every modification, deletion and forged checkpoint, but it cannot tell a **back-dated write** from an **honest slow transaction** — one that opened before a checkpoint and wrote afterwards, which `NOW()` stamps *inside* the range already sealed — so it reports those rows instead of failing on them. The grant lets it convict, and confers no data access. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#audit-tamper-evidence) for the sealing interval, settle lag and row cap.
 
 `EXSIEM_INSTALL_ID` is generated once at install time and preserved on reinstall. `EXSIEM_REGISTRATION_URL` is empty by default — set it to receive a JSON payload when admins register their installation (company name, email, version, mode). This is completely optional; the software runs 100% without it.
 

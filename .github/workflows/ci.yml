@@ -1391,6 +1391,7 @@ jobs:
           for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE exsiem_it LOGIN PASSWORD 'exsiem_it_pw';" \
+            -c "GRANT pg_read_all_stats TO exsiem_it;" \
             -c "CREATE DATABASE exsiem_it OWNER exsiem_it;"
       - run: npm ci
       - name: Enable pg_trgm + apply schema
