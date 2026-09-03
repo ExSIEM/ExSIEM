@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1226.0] - 2026-09-03
+
+### Fixed
+
+- **The finding's name was filed as the verdict.** Prisma Cloud, Elastic Security, New Relic and Darktrace each put a detection name — "Potential Credential Dumping via LSASS", "AWS S3 bucket publicly accessible" — into `action`. Every rule produces its own string, so the column could not be grouped, filtered or compared, and the one shipped rule that reads it saw none of them. These products report and enforce nothing, so they now state no verdict; the name goes to `findingType` and the status to `findingState`. A lifecycle status is deliberately *not* substituted: `open` normalises to "allow" and `closed` to "block", which would file a live public bucket as allowed and a remediated one as blocked.
+- **New Relic graded severity from the lifecycle state.** A CRITICAL production incident could never exceed `warn` because `level` read `current_state` and ignored the `severity` the record states. Its breach detail and the entity it fired on now reach the message too.
+- **Prisma Cloud dropped its compliance labels** — PCI-DSS, CIS-AWS-1.5 — so no finding could be rolled up to the standard it violates, and addressed the affected resource by internal RRN rather than naming it.
+- **Darktrace's ANTIGENA response passed through as a sentence.** Real enforcement now maps to the canonical block/quarantine vocabulary; a model breach without ANTIGENA reports no verdict.
+- **GitLab audit events** normalise to create/delete/modify/deny from GitLab's own words, with the full sentence kept in the message.
+
 ## [2.1225.0] - 2026-09-03
 
 ### Fixed
