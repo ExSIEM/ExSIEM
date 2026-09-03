@@ -3,6 +3,63 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1230.0] - 2026-09-03
+
+### A rule that fired on every build log and missed the textbook exploit
+
+`Local File Inclusion (LFI) Attempt` opened with a bare `\.\./` at **threshold 1
+and high severity**. Any relative path anywhere in any log raised it. Verified
+against the pipeline, not assumed:
+
+- a webpack `Module not found: Can't resolve '../../shared/utils'` → **high**
+- a node stack trace naming `'../lib/config'` → **high**
+- npm reporting `patched ../node_modules/.bin/tsc` → **high**
+
+And `GET /index.php?page=php://filter/convert.base64-encode/resource=config` —
+the classic PHP wrapper technique — **did not fire at all**. A rule that alerts
+on every CI run and misses the textbook exploit is worse than an absent one.
+
+Bare traversal sequences belong to `Path Traversal Attack`, which counts five in
+sixty seconds. What stays here at threshold 1 is unambiguous: a traversal or
+system path arriving inside a request **parameter**, and the `php://`, `data://`,
+`expect://`, `zip://`, `phar://` and `glob://` wrappers, which exist for nothing
+else.
+
+`Path Traversal Attack` keeps its detection and widens its exclusion. It already
+excluded auditd record types — a `type=PATH` entry is not a web request — and now
+also excludes module-resolution vocabulary, because five build errors inside a
+minute is an ordinary failing CI run rather than a scan.
+
+### Four invariants that could not tell an improvement from a regression
+
+The change broke four existing assertions, and every one of them was pinned to
+the regex's **text** rather than its behaviour: the parameter list verbatim, the
+anchor group verbatim, the pipe characters around `/etc/shadow`, and the
+not_regex spelled out character by character. Adding two parameter names and
+widening a guard was enough to fail all four — with the behaviour they protect
+not merely intact but better.
+
+All four are now behavioural: they compile the shipped conditions and evaluate
+them against the lines they care about — an auditd `type=PATH` record, a
+monitoring agent reading `/proc/self`, `?page=2 HTTP/1.1`, a `pg_dump --file=`
+CLI flag, build output, and a real parameter-borne traversal. Each was shown to
+fail on the defect it exists for: restoring the bare-`../` form turns two red,
+and removing the auditd guard turns the other two red.
+
+This is the third occurrence of the pattern invariant 191 records — an assertion
+tied to how a behaviour is spelled fails on a rewrite and says nothing about
+whether the behaviour survived.
+
+### Gates
+
+- Detection efficacy **1,153 → 1,155 scenarios**, all detected (floor 636).
+- Benign corpus **+3 decoys** — the webpack error, the node stack trace and the
+  npm output. False-positive rate **0.00%**, NOISY **0**.
+- Shown to fail: restoring the bare `../` fires all three decoys **100/100** at
+  high *and* drops the php:// scenario (**1,154/1,155**).
+- Alert multiplicity holds at **1.43**.
+- **PROVEN 689 (51.4%)**.
+
 ## [2.1229.0] - 2026-09-03
 
 ### Fixed
