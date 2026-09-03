@@ -1462,89 +1462,17 @@ jobs:
           kill "$SRV" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -40 v76-server.log; fi
           exit "$RC"
-      # The walk's server runs with the cluster-singleton engines SUPPRESSED, and
-      # this is why:
-      #
-      # The walk is strictly serial — one page at a time — so its own concurrency
-      # was never the problem. What competed with it was the server. On becoming
-      # leader a node starts ~15 staggered singleton engines, and measured here
-      # against a real boot, holding the lock takes the engine count from 10 to 3:
-      # the seven that stop include the SOAR scheduler and the alert-stitching
-      # engine, BOTH on 60-SECOND cycles. tests/page-walk.mjs already records the
-      # symptom in its own comment — "the stalls in that run arrived every
-      # ~60-75s" — which is that period. On a 2-core runner those cycles and
-      # Chromium rendering a heavy SPA route are the same two cores, and a route
-      # that lands in one blows a 75s budget. Four runs produced four DISJOINT
-      # sets of broken routes, which is starvation, not a wedged route.
-      #
-      # Suppression is done by HOLDING THE LOCK the leader would take, from a
-      # psql session, so no product code changes and no flag exists that could be
-      # set in production by mistake. CLUSTER_LEADER_ELECTION=true makes the node
-      # ask for that lock instead of using the single-node fallback.
-      #
-      # NOT relaxing classifyVisit or the budgets: a starved renderer and a wedged
-      # one produce an identical signature, so widening them would blind the check
-      # to the thing it exists to catch. This removes the competitor instead.
       - name: 'Every page renders as a logged-in admin (92 routes walked in a real browser: no crash screen, no empty page, no uncaught JS, no 5xx, no reload loop)'
         run: |
           set -e
-          # Phase 1: one ordinary boot, as leader, so the tables the singleton
-          # engines create at startup exist. `scheduled_reports` is one of them —
-          # it is created by server/reportScheduler.ts, not by drizzle push — so a
-          # walk against a server that never took leadership meets a 500 on
-          # /api/scheduled-reports that no real deployment would. Found exactly
-          # that way locally. Two boots, rather than depending on some earlier
-          # step in this job having happened to leave the tables behind.
-          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5219 node dist/index.js > pagewalk-seed.log 2>&1 &
-          SEED=$!
-          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5219/api/health && break; sleep 2; done
-          sleep 25
-          kill "$SEED" 2>/dev/null || true
-          wait "$SEED" 2>/dev/null || true
-
-          # Phase 2: hold the lock the leader would take, so the walk's server
-          # starts none of the singleton engines.
-          # 0x45585349 ("EXSI"), lock #1 — server/leaderElection.ts LOCK_K1/LOCK_K2.
-          psql "$DATABASE_URL" -c "SELECT pg_advisory_lock(1163416393, 1); SELECT pg_sleep(3600);" > pagewalk-lock.log 2>&1 &
-          LOCK=$!
-          # Scoped to THIS database: advisory locks live in a per-database lock
-          # space, so an unscoped count sees holders in other databases on the
-          # same cluster and this guard would trip on something irrelevant.
-          for i in $(seq 1 30); do
-            held=$(psql "$DATABASE_URL" -tAc "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=1163416393 AND objid=1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")
-            [ -n "$held" ] && [ "$held" -ge 1 ] && break
-            sleep 1
-          done
-          # >= 1, not == 1: any holder in this database blocks the app from
-          # taking it, which is the property that matters, and a leftover holder
-          # from an earlier step would make an exact count spuriously fail the
-          # build. Measured that locally — a stale session made it 2.
-          if [ -z "$held" ] || [ "$held" -lt 1 ]; then echo "could not hold the singleton lock — refusing to run the walk against a server that will fight it"; kill $LOCK 2>/dev/null; exit 1; fi
-          # EXSIEM_LOG_DIR gives phase 2 its OWN log directory. The assertion below
-          # reads it, and `logs/` is shared with phase 1 and with every earlier
-          # step in this job that booted a server — all of them legitimately
-          # leaders that legitimately start the singletons. Grepping the shared
-          # file found phase 1's own startup lines and failed the step on them.
-          rm -rf pagewalk-logs && mkdir -p pagewalk-logs
-          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 CLUSTER_LEADER_ELECTION=true EXSIEM_LOG_DIR=pagewalk-logs node dist/index.js > pagewalk-server.log 2>&1 &
+          NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
-          # Prove the suppression actually took. If the lock keys ever move, this
-          # step would quietly go back to fighting the engines and the flake would
-          # return looking like a product bug — so it fails loudly instead.
-          sleep 20
-          if grep -qiE "Alert stitching engine started|SOAR scheduler started|BLADE engine starting" pagewalk-logs/ExSIEM*.log 2>/dev/null; then
-            echo "singleton engines started despite the advisory lock — the suppression in this step no longer works (did LOCK_K1/LOCK_K2 change in server/leaderElection.ts?)"
-            grep -ohiE "(Alert stitching engine started|SOAR scheduler started|BLADE engine starting)[^\"]*" pagewalk-logs/ExSIEM*.log | head -5
-            kill "$SRV" "$LOCK" 2>/dev/null || true
-            exit 1
-          fi
           set +e
           node tests/page-walk.mjs http://127.0.0.1:5210
           RC=$?
           set -e
           kill "$SRV" 2>/dev/null || true
-          kill "$LOCK" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 pagewalk-server.log; fi
           exit "$RC"
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
