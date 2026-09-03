@@ -3,6 +3,86 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1222.0] - 2026-09-03
+
+### Two vulnerability rules, two gaps, in opposite directions
+
+`Critical Vulnerability Detected on Internet-Facing Asset` read
+`CVSS.*[9-9]\.[0-9]` — a character class holding a single digit. It covered 9.0
+through 9.9 and stopped, so **CVSS 10.0**, the highest score the scale defines,
+was the one value excluded from a rule whose whole subject is the worst findings.
+
+Its near-twin `Critical Vulnerability Detected` read `CVSS.*9\.[5-9]` and
+`CVSS.*10\.0` — so a **9.2 was neither**, while a 9.6 and a 10.0 were both.
+
+They also overlapped on every exposed finding at the same critical severity. The
+two now hold **disjoint lanes**, the arrangement the GCP IAM pair uses: exposure
+is mandatory in the first, and excluded by `not_regex` from the second.
+
+**A trailing `\b` was not enough.** With a gap in front of it, `CVSS 4.10 host
+10.2.3.4` reached the **10 in the host address** — preceded by a space so the
+lookbehind passed, followed by a dot so `\b` passed. A negative lookahead is what
+stops a score being the prefix of a longer number. That intermediate mistake is
+now a benign decoy, and restoring the lookbehind-only form fires it 100/100 at
+critical.
+
+### Five rules on cryptomining, four of them prose
+
+`Cryptomining Activity` is the one built on evidence — miner binaries, pool
+domains, the stratum protocol, cryptonight — and it catches the miner wherever it
+runs, including inside a cloud VM.
+
+- `Cryptocurrency Miner Process Detected` was a strict subset:
+  `xmrig.*mining.*detected` where the survivor reads `xmrig`.
+- `Cryptojacking via Cloud Resources` and `Cloud Compute Resource Hijacking for
+  Cryptomining` are retired for a harder reason than redundancy. Both were prose,
+  and **there is no honest pattern to replace them with**: what separates
+  cryptojacking from an ML team's Tuesday is a principal launching GPU capacity
+  it does not normally launch — a baseline question, the same trap as the
+  hypervisor rule that promised to know which IP was unexpected.
+
+The provider's own verdict **is** a pattern, and that lane now belongs to
+**`Cloud Provider Cryptomining Finding`** (renamed from the GuardDuty-specific
+rule). Every branch there was prose needing *GuardDuty* and *CryptoCurrency* and
+*Mining* as separate words; GuardDuty does not write English, it writes a finding
+type — `CryptoCurrency:EC2/BitcoinTool.B!DNS` — and that string is the detection.
+Broadened to Defender and Security Command Center, which emit the same kind of
+verdict.
+
+### An account-takeover rule that asked for a sentence no IdP writes
+
+`Account Takeover Fraudulent Profile Change` required
+`password.*changed.*new.*IP` — no identity provider writes the phrase *new IP* —
+and asked for a password change and a profile change in **one record**, which is
+a sequence across events rather than a line.
+
+What an IdP does put on one record is its own **risk assessment of the session**
+beside the change that session made: Entra writes `riskLevel` and `riskState`,
+Okta writes `behaviors.newDevice` and its ThreatInsight verdict. So the first
+condition is the risk marker and the second is the change worth committing fraud
+with — a mail or phone rewrite that redirects recovery, an MFA method enrolled,
+or bank and payroll details changed.
+
+### The AI credential-echo rule, gated where its producer lives
+
+`AI Response Contained Credential Material` is the assistant-direction twin of
+the rule gated last release, and unreachable by the efficacy harness for the same
+reason. It is now asserted in `tests/ai-content-dlp.test.ts` against the event the
+ingest actually produces — including that a **user paste** does not match it, so
+the two directions stay separate incidents with separate fixes.
+
+### Gates
+
+- Detection efficacy **1,137 → 1,143 scenarios**, all detected (floor 636).
+- Benign corpus **+4 decoys** — the CVSS-4.10-with-a-10-in-the-IP line, a routine
+  phone-number change, an ML team's GPU instances, and a cryptojacking briefing.
+  False-positive rate **0.00%**.
+- Shown to fail: the old CVSS pattern misses the 9.2 scenario (**1,142/1,143**);
+  the lookbehind-only form fires the IP decoy **100/100** at critical.
+- **Prose-chain ratchet 654 → 646**, shown to fail at 645.
+- Alert multiplicity holds at **1.43** with coverage **1,046 → 1,052**.
+- **PROVEN 51.2%**; critical UNTESTED **55 → 52**.
+
 ## [2.1221.0] - 2026-09-03
 
 ### Fixed
