@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1224.0] - 2026-09-03
+
+### Fixed
+
+- **sudo and su never named the account escalated to.** `USER=root` and `(to root)` reached no field, so "jsmith ran systemctl as root" and "jsmith ran systemctl as jsmith" differed only in free text. The privileged command now reaches `commandLine` as well.
+- **A ServiceNow role grant never named the grantee.** `user` on a sys_audit row is who made the change; the account that received the role sits in `newvalue`. Granting admin to a service account and granting read-only to yourself were the same row shape. Rows with no user no longer render `by ?`.
+- **New Relic filed the tenant as the principal.** `account_name` is the organisation — "Acme Production" — not a person, so every alert answered "who triggered this" with the company and per-user aggregation collapsed to one row.
+- **Nessus and Tenable filed the scanned asset as the attack source.** A vulnerability finding's host is its subject, never the origin of traffic. Tenable also asserted an empty `outcome` on findings with no state, overriding the shared extractor's own value.
+- **The slot-gap gate was demanding one of these.** Its `user` slot matched `account_name`, so it required an organisation be filed as the principal — New Relic complied and SentinelOne Ranger was listed as a gap for refusing to. Gap count drops 9 → 7 and the ratchet tightens with it.
+
 ## [2.1223.0] - 2026-09-03
 
 ### A threshold rule counting the wrong thing
