@@ -266,17 +266,17 @@ function PurpleTeamInner() {
     (runDetail?.results ?? latestRun?.results ?? []).find(r => r.scenarioId === scenarioId);
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
+    <div className="flex h-screen overflow-hidden">
       <SIEMNavigation title="Purple Team Simulator" />
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="bg-white dark:bg-gray-800 border-b px-6 py-4 flex items-center justify-between flex-shrink-0">
+        <div className="bg-background/80 backdrop-blur border-b border-border px-6 py-4 flex items-center justify-between flex-shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-purple-100 dark:bg-purple-900 rounded-lg">
               <Swords className="h-5 w-5 text-purple-600 dark:text-purple-400" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-gray-900 dark:text-white">Purple Team Simulator</h1>
+              <h1 className="text-xl font-bold text-foreground">Purple Team Simulator</h1>
               <p className="text-sm text-gray-500 dark:text-gray-400">Inject MITRE ATT&CK attack telemetry and score your detection coverage</p>
             </div>
           </div>
@@ -288,7 +288,7 @@ function PurpleTeamInner() {
               {runMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Play className="h-4 w-4 mr-1" />}
               Run Selected ({selectedIds.size})
             </Button>
-            <Button size="sm" className="bg-purple-600 hover:bg-purple-700 text-white" onClick={runAll} disabled={runMutation.isPending}>
+            <Button size="sm" className="bg-purple-600 hover:bg-purple-700 text-zinc-50" onClick={runAll} disabled={runMutation.isPending}>
               {runMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Swords className="h-4 w-4 mr-1" />}
               Run All Scenarios
             </Button>
@@ -462,7 +462,7 @@ function PurpleTeamInner() {
 
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-medium text-sm text-gray-900 dark:text-white">{scenario.name}</span>
+                              <span className="font-medium text-sm text-foreground">{scenario.name}</span>
                               <Badge variant="outline" className="font-mono text-xs">{scenario.mitreId}</Badge>
                               <Badge variant="outline" className="text-xs text-purple-600 dark:text-purple-400">{scenario.tacticName}</Badge>
                               <span className={`text-xs px-2 py-0.5 rounded border font-medium ${DIFFICULTY_COLORS[scenario.difficulty]}`}>

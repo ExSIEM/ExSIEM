@@ -6311,8 +6311,9 @@ it (pnpm enforces this and tells you to upgrade rather than failing obscurely). 
 > primitives `PageContainer`/`PageHeader` (`client/src/components/layout/`) give
 > migrated pages one canvas and one header row instead of 74 hand-rolled page shells.
 > A **ratchet gate** (`tests/ui-theme-baseline.json`) pins every page's hardcoded-color
-> count: it can only go down, so the remaining page debt cannot silently grow while
-> pages await migration.
+> count at **zero**: the migration is complete (the baseline started at 1,703
+> occurrences across 86 pages and is now empty), so any page that reintroduces a
+> hardcoded dark-only class goes red in CI.
 
 The UI accent (buttons, links, focus rings, active nav, badges, chart accents) is
 driven by a **single source of truth** — an 11-step accent scale — so you can

@@ -472,7 +472,7 @@ export default function AiModelsPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation 
         title="AI Model Management" 
         icon={Brain}
@@ -784,7 +784,7 @@ export default function AiModelsPage() {
                               className={`flex items-start space-x-3 p-3 rounded-lg border cursor-pointer transition-colors ${
                                 isChecked 
                                   ? 'border-primary bg-primary/5' 
-                                  : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
+                                  : 'border-gray-200 dark:border-gray-700 hover:bg-muted/50'
                               }`}
                               onClick={() => toggleCapability(capability.id)}
                               data-testid={`capability-${capability.id}`}
@@ -1006,7 +1006,7 @@ export default function AiModelsPage() {
             <AlertDialogFooter>
               <AlertDialogCancel disabled={deleteModelMutation.isPending}>Cancel</AlertDialogCancel>
               <AlertDialogAction
-                className="bg-red-600 hover:bg-red-700 text-white"
+                className="bg-red-600 hover:bg-red-700 text-zinc-50"
                 data-testid="confirm-delete-model"
                 disabled={deleteModelMutation.isPending}
                 onClick={(e) => {
@@ -1212,7 +1212,7 @@ export default function AiModelsPage() {
           <Card className="text-center py-12">
             <CardContent>
               <Brain className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
-              <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+              <h3 className="text-lg font-medium text-foreground mb-2">
                 No AI Models Configured
               </h3>
               <p className="text-gray-600 dark:text-gray-300 mb-6">

@@ -67,7 +67,7 @@ function CachedPreview({ searchId }: { searchId: string }) {
   if (!data) return null;
   if (!data.cached) {
     return (
-      <Badge variant="outline" className="text-xs bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400" data-testid={`cached-${searchId}`}>
+      <Badge variant="outline" className="text-xs bg-muted text-gray-500 dark:text-gray-400" data-testid={`cached-${searchId}`}>
         Not yet run
       </Badge>
     );
@@ -235,13 +235,13 @@ export default function SavedSearchesPage() {
       case "critical": return "bg-red-100 text-red-800";
       case "high": return "bg-orange-100 text-orange-800";
       case "medium": return "bg-yellow-100 text-yellow-800";
-      default: return "bg-gray-100 text-gray-800 dark:text-gray-200";
+      default: return "bg-muted text-muted-foreground";
     }
   };
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Saved Searches" icon={Bookmark} />
         <div className="container mx-auto p-6 space-y-6">
           <div className="flex items-center justify-between">

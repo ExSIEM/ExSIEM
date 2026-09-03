@@ -509,17 +509,17 @@ export default function CommunityIntel() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-background">
+      <div className="bg-background">
         <SIEMNavigation title="Community Threat Intelligence" icon={Globe} backTo="/" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
 
           {/* Opt-in Banner */}
           {!configLoading && !isOptedIn && (
-            <div className="rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 p-5 text-white shadow-lg">
+            <div className="rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 p-5 text-zinc-50 shadow-lg">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div className="flex items-start gap-3">
-                  <div className="p-2 bg-white/20 rounded-lg shrink-0">
+                  <div className="p-2 bg-zinc-50/20 rounded-lg shrink-0">
                     <Globe className="h-6 w-6" />
                   </div>
                   <div>
@@ -535,7 +535,7 @@ export default function CommunityIntel() {
                 </div>
                 <AdminOnly>
                   <Button
-                    className="bg-white text-blue-700 hover:bg-blue-50 shrink-0 font-semibold"
+                    className="bg-zinc-50 text-blue-700 hover:bg-blue-100 shrink-0 font-semibold"
                     onClick={() => setShowOptInDialog(true)}
                   >
                     Join Now

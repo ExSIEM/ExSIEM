@@ -228,7 +228,7 @@ export default function AIAnalystPage() {
       case 'high': return 'bg-orange-100 text-orange-800 dark:bg-orange-900/20 dark:text-orange-300';
       case 'medium': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300';
       case 'low': return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300';
-      default: return 'bg-gray-100 text-gray-800 dark:bg-gray-900/20 dark:text-gray-300';
+      default: return 'bg-muted text-muted-foreground';
     }
   };
 
@@ -418,7 +418,7 @@ export default function AIAnalystPage() {
 
                   {/* Analysis Result */}
                   {currentResult && (
-                    <div className="border rounded-lg p-4 space-y-4 bg-gray-50 dark:bg-gray-900/40">
+                    <div className="border rounded-lg p-4 space-y-4 bg-muted/40">
                       <div className="flex items-center justify-between">
                         <h4 className="font-semibold flex items-center gap-2">
                           <Brain className="h-4 w-4 text-purple-500" />
@@ -511,25 +511,25 @@ export default function AIAnalystPage() {
                     <p className="text-sm font-medium mb-2">Example Questions:</p>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
                       <button 
-                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        className="text-left p-2 rounded bg-muted/50 hover:bg-muted transition-colors"
                         onClick={() => setAnalysisQuery("What are the indicators of lateral movement in our network logs?")}
                       >
                         "What are the indicators of lateral movement in our network logs?"
                       </button>
                       <button 
-                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        className="text-left p-2 rounded bg-muted/50 hover:bg-muted transition-colors"
                         onClick={() => setAnalysisQuery("Analyze the attack chain and suggest containment strategies")}
                       >
                         "Analyze the attack chain and suggest containment strategies"
                       </button>
                       <button 
-                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        className="text-left p-2 rounded bg-muted/50 hover:bg-muted transition-colors"
                         onClick={() => setAnalysisQuery("Find patterns that indicate data exfiltration attempts")}
                       >
                         "Find patterns that indicate data exfiltration attempts"
                       </button>
                       <button 
-                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        className="text-left p-2 rounded bg-muted/50 hover:bg-muted transition-colors"
                         onClick={() => setAnalysisQuery("What threat actor TTPs match this attack pattern?")}
                       >
                         "What threat actor TTPs match this attack pattern?"

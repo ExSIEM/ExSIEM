@@ -175,7 +175,7 @@ export default function AttackPathPage() {
       case "high": return "bg-orange-100 text-orange-800 dark:bg-orange-900/20 dark:text-orange-300";
       case "medium": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300";
       case "low": return "bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300";
-      default: return "bg-gray-100 text-gray-800 dark:text-gray-200";
+      default: return "bg-muted text-muted-foreground";
     }
   };
 
@@ -193,7 +193,7 @@ export default function AttackPathPage() {
   const renderAttackGraph = () => {
     if (!pathDetails?.nodes || !pathDetails?.edges) {
       return (
-        <div className="flex items-center justify-center h-96 bg-gray-50 dark:bg-gray-800 rounded-lg">
+        <div className="flex items-center justify-center h-96 bg-muted rounded-lg">
           <p className="text-muted-foreground">No attack path data available</p>
         </div>
       );
@@ -258,7 +258,7 @@ export default function AttackPathPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation 
           title="Attack Path Visualization" 
           icon={GitBranch}
@@ -387,7 +387,7 @@ export default function AttackPathPage() {
                           className={`p-3 rounded-lg border cursor-pointer transition-colors ${
                             selectedPath?.id === path.id 
                               ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20" 
-                              : "hover:bg-gray-50 dark:hover:bg-gray-800"
+                              : "hover:bg-muted/50"
                           }`}
                           onClick={() => setSelectedPath(path)}
                         >

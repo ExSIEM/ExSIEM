@@ -82,7 +82,7 @@ export default function IocEnrichmentPage() {
 
   return (
     <RoleGuard minimum="analyst">
-      <div className="flex flex-col h-screen bg-[#060e1a]">
+      <div className="flex flex-col h-screen">
         <SIEMNavigation title="IOC Enrichment" icon={Shield} />
         <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
           <div className="p-6 space-y-6">

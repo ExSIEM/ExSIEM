@@ -267,7 +267,7 @@ export default function ArtifactsPage() {
       case "high": return "text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 border-orange-200 dark:border-orange-900";
       case "medium": return "text-yellow-600 dark:text-yellow-400 bg-yellow-50 dark:bg-yellow-950/40 border-yellow-200 dark:border-yellow-900";
       case "low": return "text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/40 border-green-200 dark:border-green-900";
-      default: return "text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700";
+      default: return "text-muted-foreground bg-muted/50 border-border";
     }
   };
 
@@ -275,7 +275,7 @@ export default function ArtifactsPage() {
     switch (status) {
       case "resolved": return <Badge className="bg-green-100 text-green-800"><CheckCircle className="h-3 w-3 mr-1" />Resolved</Badge>;
       case "closed": return <Badge className="bg-blue-100 text-blue-800"><Archive className="h-3 w-3 mr-1" />Closed</Badge>;
-      case "false_positive": return <Badge className="bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200"><XCircle className="h-3 w-3 mr-1" />False Positive</Badge>;
+      case "false_positive": return <Badge className="bg-muted text-muted-foreground"><XCircle className="h-3 w-3 mr-1" />False Positive</Badge>;
       default: return <Badge>{status}</Badge>;
     }
   };
@@ -334,7 +334,7 @@ export default function ArtifactsPage() {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
       </div>
     );
@@ -342,7 +342,7 @@ export default function ArtifactsPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Artifact Management" />
       
         <div className="container mx-auto p-6">

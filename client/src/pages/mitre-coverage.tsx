@@ -931,7 +931,7 @@ export default function MitreCoverage() {
 
   if (view === "rules" && isLoading) {
     return (
-      <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <Loader2 className="h-10 w-10 animate-spin text-cyan-500 mx-auto mb-3" />
           <p className="text-muted-foreground">Building MITRE ATT&CK coverage map…</p>
@@ -942,7 +942,7 @@ export default function MitreCoverage() {
 
   if (view === "rules" && error) {
     return (
-      <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <XCircle className="h-10 w-10 text-red-500 mx-auto mb-3" />
           <p className="text-muted-foreground">Failed to load coverage data</p>
@@ -956,7 +956,7 @@ export default function MitreCoverage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-background text-foreground">
+      <div className="bg-background text-foreground">
         <SIEMNavigation
           title="MITRE ATT&CK Coverage"
           icon={Shield}
@@ -1186,7 +1186,7 @@ export default function MitreCoverage() {
                   <AlertTriangle className="h-4 w-4 mr-2" />
                   Critical Gaps
                   {criticalGapCount > 0 && (
-                    <span className="ml-1.5 bg-red-500 text-white text-[10px] rounded-full px-1.5 py-0.5 font-bold">
+                    <span className="ml-1.5 bg-red-500 text-zinc-50 text-[10px] rounded-full px-1.5 py-0.5 font-bold">
                       {criticalGapCount}
                     </span>
                   )}

@@ -177,7 +177,7 @@ function protocolColor(name: string): string {
     case "TCP":   return "text-blue-600 bg-blue-50 dark:bg-blue-900/20";
     case "UDP":   return "text-green-600 bg-green-50 dark:bg-green-900/20";
     case "ICMP":  return "text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20";
-    default:      return "text-gray-600 bg-gray-100 dark:bg-gray-800";
+    default:      return "text-muted-foreground bg-muted";
   }
 }
 
@@ -185,7 +185,7 @@ function threatColor(score: number): string {
   if (score > 7)  return "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400";
   if (score >= 4) return "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400";
   if (score >= 1) return "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400";
-  return "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400";
+  return "bg-muted text-muted-foreground";
 }
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
@@ -325,7 +325,7 @@ export default function NetworkFlowPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Network Flow Analysis" icon={Network} backTo="/" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -1083,7 +1083,7 @@ export default function NetworkFlowPage() {
                   ) : (
                     <div className="divide-y">
                       {anomalous.map((flow) => (
-                        <div key={flow.id} className="p-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
+                        <div key={flow.id} className="p-4 hover:bg-muted/50 transition-colors">
                           <div className="flex items-start justify-between gap-4">
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2 mb-2">

@@ -164,20 +164,20 @@ export default function SystemHealthPage() {
     // Neither of the next two is a fault, and neither is green. They are the
     // distinction the page was missing: nothing has proven this works, versus
     // this component is deliberately not installed here.
-    if (status === "not_verified") return <Badge className="gap-1 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"><HelpCircle className="h-3 w-3" /> Not verified</Badge>;
+    if (status === "not_verified") return <Badge className="gap-1 bg-muted text-muted-foreground"><HelpCircle className="h-3 w-3" /> Not verified</Badge>;
     if (status === "disabled") return <Badge variant="outline" className="gap-1"><MinusCircle className="h-3 w-3" /> Not configured</Badge>;
     return <Badge className="gap-1 bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"><CheckCircle2 className="h-3 w-3" /> Verified</Badge>;
   };
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="System Health" icon={Activity} />
         <div className="container mx-auto px-4 py-8 space-y-6">
           {/* Header */}
           <div className="flex items-center justify-between flex-wrap gap-3">
             <div>
-              <h1 className="text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
+              <h1 className="text-3xl font-bold text-foreground flex items-center gap-3">
                 <Activity className="h-8 w-8 text-purple-600" /> System Health
               </h1>
               <p className="text-gray-600 dark:text-gray-300 mt-1">
@@ -345,7 +345,7 @@ export default function SystemHealthPage() {
               </CardHeader>
               <CardContent className="space-y-2">
                 {resolvedAlerts.slice(0, 50).map((a) => (
-                  <div key={a.id} className="flex items-center justify-between p-3 rounded-lg border border-gray-100 dark:border-gray-800 text-sm" data-testid={`resolved-${a.id}`}>
+                  <div key={a.id} className="flex items-center justify-between p-3 rounded-lg border border-border text-sm" data-testid={`resolved-${a.id}`}>
                     <div className="flex items-center gap-2 min-w-0">
                       <CheckCircle2 className="h-4 w-4 text-green-500 flex-shrink-0" />
                       <span className="font-medium truncate">{a.title}</span>
@@ -407,7 +407,7 @@ export default function SystemHealthPage() {
                   {installRes.manualCommand && (
                     <div className="mt-2">
                       <div className="text-xs text-muted-foreground mb-1">Run this once as root to finish:</div>
-                      <pre className="text-xs bg-gray-100 dark:bg-gray-800 p-2 rounded overflow-x-auto whitespace-pre-wrap" data-testid="text-manual-command">{installRes.manualCommand}</pre>
+                      <pre className="text-xs bg-muted p-2 rounded overflow-x-auto whitespace-pre-wrap" data-testid="text-manual-command">{installRes.manualCommand}</pre>
                     </div>
                   )}
                 </div>

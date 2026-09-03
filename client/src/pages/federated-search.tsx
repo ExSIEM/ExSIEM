@@ -463,7 +463,7 @@ export default function FederatedSearchPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
       <SIEMNavigation title="Federated Search" icon={Globe} />
         <div className="space-y-6 p-6 max-w-7xl mx-auto">
           {/* Header */}

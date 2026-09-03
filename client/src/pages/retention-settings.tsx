@@ -561,14 +561,14 @@ export default function RetentionSettings() {
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     placeholder="e.g., HIPAA Compliant, Standard, etc."
-                    className=""
+                   
                     data-testid="input-policy-name"
                   />
                 </div>
                 <div className="space-y-2">
                   <Label className="text-foreground/80">Compliance Preset</Label>
                   <Select onValueChange={applyCompliancePreset}>
-                    <SelectTrigger className="" data-testid="select-compliance-preset">
+                    <SelectTrigger data-testid="select-compliance-preset">
                       <SelectValue placeholder="Apply preset..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -587,7 +587,7 @@ export default function RetentionSettings() {
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   placeholder="Describe the purpose of this retention policy..."
-                  className=""
+                 
                   data-testid="input-policy-description"
                 />
               </div>
@@ -634,7 +634,7 @@ export default function RetentionSettings() {
                       fallback={90}
                       value={formData.iocRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, iocRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-ioc-retention"
                     />
                   </div>
@@ -648,7 +648,7 @@ export default function RetentionSettings() {
                       fallback={365}
                       value={formData.offenseRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, offenseRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-offense-retention"
                     />
                   </div>
@@ -662,7 +662,7 @@ export default function RetentionSettings() {
                       fallback={90}
                       value={formData.logRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, logRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-log-retention"
                     />
                   </div>
@@ -676,7 +676,7 @@ export default function RetentionSettings() {
                       fallback={180}
                       value={formData.alertRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, alertRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-alert-retention"
                     />
                   </div>
@@ -690,7 +690,7 @@ export default function RetentionSettings() {
                       fallback={730}
                       value={formData.reportRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, reportRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-report-retention"
                     />
                   </div>
@@ -704,7 +704,7 @@ export default function RetentionSettings() {
                       fallback={365}
                       value={formData.aiInsightRetentionDays}
                       onValueChange={(v) => setFormData({ ...formData, aiInsightRetentionDays: v })}
-                      className=""
+                     
                       data-testid="input-ai-retention"
                     />
                   </div>
