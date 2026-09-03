@@ -4681,7 +4681,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 395;    // may only grow
+  const FIXED_FLOOR = 403;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -4913,6 +4913,18 @@ const covered = new Set<string>();
     return undefined;
   };
   const HIGH = /^(?:critical|fatal|emergency|severe|high)$/i;
+  // …and `warn` was a blind spot. The scan flagged only info and debug, so a
+  // record stating CRITICAL and filed as `warn` passed — which is the boundary
+  // that decides whether anyone is paged, and it is where New Relic's critical
+  // incidents and FortiGate's critical IPS drops both sat. Measured before
+  // tightening: of 29 corpus records stating critical, exactly one was filed
+  // below error, so this is an outlier and not a convention.
+  //
+  // `high` is deliberately NOT included in that stricter half. Twenty-five
+  // parsers map a stated `high` to warn, which is a convention this scan has no
+  // standing to overturn on its own reading; only the top of the scale is
+  // adjudicated here.
+  const CRITICAL = /^(?:critical|fatal|emergency|severe)$/i;
   let probed = 0;
   const offenders = new Map<string, string>();
   for (const l of jsonLines) {
@@ -4925,6 +4937,7 @@ const covered = new Set<string>();
     probed++;
     const lvl = String(r?.level ?? "info");
     if (lvl === "info" || lvl === "debug") offenders.set(pu, `${said}->${lvl}`);
+    else if (lvl !== "error" && CRITICAL.test(said)) offenders.set(pu, `${said}->${lvl}`);
   }
   // Vacuity guard: a scan that probed nothing passes for the wrong reason.
   ok(probed >= 20,
@@ -10085,6 +10098,79 @@ const covered = new Set<string>();
     ok(offenders.length === 0,
       `3dr: no parser files a sentence in the verdict column (${[...new Set(offenders)].slice(0, 6).join(", ")})`);
   }
+}
+
+// ── 3ds. What was detected ──────────────────────────────────────────────────
+// A detection record's whole content is WHAT was detected: the IPS signature,
+// the malware family, the rule that fired. Five parsers dropped that value
+// entirely, so the row said something happened and never what, and no rule
+// keyed on a family or a signature could match. Found by checking every
+// corpus record's detection-name keys against the parser's message and fields.
+{
+  const fg = parseLogLine(JSON.stringify({
+    date: "2024-05-02", time: "14:22:11", tz: "+0000", eventtime: 1714659731443210123,
+    logid: "0419016384", type: "utm", subtype: "ips", level: "alert", devname: "FG100F-EDGE",
+    srcip: "203.0.113.77", dstip: "10.4.0.21", dstport: 443, action: "dropped",
+    attack: "SQL.Injection", policyid: 12, severity: "critical" }));
+  ok(/attack=SQL\.Injection/.test(String(fg?.message)),
+    `3ds: an IPS record names what it dropped the connection FOR (got ${JSON.stringify(fg?.message)})`);
+  ok(fg?.level === "error",
+    `3ds: …and a device-stated critical is not filed as warn by a verb list (got ${fg?.level})`);
+  // `proto ?? 0` then String(0) fed safeProto IP protocol number 0 — HOPOPT.
+  ok(fg?.protocol === undefined,
+    `3ds: a record with no proto asserts no transport (got ${JSON.stringify(fg?.protocol)})`);
+  const fgProto = parseLogLine(JSON.stringify({
+    logid: "0000000013", type: "traffic", subtype: "forward", devname: "FG100F-EDGE",
+    srcip: "10.1.1.5", dstip: "10.2.2.6", dstport: 443, proto: 6, action: "accept" }));
+  ok(fgProto?.protocol === "tcp",
+    `3ds: …and a record that states one still gets it (got ${JSON.stringify(fgProto?.protocol)})`);
+
+  const amp = parseLogLine(JSON.stringify({
+    date: "2026-08-08T14:22:31+00:00", event_type: "Threat Quarantined",
+    computer: { hostname: "FIN-WS-2214.corp.example", ip_addresses: ["10.44.2.117"] },
+    threat_name: "W32.Ransom.Conti", file: { file_name: "invoice_scan.exe" } }));
+  ok(/W32\.Ransom\.Conti/.test(String(amp?.message)),
+    `3ds: the malware FAMILY survives alongside the file (got ${JSON.stringify(amp?.message)})`);
+  ok(/invoice_scan\.exe/.test(String(amp?.message)),
+    `3ds: …and the file alongside the family (got ${JSON.stringify(amp?.message)})`);
+
+  const s1fw = parseLogLine(JSON.stringify({
+    eventType: "firewallControl", agentComputerName: "S1-EP-40", agentIpV4: "10.12.13.14",
+    ruleName: "Block outbound RDP", sourceIp: "10.12.13.14", destinationIp: "45.83.64.9",
+    destinationPort: 3389, action: "blocked", protocol: "TCP" }));
+  ok(/Block outbound RDP/.test(String(s1fw?.message)),
+    `3ds: a firewall-control event names its rule (got ${JSON.stringify(s1fw?.message)})`);
+  ok(!/^threat\b/.test(String(s1fw?.message)),
+    `3ds: …and a blocked connection is not labelled a threat detection (got ${JSON.stringify(s1fw?.message)})`);
+  // A real threat export must keep its own composition.
+  const s1thr = parseLogLine(JSON.stringify({
+    threatInfo: { threatName: "mimikatz.exe", classification: "Malware",
+                  mitigationStatus: "not_mitigated", filePath: "C:\\Users\\a\\mimikatz.exe" },
+    agentRealtimeInfo: { agentComputerName: "S1-EP-12", agentIpV4: "10.12.13.15" } }));
+  ok(/mimikatz\.exe/.test(String(s1thr?.message)) && /not_mitigated/.test(String(s1thr?.message)),
+    `3ds: …while a threat export is unchanged (got ${JSON.stringify(s1thr?.message)})`);
+
+  // Mimecast's SIEM feed capitalises the keys the policy-log path reads.
+  const mc = parseLogLine(JSON.stringify({
+    datetime: "2026-07-02T14:20:05+0000", aCode: "aBcD1234EfGh5678", acc: "C1A2B3",
+    IP: "192.0.2.55", Dir: "Inbound", MsgId: "<CADn+abc123@mail.example.com>",
+    Subject: "Invoice #4471 past due", headerFrom: "billing@vendor.example",
+    Sender: "billing@vendor.example", Rcpt: "ap@example.com", Act: "Rej",
+    Spam: "true", SpamScore: "9.4", Virus: "false", TlsVersion: "TLSv1.3" }));
+  ok(/Invoice #4471 past due/.test(String(mc?.message)),
+    `3ds: a rejected mail names its subject (got ${JSON.stringify(mc?.message)})`);
+  ok(mc?.user === "billing@vendor.example" && (mc as any)?.fields?.targetUser === "ap@example.com",
+    `3ds: …and both ends of it (got user=${mc?.user} to=${JSON.stringify((mc as any)?.fields?.targetUser)})`);
+  ok(!/subj: ""/.test(String(mc?.message)),
+    `3ds: …with no empty subject asserted (got ${JSON.stringify(mc?.message)})`);
+
+  const nsk = parseLogLine(JSON.stringify({
+    _id: "a1b2c3d4e5f6", timestamp: 1751465000, type: "nspolicy", alert: "yes",
+    alert_name: "DLP-CreditCard", alert_type: "DLP", action: "block", app: "Google Drive",
+    user: "jsmith@example.com", srcip: "10.1.2.3", dstip: "142.250.80.14",
+    url: "drive.google.com/uc?id=abc", policy: "Block-CreditCard-Upload", severity: "high" }));
+  ok(/DLP-CreditCard/.test(String(nsk?.message)),
+    `3ds: a Netskope alert carries its own name, not only the policy (got ${JSON.stringify(nsk?.message)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

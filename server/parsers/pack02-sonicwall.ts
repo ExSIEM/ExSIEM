@@ -377,7 +377,22 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     // and, most of all, whether SentinelOne had actually contained it. A threat
     // sitting at `not_mitigated` and one that was quarantined produced the
     // identical string.
-    message: [threat.threatName || threat.classification || "threat",
+    // A `firewallControl` event carries no threat object, so every branch below
+    // fell through and the message rendered the literal word "threat" plus the
+    // endpoint: "threat on S1-EP-40". The rule that fired, what it did and to
+    // where were all sitting on the record — and, worse, a blocked outbound RDP
+    // connection was labelled a threat detection, which it is not. The typed
+    // columns were already right; only the sentence anyone reads was wrong.
+    message: (obj.eventType === "firewallControl" || (!threat.threatName && !threat.classification && obj.ruleName))
+      ? [`firewall ${obj.action || "event"}`,
+         obj.ruleName ? `rule="${obj.ruleName}"` : "",
+         obj.destinationIp
+           ? `dst=${obj.destinationIp}${obj.destinationPort ? `:${obj.destinationPort}` : ""}` : "",
+         obj.protocol ? `proto=${String(obj.protocol).toLowerCase()}` : "",
+         (obj.agentRealtimeInfo?.agentComputerName || obj.agentComputerName)
+           ? `on ${obj.agentRealtimeInfo?.agentComputerName || obj.agentComputerName}` : ""]
+        .filter(Boolean).join(" ")
+      : [threat.threatName || threat.classification || "threat",
               threat.classification && threat.classification !== threat.threatName
                 ? `classification=${threat.classification}` : "",
               threat.confidenceLevel ? `confidence=${threat.confidenceLevel}` : "",
@@ -439,6 +454,12 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     port: safePort(obj.destinationPort ?? obj.dstPort),
     protocol: safeProto(obj.protocol),
     iocs: extractHashIocs(JSON.stringify(obj)),
+    fields: {
+      ...((obj.ruleName || threat.threatName || threat.classification)
+        ? { findingType: String(obj.ruleName || threat.threatName || threat.classification).slice(0, 128) } : {}),
+      ...(threat.filePath ? { filePath: String(threat.filePath).slice(0, 300) } : {}),
+      ...(threat.mitigationStatus ? { remediationAction: String(threat.mitigationStatus).slice(0, 32) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "sentinelone",
   };
@@ -3558,6 +3579,17 @@ export function parseMimecast(obj: any): NormalizedLog | null {
   const _mcMapped = _mcCode[_mcActRaw.toLowerCase()];
   const _mcVerdict = _mcMapped ?? (_mcActRaw || undefined);
   const _mcBlocked = _mcMapped === "block";
+  // The comment two lines below already says SIEM-feed records use the bare
+  // "IP" key — and the same feed capitalises the rest: Sender, Rcpt, Subject,
+  // SpamScore. Only the lowerCamel policy-log spellings were read, so a receipt
+  // record rendered `verdict=block  →  subj: ""` — no sender, no recipient, an
+  // empty subject asserted as the subject line, and `user` unset on an email
+  // security event. The one shape this parser exists to read was the one it
+  // could not populate.
+  const _mcFrom = String(obj.senderAddress ?? obj.Sender ?? obj.headerFrom ?? "");
+  const _mcTo = String(obj.recipientAddress ?? obj.Rcpt ?? obj.recipient ?? "");
+  const _mcSubj = String(obj.subject ?? obj.Subject ?? "");
+  const _mcSpamScore = obj.SpamScore ?? obj.spamScore ?? obj.spam_score;
   return {
     timestamp: obj.datetime || obj.received ? new Date(obj.datetime || obj.received) : new Date(),
     // `route` is inbound/outbound — a DIRECTION, not a verdict — and it was tested
@@ -3581,13 +3613,19 @@ export function parseMimecast(obj: any): NormalizedLog | null {
               // from `act` rather than `status` — so the line read as an
               // ordinary delivery even to someone looking straight at it.
               !obj.status && _mcVerdict ? `verdict=${_mcVerdict}` : "",
-              `${obj.senderAddress || ""} → ${obj.recipientAddress || ""}`,
-              `subj: "${obj.subject || ""}"`,
+              _mcFrom || _mcTo ? `${_mcFrom} → ${_mcTo}` : "",
+              _mcSubj ? `subj: "${_mcSubj}"` : "",
               obj.attachmentName || obj.attachments ? `attachment=${obj.attachmentName || obj.attachments}` : "",
+              _mcSpamScore ? `spamScore=${_mcSpamScore}` : "",
               obj.policy ? `policy=${obj.policy}` : ""].filter(Boolean).join(" "),
     // SIEM-feed records use the bare "IP" key for the connecting host and
     // carry the verdict in Act (receipt logs) or Action (policy logs).
-    sourceIp: safeIp(obj.senderIP || obj.sourceIP || obj.IP), user: safeUser(obj.senderAddress),
+    sourceIp: safeIp(obj.senderIP || obj.sourceIP || obj.IP), user: safeUser(_mcFrom || undefined),
+    fields: {
+      ...(_mcSubj ? { emailSubject: _mcSubj.slice(0, 300) } : {}),
+      ...(_mcTo ? { targetUser: String(_mcTo).slice(0, 64) } : {}),
+      ...(_mcSpamScore ? { riskScore: String(_mcSpamScore) } : {}),
+    },
     action: _mcVerdict
       || (/reject|held|bounce|block|quarantin/i.test(String(obj.status ?? "")) ? "block"
           : obj.status ? "allow" : undefined),

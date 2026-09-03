@@ -1843,11 +1843,26 @@ export function parseCiscoAMP(obj: any): NormalizedLog | null {
     source: "cisco-amp",
     level: isAlert ? "error" : "info",
     category: "malware",
-    message: `${obj.event_type}: ${obj.file?.file_name || obj.threat_name || obj.detection || ""} on ${obj.computer.hostname}`,
+    // The file name won the `||` chain, so the MALWARE FAMILY was dropped
+    // whenever both were present — which is every real detection. "Threat
+    // Quarantined: invoice_scan.exe" says a file was stopped; the record also
+    // said it was W32.Ransom.Conti, and the family is what a ransomware rule,
+    // a campaign pivot and an analyst all key on. The file name is the
+    // instance; the family is the finding. Both, not either.
+    message: [`${obj.event_type}:`,
+              obj.file?.file_name || "",
+              (obj.threat_name || obj.detection)
+                ? `threat=${obj.threat_name || obj.detection}` : "",
+              `on ${obj.computer.hostname}`].filter(Boolean).join(" "),
     sourceIp: safeIp(ampIp),
     action: isAlert ? "blocked" : "allowed",
     hostname: obj.computer.hostname,
     user: safeUser(obj.user?.username),
+    fields: {
+      ...(obj.file?.file_name ? { fileName: String(obj.file.file_name).slice(0, 300) } : {}),
+      ...((obj.threat_name || obj.detection)
+        ? { findingType: String(obj.threat_name || obj.detection).slice(0, 128) } : {}),
+    },
     iocs: typeof ampSha === "string" && /^[0-9a-f]{64}$/i.test(ampSha) ? [`sha256:${ampSha.toLowerCase()}`] : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-amp",
@@ -2473,7 +2488,19 @@ export function parseNetskope(obj: any): NormalizedLog | null {
               obj.url ? `via ${obj.url}` : "",
               obj.dlp_rule || obj.dlp_profile ? `dlp=${obj.dlp_rule || obj.dlp_profile}` : "",
               obj.malware_name ? `malware=${obj.malware_name}` : "",
+              // The ALERT'S OWN NAME — "DLP-CreditCard" — is what the Netskope
+              // console, its dashboards and any rule written against the tenant
+              // refer to, and it reached nothing. The policy that enforced it is
+              // a different string ("Block-CreditCard-Upload") and was no
+              // substitute.
+              obj.alert_name ? `alert=${obj.alert_name}` : "",
               obj.policy ? `policy=${obj.policy}` : ""].filter(Boolean).join(" "),
+    fields: {
+      ...(obj.alert_name || obj.alert_type
+        ? { findingType: String(obj.alert_name || obj.alert_type).slice(0, 128) } : {}),
+      ...(obj.severity ? { vendorSeverity: String(obj.severity).slice(0, 16) } : {}),
+      ...(obj.object ? { fileName: String(obj.object).slice(0, 300) } : {}),
+    },
     sourceIp: safeIp(obj.srcip),
     destinationIp: safeIp(obj.dstip),
     user: safeUser(obj.user),

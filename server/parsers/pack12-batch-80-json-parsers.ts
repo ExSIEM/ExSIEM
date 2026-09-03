@@ -2837,8 +2837,33 @@ export function parseFortiGateJson(obj: any): NormalizedLog | null {
   const dstPort = obj.dstport ?? obj.dst_port ?? 0;
   const proto = obj.proto ?? obj.protocol ?? 0;
   const policy = obj.policyname ?? obj.policy_name ?? obj.policyid ?? "";
-  const protoName = proto === 6 ? "tcp" : proto === 17 ? "udp" : proto === 1 ? "icmp" : String(proto);
-  const lvl: "error" | "warn" | "info" = /deny|block|drop|virus|attack/i.test(String(action) + String(subtype)) ? "warn" : "info";
+  // `proto ?? 0` then String(0) handed safeProto the IP protocol NUMBER 0,
+  // which is HOPOPT — so every FortiGate record that omits `proto` (UTM/IPS
+  // records routinely do) asserted an IPv6 hop-by-hop extension header as its
+  // transport. A fabricated protocol is worse than none: it is a value a
+  // protocol filter will group and count.
+  const protoRaw = obj.proto ?? obj.protocol;
+  const protoName = protoRaw === undefined || protoRaw === null || protoRaw === ""
+    ? undefined
+    : protoRaw === 6 ? "tcp" : protoRaw === 17 ? "udp" : protoRaw === 1 ? "icmp" : String(protoRaw);
+  // The signature is the finding. `attack: "SQL.Injection"` reached nothing, so
+  // an IPS record said a connection was dropped and never what it was dropped
+  // FOR, and no rule keyed on an attack name could match.
+  const attack = obj.attack ?? obj.attackname ?? obj.attack_name ?? obj.virus ?? obj.appname;
+  // `level` came only from a verb list while the record states its severity
+  // TWICE — FortiOS's own `level` (emergency…debug) and `severity`. A dropped
+  // SQL injection graded `critical` by the device arrived as `warn`, because
+  // "dropped" is all the heuristic looked at. Take the worse of the two: the
+  // heuristic may still raise a record the vendor called informational, but a
+  // stated critical can no longer be filed below it.
+  const fgSev = String(obj.severity ?? "") + " " + String(obj.level ?? "");
+  const heuristic: "error" | "warn" | "info" =
+    /deny|block|drop|virus|attack/i.test(String(action) + String(subtype)) ? "warn" : "info";
+  const lvl: "error" | "warn" | "info" =
+    /\b(?:critical|emergency|alert|fatal)\b/i.test(fgSev) ? "error"
+    : /\b(?:error|high)\b/i.test(fgSev) ? "error"
+    : /\b(?:warning|warn|medium)\b/i.test(fgSev) ? "warn"
+    : heuristic;
   return {
     // FortiOS JSON syslog NEVER emits a `timestamp` key. It emits
     // `eventtime` (epoch, nanoseconds on 6.2+ and seconds on older builds) plus
@@ -2868,12 +2893,25 @@ export function parseFortiGateJson(obj: any): NormalizedLog | null {
     source: "fortigate",
     level: lvl,
     category: "network",
-    message: `FortiGate ${logType}/${subtype} action=${action} src=${srcIp} dst=${dstIp}:${dstPort} policy=${policy} dev=${devname}`,
+    message: [`FortiGate ${logType}/${subtype}`,
+              attack ? `attack=${attack}` : "",
+              obj.severity ? `severity=${obj.severity}` : "",
+              action ? `action=${action}` : "",
+              srcIp ? `src=${srcIp}` : "",
+              dstIp ? `dst=${dstIp}${Number(dstPort) ? `:${dstPort}` : ""}` : "",
+              policy ? `policy=${policy}` : "",
+              devname ? `dev=${devname}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(String(srcIp)),
     destinationIp: safeIp(String(dstIp)),
     port: safePort(Number(dstPort) || undefined),
-    protocol: safeProto(protoName),
+    protocol: protoName ? safeProto(protoName) : undefined,
     action: String(action),
+    fields: {
+      ...(attack ? { findingType: String(attack).slice(0, 128) } : {}),
+      ...(obj.severity ? { vendorSeverity: String(obj.severity).slice(0, 16) } : {}),
+      ...(obj.attackid !== undefined && obj.attackid !== null
+        ? { signatureId: String(obj.attackid).slice(0, 32) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseFortiGateJson",
   };
