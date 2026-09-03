@@ -2560,6 +2560,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "outcome-column-held-lifecycle-states-across-nine-parsers",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "outcome-column-held-remediation-verbs",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "thirty-five-parsers-filed-the-machine-name-as-the-product",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-json-and-text-shapes-named-different-sources",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "orca-outcome-assertion-could-pass-vacuously",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

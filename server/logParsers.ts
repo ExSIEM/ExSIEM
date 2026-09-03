@@ -18,7 +18,7 @@
 
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _msgOrSummary, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
-  normalizeAction, normalizeLevel, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+  normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS,
 } from "./parsers/common";
 import {
@@ -13825,6 +13825,11 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // Stump Industries, LLC
     const extracted = _extractDetectionFields(line || result.rawLine || "", result.message ?? "");
     if (extracted) result.fields = result.fields ? { ...extracted, ...result.fields } : extracted;
+    // …then route a lifecycle state or a remediation verb out of `outcome` and
+    // into the key that means it. See normalizeOutcomeFields: nine parsers had
+    // filed one of those there, so `outcome=failure` skipped every unresolved
+    // finding and the column could not be grouped.
+    result.fields = normalizeOutcomeFields(result.fields);
   }
   return result;
 }

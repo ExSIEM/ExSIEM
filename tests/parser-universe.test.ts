@@ -45,6 +45,7 @@ import { parseLogLine } from "../server/logParsers";
 import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseClarotyDragosSyslog } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall";
+import { normalizeOutcomeFields } from "../server/parsers/common";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -3696,7 +3697,10 @@ const covered = new Set<string>();
   const dismissed: any = parseLogLine(mdfc({ status: "Dismissed" }));
   // The distinction that matters — a dismissed alert must not read like a live
   // one — is carried by the disposition field, not by a fabricated verdict.
-  ok(String(dismissed?.fields?.outcome) !== String(live?.fields?.outcome),
+  // The disposition now lands in `findingState`: a lifecycle state is not an
+  // outcome, and `outcome` was skipping every unresolved finding while it held
+  // one. The distinction this asserts is unchanged — read it where it lives.
+  ok(String(dismissed?.fields?.findingState) !== String(live?.fields?.findingState),
     `3ai: a dismissed alert does not read like a live one ` +
     `(dismissed=${dismissed?.fields?.outcome} live=${live?.fields?.outcome})`);
 
@@ -4681,7 +4685,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 403;    // may only grow
+  const FIXED_FLOOR = 408;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7623,7 +7627,8 @@ const covered = new Set<string>();
   // and that is a different record. A risk event type is not a verdict.
   ok(!entra?.action || /^(?:allow|block)$/.test(String(entra.action)),
     `3cq: a risk event type is not a verdict (got ${entra?.action})`);
-  ok(entra?.fields?.findingType === "unfamiliarFeatures" && entra?.fields?.outcome === "atRisk",
+  // `atRisk` is a risk STATE, so it is in `findingState` rather than `outcome`.
+  ok(entra?.fields?.findingType === "unfamiliarFeatures" && entra?.fields?.findingState === "atRisk",
     `3cq: the risk type and state are columns (got ${JSON.stringify(entra?.fields)})`);
   ok(!/=\?/.test(String(entra?.message)),
     `3cq: no "?" fillers stand in for absent fields (got ${entra?.message})`);
@@ -8853,7 +8858,9 @@ const covered = new Set<string>();
     + "Detection User: CONTOSO\\jdoe Action: Quarantine");
   ok(defSyslog?.fields?.threatName === "Trojan:Win32/Wacatac.B!ml",
     `3dc: the syslog shape names the malware family too (got ${JSON.stringify(defSyslog?.fields)})`);
-  ok(defSyslog?.fields?.vendorSeverity === "Severe" && defSyslog?.fields?.outcome === "Quarantine"
+  // Quarantine is what Defender DID about it — a remediation verb, not an
+  // outcome — so it is in `remediationAction`.
+  ok(defSyslog?.fields?.vendorSeverity === "Severe" && defSyslog?.fields?.remediationAction === "Quarantine"
      && /update\.exe/.test(String(defSyslog?.fields?.filePath)),
     `3dc: …with the severity, the action taken and the file (got ${JSON.stringify(defSyslog?.fields)})`);
   // `Action:`, `Path:` and `Severity:` are far too generic to read off an
@@ -10171,6 +10178,162 @@ const covered = new Set<string>();
     url: "drive.google.com/uc?id=abc", policy: "Block-CreditCard-Upload", severity: "high" }));
   ok(/DLP-CreditCard/.test(String(nsk?.message)),
     `3ds: a Netskope alert carries its own name, not only the policy (got ${JSON.stringify(nsk?.message)})`);
+}
+
+// ── 3dt. Two canonical columns holding something else ───────────────────────
+// `fields.outcome` answers one question — did this succeed or fail — and
+// `source` names the PRODUCT. Both had other things filed in them, and in both
+// cases the effect is the same: the column stops being groupable, so the
+// cross-vendor query it exists for silently returns the wrong set.
+{
+  // Measured across the corpus, `outcome` held FOURTEEN distinct values. 197
+  // records used success/failure; the rest filed a LIFECYCLE STATE ("open",
+  // "New", "ACTIVE", "atRisk", "FINISHED") or a REMEDIATION VERB ("Quarantine",
+  // "Remove"). A finding that is open has no outcome yet — that is what open
+  // means — so `outcome=failure` silently skipped every unresolved finding.
+  // A record that actually reaches a parser — no `if (fields)` guard, which
+  // would let this pass vacuously the moment the record stopped being claimed.
+  const gscc: any = parseLogLine(JSON.stringify({
+    finding: { name: "organizations/1/sources/2/findings/3", state: "ACTIVE",
+               category: "PUBLIC_BUCKET_ACL", severity: "HIGH",
+               resourceName: "//storage.googleapis.com/prod-bucket",
+               eventTime: "2026-08-01T00:00:00Z" },
+    notificationConfigName: "organizations/1/notificationConfigs/scc" }));
+  ok(gscc?.parserUsed === "gcp-scc-json",
+    `3dt: the SCC record reaches its parser (got ${gscc?.parserUsed})`);
+  ok(gscc?.fields?.outcome === undefined,
+    `3dt: a lifecycle state is not an outcome (got ${JSON.stringify(gscc?.fields?.outcome)})`);
+  ok(String(gscc?.fields?.findingState ?? "") === "ACTIVE",
+    `3dt: …it is a finding state (got ${JSON.stringify(gscc?.fields?.findingState)})`);
+  // The routing is done at the one place every parser's fields pass through, so
+  // exercise the helper directly too — a parser that files one tomorrow is
+  // covered without a new assertion.
+  ok(normalizeOutcomeFields({ outcome: "atRisk" })?.findingState === "atRisk"
+     && normalizeOutcomeFields({ outcome: "atRisk" })?.outcome === undefined,
+    `3dt: a risk state routes to findingState`);
+  ok(normalizeOutcomeFields({ outcome: "Quarantine" })?.remediationAction === "Quarantine"
+     && normalizeOutcomeFields({ outcome: "Quarantine" })?.outcome === undefined,
+    `3dt: a remediation verb routes to remediationAction`);
+  ok(normalizeOutcomeFields({ outcome: "failure" })?.outcome === "failure"
+     && normalizeOutcomeFields({ outcome: "success" })?.outcome === "success",
+    `3dt: …and a real outcome is untouched`);
+  // `blocked` stays put: whether a blocked request is a success (the control
+  // worked) or a failure (the request did not complete) depends on whose
+  // outcome is asked about, and the record does not say.
+  ok(normalizeOutcomeFields({ outcome: "blocked" })?.outcome === "blocked",
+    `3dt: …as is a verdict the record does not resolve either way`);
+  // A key the parser set itself is never overwritten.
+  ok(normalizeOutcomeFields({ outcome: "open", findingState: "REOPENED" })?.findingState === "REOPENED",
+    `3dt: …and a state the parser already stated wins`);
+
+  // `source` is the PRODUCT column — 22 shipped rules read it ("source contains
+  // amazonaws.com", "source regex (GitHub|GitLab|Bitbucket)"). Thirty-five
+  // sites preferred the MACHINE NAME over it, each written as
+  // `source: computer ?? "windows"` — the fallback already saying what belongs
+  // there. Every endpoint became its own source, so the column stopped
+  // identifying the product and no source-keyed rule could match.
+  const sysJson = parseLogLine(JSON.stringify({
+    EventID: 1, Channel: "Microsoft-Windows-Sysmon/Operational", Computer: "FIN-WS-2214",
+    Image: "C:\\Users\\amcguire\\Downloads\\invoice_scan.exe", CommandLine: "invoice_scan.exe -q",
+    ParentImage: "C:\\Windows\\explorer.exe", User: "CORP\\amcguire",
+    UtcTime: "2026-08-08 14:22:31.123" }));
+  ok(sysJson?.source !== "FIN-WS-2214",
+    `3dt: a Sysmon JSON record's source is the product, not the machine (got ${JSON.stringify(sysJson?.source)})`);
+  ok(sysJson?.hostname === "FIN-WS-2214",
+    `3dt: …and the machine is still the hostname (got ${JSON.stringify(sysJson?.hostname)})`);
+  // Its text sibling always got this right; the two must now agree.
+  const sysText = parseLogLine(
+    "<13>Aug  9 14:22:31 WKS-01 Microsoft-Windows-Sysmon[1234]: Event ID: 1 "
+    + 'Image: C:\\Windows\\System32\\cmd.exe CommandLine: "cmd /c whoami" User: CORP\\amcguire '
+    + "ProcessGuid: {aaa} ParentImage: C:\\Windows\\explorer.exe");
+  ok(String(sysJson?.source ?? "").includes("sysmon") && String(sysText?.source ?? "").includes("sysmon"),
+    `3dt: …and both Sysmon shapes name the same product ` +
+    `(json=${JSON.stringify(sysJson?.source)} text=${JSON.stringify(sysText?.source)})`);
+
+  // The class. `authlog` and `gelf` are the adjudicated exceptions: both carry
+  // a SYSLOG/GELF transport host in `source`, there is no `?? "<product>"`
+  // fallback stating otherwise, and naming the sending host is a defensible
+  // reading for a transport rather than a product. They are named here so the
+  // exception is a decision on the record and not a hole.
+  {
+    const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+    // barracuda-waf is the third: the appliance's syslog host name IS the
+    // product name, so source and hostname coincide legitimately.
+    const ADJUDICATED = new Set(["authlog", "gelf", "barracuda-waf"]);
+    const offenders = new Set<string>();
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+      for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+        const line = typeof c === "string" ? c : c?.line;
+        if (typeof line !== "string") continue;
+        let r: any; try { r = parseLogLine(line); } catch { continue; }
+        const s = String(r?.source ?? ""), h = String(r?.hostname ?? "");
+        if (!s || !h || s !== h) continue;
+        if (ADJUDICATED.has(String(r?.parserUsed))) continue;
+        offenders.add(`${r?.parserUsed}: ${s}`);
+      }
+    }
+    ok(offenders.size === 0,
+      `3dt: no parser files the machine name as the product (${[...offenders].slice(0, 6).join(", ")})`);
+  }
+
+  // The outcome class itself. Measured at 14 distinct values before this fix;
+  // the vocabulary below is what survives, and anything else is a lifecycle
+  // state or a verb that belongs in another key. This is the assertion that
+  // keeps all nine parsers fixed and catches the tenth.
+  {
+    const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+    const OK = /^(?:success|failure|failed|error|blocked)$/i;
+    const bad = new Set<string>();
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+      for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+        const line = typeof c === "string" ? c : c?.line;
+        if (typeof line !== "string") continue;
+        // Guard-probe fixtures fill every string field with "v1"/"X1", which
+        // produces values like "okx1" that describe nothing real.
+        if (/"v1"|=v1\b|X1"/.test(line) || /^gen-/.test(String((c as any)?.label ?? ""))) continue;
+        let r: any; try { r = parseLogLine(line); } catch { continue; }
+        const o = r?.fields?.outcome;
+        if (typeof o !== "string" || !o) continue;
+        if (OK.test(o)) continue;
+        bad.add(`${r?.parserUsed}: ${o}`);
+      }
+    }
+    ok(bad.size === 0,
+      `3dt: fields.outcome holds only an outcome (${[...bad].slice(0, 8).join(", ")})`);
+  }
+
+  // Thirty-five sites shared the shape `source: <host> ?? "<product>"`, and only
+  // sixteen of the parsers holding them are reached by a corpus record — so the
+  // behavioural check above cannot see the other nineteen, and reverting the
+  // file that holds them left this gate green. Read the source instead: the
+  // pattern itself is the defect, because the fallback literal is by
+  // construction the product name and the left operand is by construction not.
+  {
+    const dir = path.join(process.cwd(), "server/parsers");
+    const PAT = /^\s*source: [A-Za-z_][A-Za-z0-9_.]* (?:\?\?|\|\|) "[^"]+",\s*$/;
+    const hits: string[] = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".ts")) continue;
+      const src = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
+      src.forEach((l, i) => { if (PAT.test(l)) hits.push(`${f}:${i + 1} ${l.trim()}`); });
+    }
+    // CloudTrail's `obj.eventSource` ("s3.amazonaws.com") and GCP's
+    // `payload.serviceName` ARE product identifiers — they are what the shipped
+    // `source contains "amazonaws.com"` rules match on — so the left operand
+    // naming a service, not a machine, is the whole distinction. Those use
+    // `||` with a service field and are listed here by name rather than by a
+    // pattern that cannot tell them apart.
+    const OK = /obj\.eventSource|payload\.serviceName|obj\.product|obj\.source|\bsrc\b/;
+    const bad2 = hits.filter(h => !OK.test(h));
+    ok(bad2.length === 0,
+      `3dt: no parser prefers a machine name over its product name (${bad2.slice(0, 4).join(" | ")})`);
+    ok(hits.length >= 4,
+      `3dt: the source scan actually ran (${hits.length} \`source: x ?? "y"\` sites seen)`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

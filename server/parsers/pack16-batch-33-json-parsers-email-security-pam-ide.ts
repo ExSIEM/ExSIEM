@@ -1360,7 +1360,12 @@ export function parseNXLogWindowsEvent(obj: any): NormalizedLog | null {
          desc: typeof obj.Message === "string" && obj.Message ? obj.Message.slice(0, 200) : `Windows Event ${eidStr}` };
   return {
     timestamp: obj.EventTime ? new Date(obj.EventTime) : new Date(),
-    source: computer ?? "windows",
+    // `source` is the PRODUCT column: 22 shipped rules read it, and every
+    // per-vendor aggregation groups by it. Preferring the machine name gave
+    // every endpoint its own source, so the column stopped identifying the
+    // product and no source-keyed rule could match. The `?? "windows"` fallback
+    // already said what belongs here. The host is emitted as `hostname`.
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
@@ -1395,7 +1400,7 @@ export function parseElasticAgentWindowsEvent(obj: any): NormalizedLog | null {
          desc: typeof obj.Message === "string" && obj.Message ? obj.Message.slice(0, 200) : `Windows Event ${eidStr}` };
   return {
     timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
@@ -1431,7 +1436,9 @@ export function parseMicrosoftSentinelSecurityEvent(obj: any): NormalizedLog | n
   const desc = evt.desc || obj.Activity?.replace(/^\d+ - /, "") || `Windows Event ${eidStr}`;
   return {
     timestamp: obj.TimeGenerated ? new Date(obj.TimeGenerated) : new Date(),
-    source: computer,
+    // The machine name, not the product — the same swap as the 34 sites in this
+    // batch. It is emitted as `hostname` five lines below, where it already was.
+    source: "azure-sentinel",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${obj.EventID}] ${desc}${account ? ` — account=${account}` : ""}${logonType ? ` logonType=${logonType}` : ""}`,
@@ -1461,7 +1468,7 @@ export function parseWindowsDefenderJson(obj: any): NormalizedLog | null {
   const level: "error" | "warn" | "info" = /severe|high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
     timestamp: obj.DetectionTime ? new Date(obj.DetectionTime) : new Date(),
-    source: computer ?? "windows-defender",
+    source: "windows-defender",
     level,
     category: "endpoint",
     message: `Windows Defender: ${threatName} [${severity}] → ${action}${path ? ` path=${path}` : ""}`,
@@ -1491,7 +1498,7 @@ export function parseWindowsRDPEvent(obj: any): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: `RDP Event ${eidStr}` };
   return {
     timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
-    source: computer ?? "windows-rdp",
+    source: "windows-rdp",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${user ? ` — user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
@@ -1526,7 +1533,7 @@ export function parseWindowsServiceEvent(obj: any): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "persistence", desc: `Windows Service Event ${eidStr}` };
   return {
     timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc} — service=${serviceName}${serviceFile ? ` file=${serviceFile}` : ""}${serviceType ? ` type=${serviceType}` : ""}${startType ? ` start=${startType}` : ""}${user ? ` by=${user}` : ""}`,
@@ -1574,7 +1581,7 @@ export function parseWindowsScheduledTaskEvent(obj: any): NormalizedLog | null {
     ? taskContent.match(/<(LogonTrigger|BootTrigger|TimeTrigger|CalendarTrigger|EventTrigger|IdleTrigger|RegistrationTrigger)\b/i)?.[1] : undefined;
   return {
     timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: isSuspicious ? "error" : evt.level,
     category: evt.category,
     message: [`[EventID ${eid}] ${evt.desc} — task=${taskName}`,
@@ -1611,7 +1618,7 @@ export function parseWindowsGPOEvent(obj: any): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "policy_change", desc: `GPO Event ${eidStr}` };
   return {
     timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${gpoList ? ` — gpo=${gpoList}` : ""}${errorCode ? ` error=${errorCode}` : ""}${user ? ` user=${user}` : ""}`,
@@ -4099,7 +4106,7 @@ export function parseWindowsSecurityAuditJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.TimeCreated ?? obj?.EventTime ?? obj?.["@timestamp"]
       ? new Date(obj.TimeCreated ?? obj.EventTime ?? obj["@timestamp"]) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level,
     category: evt.category,
     message: [`[EventID ${eidStr}] ${evt.desc}`,

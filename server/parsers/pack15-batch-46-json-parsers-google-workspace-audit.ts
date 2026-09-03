@@ -892,7 +892,12 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
     : (image ?? targetImg ?? queryName ?? destIp ?? "?");
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: computer ?? "sysmon",
+    // `source` is the PRODUCT column: 22 shipped rules read it, and every
+    // per-vendor aggregation groups by it. Preferring the machine name gave
+    // every endpoint its own source, so the column stopped identifying the
+    // product and no source-keyed rule could match. The `?? "sysmon"` fallback
+    // already said what belongs here. The host is emitted as `hostname`.
+    source: "sysmon",
     level: (eidStr === "10" && isLsass) ? "error" : isShell && eidStr === "1" ? "warn" : evtInfo.level,
     category: "endpoint",
     // The COMMAND LINE was extracted at the top of this function and then never
@@ -960,7 +965,7 @@ export function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
   const isEncoded = /[A-Za-z0-9+/]{20,}={0,2}/.test(scriptText ?? "") && /frombase64|encodedcommand/i.test(scriptText ?? "");
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: computer ?? "powershell",
+    source: "powershell",
     level: isSuspicious ? "error" : eidStr === "4104" ? "warn" : "info",
     category: "endpoint",
     // Three defects in one template.
@@ -1054,7 +1059,7 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
   const ltStr = logonType ? (logonTypeMap[String(logonType)] ?? String(logonType)) : "?";
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: computer ?? "windows-security",
+    source: "windows-security",
     level: eidStr === "4625" || eidStr === "4649" ? "warn" : evt.level,
     category: evt.category,
     // Status / SubStatus are the codes that say WHY a 4625 failed, and they are
@@ -1130,7 +1135,7 @@ export function parseWindowsProcessCreateJson(obj: any): NormalizedLog | null {
   const isParentSuspicious = /office|winword|excel|outlook|iexplore|chrome|firefox/i.test(parentName ?? "");
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: computer ?? "windows-security",
+    source: "windows-security",
     level: (isSuspicious && isParentSuspicious) ? "error" : isSuspicious ? "warn" : "info",
     category: "process",
     message: `[EID 4688] Process Create: ${procName} parent=${parentName ?? "?"} user=${fullUser ?? "?"}${cmdLine ? " cmd=" + cmdLine.slice(0, 80) + (cmdLine.length > 80 ? "..." : "") : ""}`,
@@ -1184,7 +1189,7 @@ export function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: `Kerberos event ${eidStr}` };
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: computer ?? "windows-kerberos",
+    source: "windows-kerberos",
     level: (isWeak || isFail) ? "warn" : evt.level,
     category: "authentication",
     // Both encryption-type vocabularies, deliberately. Translating 0x17 to
@@ -1224,7 +1229,7 @@ export function parseWindowsWMIPersistenceJson(obj: any): NormalizedLog | null {
   };
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: computer ?? "windows-sysmon",
+    source: "windows-sysmon",
     level: "error",
     category: "persistence",
     message: `Sysmon [EID ${eidStr}] ${evtMap[eidStr] ?? "WMI event"}: name=${filterName ?? "?"} ns=${evtNamespace ?? "?"} query=${(query ?? consumer ?? "").slice(0, 80)}`,

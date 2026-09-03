@@ -2024,7 +2024,10 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
 
   return {
     timestamp: winTs,
-    source: computer || "windows",
+    // Same as the 33 sites above: the machine name was preferred over the
+    // product, so every endpoint became its own `source`. The `|| "windows"`
+    // fallback already said what belongs here; the host stays in `hostname`.
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: winMessage,

@@ -1548,7 +1548,12 @@ export function parseWindowsCredentialAccess(line: string): NormalizedLog | null
   const isDcSync = eid === "4662" && DCSYNC_GUIDS.test(line);
   return {
     timestamp: credTime && !isNaN(new Date(credTime).getTime()) ? new Date(credTime) : new Date(),
-    source: hostname ?? "windows-security",
+    // `source` is the PRODUCT column: 22 shipped rules read it, and every
+    // per-vendor aggregation groups by it. Preferring the machine name gave
+    // every endpoint its own source, so the column stopped identifying the
+    // product and no source-keyed rule could match. The `?? "windows-security"` fallback
+    // already said what belongs here. The host is emitted as `hostname`.
+    source: "windows-security",
     level: "error",
     category: "credential_access",
     message: `Windows CredAccess [EID ${eid}]: ${
@@ -1658,7 +1663,7 @@ export function parseWindowsPersistence(line: string): NormalizedLog | null {
     persistPayload ? `${persistHeader} path=${_iocSweepText(persistPayload)}` : persistHeader);
   return {
     timestamp: new Date(),
-    source: hostname ?? "windows-security",
+    source: "windows-security",
     level: isSuspicious ? "error" : "warn",
     category: "persistence",
     message: `${persistHeader}${imagePath ? " path=" + imagePath.slice(0, 60) : ""}${
@@ -3549,7 +3554,7 @@ export function parseOracleDBAudit(line: string): NormalizedLog | null {
   const isFailed = returnCode && returnCode !== "0";
   return {
     timestamp: new Date(),
-    source: hostName ?? "oracle-db",
+    source: "oracle-db",
     level: isFailed ? "warn" : "info",
     category: "database",
     message: `Oracle Audit [${auditType ?? "?"}]: ${action ?? "?"} on ${objectName ?? "?"} by ${dbUser ?? "?"}${osUser ? ` (os=${osUser})` : ""}${returnCode ? ` rc=${returnCode}` : ""}`,
@@ -3601,7 +3606,7 @@ export function parseWindowsPowerShell(line: string): NormalizedLog | null {
   const isSuspicious = scriptBlock && /invoke-expression|iex\s|download|net\.webclient|start-process.*bypass|encodedcommand|-enc\s|mimikatz|sekurlsa|invoke-mimikatz|get-credential|add-type.*dll|reflection\.assembly|bypass.*executionpolicy/i.test(scriptBlock);
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: isSuspicious ? "error" : "warn",
     category: "process",
     message: `[EventID ${eid}] PowerShell script block${path ? ` path=${path}` : ""}${scriptBlock ? ` script=${scriptBlock.substring(0, 100)}` : ""}${isSuspicious ? " [SUSPICIOUS]" : ""}`,
@@ -3631,7 +3636,7 @@ export function parseWindowsAMSI(line: string): NormalizedLog | null {
   const isBlocked = scanResult === "1";
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: isBlocked ? "error" : "warn",
     category: "endpoint",
     message: `[EventID ${eid}] AMSI detection: ${contentName ?? "unknown"} result=${scanResult ?? "?"} provider=${provider ?? "?"}`,
@@ -3661,7 +3666,7 @@ export function parseWindowsAppLocker(line: string): NormalizedLog | null {
   const isBlocked = [8004, 8007, 8025].includes(eid);
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: isBlocked ? "warn" : "info",
     category: "process",
     message: `[EventID ${eid}] AppLocker ${isBlocked ? "BLOCKED" : "audited"}: ${filePath ?? fqbn ?? "?"} policy=${policyName ?? "?"} user=${user ?? "?"}`,
@@ -3692,7 +3697,7 @@ export function parseWindowsBitLocker(line: string): NormalizedLog | null {
   const isAlert = [768, 769, 779, 780].includes(eid);
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: isAlert ? "warn" : "info",
     category: "system",
     message: `[EventID ${eid}] BitLocker event${volume ? ` volume=${volume}` : ""}${keyProtector ? ` protector=${keyProtector}` : ""}`,
@@ -3722,7 +3727,7 @@ export function parseWindowsWMI(line: string): NormalizedLog | null {
   const isPersist = [19, 20, 21, 5861].includes(eid);
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: isPersist ? "error" : "warn",
     category: isPersist ? "persistence" : "system",
     message: `[EventID ${eid}] WMI ${isPersist ? "subscription (PERSISTENCE)" : "activity"}${namespace ? ` ns=${namespace}` : ""}${consumer ? ` consumer=${consumer}` : ""}${query ? ` query=${query.substring(0, 80)}` : ""}`,
@@ -3746,7 +3751,7 @@ export function parseSCCM(line: string): NormalizedLog | null {
   const level: "error" | "warn" | "info" = /error|critical/i.test(severity ?? "") ? "error" : /warn/i.test(severity ?? "") ? "warn" : "info";
   return {
     timestamp: new Date(),
-    source: computer ?? "sccm",
+    source: "sccm",
     level,
     category: "system",
     message: `SCCM: ${deploymentId ?? packageId ?? contentId ?? "event"} ${line.substring(0, 100)}`,
@@ -3770,7 +3775,7 @@ export function parseWSUS(line: string): NormalizedLog | null {
   const level: "error" | "warn" | "info" = /error|fail/i.test(severity ?? "") ? "error" : "info";
   return {
     timestamp: new Date(),
-    source: computer ?? "wsus",
+    source: "wsus",
     level,
     category: "system",
     message: `WSUS: ${updateId ? `update=${updateId}` : approved ? `approved=${approved}` : "event"} ${clientId ? `client=${clientId}` : ""}`,
@@ -3797,7 +3802,7 @@ export function parseWindowsRDS(line: string): NormalizedLog | null {
   const evt = eidStr ? WIN_EVENT_MAP[eidStr] : undefined;
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows-rds",
+    source: "windows-rds",
     level: evt?.level ?? "info",
     category: "authentication",
     message: `RDS session${eidStr ? ` [EventID ${eidStr}]` : ""}${account ? ` user=${account}` : ""}${sessionName ? ` session=${sessionName}` : ""}${ipAddr ? ` src=${ipAddr}` : ""}${clientName ? ` client=${clientName}` : ""}`,
@@ -3841,7 +3846,7 @@ export function parseWinSecurityLogon(line: string): NormalizedLog | null {
   const fullUser = domain && userStr ? `${domain}\\${userStr}` : userStr;
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${userStr ? ` — user=${fullUser}` : ""}${logonType ? ` logonType=${logonType}` : ""}${status ? ` status=${status}` : ""}`,
@@ -3877,7 +3882,7 @@ export function parseWinAccountManagement(line: string): NormalizedLog | null {
   const targetDisplay = targetDomain ? `${targetDomain}\\${targetUser ?? "?"}` : (targetUser ?? groupName ?? "?");
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc} — target=${targetDisplay} by=${actorUser}`,
@@ -3909,7 +3914,7 @@ export function parseWinKerberosNTLM(line: string): NormalizedLog | null {
   const isFail = [4771,4775,4777,4821,4822,4823,4824,4825].includes(eid);
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${clientName ? ` — account=${clientName}` : ""}${serviceName ? ` service=${serviceName}` : ""}${failureCode ? ` code=${failureCode}` : ""}`,
@@ -3943,7 +3948,7 @@ export function parseWinObjectAccess(line: string): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "object_access", desc: "" };
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${objectName ? ` — object=${objectName}` : ""}${objectType ? ` type=${objectType}` : ""}${subjectUser ? ` user=${subjectUser}` : ""}${accesses ? ` access=${accesses}` : ""}`,
@@ -3975,7 +3980,7 @@ export function parseWinPolicyChange(line: string): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "policy_change", desc: "" };
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${ruleName ? ` — item=${ruleName}` : ""}${subjectUser ? ` by=${subjectUser}` : ""}`,
@@ -4003,7 +4008,7 @@ export function parseWinPrivilegeUse(line: string): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "privilege", desc: "" };
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${subjectUser ? ` — user=${subjectUser}` : ""}${privileges ? ` privileges=${privileges}` : ""}${serviceName ? ` service=${serviceName}` : ""}`,
@@ -4033,7 +4038,7 @@ export function parseWinFirewallAudit(line: string): NormalizedLog | null {
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "firewall", desc: "" };
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${ruleName ? ` — rule=${ruleName}` : ""}${profile ? ` profile=${profile}` : ""}`,
@@ -4064,7 +4069,7 @@ export function parseWinProcessEvent(line: string): NormalizedLog | null {
   const isSuspicious = cmdLine && /powershell.*-enc|-encodedcommand|cmd.*\/c.*\/c|wscript|cscript|mshta|regsvr32|rundll32|certutil.*-decode|bitsadmin/i.test(cmdLine);
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: computer ?? "windows",
+    source: "windows",
     level: isSuspicious ? "warn" : evt.level,
     category: evt.category,
     message: `[EventID ${eid}] ${evt.desc}${newProcess ? ` — process=${newProcess}` : ""}${subjectUser ? ` user=${subjectUser}` : ""}${cmdLine ? ` cmd=${cmdLine.substring(0, 120)}` : ""}`,

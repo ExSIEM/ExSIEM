@@ -367,6 +367,55 @@ export function _extSyslogBody(line: string): string {
 // Normalize vendor-specific action strings to a consistent set:
 //   allow | block | detect | quarantine | fail | challenge
 // Unrecognized values are returned as-is so no data is lost.
+/**
+ * `fields.outcome` answers one question — did this succeed or fail — and it is
+ * the key the CSV synonym map and every cross-vendor "what failed" query point
+ * at. Measured across the corpus it held FOURTEEN distinct values: 197 records
+ * used success/failure, and the rest filed something else in the same column.
+ *
+ * Two other things were riding in it, and neither is an outcome:
+ *
+ *   • A LIFECYCLE STATE — "open", "New", "ACTIVE", "reopened", "FINISHED",
+ *     "atRisk". A finding that is open has no outcome yet; that is the point of
+ *     it being open. Filing the state here made `outcome=failure` silently skip
+ *     every unresolved finding, and made the column ungroupable.
+ *   • A REMEDIATION VERB — "Quarantine", "Remove". What the product DID about
+ *     it, which already has a key.
+ *
+ * Both have canonical homes (`findingState`, `remediationAction`), so route
+ * them there rather than dropping them, and only when the parser has not
+ * already set that key itself. Done at the one place every parser's fields pass
+ * through, for the same reason normalizeAction is: nine parsers had the same
+ * shape and a tenth would have joined them.
+ *
+ * `blocked` is deliberately left alone. Whether a blocked request is a success
+ * (the control worked) or a failure (the request did not complete) depends on
+ * whose outcome is being asked about, and the record does not say — moving it
+ * either way would assert an interpretation.
+ */
+const _OUTCOME_LIFECYCLE = /^(?:open|opened|new|active|reopened|closed|resolved|finished|complete|completed|in[-_ ]?progress|pending|dismissed|suppressed|at[-_]?risk|atrisk|remediated|confirmed|unresolved)$/i;
+const _OUTCOME_REMEDIATION = /^(?:quarantine|quarantined|remove|removed|clean|cleaned|delete|deleted|restore|restored|no[-_ ]?action|not[-_ ]?remediated)$/i;
+
+export function normalizeOutcomeFields(fields: Record<string, any> | undefined): Record<string, any> | undefined {
+  if (!fields || typeof fields !== "object") return fields;
+  const v = fields.outcome;
+  if (typeof v !== "string" || !v.trim()) return fields;
+  const t = v.trim();
+  if (_OUTCOME_LIFECYCLE.test(t)) {
+    const out = { ...fields };
+    delete out.outcome;
+    if (out.findingState === undefined) out.findingState = t;
+    return out;
+  }
+  if (_OUTCOME_REMEDIATION.test(t)) {
+    const out = { ...fields };
+    delete out.outcome;
+    if (out.remediationAction === undefined) out.remediationAction = t;
+    return out;
+  }
+  return fields;
+}
+
 export function normalizeAction(action: unknown): string | undefined {
   if (action === null || action === undefined || action === "") return undefined;
   // `action` is typed string but nothing enforces it: ~900 parsers assign it
