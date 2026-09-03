@@ -2490,10 +2490,15 @@ export function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
               policyName ? `policy=${policyName}` : "", state ? `state=${state}` : "",
               threshold ? `threshold=${threshold}` : "",
               currentValue ? `value=${currentValue}` : "",
-              accountId ? `account=${accountId}` : ""].filter(Boolean).join(" "),
+              accountId ? `account=${accountId}` : "",
+              obj.account_name ? `account_name=${obj.account_name}` : ""].filter(Boolean).join(" "),
     action: conditionName || policyName,
-    // `account_name` is the principal on a New Relic security event.
-    user: safeUser(obj.account_name ?? obj.user_name ?? obj.userName),
+    // `account_name` is the New Relic TENANT — "Acme Production" — not a
+    // person, and reading it as the principal put an organisation in the user
+    // column on every alert: "who triggered this" answered with the company,
+    // and per-user aggregation over New Relic collapsed to one row. The
+    // account's identity belongs in the message beside its id.
+    user: safeUser(obj.user_name ?? obj.userName ?? obj.user),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseNewRelicSecurityJson",
   };

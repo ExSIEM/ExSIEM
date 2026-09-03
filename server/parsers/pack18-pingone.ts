@@ -528,7 +528,10 @@ export function parseTenableCloud(obj: any): NormalizedLog | null {
     level: sev >= 4 ? "error" : sev >= 3 ? "error" : sev >= 2 ? "warn" : "info",
     category: "vulnerability",
     message: `[${sevLabels[sev] || "unknown"}] Plugin ${obj.plugin.id}: ${obj.plugin.name} on ${obj.asset?.ipv4 || obj.asset?.hostname}`,
-    sourceIp: safeIp(obj.asset?.ipv4),
+    // The SCANNED asset was filed as the source — see the same fix in
+    // parseNessusScan. A vulnerability finding's asset is its subject, not the
+    // origin of traffic.
+    destinationIp: safeIp(obj.asset?.ipv4),
     hostname: obj.asset?.hostname,
     // Tenable nests the affected service under `port: {port, protocol}` and it
     // was not read, so "regreSSHion on 22/tcp" arrived without the port — the
@@ -541,7 +544,14 @@ export function parseTenableCloud(obj: any): NormalizedLog | null {
     // action normaliser maps to "allow" and "block" respectively. So a live,
     // unremediated finding was filed as ALLOWED and a closed one as BLOCKED:
     // exactly backwards, and both invented. The state goes to a field.
-    fields: { outcome: typeof obj.state === "string" ? obj.state.toLowerCase() : "" },
+    // `outcome: ""` on a record with no state asserted the key and gave it
+    // nothing — and it OVERRODE the shared extractor's own outcome, since a
+    // parser wins per key. Omit it instead.
+    fields: {
+      ...(typeof obj.state === "string" && obj.state ? { outcome: obj.state.toLowerCase() } : {}),
+      ...(obj.asset?.hostname || obj.asset?.ipv4
+        ? { targetObject: String(obj.asset.hostname || obj.asset.ipv4).slice(0, 128) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tenable-cloud",
   };

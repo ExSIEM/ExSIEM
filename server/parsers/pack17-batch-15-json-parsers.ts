@@ -106,7 +106,12 @@ export function parseNessusScan(obj: any): NormalizedLog | null {
     level: sevMap[obj.severity] || "info",
     category: "vulnerability",
     message: `[Nessus] plugin=${obj.plugin_id} "${obj.plugin_name}" sev=${obj.severity} host=${obj.host.ip || obj.host.hostname}`,
-    sourceIp: safeIp(obj.host?.ip),
+    // The SCANNED host was filed as the source. A Nessus finding says "this
+    // asset has this weakness" — the host is the subject, never the origin of
+    // traffic — so every scanned box in the estate appeared in source-IP
+    // aggregation as though it had originated something. The Dragos, nmap and
+    // Asimily parsers in this repo already refuse the same inversion.
+    destinationIp: safeIp(obj.host?.ip),
     hostname: obj.host?.hostname,
     // NO action. This product REPORTS; it permits and refuses nothing, so a
     // hardcoded verdict asserted a fact it never stated. `allow` is the more
