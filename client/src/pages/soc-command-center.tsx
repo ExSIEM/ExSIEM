@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   AlertTriangle,
   Shield,
@@ -124,7 +125,7 @@ function severityBg(severity: string): string {
     case "high":     return "bg-orange-500/10 text-orange-400 border-orange-500/30";
     case "medium":   return "bg-yellow-500/10 text-yellow-400 border-yellow-500/30";
     case "low":      return "bg-blue-500/10 text-blue-400 border-blue-500/30";
-    default:         return "bg-gray-500/10 text-gray-400 border-gray-500/30";
+    default:         return "bg-muted text-muted-foreground border-border";
   }
 }
 
@@ -248,7 +249,7 @@ function buildAnalystWorkload(offenses: Offense[]) {
 
 function SkeletonCard({ height = "h-40" }: { height?: string }) {
   return (
-    <Card className="border border-gray-200 dark:border-gray-700">
+    <Card className="border border-border">
       <CardContent className={`p-4 ${height}`}>
         <Skeleton className="h-full w-full rounded-lg" />
       </CardContent>
@@ -258,7 +259,7 @@ function SkeletonCard({ height = "h-40" }: { height?: string }) {
 
 function DataUnavailableBadge() {
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-300 dark:border-gray-600">
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-muted text-muted-foreground border border-border">
       <AlertCircle className="h-3 w-3" /> Data unavailable
     </span>
   );
@@ -300,7 +301,7 @@ function BreachGauge({
       <p className="text-2xl font-black leading-none" style={{ color }}>
         {pct.toFixed(0)}%
       </p>
-      <p className="text-xs text-gray-500 dark:text-gray-400 text-center">{label}</p>
+      <p className="text-xs text-muted-foreground text-center">{label}</p>
     </div>
   );
 }
@@ -309,13 +310,13 @@ function BreachGauge({
 function TimelineTooltip({ active, payload, label }: { active?: boolean; payload?: { name: string; value: number; fill: string }[]; label?: string }) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="bg-gray-900 border border-gray-700 rounded-lg p-3 text-xs shadow-xl">
-      <p className="font-semibold text-gray-200 mb-1">{label}</p>
+    <div className="bg-popover border border-border rounded-lg p-3 text-xs shadow-xl">
+      <p className="font-semibold text-foreground mb-1">{label}</p>
       {payload.map((p) => (
         <div key={p.name} className="flex items-center gap-2 capitalize">
           <span className="inline-block w-2 h-2 rounded-full" style={{ background: p.fill }} />
-          <span className="text-gray-400">{p.name}</span>
-          <span className="font-bold text-white ml-auto">{p.value}</span>
+          <span className="text-muted-foreground">{p.name}</span>
+          <span className="font-bold text-foreground ml-auto">{p.value}</span>
         </div>
       ))}
     </div>
@@ -431,7 +432,7 @@ export default function SocCommandCenter() {
   // ── Render ──────────────────────────────────────────────────────────────────
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+    <div>
       {/* ── Navigation ── */}
       <SIEMNavigation title="SOC Command Center" showRefresh={false}>
         <div className="flex items-center gap-3">
@@ -445,7 +446,7 @@ export default function SocCommandCenter() {
           </div>
 
           {/* Last refresh */}
-          <span className="text-xs text-gray-500 dark:text-gray-400">
+          <span className="text-xs text-muted-foreground">
             Refreshed {timeAgo(lastRefresh.toISOString())}
           </span>
 
@@ -465,7 +466,7 @@ export default function SocCommandCenter() {
         </div>
       </SIEMNavigation>
 
-      <div className="container mx-auto px-4 py-6 space-y-6 max-w-[1600px]">
+      <PageContainer className="max-w-[1600px]">
 
         {/* ══ Live EPS Widget ══════════════════════════════════════════════════ */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -552,7 +553,7 @@ export default function SocCommandCenter() {
           <div className="lg:col-span-3 space-y-5">
 
             {/* Offense Severity Timeline */}
-            <Card className="border border-gray-200 dark:border-gray-700">
+            <Card className="border border-border">
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
@@ -566,7 +567,7 @@ export default function SocCommandCenter() {
                 {isInitialLoad ? (
                   <Skeleton className="h-48 w-full rounded-lg" />
                 ) : timelineData.length === 0 ? (
-                  <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">No offense data for the last 7 days</div>
+                  <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">No offense data for the last 7 days</div>
                 ) : (
                   <ResponsiveContainer width="100%" height={200}>
                     <AreaChart data={timelineData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
@@ -600,7 +601,7 @@ export default function SocCommandCenter() {
                 {/* Legend */}
                 <div className="flex gap-4 mt-2 justify-end flex-wrap">
                   {(["critical", "high", "medium", "low"] as const).map((sev) => (
-                    <div key={sev} className="flex items-center gap-1.5 text-xs capitalize text-gray-500 dark:text-gray-400">
+                    <div key={sev} className="flex items-center gap-1.5 text-xs capitalize text-muted-foreground">
                       <span className="inline-block w-3 h-2 rounded-sm" style={{ background: severityColor(sev) }} />
                       {sev}
                     </div>
@@ -610,7 +611,7 @@ export default function SocCommandCenter() {
             </Card>
 
             {/* Priority Queue */}
-            <Card className="border border-gray-200 dark:border-gray-700">
+            <Card className="border border-border">
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
@@ -634,10 +635,10 @@ export default function SocCommandCenter() {
                   <div className="flex flex-col items-center justify-center py-12 text-center">
                     <CheckCircle2 className="h-10 w-10 text-green-400 mb-3" />
                     <p className="font-semibold text-green-400">All Clear</p>
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">No open or investigating offenses</p>
+                    <p className="text-sm text-muted-foreground mt-1">No open or investigating offenses</p>
                   </div>
                 ) : (
-                  <div className="max-h-[460px] overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
+                  <div className="max-h-[460px] overflow-y-auto divide-y divide-border">
                     {priorityQueue.map((offense) => {
                       const sla     = slaHoursRemaining(offense);
                       const slaFmt  = formatSla(sla);
@@ -646,7 +647,7 @@ export default function SocCommandCenter() {
                       return (
                         <div
                           key={offense.id}
-                          className="flex items-stretch gap-0 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer transition-colors"
+                          className="flex items-stretch gap-0 hover:bg-muted/50 cursor-pointer transition-colors"
                           onClick={() => setLocation(`/offenses/${offense.id}`)}
                         >
                           {/* Severity strip */}
@@ -656,7 +657,7 @@ export default function SocCommandCenter() {
                           />
                           <div className="flex-1 px-4 py-3 min-w-0">
                             <div className="flex items-start justify-between gap-2">
-                              <p className="font-semibold text-sm text-gray-900 dark:text-gray-100 truncate leading-tight">
+                              <p className="font-semibold text-sm text-foreground truncate leading-tight">
                                 {offense.title}
                               </p>
                               <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -666,11 +667,11 @@ export default function SocCommandCenter() {
                               </div>
                             </div>
                             <div className="flex items-center gap-2 mt-1 flex-wrap">
-                              <span className="text-xs text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded capitalize">
+                              <span className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded capitalize">
                                 {offense.category}
                               </span>
                               {offense.source && (
-                                <span className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[140px]">
+                                <span className="text-xs text-muted-foreground truncate max-w-[140px]">
                                   {offense.source}
                                 </span>
                               )}
@@ -679,14 +680,14 @@ export default function SocCommandCenter() {
                               </span>
                             </div>
                             <div className="flex items-center gap-2 mt-2">
-                              <span className="text-xs text-gray-500 dark:text-gray-400 w-14 flex-shrink-0">Risk {score}</span>
-                              <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                              <span className="text-xs text-muted-foreground w-14 flex-shrink-0">Risk {score}</span>
+                              <div className="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
                                 <div
                                   className={`h-full rounded-full transition-all ${riskScoreColor(score)}`}
                                   style={{ width: `${score}%` }}
                                 />
                               </div>
-                              <ChevronRight className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
+                              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
                             </div>
                           </div>
                         </div>
@@ -702,7 +703,7 @@ export default function SocCommandCenter() {
           <div className="lg:col-span-2 space-y-5">
 
             {/* Breach Likelihood Gauges */}
-            <Card className="border border-gray-200 dark:border-gray-700">
+            <Card className="border border-border">
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
@@ -716,8 +717,8 @@ export default function SocCommandCenter() {
                 {(breachLoading && !breachData) ? (
                   <Skeleton className="h-32 w-full rounded-lg" />
                 ) : breachError && !breachData ? (
-                  <div className="flex flex-col items-center py-8 text-center text-gray-500 dark:text-gray-400">
-                    <AlertCircle className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
+                  <div className="flex flex-col items-center py-8 text-center text-muted-foreground">
+                    <AlertCircle className="h-8 w-8 mb-2 text-muted-foreground" />
                     <p className="text-sm">Breach likelihood data unavailable</p>
                   </div>
                 ) : (
@@ -728,21 +729,21 @@ export default function SocCommandCenter() {
                       <BreachGauge label="24 Hours" pct={breach24h} />
                     </div>
                     {factors.length > 0 && (
-                      <div className="mt-4 border-t border-gray-100 dark:border-gray-800 pt-3 space-y-2">
-                        <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">
+                      <div className="mt-4 border-t border-border pt-3 space-y-2">
+                        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
                           Top Driving Factors
                         </p>
                         {factors.map((f) => (
                           <div key={f.name} className="space-y-0.5">
                             <div className="flex items-center justify-between text-xs">
-                              <span className="text-gray-700 dark:text-gray-300 font-medium truncate max-w-[70%]">
+                              <span className="text-foreground/80 font-medium truncate max-w-[70%]">
                                 {f.name}
                               </span>
-                              <span className="text-gray-500 dark:text-gray-400 font-mono">
+                              <span className="text-muted-foreground font-mono">
                                 w:{((f.weight ?? 0) * 100).toFixed(0)}%
                               </span>
                             </div>
-                            <div className="h-1 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                            <div className="h-1 bg-muted rounded-full overflow-hidden">
                               <div
                                 className="h-full rounded-full bg-gradient-to-r from-orange-500 to-red-500"
                                 // Bar length = this factor's contribution relative to the
@@ -754,7 +755,7 @@ export default function SocCommandCenter() {
                               />
                             </div>
                             {f.description && (
-                              <p className="text-xs text-gray-500 dark:text-gray-400 leading-tight">{f.description}</p>
+                              <p className="text-xs text-muted-foreground leading-tight">{f.description}</p>
                             )}
                           </div>
                         ))}
@@ -766,7 +767,7 @@ export default function SocCommandCenter() {
             </Card>
 
             {/* Active Attack Chains */}
-            <Card className="border border-gray-200 dark:border-gray-700">
+            <Card className="border border-border">
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
@@ -789,10 +790,10 @@ export default function SocCommandCenter() {
                   <div className="flex flex-col items-center justify-center py-10 text-center">
                     <CheckCircle2 className="h-10 w-10 text-green-400 mb-3" />
                     <p className="font-semibold text-green-400">No Active Chains</p>
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">No kill chains detected</p>
+                    <p className="text-sm text-muted-foreground mt-1">No kill chains detected</p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-gray-100 dark:divide-gray-800 max-h-[360px] overflow-y-auto">
+                  <div className="divide-y divide-border max-h-[360px] overflow-y-auto">
                     {chains.slice(0, 10).map((chain) => {
                       const chainName    = chain.name ?? chain.title ?? chain.chainName ?? `Chain ${chain.id.slice(0, 8)}`;
                       const started      = chain.firstAlertAt ?? chain.startedAt ?? chain.firstObservedAt ?? chain.createdAt;
@@ -802,9 +803,9 @@ export default function SocCommandCenter() {
                       const assetCount   = chain.affectedAssets ?? chain.targetAssets?.length ?? 0;
 
                       return (
-                        <div key={chain.id} className="px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
+                        <div key={chain.id} className="px-4 py-3 hover:bg-muted/40 transition-colors">
                           <div className="flex items-start justify-between gap-2">
-                            <p className="font-semibold text-sm text-gray-900 dark:text-gray-100 truncate leading-tight">
+                            <p className="font-semibold text-sm text-foreground truncate leading-tight">
                               {chainName}
                             </p>
                             <Badge className={`text-xs border flex-shrink-0 ${severityBg(chain.severity)} capitalize`}>
@@ -812,9 +813,9 @@ export default function SocCommandCenter() {
                             </Badge>
                           </div>
                           <div className="mt-2 space-y-1.5">
-                            <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                            <div className="flex items-center gap-2 text-xs text-muted-foreground">
                               <span>Stage {stage}/{stageCount}</span>
-                              <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                              <div className="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
                                 <div
                                   className="h-full rounded-full bg-gradient-to-r from-purple-500 to-red-500"
                                   style={{ width: `${pct}%` }}
@@ -822,7 +823,7 @@ export default function SocCommandCenter() {
                               </div>
                               <span className="font-mono">{pct}%</span>
                             </div>
-                            <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+                            <div className="flex items-center justify-between text-xs text-muted-foreground">
                               <span>{assetCount > 0 ? `${assetCount} asset${assetCount !== 1 ? "s" : ""}` : "No assets"}</span>
                               <span>{timeAgo(started)}</span>
                             </div>
@@ -851,7 +852,7 @@ export default function SocCommandCenter() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
 
           {/* Attack Source Table */}
-          <Card className="border border-gray-200 dark:border-gray-700">
+          <Card className="border border-border">
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-semibold flex items-center gap-2">
@@ -867,7 +868,7 @@ export default function SocCommandCenter() {
           </Card>
 
           {/* Category Breakdown */}
-          <Card className="border border-gray-200 dark:border-gray-700">
+          <Card className="border border-border">
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-semibold flex items-center gap-2">
@@ -881,8 +882,8 @@ export default function SocCommandCenter() {
               {isInitialLoad ? (
                 <Skeleton className="h-48 w-full rounded-lg" />
               ) : categoryData.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-10 text-gray-500 dark:text-gray-400">
-                  <BarChart2 className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
+                <div className="flex flex-col items-center justify-center py-10 text-muted-foreground">
+                  <BarChart2 className="h-8 w-8 mb-2 text-muted-foreground" />
                   <p className="text-sm">No offense data to display</p>
                 </div>
               ) : (
@@ -921,7 +922,7 @@ export default function SocCommandCenter() {
         </div>
 
         {/* ══ Analyst Workload Strip ══════════════════════════════════════════ */}
-        <Card className="border border-gray-200 dark:border-gray-700">
+        <Card className="border border-border">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold flex items-center gap-2">
               <Users className="h-4 w-4 text-cyan-400" />
@@ -938,12 +939,12 @@ export default function SocCommandCenter() {
         </Card>
 
         {/* ══ Global Threat Map ═══════════════════════════════════════════════ */}
-        <Card className="border border-gray-200 dark:border-gray-700">
+        <Card className="border border-border">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold flex items-center gap-2">
               <Globe className="h-4 w-4 text-blue-400" />
               Global Threat Map
-              <span className="ml-auto text-xs font-normal text-gray-500 dark:text-gray-400">
+              <span className="ml-auto text-xs font-normal text-muted-foreground">
                 Live · Last 5 min
               </span>
             </CardTitle>
@@ -952,7 +953,7 @@ export default function SocCommandCenter() {
             <ThreatWorldMap height={300} compact />
           </CardContent>
         </Card>
-      </div>
+      </PageContainer>
     </div>
   );
 }
@@ -985,12 +986,12 @@ function MetricCard({
   const TrendIcon =
     trend === "up"   ? <TrendingUp   className="h-4 w-4 text-red-400" /> :
     trend === "down" ? <TrendingDown className="h-4 w-4 text-green-400" /> :
-                       <Minus         className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
+                       <Minus         className="h-4 w-4 text-muted-foreground" />;
 
   if (loading) return <SkeletonCard height="h-28" />;
 
   return (
-    <Card className={`border border-gray-200 dark:border-gray-700 ${cardClass}`}>
+    <Card className={`border border-border ${cardClass}`}>
       <CardContent className="p-4">
         <div className="flex items-start justify-between">
           <div className={colorClass}>{icon}</div>
@@ -1002,8 +1003,8 @@ function MetricCard({
         <p className={`text-3xl font-black mt-2 leading-none ${colorClass}`}>
           {String(value)}
         </p>
-        <p className="text-xs font-semibold text-gray-600 dark:text-gray-300 mt-1">{title}</p>
-        <p className="text-xs text-gray-500 dark:text-gray-400 capitalize mt-0.5 truncate">{subtitle}</p>
+        <p className="text-xs font-semibold text-foreground/80 mt-1">{title}</p>
+        <p className="text-xs text-muted-foreground capitalize mt-0.5 truncate">{subtitle}</p>
       </CardContent>
     </Card>
   );
@@ -1057,8 +1058,8 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
 
   if (rows.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-12 text-center text-gray-500 dark:text-gray-400">
-        <Activity className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
+      <div className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground">
+        <Activity className="h-8 w-8 mb-2 text-muted-foreground" />
         <p className="text-sm font-medium">No attack source data</p>
         <p className="text-xs mt-1">Populate offense sources to see intelligence</p>
       </div>
@@ -1069,25 +1070,25 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
     <div className="overflow-x-auto">
       <table className="w-full text-xs">
         <thead>
-          <tr className="border-b border-gray-100 dark:border-gray-800">
+          <tr className="border-b border-border">
             {["#", "Source", "Type", "Count", "Severity", "Last Seen"].map((h) => (
-              <th key={h} className="px-3 py-2 text-left font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">
+              <th key={h} className="px-3 py-2 text-left font-semibold text-muted-foreground uppercase tracking-wider whitespace-nowrap">
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-50 dark:divide-gray-800/60">
+        <tbody className="divide-y divide-border/60">
           {rows.map((row) => (
-            <tr key={row.source} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
-              <td className="px-3 py-2 font-mono text-gray-500 dark:text-gray-400">{row.rank}</td>
-              <td className="px-3 py-2 font-mono text-gray-700 dark:text-gray-300 max-w-[140px] truncate">{row.source}</td>
-              <td className="px-3 py-2 capitalize text-gray-500 dark:text-gray-400">{row.type}</td>
-              <td className="px-3 py-2 font-bold text-gray-800 dark:text-gray-200">{row.count}</td>
+            <tr key={row.source} className="hover:bg-muted/40 transition-colors">
+              <td className="px-3 py-2 font-mono text-muted-foreground">{row.rank}</td>
+              <td className="px-3 py-2 font-mono text-foreground/80 max-w-[140px] truncate">{row.source}</td>
+              <td className="px-3 py-2 capitalize text-muted-foreground">{row.type}</td>
+              <td className="px-3 py-2 font-bold text-foreground">{row.count}</td>
               <td className="px-3 py-2">
                 <Badge className={`text-xs border ${severityBg(row.severity)} capitalize`}>{row.severity}</Badge>
               </td>
-              <td className="px-3 py-2 text-gray-500 dark:text-gray-400 whitespace-nowrap">{timeAgo(row.lastSeen)}</td>
+              <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{timeAgo(row.lastSeen)}</td>
             </tr>
           ))}
         </tbody>
@@ -1107,7 +1108,7 @@ function AnalystWorkloadStrip({
 
   if (total === 0) {
     return (
-      <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <CheckCircle2 className="h-4 w-4 text-green-400" />
         No active offense assignments
       </div>
@@ -1126,16 +1127,16 @@ function AnalystWorkloadStrip({
 
           return (
             <div key={analyst} className="flex flex-col items-center gap-1 min-w-[70px]">
-              <div className="text-xs font-bold text-gray-700 dark:text-gray-200">{count}</div>
-              <div className="w-full h-12 bg-gray-100 dark:bg-gray-800 rounded-t-md flex items-end overflow-hidden">
+              <div className="text-xs font-bold text-foreground">{count}</div>
+              <div className="w-full h-12 bg-muted rounded-t-md flex items-end overflow-hidden">
                 <div
-                  className={`w-full rounded-t-md transition-all ${isUnassigned ? "bg-gray-400 dark:bg-gray-600" : "bg-blue-500"}`}
+                  className={`w-full rounded-t-md transition-all ${isUnassigned ? "bg-muted-foreground/60" : "bg-blue-500"}`}
                   style={{ height: `${pct}%` }}
                 />
               </div>
               <div
                 className={`text-xs text-center leading-tight truncate w-full ${
-                  isUnassigned ? "text-gray-500" : "text-gray-700 dark:text-gray-300"
+                  isUnassigned ? "text-muted-foreground" : "text-foreground/80"
                 }`}
                 title={label}
               >
@@ -1144,7 +1145,7 @@ function AnalystWorkloadStrip({
             </div>
           );
         })}
-        <div className="ml-auto text-xs text-gray-500 dark:text-gray-400 self-center">
+        <div className="ml-auto text-xs text-muted-foreground self-center">
           {total} total open
         </div>
       </div>
