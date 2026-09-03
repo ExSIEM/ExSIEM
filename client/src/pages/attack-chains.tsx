@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Shield,
   AlertTriangle,
@@ -100,12 +101,12 @@ const statusColors: Record<string, string> = {
 };
 
 const profileColors: Record<string, string> = {
-  nation_state:     "bg-red-600 text-white",
-  organized_crime:  "bg-orange-600 text-white",
-  hacktivism:       "bg-purple-600 text-white",
+  nation_state:     "bg-red-600 text-zinc-50",
+  organized_crime:  "bg-orange-600 text-zinc-50",
+  hacktivism:       "bg-purple-600 text-zinc-50",
   insider:          "bg-yellow-600 text-black",
-  opportunistic:    "bg-blue-600 text-white",
-  unknown:          "bg-gray-600 text-white",
+  opportunistic:    "bg-blue-600 text-zinc-50",
+  unknown:          "bg-muted text-foreground",
 };
 
 const profileLabels: Record<string, string> = {
@@ -142,9 +143,9 @@ function KillChainBar({ observedTactics, predictedTactics }: {
         const isPredicted = !isObserved && predictedSet.has(tactic.id);
 
         let cellClass = "flex-1 h-6 rounded-sm flex items-center justify-center text-[9px] font-bold transition-colors ";
-        if (isObserved)  cellClass += "bg-red-600 text-white";
-        else if (isPredicted) cellClass += "bg-orange-400 text-gray-900 animate-pulse";
-        else cellClass += "bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-400";
+        if (isObserved)  cellClass += "bg-red-600 text-zinc-50";
+        else if (isPredicted) cellClass += "bg-orange-400 text-orange-950 animate-pulse";
+        else cellClass += "bg-muted text-muted-foreground";
 
         return (
           <div key={tactic.id} className={cellClass} title={tactic.name}>
@@ -210,7 +211,7 @@ function ChainCard({ chain, onViewDetails }: { chain: AttackChain; onViewDetails
           <div className="flex gap-3 mt-1 text-[10px] text-muted-foreground">
             <span className="flex items-center gap-1"><span className="w-2 h-2 bg-red-600 rounded-sm inline-block" /> Observed</span>
             <span className="flex items-center gap-1"><span className="w-2 h-2 bg-orange-400 rounded-sm inline-block" /> Predicted</span>
-            <span className="flex items-center gap-1"><span className="w-2 h-2 bg-gray-300 rounded-sm inline-block" /> Not seen</span>
+            <span className="flex items-center gap-1"><span className="w-2 h-2 bg-muted-foreground/40 rounded-sm inline-block" /> Not seen</span>
           </div>
         </div>
 
@@ -560,7 +561,7 @@ export default function AttackChains() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
+      <div className="flex h-screen overflow-hidden">
         <SIEMNavigation title="Attack Chain Predictor" />
 
         <div className="flex-1 flex flex-col overflow-hidden">
@@ -653,7 +654,8 @@ export default function AttackChains() {
           </div>
 
           {/* Chains Content */}
-          <div className="flex-1 overflow-auto px-6 py-4 space-y-6">
+          <div className="flex-1 overflow-auto">
+          <PageContainer wide className="py-4">
             {isLoading ? (
               <div className="flex items-center justify-center py-20">
                 <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -723,6 +725,7 @@ export default function AttackChains() {
                 )}
               </>
             )}
+          </PageContainer>
           </div>
         </div>
 

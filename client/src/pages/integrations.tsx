@@ -32,6 +32,7 @@ import {
   AlertTriangle
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
 
 interface Integration {
@@ -65,7 +66,7 @@ interface Provider {
 const statusColors: Record<string, string> = {
   active: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
   configuring: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
-  paused: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200",
+  paused: "bg-muted text-muted-foreground",
   error: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
 };
 
@@ -219,16 +220,16 @@ export default function Integrations() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation title="Integrations" />
       
-      <div className="container mx-auto py-6 px-4">
+      <PageContainer wide>
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+              <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">
                 Integrations
               </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
+              <p className="text-sm text-muted-foreground">
                 Connect to ticketing, notification, and threat intelligence services
               </p>
             </div>
@@ -249,7 +250,7 @@ export default function Integrations() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Integrations</p>
+                    <p className="text-sm font-medium text-muted-foreground">Total Integrations</p>
                     <p className="text-3xl font-bold text-blue-600">{integrations.length}</p>
                   </div>
                   <Plug className="h-8 w-8 text-blue-500" />
@@ -260,7 +261,7 @@ export default function Integrations() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active</p>
+                    <p className="text-sm font-medium text-muted-foreground">Active</p>
                     <p className="text-3xl font-bold text-green-600">{activeIntegrations}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -271,7 +272,7 @@ export default function Integrations() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Available Providers</p>
+                    <p className="text-sm font-medium text-muted-foreground">Available Providers</p>
                     <p className="text-3xl font-bold text-purple-600" data-testid="stat-providers">{providersError ? "—" : safeProviders.length}</p>
                     {providersError && <p className="text-xs text-red-600 dark:text-red-400">Unavailable</p>}
                   </div>
@@ -284,7 +285,7 @@ export default function Integrations() {
           <Card className="mb-6">
             <CardContent className="pt-6">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
                   placeholder="Search integrations..."
                   value={searchQuery}
@@ -308,11 +309,11 @@ export default function Integrations() {
                 </div>
               ) : isLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                  <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
                 </div>
               ) : filteredIntegrations.length === 0 ? (
-                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
-                  <Plug className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
+                <div className="text-center py-12 text-muted-foreground">
+                  <Plug className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
                   <p>No integrations configured</p>
                   <Button className="mt-4" onClick={() => setIsProviderSelectOpen(true)}>
                     <Plus className="h-4 w-4 mr-2" />
@@ -327,24 +328,24 @@ export default function Integrations() {
                     return (
                       <div
                         key={integration.id}
-                        className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                        className="border rounded-lg p-4 hover:bg-muted/50 transition-colors"
                         data-testid={`integration-row-${integration.id}`}
                       >
                         <div className="flex items-start justify-between">
                           <div className="flex items-start gap-4 flex-1">
-                            <div className="p-2 bg-gray-100 dark:bg-gray-800 rounded-lg">
-                              <CategoryIcon className="h-6 w-6 text-gray-600 dark:text-gray-400" />
+                            <div className="p-2 bg-muted rounded-lg">
+                              <CategoryIcon className="h-6 w-6 text-muted-foreground" />
                             </div>
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1">
-                                <span className="font-medium text-gray-900 dark:text-white">{integration.name}</span>
+                                <span className="font-medium text-foreground">{integration.name}</span>
                                 <Badge className={statusColors[integration.status]}>{integration.status}</Badge>
                                 <Badge variant="outline">{integration.provider}</Badge>
                               </div>
                               {provider && (
-                                <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{provider.description}</p>
+                                <p className="text-sm text-muted-foreground mb-2">{provider.description}</p>
                               )}
-                              <div className="flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
+                              <div className="flex items-center gap-4 text-xs text-muted-foreground">
                                 <span>Type: {integration.connectorType}</span>
                                 {integration.lastSyncAt && !isNaN(new Date(integration.lastSyncAt).getTime()) && (
                                   <span>Last sync: {new Date(integration.lastSyncAt).toLocaleString()}</span>
@@ -401,7 +402,7 @@ export default function Integrations() {
               )}
             </CardContent>
           </Card>
-        </div>
+        </PageContainer>
 
       <Dialog open={isProviderSelectOpen} onOpenChange={setIsProviderSelectOpen}>
         <DialogContent className="max-w-3xl max-h-[80vh] overflow-y-auto">
@@ -436,12 +437,12 @@ export default function Integrations() {
                       >
                         <CardContent className="pt-4">
                           <div className="flex items-start gap-3">
-                            <div className="p-2 bg-gray-100 dark:bg-gray-800 rounded-lg">
+                            <div className="p-2 bg-muted rounded-lg">
                               <Icon className="h-5 w-5" />
                             </div>
                             <div>
                               <h4 className="font-medium">{provider.name}</h4>
-                              <p className="text-sm text-gray-500 dark:text-gray-400">{provider.description}</p>
+                              <p className="text-sm text-muted-foreground">{provider.description}</p>
                               <div className="flex flex-wrap gap-1 mt-2">
                                 {provider.capabilities.slice(0, 3).map((cap: string) => (
                                   <Badge key={cap} variant="secondary" className="text-xs">
