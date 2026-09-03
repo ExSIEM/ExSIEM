@@ -6,6 +6,7 @@ import { isAuthenticated } from "./auth";
 import { requireAdmin } from "./rbac";
 import { apiLimiter, auditLog, SecurityEvents } from "./security";
 import { enforceClusterTransport } from "./lib/clusterTls";
+import { collectLocalNodeStats, getLocalRecentAlerts } from "./fleetMonitor";
 import { createChildLogger } from "./logger";
 import { randomUUID, timingSafeEqual } from "crypto";
 
@@ -362,6 +363,44 @@ export function registerNodeRegistryRoutes(app: Express): void {
       return res.json({ ok: true });
     } catch (error: any) {
       log.error(`Error processing heartbeat: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/cluster/node-stats — the fleet poller's stats source.
+  // Serves collectLocalNodeStats() (fleetMonitor.ts): node-wide EPS, gate
+  // accepted count, 24h alert counts and the log table's on-disk size. The
+  // poller used to target /api/system/gate-stats (session-authenticated → 401
+  // for a cluster-key caller) and /api/stats/summary (nonexistent → 404), so
+  // every fleet node card sat at zero. Auth: shared CLUSTER_KEY over the
+  // cluster transport — the same trust level as heartbeat/forward, and this is
+  // aggregate telemetry, not per-tenant row data.
+  app.get("/api/cluster/node-stats", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+    try {
+      if (!checkClusterKey(req, res)) return;
+      return res.json(await collectLocalNodeStats());
+    } catch (error: any) {
+      log.error(`Error collecting node stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/cluster/alerts?severity=critical,high&limit=20 — recent local
+  // alerts for the fleet Unified Alert Feed fan-out (/api/fleet/alerts). That
+  // fan-out used to call each node's /api/alerts, which is session/API-key
+  // authenticated and 401'd every cluster-key request — so the feed showed
+  // permanent partial coverage with zero alerts. Same CLUSTER_KEY trust as
+  // node-stats above; severities and limit are validated/clamped in
+  // getLocalRecentAlerts.
+  app.get("/api/cluster/alerts", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+    try {
+      if (!checkClusterKey(req, res)) return;
+      const severities = String(req.query?.severity ?? "critical,high")
+        .split(",").map((s: string) => s.trim()).filter(Boolean);
+      const limit = parseInt(String(req.query?.limit ?? "20"), 10);
+      return res.json(await getLocalRecentAlerts(severities, limit));
+    } catch (error: any) {
+      log.error(`Error listing cluster alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });

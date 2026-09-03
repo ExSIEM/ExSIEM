@@ -6637,6 +6637,30 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/cluster/alerts:
+    get:
+      tags:
+        - cluster
+      summary: List recent local alerts (cluster-key auth, fleet feed fan-out)
+      operationId: get_api_cluster_alerts
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/cluster/enrollment-tokens:
     post:
       tags:
@@ -6690,6 +6714,30 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/cluster/node-stats:
+    get:
+      tags:
+        - cluster
+      summary: Node stats for the fleet poller (cluster-key auth)
+      operationId: get_api_cluster_node_stats
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []
