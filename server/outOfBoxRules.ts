@@ -136,6 +136,30 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1224.0 ─────────────────────────────────────────────────────────────
+  // The lateral-movement cluster, three pairs.
+  //
+  // `RDP Enabled via Registry Modification` and `Remote Desktop Enabled on a
+  // Host` are not merely similar — they read the SAME REGISTRY VALUE,
+  // fDenyTSConnections set to zero, at the same severity and threshold. One
+  // detection, two names, two alerts. The survivor is the one that handles the
+  // spellings a real log uses: (0x0), value 0, /d 0, false, -Value 0.
+  //
+  // The two At.exe rules were both entirely prose. Between them they wanted
+  // at.exe beside remote and exec, or lateral and movement, or move and
+  // lateral, as separate words in one command line — and a command line is not
+  // a sentence. The at command has one syntax worth detecting and it is
+  // unmistakable: a UNC target.
+  //
+  // The two RDP brute-force rules both counted failures per source IP, so one
+  // password spray raised two alerts eight and ten attempts in. The survivor
+  // was the better built; the retired rule's FIREWALL lane — blocked
+  // connections to 3389, the same attack seen from the network rather than the
+  // host — went across before deletion.
+  "At.exe Job Creation for Lateral Movement": "At.exe Scheduled Task for Lateral Movement",
+  "RDP Brute Force Attack": "RDP Brute Force - Repeated Failed Logons",
+  "RDP Enabled via Registry Modification": "Remote Desktop Enabled on a Host",
+
   // ── 2.1220.0 ─────────────────────────────────────────────────────────────
   // FIVE rules on cryptomining, four of them prose. `Cryptomining Activity` is
   // the one that was built on evidence — miner binaries, pool domains, the

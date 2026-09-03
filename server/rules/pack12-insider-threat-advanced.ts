@@ -352,7 +352,16 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects use of at.exe (legacy Windows task scheduler) for remote code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(at\\.exe.*remote.*exec|at\\.exe.*\\\\\\\\.*schedule|at\\.exe.*\\/.*exec.*cmd|net.*schedule.*at.*exec|at\\.exe.*lateral.*movement|at\\.exe.*cmd.*schedule.*remote)" },
+      // Absorbs `At.exe Job Creation for Lateral Movement` -- same technique
+      // T1053.002, same severity, same threshold, and both entirely prose:
+      // between them they wanted at.exe beside remote and exec, or lateral and
+      // movement, or move and lateral, as separate words in one command line. A
+      // command line is not a sentence. The at command has one syntax worth
+      // detecting and it is unmistakable: a UNC target. `at \\host 13:00 cmd`
+      // is the technique, and the double backslash immediately after the verb
+      // is also what keeps the two-letter token from matching the English word
+      // at.
+      { field: "message", operator: "regex", value: "(?i)(\\bat(?:\\.exe)?\\s+\\\\\\\\[^\\s\\n]{1,60}\\s+\\d{1,2}:\\d{2}|\\bat(?:\\.exe)?\\s+\\\\\\\\[^\\s\\n]{1,60}[^\\n]{0,60}(?:cmd(?:\\.exe)?|powershell|\\.bat\\b|\\.exe\\b|/interactive)|(?:^|\\D)4698\\D[^\\n]{0,180}\\bat\\.exe\\b|schtasks[^\\n]{0,40}/s\\s+\\\\\\\\[^\\s\\n]{1,60})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1259,27 +1268,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "Windows Defender Disabled via Registry",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001", "T1112"],
-  },
-  {
-    name: "RDP Enabled via Registry Modification",
-    // fDenyTSConnections → 0 switches Remote Desktop ON. Attackers flip it
-    // (reg.exe / PowerShell / Sysmon EID 13) right before lateral movement;
-    // no shipped rule watched the value, so the efficacy scenario for it
-    // (T1021.001) fired nothing. The value match is a whole zero token —
-    // plain `0` or DWORD `0x00000000` — so setting it to 1 (disabling RDP,
-    // the hardening direction) does not alert.
-    description: "Detects Remote Desktop being enabled by clearing the fDenyTSConnections registry value.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)fDenyTSConnections\\D{0,40}[\\s(:=]0x?0{0,8}\\b" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Remote Desktop Enabled via Registry",
-    mitreTactics: ["TA0008", "TA0005"],
-    mitreTechniqueIds: ["T1021.001", "T1112"],
   },
 
   // ── Network Security Monitoring ───────────────────────────────────────────────

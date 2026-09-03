@@ -206,8 +206,17 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Repeated failed RDP logons (Windows 4625, Logon Type 10) from one source — the single most common ransomware entry vector against small businesses. The only shipped RDP rule was 'RDP from Unusual Country', correctly DISABLED because its geoFilter has no reader in the correlator, which left RDP with no enabled detection at all.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4625\\b|failed to log on|logon failure|authentication failure|invalid credential)" },
-      { field: "message", operator: "regex", value: "(?i)(logon\\s*type:?\\s*(10|7)\\b|\\brdp\\b|remote.?desktop|termservice|terminal.?serv|:3389\\b|port\\s*3389)" },
+      // Absorbs `RDP Brute Force Attack` -- same technique, same severity, both
+      // counting failures per source IP, so one password-spray raised two
+      // alerts eight and ten attempts in. This one was the better built of the
+      // two: 4625 with an RDP logon type rather than a prose chain ending in
+      // rdp.*brute.*force.*attack. The lane it did NOT have is the retired
+      // rule's: a firewall counting blocked connections to 3389, which is the
+      // same attack seen from the network instead of the host. DPT=3389 and the
+      // BLOCK/DROP/DENY verbs are carried across so that lane survives the
+      // merge.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4625\\b|failed to log on|logon failure|authentication failure|invalid credential|\\bBLOCK\\b|\\bDROP\\b|\\bDENY\\b|\\brejected\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(logon\\s*type:?\\s*(10|7)\\b|\\brdp\\b|remote.?desktop|termservice|terminal.?serv|:3389\\b|port\\s*3389|DPT=3389\\b|dport=3389\\b)" },
     ],
     ruleLogic: { threshold: 8, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -1152,27 +1161,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   },
 
   // ── RDP / Remote Access ────────────────────────────────────────────────
-  {
-    name: "RDP Brute Force Attack",
-    description: "Multiple failed RDP authentication attempts indicating a brute force attack",
-    ruleType: "threshold",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(\\brdp|remote.desktop|terminal.serv).{0,60}(\\bfail|\\berror|\\bdenied|\\binvalid|\\brejected))|(?:(RDP.*brute.*force|DPT=3389.*brute|DPT=3389.*BLOCK.*brute|UFW.*BLOCK.*3389|rdp.*brute.*force.*attack|port.*3389.*brute.*force))" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "sourceIp" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Brute Force",
-    alertTitle: "RDP Brute Force Attack",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.003","T1110.001"],
-  },
   {
     name: "RDP from Unusual Country",
     description: "RDP connection from geographic location not typical for the organization",

@@ -1599,4 +1599,12 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1074.001", desc: "Archive staged in ProgramData under a service subdirectory", line: "<134>Aug 31 15:10:03 win11 sysmon: FileCreate Image: C:\\Windows\\System32\\cmd.exe TargetFilename: C:\\ProgramData\\svc\\collect-01.7z" },
   { technique: "T1074.001", desc: "Tar archive staged in /dev/shm", line: "<134>Aug 31 15:10:04 lin04 auditd: file created /dev/shm/stage-004.tar.gz by /bin/bash uid=1001" },
   { technique: "T1560.001", desc: "Password-protected RAR written to a world-writable directory", line: "<134>Aug 31 15:10:05 win11 sysmon: Process Create CommandLine: rar.exe a -hpS3cret C:\\Users\\Public\\out.rar C:\\Users\\bob\\Documents" },
+
+  // ── 2.1224.0 — the lateral-movement cluster ───────────────────────────
+  // Three pairs. Two rules read the SAME registry value under two names.
+  { technique: "T1053.002", desc: "at.exe scheduling a batch file on a remote host by UNC", line: "<134>Aug 31 16:10:01 win11 sysmon: Process Create CommandLine: at \\\\10.2.3.9 13:00 cmd.exe /c C:\\Users\\Public\\p.bat" },
+  { technique: "T1053.002", desc: "at.exe scheduling hidden PowerShell on a file server", line: "<134>Aug 31 16:10:02 win11 sysmon: Process Create CommandLine: at.exe \\\\FILESRV01 powershell -nop -w hidden" },
+  { technique: "T1110.001", desc: "4625 with RDP logon type from an external address", line: "<134>Aug 31 16:10:03 dc01 security: EventID=4625 An account failed to log on. Logon Type: 10 Source Network Address: 45.9.148.99 Account Name: administrator" },
+  { technique: "T1110.001", desc: "Firewall blocking repeated connections to 3389 — the same attack from the network", line: "<134>Aug 31 16:10:04 fw01 ufw: [UFW BLOCK] IN=eth0 SRC=45.9.148.99 DST=10.0.0.5 PROTO=TCP SPT=51204 DPT=3389" },
+  { technique: "T1021.001", desc: "fDenyTSConnections set to zero — RDP switched on", line: "<134>Aug 31 16:10:05 win11 sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\fDenyTSConnections Details: DWORD (0x00000000)" },
 ];

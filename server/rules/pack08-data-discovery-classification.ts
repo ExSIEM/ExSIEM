@@ -232,21 +232,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTechniqueIds: ["T1548.003"],
   },
   {
-    name: "At.exe Job Creation for Lateral Movement",
-    description: "Detects use of at.exe Windows Task Scheduler for lateral movement.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(at\\.exe.*remote.*job|at.*\\\\\\\\.*schedule.*remote|windows.*at.*command.*lateral|scheduled.*at.*remote.*exec|at.*command.*move.*lateral)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "at.exe Remote Job Scheduling for Lateral Movement",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1053.002"],
-  },
-  {
     name: "PowerShell Remoting Used for Lateral Movement",
     description: "Detects PowerShell Remoting (WinRM) connections used for lateral movement.",
     ruleType: "threshold",

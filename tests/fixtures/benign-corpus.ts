@@ -1870,4 +1870,14 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 19:0{i}:00 hr01 workday: employee record updated - notice period recorded for user user{i}@corp.com effective 2025-09-30` },
   { id: "ci-build-archive", bucket: "clean", why: "A build packing its own output. 7z against a build directory is not staging; the staging rules read where the archive LANDS, and C:\\builds is not a world-writable drop.",
     line: `<134>Aug 31 19:0{i}:00 win1{i} sysmon: Process Create CommandLine: 7z.exe a C:\\builds\\artifact-{i}.zip C:\\src\\dist` },
+
+  // ── 2.1224.0 — the lateral-movement cluster ───────────────────────────
+  { id: "rdp-registry-disabled", bucket: "clean", why: "fDenyTSConnections set to ONE is RDP being switched OFF. The value is FIXED at 0x00000001 and the counter varies the hostname instead: a first version interpolated {i} into the DWORD, so the i=0 variant read 0x00000000 — RDP being switched ON, the attack itself. The verification ledger caught it as NOISY. Bad test data, not a bad rule, and the third time this session a counter placed inside a value has flipped a decoy's meaning — the hardening direction, same registry value. Two rules read this value under two names before the merge; the survivor is the one that handles every spelling a real log uses, and reads the value it is set TO.",
+    line: `<134>Aug 31 20:0{i}:00 win1{i} sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\fDenyTSConnections Details: DWORD (0x00000001)` },
+  { id: "robocopy-unc-backup", bucket: "clean", why: "robocopy to a UNC share is a backup. It contains the letters 'at' and a double backslash, which is why the at-command rule requires the UNC to follow the verb immediately rather than appear anywhere on the line.",
+    line: `<134>Aug 31 20:0{i}:00 win1{i} sysmon: Process Create CommandLine: robocopy C:\\src \\\\FILESRV0{i}\\backup /MIR` },
+  { id: "meeting-scheduled-at-time", bucket: "clean", why: "An application log saying a meeting is scheduled at 13:00. 'at' is a two-letter English word before it is a command, and the UNC target is what separates them.",
+    line: `<134>Aug 31 20:0{i}:00 lin0{i} app: meeting scheduled at 13:00 for the platform team standup` },
+  { id: "ufw-allow-https", bucket: "clean", why: "A firewall permitting ordinary HTTPS. The retired brute-force rule's firewall lane was carried into the survivor, so this decoy checks the merge kept the BLOCK verb and the 3389 port both required rather than either alone.",
+    line: `<134>Aug 31 20:0{i}:00 fw01 ufw: [UFW ALLOW] IN=eth0 SRC=10.0.0.{i} DST=10.0.0.5 PROTO=TCP SPT=5120{i} DPT=443` },
 ];
