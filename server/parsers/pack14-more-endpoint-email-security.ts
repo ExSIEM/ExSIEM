@@ -2480,7 +2480,21 @@ export function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
   const threshold = obj.condition?.terms?.[0]?.threshold ?? obj.threshold ?? "";
   const currentValue = obj.current_value ?? "";
   const accountId = obj.account_id ?? "";
-  const lvl = /open|critical/i.test(state) ? "warn" : "info";
+  // The record STATES its severity — "CRITICAL" — and this read only `state`,
+  // so a critical production incident and a warning-level one both graded
+  // `warn` and neither could ever reach `error`. `open` is a lifecycle state,
+  // not a severity, and it was standing in for one.
+  const nrSev = String(obj.severity ?? obj.priority ?? "");
+  const lvl: "error" | "warn" | "info" =
+    /critical|fatal/i.test(nrSev) ? "error"
+    : /warn|high/i.test(nrSev) ? "warn"
+    : /open/i.test(state) ? "warn" : "info";
+  // `details` is New Relic's own sentence about what breached — "Error
+  // percentage > 5.0% for at least 5 minutes on 'checkout-api'" — and the
+  // entity it fired on is in targets[0].name. Neither reached anything, so the
+  // alert named its condition and never what actually happened or to what.
+  const nrTarget = Array.isArray(obj.targets) && typeof obj.targets[0]?.name === "string"
+    ? obj.targets[0].name : "";
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "newrelic",
@@ -2490,9 +2504,23 @@ export function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
               policyName ? `policy=${policyName}` : "", state ? `state=${state}` : "",
               threshold ? `threshold=${threshold}` : "",
               currentValue ? `value=${currentValue}` : "",
+              nrSev ? `severity=${nrSev}` : "",
+              nrTarget ? `target=${nrTarget}` : "",
               accountId ? `account=${accountId}` : "",
-              obj.account_name ? `account_name=${obj.account_name}` : ""].filter(Boolean).join(" "),
-    action: conditionName || policyName,
+              obj.account_name ? `account_name=${obj.account_name}` : "",
+              typeof obj.details === "string" && obj.details ? `— ${obj.details.slice(0, 300)}` : ""
+             ].filter(Boolean).join(" "),
+    // NO action. It held the CONDITION NAME — "Checkout API error rate above
+    // 5%" — a per-condition sentence in the column that says what was DONE
+    // about the event. New Relic alerting enforces nothing, and `current_state`
+    // is not a substitute: "open" normalises to "allow", so a firing incident
+    // would be filed as permitted. The state goes to a field.
+    fields: {
+      ...(conditionName ? { findingType: String(conditionName).slice(0, 128) } : {}),
+      ...(state ? { findingState: String(state).slice(0, 32) } : {}),
+      ...(nrSev ? { vendorSeverity: nrSev.slice(0, 16) } : {}),
+      ...(nrTarget ? { targetObject: nrTarget.slice(0, 128) } : {}),
+    },
     // `account_name` is the New Relic TENANT — "Acme Production" — not a
     // person, and reading it as the principal put an organisation in the user
     // column on every alert: "who triggered this" answered with the company,
@@ -2868,14 +2896,47 @@ export function parsePrismaCloudJson(obj: any): NormalizedLog | null {
   const account = obj.resource?.account ?? obj.accountId ?? "";
   const status = obj.status ?? obj.alertStatus ?? "open";
   const cloud = obj.resource?.cloudType ?? obj.cloudType ?? "";
+  // The RRN is an internal address; `resource.name` is what the bucket is
+  // actually called, which is the half an analyst and a rule can both read.
+  const resourceName = obj.resource?.name ?? obj.resourceName ?? "";
+  const resourceType = obj.resource?.resourceType ?? obj.resourceType ?? "";
+  const labels = obj.policy?.labels ?? obj.labels;
+  const compliance = Array.isArray(labels)
+    ? labels.filter((l: any) => typeof l === "string").slice(0, 10).join(",") : "";
   const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
     timestamp: obj.alertTime ? new Date(obj.alertTime) : obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
     source: "prisma-cloud",
     level: lvl,
     category: "vulnerability",
-    message: `Prisma Cloud ${policyName} severity=${severity} resource=${resourceId} account=${account} cloud=${cloud} status=${status}`,
-    action: policyName,
+    message: [`Prisma Cloud ${policyName}`.trim(),
+              `severity=${severity}`,
+              resourceName ? `resource=${resourceName}` : resourceId ? `resource=${resourceId}` : "",
+              account ? `account=${account}` : "",
+              cloud ? `cloud=${cloud}` : "",
+              `status=${status}`,
+              compliance ? `compliance=${compliance}` : ""].filter(Boolean).join(" "),
+    // NO action. It held the POLICY NAME — "AWS S3 bucket publicly accessible"
+    // — a per-policy string with no shared prefix that nothing can group,
+    // filter or compare, in the one column that says what was DONE about the
+    // event. Prisma Cloud reports posture; it permits and refuses nothing, so
+    // there is no verdict to state. Its `status` is NOT a substitute: OPEN
+    // normalises to "allow" and RESOLVED to "block", which would file a live
+    // public bucket as ALLOWED and a fixed one as BLOCKED — exactly backwards,
+    // and the same trap already adjudicated in parseTenableCloud. The status
+    // goes to a field.
+    fields: {
+      ...(policyName ? { findingType: String(policyName).slice(0, 128) } : {}),
+      ...(status ? { findingState: String(status).slice(0, 32) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+      ...(resourceName || resourceId
+        ? { targetObject: String(resourceName || resourceId).slice(0, 300) } : {}),
+      ...(resourceType ? { targetClass: String(resourceType).slice(0, 64) } : {}),
+      // The policy's compliance labels — PCI-DSS, CIS-AWS-1.5 — are the whole
+      // reason a posture product exists and reached nothing at all, so no
+      // finding could be rolled up to the standard it violates.
+      ...(compliance ? { complianceLabels: compliance.slice(0, 200) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parsePrismaCloudJson",
   };
@@ -3046,7 +3107,19 @@ export function parseElasticSecurityJson(obj: any): NormalizedLog | null {
               status ? `status=${status}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     hostname: host,
-    action: ruleName,
+    // NO action. It held the DETECTION RULE'S NAME — "Potential Credential
+    // Dumping via LSASS" — and a per-rule string in the verdict column can
+    // never be grouped: every rule produces its own value, so "what was
+    // blocked" was unanswerable. Elastic Security signals a detection and
+    // enforces nothing. `workflow_status` is not a substitute either: "open"
+    // normalises to "allow", which would file an unhandled LSASS dump as
+    // permitted. It goes to a field.
+    fields: {
+      ...(ruleName ? { findingType: String(ruleName).slice(0, 128) } : {}),
+      ...(status ? { findingState: String(status).slice(0, 32) } : {}),
+      ...(severity ? { vendorSeverity: String(severity).slice(0, 16) } : {}),
+      ...(mitre ? { mitreTechniqueId: String(mitre).slice(0, 16) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseElasticSecurityJson",
   };

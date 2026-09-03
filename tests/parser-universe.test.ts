@@ -1145,8 +1145,19 @@ const covered = new Set<string>();
       bad.push(`gitlab ${n}: the from->to transition is dropped (${r.message})`);
     if (r.level === "info") bad.push(`gitlab ${n}: an escalation is level info`);
   }
-  if (glVis && glMem && glVis.action === glMem.action)
-    bad.push("gitlab: a repo made public and a member promoted to Owner are the same action string");
+  // These two must stay distinguishable, but `action` is the wrong column to
+  // read it from: it is a VERDICT vocabulary that a rule groups on, so a coarse
+  // verb colliding across different objects is correct — both of these are
+  // modifications. What separates them is which property changed and to what,
+  // which is what this now requires. (It used to compare the action strings,
+  // which passed only because `action` then held free text: "Project change"
+  // vs "User change".)
+  if (glVis && glMem) {
+    const pv = (r: any) => `${r?.fields?.changedProperty ?? ""}->${r?.fields?.newValue ?? ""}`;
+    if (pv(glVis) === pv(glMem) || !glVis.fields?.changedProperty || !glMem.fields?.changedProperty)
+      bad.push("gitlab: a repo made public and a member promoted to Owner are not distinguishable "
+        + `(${pv(glVis)} vs ${pv(glMem)})`);
+  }
   if (glMem && !/\bbob\b/.test(String(glMem.message)))
     bad.push("gitlab: the target is a bare numeric id, not the account name — entity pivoting breaks");
 
@@ -4670,7 +4681,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 386;    // may only grow
+  const FIXED_FLOOR = 395;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -9958,6 +9969,122 @@ const covered = new Set<string>();
   ok((tenNoState as any)?.fields?.outcome !== "",
     `3dq: a finding with no state does not assert an empty outcome ` +
     `(got ${JSON.stringify((tenNoState as any)?.fields?.outcome)})`);
+}
+
+// ── 3dr. The finding's name is not a verdict ────────────────────────────────
+// `action` is where a record says what was DONE about the event, and the one
+// rule that reads it keys `^(block|quarantine)`. Four parsers put the DETECTION'S
+// NAME there — "Potential Credential Dumping via LSASS", "AWS S3 bucket publicly
+// accessible" — a per-rule string with no shared prefix, so nothing could group,
+// filter or compare it and "show me what was blocked" was silently incomplete.
+//
+// A lifecycle status is not the substitute: normalizeAction maps "open" to
+// "allow" and "closed" to "block", so filing a status there would report a live
+// public bucket as ALLOWED and a fixed one as BLOCKED. parseTenableCloud
+// already adjudicated exactly that. These products report and enforce nothing,
+// so they state no verdict; the name goes to `findingType` and the status to
+// `findingState`.
+{
+  const prisma = parseLogLine(JSON.stringify({
+    id: "P-1148223", status: "open", reason: "NEW_ALERT", alertTime: 1741701733512,
+    policy: { policyId: "aa0b", name: "AWS S3 bucket publicly accessible", policyType: "config",
+              severity: "high", labels: ["PCI-DSS", "CIS-AWS-1.5"], remediable: true },
+    resource: { rrn: "rrn::bucket:us-east-1:123456789012:d41:acme-prod-db-backups",
+                id: "arn:aws:s3:::acme-prod-db-backups", name: "acme-prod-db-backups",
+                account: "acme-prod-aws", accountId: "123456789012", cloudType: "aws",
+                region: "us-east-1", resourceType: "BUCKET" } }));
+  ok(prisma?.action === undefined,
+    `3prisma/3dr: a posture product states no verdict (got ${JSON.stringify(prisma?.action)})`);
+  ok((prisma as any)?.fields?.findingType === "AWS S3 bucket publicly accessible"
+     && (prisma as any)?.fields?.findingState === "open",
+    `3dr: …the policy is the finding and the status its state (got ${JSON.stringify((prisma as any)?.fields)})`);
+  ok(/acme-prod-db-backups/.test(String(prisma?.message)),
+    `3dr: …and the bucket is named, not only addressed by RRN (got ${JSON.stringify(prisma?.message)})`);
+  ok(String((prisma as any)?.fields?.complianceLabels ?? "").includes("PCI-DSS"),
+    `3dr: …with the standard it violates (got ${JSON.stringify((prisma as any)?.fields?.complianceLabels)})`);
+
+  const elastic = parseLogLine(
+    '{"kibana.alert.rule.name": "Potential Credential Dumping via LSASS", '
+    + '"kibana.alert.severity": "critical", "event.kind": "signal", "host": {"name": "FIN-WS-014"}, '
+    + '"user": {"name": "mallory"}, "@timestamp": "2026-08-03T10:00:00Z", "process": {"name": "rundll32.exe"}}');
+  ok(elastic?.action === undefined,
+    `3dr: a detection signal is not a verdict (got ${JSON.stringify(elastic?.action)})`);
+  ok((elastic as any)?.fields?.findingType === "Potential Credential Dumping via LSASS",
+    `3dr: …the rule name is the finding (got ${JSON.stringify((elastic as any)?.fields?.findingType)})`);
+
+  const nr = parseLogLine(JSON.stringify({
+    account_id: 3512345, account_name: "Acme Production", condition_id: 98765,
+    condition_name: "Checkout API error rate above 5%", current_state: "open",
+    details: "Error percentage > 5.0% for at least 5 minutes on 'checkout-api'",
+    policy_name: "Production Critical", severity: "CRITICAL",
+    targets: [{ id: "9f8e", name: "checkout-api", product: "APM", type: "Application" }],
+    timestamp: 1786199520000 }));
+  ok(nr?.action === undefined,
+    `3dr: a monitoring alert states no verdict (got ${JSON.stringify(nr?.action)})`);
+  // The same record states its own severity, and `level` read only the
+  // lifecycle state — so a CRITICAL production incident could never exceed warn.
+  ok(nr?.level === "error",
+    `3dr: a CRITICAL incident is graded by its severity, not its lifecycle state (got ${nr?.level})`);
+  ok(/checkout-api/.test(String(nr?.message)) && /Error percentage > 5\.0%/.test(String(nr?.message)),
+    `3dr: …and names what breached and on what (got ${JSON.stringify(nr?.message)})`);
+
+  const dark = parseLogLine(JSON.stringify({
+    pbid: 123456, time: 1751465000000, model: { name: "Compromise / SMB Session Bruteforce", phid: 789 },
+    score: 0.85, device: { ip: "192.168.5.20", hostname: "workstation05", did: 4521 },
+    triggeredComponents: [{ cbid: 1, metric: { name: "smbwriteshare" } }], acknowledged: false }));
+  ok(dark?.action === undefined,
+    `3dr: a Darktrace model breach without ANTIGENA states no verdict (got ${JSON.stringify(dark?.action)})`);
+  ok((dark as any)?.fields?.findingType === "Compromise / SMB Session Bruteforce",
+    `3dr: …the model name is the finding (got ${JSON.stringify((dark as any)?.fields?.findingType)})`);
+  // …and an ANTIGENA response, which IS enforcement, still reports one.
+  const antigena = parseLogLine(JSON.stringify({
+    pbid: 123457, time: 1751465000000, model: { name: "Antigena / Network / Significant Anomaly" },
+    score: 0.9, device: { ip: "192.168.5.20", hostname: "workstation05" },
+    action: "Block matching connections", actionStatus: "active" }));
+  ok(antigena?.action === "block",
+    `3dr: …but an autonomous response still reports its enforcement (got ${JSON.stringify(antigena?.action)})`);
+
+  // GitLab audit is an operation log, and its verbs normalise to a vocabulary
+  // that can be grouped — the Zoom and ServiceNow parsers already do this.
+  const glab = (cm: string) => parseLogLine(JSON.stringify({
+    id: 1, author_id: 42, author_name: "Jane Smith", entity_id: 123, entity_type: "Project",
+    entity_path: "g/p", created_at: "2026-06-30T19:30:00.000Z", ip_address: "203.0.113.170",
+    target_type: "PersonalAccessToken", target_details: "secret-token",
+    details: { custom_message: cm } }));
+  ok(glab("Personal access token created")?.action === "create",
+    `3dr: a GitLab creation groups as create (got ${JSON.stringify(glab("Personal access token created")?.action)})`);
+  ok(glab("Deploy key deleted")?.action === "delete",
+    `3dr: …a deletion as delete (got ${JSON.stringify(glab("Deploy key deleted")?.action)})`);
+  ok(glab("Two-factor authentication disabled")?.action === "modify",
+    `3dr: …and disabling 2FA as a modification (got ${JSON.stringify(glab("Two-factor authentication disabled")?.action)})`);
+  ok((glab("Personal access token created") as any)?.fields?.findingType === "Personal access token created",
+    `3dr: …with GitLab's own sentence kept as the finding`);
+
+  // The class itself, minus the one adjudicated exception. `authlog` keeps
+  // `sudo: <command>` deliberately: it is a stable PREFIX plus an operand, so
+  // `action` starting with "sudo:" is a group anyone can query, which is the
+  // property a per-rule detection name never has.
+  {
+    const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+    const offenders: string[] = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+      for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+        const line = typeof c === "string" ? c : c?.line;
+        if (typeof line !== "string") continue;
+        if (/"v1"|=v1\b|"x"/.test(line) || /^gen-/.test(String((c as any)?.label ?? ""))) continue;
+        let r: any; try { r = parseLogLine(line); } catch { continue; }
+        const a = r?.action;
+        if (typeof a !== "string" || !a) continue;
+        if (r?.parserUsed === "authlog") continue;
+        if (a.trim().split(/\s+/).length < 4 && a.length <= 48) continue;
+        offenders.push(`${r?.parserUsed}: ${a.slice(0, 40)}`);
+      }
+    }
+    ok(offenders.length === 0,
+      `3dr: no parser files a sentence in the verdict column (${[...new Set(offenders)].slice(0, 6).join(", ")})`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

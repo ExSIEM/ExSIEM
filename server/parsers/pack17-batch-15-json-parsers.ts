@@ -2324,10 +2324,21 @@ export function parseDarktrace(obj: any): NormalizedLog | null {
     // `actionStatus`. Neither was read, so an autonomous response that actively
     // BLOCKED a connection reported no verdict at all, and a rule keying on
     // block could not see Darktrace's own enforcement.
+    //
+    // …and the fallback contradicted that sentence. Without ANTIGENA, Darktrace
+    // OBSERVES: it permits and refuses nothing, so the model name was standing
+    // in for a verdict that does not exist — "Compromise / SMB Session
+    // Bruteforce" as an action is a value nothing can group or compare, and it
+    // is already carried by `findingType` below. Same adjudication as the
+    // Talos, Macie and Nessus verdicts removed earlier: no enforcement, no
+    // action.
+    // ANTIGENA states its response as a SENTENCE — "Block matching connections"
+    // — so passing it through left the same ungroupable prose in the verdict
+    // column that this fix removes everywhere else. Map it to the canonical
+    // vocabulary and keep the wording in the message, where it already goes.
     action: (typeof obj.action === "string" && /block|quarantin|terminat|enforc/i.test(obj.action))
-      ? obj.action
-      : obj.model?.then?.name || obj.model?.now?.name || obj.model?.name
-        || obj.modelName || obj.model_name,
+      ? (/quarantin/i.test(obj.action) ? "quarantine" : "block")
+      : undefined,
     fields: {
       ...((obj.model?.then?.name || obj.model?.now?.name || obj.model?.name
            || obj.modelName || obj.model_name)
@@ -2521,8 +2532,19 @@ export function parseGitLabAudit(obj: any): NormalizedLog | null {
               `by ${authorName}`].filter(Boolean).join(" ").substring(0, 400),
     sourceIp: safeIp(obj.ip_address || d.ip_address),
     user: safeUser(authorName),
-    action,
+    // `action` held GitLab's own sentence — "Personal access token created" —
+    // which is a per-event string with no shared prefix, so nothing could group
+    // or filter on it and "show me every deletion" could not be written. The
+    // Zoom and ServiceNow parsers in this repo already normalise their event
+    // vocabulary to a verb; do the same from GitLab's own words, and keep the
+    // full sentence where it was already going, in the message and findingType.
+    action: /\b(?:created|added|generated)\b/i.test(action) ? "create"
+      : /\b(?:deleted|removed|revoked|destroyed)\b/i.test(action) ? "delete"
+      : /\b(?:failed|denied|blocked)\b/i.test(action) ? "deny"
+      : /\b(?:changed|updated|modified|renamed|change|enabled|disabled)\b/i.test(action) ? "modify"
+      : undefined,
     fields: {
+      ...(action ? { findingType: String(action).slice(0, 128) } : {}),
       ...(change ? { changedProperty: String(change) } : {}),
       ...(from !== undefined ? { previousValue: String(from).slice(0, 200) } : {}),
       ...(to !== undefined ? { newValue: String(to).slice(0, 200) } : {}),
