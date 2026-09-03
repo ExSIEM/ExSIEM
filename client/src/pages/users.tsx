@@ -41,6 +41,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { z } from "zod";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 
 type UserWithRole = User & { role: string };
 
@@ -374,7 +375,7 @@ export default function Users() {
   if (usersError && !isUnauthorizedError(usersError as Error)) {
     return (
       <RoleGuard minimum="admin" fallback="page">
-        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <div className="flex min-h-[60vh] items-center justify-center">
           <Card className="max-w-md w-full">
             <CardHeader>
               <CardTitle className="text-red-600">Failed to Load Users</CardTitle>
@@ -406,10 +407,10 @@ export default function Users() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-300">Loading users...</p>
+          <p className="text-foreground/80">Loading users...</p>
         </div>
       </div>
     );
@@ -417,7 +418,7 @@ export default function Users() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation
         title="User Management" 
         icon={UsersIcon}
@@ -518,7 +519,7 @@ export default function Users() {
                             />
                             <button
                               type="button"
-                              className="absolute right-3 top-2.5 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                              className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
                               onClick={() => setShowCreatePassword(!showCreatePassword)}
                             >
                               {showCreatePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -548,7 +549,7 @@ export default function Users() {
       </SIEMNavigation>
 
       {/* Main Content */}
-      <main className="container mx-auto px-4 py-8">
+      <PageContainer wide>
         {/* Stats Cards */}
         <div className="grid md:grid-cols-3 gap-6 mb-8">
           <Card>
@@ -556,8 +557,8 @@ export default function Users() {
               <div className="flex items-center space-x-2">
                 <UsersIcon className="h-5 w-5 text-blue-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Total Users</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">{users.length}</p>
+                  <p className="text-sm font-medium text-foreground/80">Total Users</p>
+                  <p className="text-2xl font-bold text-foreground">{users.length}</p>
                 </div>
               </div>
             </CardContent>
@@ -568,8 +569,8 @@ export default function Users() {
               <div className="flex items-center space-x-2">
                 <Shield className="h-5 w-5 text-green-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Administrators</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">
+                  <p className="text-sm font-medium text-foreground/80">Administrators</p>
+                  <p className="text-2xl font-bold text-foreground">
                     {(users as UserWithRole[]).filter((u) => u.role === 'admin' || u.role === 'superadmin').length}
                   </p>
                 </div>
@@ -582,8 +583,8 @@ export default function Users() {
               <div className="flex items-center space-x-2">
                 <UserIcon className="h-5 w-5 text-purple-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Non-Admin Users</p>
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">
+                  <p className="text-sm font-medium text-foreground/80">Non-Admin Users</p>
+                  <p className="text-2xl font-bold text-foreground">
                     {(users as UserWithRole[]).filter((u) => u.role !== 'admin' && u.role !== 'superadmin').length}
                   </p>
                 </div>
@@ -596,7 +597,7 @@ export default function Users() {
         <Card className="mb-6">
           <CardContent className="p-4">
             <div className="flex items-center space-x-2">
-              <Search className="h-4 w-4 text-gray-500 dark:text-gray-400" />
+              <Search className="h-4 w-4 text-muted-foreground" />
               <Input
                 placeholder="Search users by name, email, or role..."
                 value={searchTerm}
@@ -639,12 +640,12 @@ export default function Users() {
                               className="h-8 w-8 rounded-full object-cover"
                             />
                           ) : (
-                            <div className="h-8 w-8 rounded-full bg-gray-200 dark:bg-gray-700 flex items-center justify-center">
-                              <UserIcon className="h-4 w-4 text-gray-600 dark:text-gray-300" />
+                            <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center">
+                              <UserIcon className="h-4 w-4 text-foreground/80" />
                             </div>
                           )}
                           <div>
-                            <p className="font-medium text-gray-900 dark:text-white">
+                            <p className="font-medium text-foreground">
                               {user.firstName && user.lastName 
                                 ? `${user.firstName} ${user.lastName}`
                                 : user.email || 'Unknown User'
@@ -658,8 +659,8 @@ export default function Users() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center space-x-1">
-                          <Mail className="h-3 w-3 text-gray-500 dark:text-gray-400" />
-                          <span className="text-sm text-gray-600 dark:text-gray-300">
+                          <Mail className="h-3 w-3 text-muted-foreground" />
+                          <span className="text-sm text-foreground/80">
                             {user.email || 'No email'}
                           </span>
                         </div>
@@ -671,8 +672,8 @@ export default function Users() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center space-x-1">
-                          <Calendar className="h-3 w-3 text-gray-500 dark:text-gray-400" />
-                          <span className="text-sm text-gray-600 dark:text-gray-300">
+                          <Calendar className="h-3 w-3 text-muted-foreground" />
+                          <span className="text-sm text-foreground/80">
                             {user.createdAt && !isNaN(new Date(user.createdAt).getTime()) ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}
                           </span>
                         </div>
@@ -734,7 +735,7 @@ export default function Users() {
             </div>
           </CardContent>
         </Card>
-      </main>
+      </PageContainer>
 
       <TenantGrantsDialog user={tenantGrantsUser} onClose={() => setTenantGrantsUser(null)} />
 
@@ -879,7 +880,7 @@ export default function Users() {
                 />
                 <button
                   type="button"
-                  className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                  className="absolute right-3 top-2.5 text-muted-foreground hover:text-muted-foreground"
                   onClick={() => setShowNewPassword(!showNewPassword)}
                 >
                   {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -897,7 +898,7 @@ export default function Users() {
             <Button
               onClick={() => resetPasswordUser && resetPasswordMutation.mutate({ userId: resetPasswordUser.id, password: newPassword })}
               disabled={newPassword.length < 8 || resetPasswordMutation.isPending}
-              className="bg-amber-600 hover:bg-amber-700 text-white"
+              className="bg-amber-600 hover:bg-amber-700 text-zinc-50"
             >
               {resetPasswordMutation.isPending ? "Resetting..." : "Reset Password"}
             </Button>
@@ -920,7 +921,7 @@ export default function Users() {
               <p className="text-sm font-medium mb-2">Models</p>
               <div className="space-y-2" data-testid="model-access-list">
                 {(modelAccess?.availableModels ?? []).length === 0 && (
-                  <p className="text-sm text-gray-500 dark:text-gray-400">No AI models available to this tenant yet. Add one under AI Models.</p>
+                  <p className="text-sm text-muted-foreground">No AI models available to this tenant yet. Add one under AI Models.</p>
                 )}
                 {(modelAccess?.availableModels ?? []).map((m: any) => (
                   <label key={m.id} className="flex items-center gap-3 rounded-md border p-2 text-sm cursor-pointer">
@@ -929,11 +930,11 @@ export default function Users() {
                       onCheckedChange={(v) => setSelectedModelIds((prev) => v ? [...prev, m.id] : prev.filter((x) => x !== m.id))}
                     />
                     <span className="flex-1 truncate">{m.name}</span>
-                    <span className="text-xs text-gray-400">{m.modelType}</span>
+                    <span className="text-xs text-muted-foreground">{m.modelType}</span>
                   </label>
                 ))}
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{selectedModelIds.length === 0 ? "Unrestricted (all tenant models)" : `Restricted to ${selectedModelIds.length} model(s)`}</p>
+              <p className="text-xs text-muted-foreground mt-1">{selectedModelIds.length === 0 ? "Unrestricted (all tenant models)" : `Restricted to ${selectedModelIds.length} model(s)`}</p>
             </div>
             <div>
               <p className="text-sm font-medium mb-2">AI features (tasks)</p>
@@ -948,7 +949,7 @@ export default function Users() {
                   </label>
                 ))}
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{selectedTaskTypes.length === 0 ? "Unrestricted (all AI features)" : `Restricted to ${selectedTaskTypes.length} feature(s)`}</p>
+              <p className="text-xs text-muted-foreground mt-1">{selectedTaskTypes.length === 0 ? "Unrestricted (all AI features)" : `Restricted to ${selectedTaskTypes.length} feature(s)`}</p>
             </div>
           </div>
           <div className="flex justify-end gap-2">

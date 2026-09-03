@@ -14,7 +14,6 @@
  "case-detail.tsx": 8,
  "cases.tsx": 3,
  "community-intel.tsx": 3,
- "compliance.tsx": 12,
  "custom-dashboards.tsx": 6,
  "federated-search.tsx": 1,
  "integrations.tsx": 10,
@@ -25,7 +24,6 @@
  "mitre-coverage.tsx": 1,
  "network-flow.tsx": 4,
  "not-found.tsx": 2,
- "notifications.tsx": 11,
  "onboarding.tsx": 6,
  "operations-dashboard.tsx": 5,
  "purple-team.tsx": 8,
@@ -40,8 +38,5 @@
  "system-health.tsx": 6,
  "threat-hunting.tsx": 4,
  "threat-rules.tsx": 1,
- "ueba.tsx": 11,
- "users.tsx": 12,
- "vulnerabilities.tsx": 4,
- "zero-trust.tsx": 11
+ "vulnerabilities.tsx": 4
 }
