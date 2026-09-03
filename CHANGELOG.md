@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1229.0] - 2026-09-03
+
+### Fixed
+
+- **FortiGate JSON dropped the IPS signature.** A record said a connection was dropped and never that it was dropped for `SQL.Injection`. In the same parser: `level` came from a verb list while the record states its severity twice, so a device-graded CRITICAL arrived as `warn`; and a missing `proto` was read as IP protocol number 0, asserting HOPOPT as the transport on every UTM/IPS record.
+- **Cisco AMP lost the malware family to the file name.** "Threat Quarantined: invoice_scan.exe" while the record also said `W32.Ransom.Conti`. The file is the instance; the family is the finding.
+- **SentinelOne firewall events rendered as a bare threat.** A blocked outbound RDP connection to 45.83.64.9:3389 read as "threat on S1-EP-40" — rule, peer and port absent from the sentence, and an enforcement labelled a detection.
+- **Mimecast's SIEM feed was read in the wrong casing.** `Sender`/`Rcpt`/`Subject`/`SpamScore` were only read as their policy-log spellings, so a rejected phishing mail rendered `verdict=block  →  subj: ""` — no sender, no recipient, and an empty subject asserted as the subject line.
+- **Netskope dropped `alert_name`**, the identity the console and any tenant rule refer to.
+- **The stated-severity gate was blind to critical filed as `warn`**, which is the boundary that decides whether anyone is paged. Of 29 corpus records stating critical exactly one sat below error, so the gate now holds the top of the scale to `error`. A stated `high` is deliberately not held to the same line.
+
 ## [2.1228.0] - 2026-09-03
 
 ### The lateral-movement cluster — three pairs
