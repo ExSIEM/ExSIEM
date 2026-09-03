@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 
 interface NetworkSegment {
   id: string;
@@ -293,7 +294,7 @@ export default function NetworkHierarchy() {
       case "untrusted": return "bg-red-100 text-red-600 dark:bg-red-900/20";
       case "public": return "bg-blue-100 text-blue-600 dark:bg-blue-900/20";
       case "guest": return "bg-purple-100 text-purple-600 dark:bg-purple-900/20";
-      default: return "bg-gray-100 text-gray-600 dark:bg-gray-900/20";
+      default: return "bg-muted text-muted-foreground";
     }
   };
 
@@ -304,8 +305,8 @@ export default function NetworkHierarchy() {
       case "active": return "bg-green-500";
       case "maintenance": return "bg-yellow-500";
       case "inactive": return "bg-red-500";
-      case "decommissioned": return "bg-gray-500";
-      default: return "bg-gray-500";
+      case "decommissioned": return "bg-muted-foreground/60";
+      default: return "bg-muted-foreground/60";
     }
   };
 
@@ -360,7 +361,7 @@ export default function NetworkHierarchy() {
                 {(hasChildren || hasAssets) && (
                   <button
                     onClick={() => toggleSegmentExpansion(segment.id)}
-                    className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
+                    className="p-1 hover:bg-muted rounded"
                   >
                     {isExpanded ? (
                       <ChevronDown className="h-4 w-4" />
@@ -371,7 +372,7 @@ export default function NetworkHierarchy() {
                 )}
                 <Network className="h-5 w-5 text-blue-600" />
                 <div>
-                  <h3 className="font-semibold text-gray-900 dark:text-white">{segment.name}</h3>
+                  <h3 className="font-semibold text-foreground">{segment.name}</h3>
                   <div className="flex items-center space-x-2 mt-1">
                     <Badge variant="outline">{segment.cidr}</Badge>
                     <Badge className={getSecurityZoneColor(segment.securityZone)}>
@@ -410,7 +411,7 @@ export default function NetworkHierarchy() {
             </div>
 
             {segment.description && (
-              <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
+              <p className="text-sm text-muted-foreground dark:text-muted-foreground mt-2">
                 {segment.description}
               </p>
             )}
@@ -430,15 +431,15 @@ export default function NetworkHierarchy() {
                   <CardContent className="p-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center space-x-3">
-                        <IconComponent className="h-4 w-4 text-gray-600" />
+                        <IconComponent className="h-4 w-4 text-muted-foreground" />
                         <div>
-                          <h4 className="font-medium text-gray-900 dark:text-white">{asset.name}</h4>
+                          <h4 className="font-medium text-foreground">{asset.name}</h4>
                           <div className="flex items-center space-x-2 mt-1">
-                            <span className="text-sm text-gray-600 dark:text-gray-400">
+                            <span className="text-sm text-muted-foreground dark:text-muted-foreground">
                               {asset.ipAddress}
                             </span>
                             <div className={`w-2 h-2 rounded-full ${getStatusColor(asset.status)}`} />
-                            <span className="text-xs text-gray-500 dark:text-gray-400 capitalize">{asset.status}</span>
+                            <span className="text-xs text-muted-foreground capitalize">{asset.status}</span>
                             {typeof asset.riskScore === 'number' && (
                               <Badge
                                 variant={isHighRiskAsset(asset) ? "destructive"
@@ -467,7 +468,7 @@ export default function NetworkHierarchy() {
                       </div>
                     </div>
                     {asset.operatingSystem && (
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">OS: {asset.operatingSystem}</p>
+                      <p className="text-xs text-muted-foreground mt-1">OS: {asset.operatingSystem}</p>
                     )}
                   </CardContent>
                 </Card>
@@ -491,19 +492,19 @@ export default function NetworkHierarchy() {
 
   if (segmentsLoading || assetsLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading network hierarchy...</p>
+          <p className="mt-4 text-muted-foreground dark:text-muted-foreground">Loading network hierarchy...</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       {/* Header */}
-      <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
+      <header className="border-b border-border bg-background/80 backdrop-blur shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
           <div className="flex items-center space-x-4">
             <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
@@ -512,7 +513,7 @@ export default function NetworkHierarchy() {
             </Button>
             <div className="flex items-center space-x-2">
               <Network className="h-8 w-8 text-blue-600" />
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+              <h1 className="text-2xl font-bold text-foreground">
                 Network Hierarchy
               </h1>
             </div>
@@ -538,7 +539,7 @@ export default function NetworkHierarchy() {
             </Button>
             <Button 
               onClick={() => setShowSegmentForm(true)}
-              className="bg-blue-600 hover:bg-blue-700 text-white"
+              className="bg-blue-600 hover:bg-blue-700 text-zinc-50"
             >
               <Plus className="h-4 w-4 mr-2" />
               Add Segment
@@ -547,7 +548,7 @@ export default function NetworkHierarchy() {
         </div>
       </header>
 
-      <main className="container mx-auto px-4 py-8">
+      <PageContainer wide>
         {/* Overview */}
         <div className="grid md:grid-cols-4 gap-4 mb-8">
           <Card 
@@ -559,7 +560,7 @@ export default function NetworkHierarchy() {
               <div className="flex items-center space-x-2">
                 <Network className="h-5 w-5 text-blue-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Network Segments</p>
+                  <p className="text-sm font-medium text-muted-foreground dark:text-foreground/80">Network Segments</p>
                   <p className="text-lg font-bold text-blue-600">{segments.length}</p>
                 </div>
               </div>
@@ -575,7 +576,7 @@ export default function NetworkHierarchy() {
               <div className="flex items-center space-x-2">
                 <Monitor className="h-5 w-5 text-green-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Total Assets</p>
+                  <p className="text-sm font-medium text-muted-foreground dark:text-foreground/80">Total Assets</p>
                   <p className="text-lg font-bold text-green-600">{assets.length}</p>
                 </div>
               </div>
@@ -591,7 +592,7 @@ export default function NetworkHierarchy() {
               <div className="flex items-center space-x-2">
                 <Activity className="h-5 w-5 text-green-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Online Assets</p>
+                  <p className="text-sm font-medium text-muted-foreground dark:text-foreground/80">Online Assets</p>
                   <p className="text-lg font-bold text-green-600">
                     {assets.filter(a => a.status === "active").length}
                   </p>
@@ -609,7 +610,7 @@ export default function NetworkHierarchy() {
               <div className="flex items-center space-x-2">
                 <Shield className="h-5 w-5 text-orange-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">High Risk Assets</p>
+                  <p className="text-sm font-medium text-muted-foreground dark:text-foreground/80">High Risk Assets</p>
                   <p className="text-lg font-bold text-orange-600">
                     {assets.filter(isHighRiskAsset).length}
                   </p>
@@ -621,7 +622,7 @@ export default function NetworkHierarchy() {
 
         {/* Network Hierarchy */}
         <div className="mb-8">
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
+          <h3 className="text-lg font-semibold text-foreground mb-4">
             Network Topology
           </h3>
           
@@ -632,11 +633,11 @@ export default function NetworkHierarchy() {
           ) : (
             <Card className="text-center py-12">
               <CardContent>
-                <Network className="h-12 w-12 text-gray-500 dark:text-gray-400 mx-auto mb-4" />
-                <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+                <Network className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+                <h3 className="text-lg font-semibold text-foreground mb-2">
                   No network segments configured
                 </h3>
-                <p className="text-gray-600 dark:text-gray-400 mb-4">
+                <p className="text-muted-foreground dark:text-muted-foreground mb-4">
                   Create your first network segment to organize your infrastructure.
                 </p>
                 <Button onClick={() => setShowSegmentForm(true)}>
@@ -647,7 +648,7 @@ export default function NetworkHierarchy() {
             </Card>
           )}
         </div>
-      </main>
+      </PageContainer>
 
       {/* Segment Form Modal */}
       {showSegmentForm && (
@@ -729,7 +730,7 @@ export default function NetworkHierarchy() {
                     </div>
                   </div>
 
-                  <div className="border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
+                  <div className="border-2 border-dashed border-border rounded-lg p-6 text-center">
                     <input
                       type="file"
                       accept=".csv"
@@ -742,11 +743,11 @@ export default function NetworkHierarchy() {
                       data-testid="input-csv-file"
                     />
                     <label htmlFor="csv-file-input" className="cursor-pointer">
-                      <FileText className="h-12 w-12 mx-auto text-gray-500 dark:text-gray-400 mb-2" />
+                      <FileText className="h-12 w-12 mx-auto text-muted-foreground mb-2" />
                       {csvFile ? (
-                        <p className="text-sm font-medium text-gray-900 dark:text-white">{csvFile.name}</p>
+                        <p className="text-sm font-medium text-foreground">{csvFile.name}</p>
                       ) : (
-                        <p className="text-sm text-gray-600 dark:text-gray-400">
+                        <p className="text-sm text-muted-foreground dark:text-muted-foreground">
                           Click to select a CSV file or drag and drop
                         </p>
                       )}
@@ -914,13 +915,13 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
               {assetListFilter === "segments" ? (
                 <div className="space-y-2">
                   {segments.length === 0 ? (
-                    <p className="text-gray-500 dark:text-gray-400 text-center py-8">No network segments found</p>
+                    <p className="text-muted-foreground text-center py-8">No network segments found</p>
                   ) : (
                     segments.map(segment => (
                       <div key={segment.id} className="p-3 border rounded-lg flex justify-between items-center">
                         <div>
                           <p className="font-medium">{segment.name}</p>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">{segment.cidr}</p>
+                          <p className="text-sm text-muted-foreground">{segment.cidr}</p>
                         </div>
                         <div className="flex items-center gap-2">
                           <Badge className={getSecurityZoneColor(segment.securityZone)}>
@@ -954,7 +955,7 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                     
 
                     if (filteredAssets.length === 0) {
-                      return <p className="text-gray-500 dark:text-gray-400 text-center py-8">No assets found</p>;
+                      return <p className="text-muted-foreground text-center py-8">No assets found</p>;
                     }
 
                     // Rendering thousands of asset rows locks up the modal — cap the list.
@@ -963,10 +964,10 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                       return (
                         <div key={asset.id} className="p-3 border rounded-lg flex justify-between items-center">
                           <div className="flex items-center gap-3">
-                            <IconComponent className="h-5 w-5 text-gray-600" />
+                            <IconComponent className="h-5 w-5 text-muted-foreground" />
                             <div>
                               <p className="font-medium">{asset.name}</p>
-                              <p className="text-sm text-gray-500 dark:text-gray-400">{asset.ipAddress} - {asset.assetType}</p>
+                              <p className="text-sm text-muted-foreground">{asset.ipAddress} - {asset.assetType}</p>
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
@@ -1004,7 +1005,7 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                       <>
                         {rows}
                         {filteredAssets.length > 200 && (
-                          <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-3">
+                          <p className="text-sm text-muted-foreground text-center py-3">
                             Showing 200 of {filteredAssets.length} assets — refine your search
                           </p>
                         )}

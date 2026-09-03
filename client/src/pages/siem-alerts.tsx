@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { AlertClusterView } from "@/components/AlertClusterView";
 
 interface Alert {
@@ -167,11 +168,11 @@ function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const severityColors: Record<string, string> = {
-  critical: "bg-red-500 text-white",
-  high: "bg-orange-500 text-white",
+  critical: "bg-red-500 text-zinc-50",
+  high: "bg-orange-500 text-zinc-50",
   medium: "bg-yellow-500 text-black",
-  low: "bg-blue-500 text-white",
-  informational: "bg-gray-500 text-white"
+  low: "bg-blue-500 text-zinc-50",
+  informational: "bg-muted text-foreground"
 };
 
 const statusColors: Record<string, string> = {
@@ -180,8 +181,8 @@ const statusColors: Record<string, string> = {
   investigating: "bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
   escalated: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
   resolved: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
-  closed: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200",
-  false_positive: "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
+  closed: "bg-muted text-muted-foreground",
+  false_positive: "bg-muted text-muted-foreground"
 };
 
 export default function SIEMAlerts() {
@@ -377,16 +378,16 @@ export default function SIEMAlerts() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Alert Management" />
       
-        <div className="container mx-auto py-6 px-4">
+        <PageContainer wide>
             <div className="flex items-center justify-between mb-6">
               <div>
-                <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+                <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">
                   Alert Management
                 </h1>
-                <p className="text-sm text-gray-500 dark:text-gray-400">
+                <p className="text-sm text-muted-foreground">
                   View and manage security alerts from correlation rules
                 </p>
               </div>
@@ -401,7 +402,7 @@ export default function SIEMAlerts() {
                 <CardContent className="pt-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Critical Alerts</p>
+                      <p className="text-sm font-medium text-muted-foreground">Critical Alerts</p>
                       <p className="text-3xl font-bold text-red-600">{kpiCritical}</p>
                     </div>
                     <AlertTriangle className="h-8 w-8 text-red-500" />
@@ -412,7 +413,7 @@ export default function SIEMAlerts() {
                 <CardContent className="pt-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Open Alerts</p>
+                      <p className="text-sm font-medium text-muted-foreground">Open Alerts</p>
                       <p className="text-3xl font-bold text-orange-600">{kpiOpen}</p>
                     </div>
                     <Bell className="h-8 w-8 text-orange-500" />
@@ -423,7 +424,7 @@ export default function SIEMAlerts() {
                 <CardContent className="pt-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Alerts</p>
+                      <p className="text-sm font-medium text-muted-foreground">Total Alerts</p>
                       <p className="text-3xl font-bold text-blue-600">{kpiTotal}</p>
                     </div>
                     <Shield className="h-8 w-8 text-blue-500" />
@@ -434,7 +435,7 @@ export default function SIEMAlerts() {
                 <CardContent className="pt-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active Rules</p>
+                      <p className="text-sm font-medium text-muted-foreground">Active Rules</p>
                       <p className="text-3xl font-bold text-purple-600">{metrics?.correlationRules?.active || 0}</p>
                     </div>
                     <Target className="h-8 w-8 text-purple-500" />
@@ -467,7 +468,7 @@ export default function SIEMAlerts() {
                   </div>
 
                   <div className="relative flex-1">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
+                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
                       placeholder="Search alerts..."
                       value={searchQuery}
@@ -556,7 +557,7 @@ export default function SIEMAlerts() {
 
                 {/* Select-all header */}
                 {filteredAlerts.length > 0 && (
-                  <div className="mb-2 flex items-center gap-2 px-4 py-2 text-xs text-gray-500 dark:text-gray-400 border-b">
+                  <div className="mb-2 flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground border-b">
                     <input
                       type="checkbox"
                       checked={selectedAlertIds.size === filteredAlerts.length && filteredAlerts.length > 0}
@@ -571,15 +572,15 @@ export default function SIEMAlerts() {
 
                 {isLoading ? (
                   <div className="flex items-center justify-center py-12">
-                    <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                    <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
                   </div>
                 ) : alertsError ? (
                   <div className="text-center py-12 text-red-500">
                     <p>Failed to load alerts. Please refresh the page.</p>
                   </div>
                 ) : filteredAlerts.length === 0 ? (
-                  <div className="text-center py-12 text-gray-500 dark:text-gray-400">
-                    <Bell className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
+                  <div className="text-center py-12 text-muted-foreground">
+                    <Bell className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
                     {alerts.length === 0 ? (
                       <>
                         <p className="text-base font-medium mb-1">No alerts yet</p>
@@ -594,7 +595,7 @@ export default function SIEMAlerts() {
                     {visibleAlerts.map((alert: Alert) => (
                       <div
                         key={alert.id}
-                        className={`border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors ${
+                        className={`border rounded-lg p-4 hover:bg-muted/50 transition-colors ${
                           selectedAlertIds.has(alert.id) ? "bg-blue-50 dark:bg-blue-900/10 border-blue-300" : ""
                         }`}
                         data-testid={`alert-row-${alert.id}`}
@@ -614,19 +615,19 @@ export default function SIEMAlerts() {
                               alert.severity === 'critical' ? 'bg-red-500' :
                               alert.severity === 'high' ? 'bg-orange-500' :
                               alert.severity === 'medium' ? 'bg-yellow-500' :
-                              alert.severity === 'low' ? 'bg-blue-500' : 'bg-gray-500'
+                              alert.severity === 'low' ? 'bg-blue-500' : 'bg-muted-foreground/60'
                             }`} />
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1">
-                                <span className="font-medium text-gray-900 dark:text-white">{alert.title}</span>
+                                <span className="font-medium text-foreground">{alert.title}</span>
                                 <Badge className={severityColors[alert.severity]}>{alert.severity}</Badge>
                                 <Badge className={statusColors[alert.status]}>{(alert.status || '').replace('_', ' ')}</Badge>
                                 {alert.duplicateCount > 1 && (
                                   <Badge variant="outline">x{alert.duplicateCount}</Badge>
                                 )}
                               </div>
-                              <p className="text-sm text-gray-600 dark:text-gray-400 line-clamp-2">{alert.description}</p>
-                              <div className="flex items-center gap-4 mt-2 text-xs text-gray-500 dark:text-gray-400">
+                              <p className="text-sm text-muted-foreground dark:text-muted-foreground line-clamp-2">{alert.description}</p>
+                              <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
                                 <span className="flex items-center gap-1">
                                   <Clock className="h-3 w-3" />
                                   {alert.createdAt && !isNaN(new Date(alert.createdAt).getTime()) ? new Date(alert.createdAt).toLocaleString() : "—"}
@@ -680,28 +681,28 @@ export default function SIEMAlerts() {
                           </div>
                         </div>
                         {expandedAlertId === alert.id && (
-                          <div className="mt-4 pl-5 border-l-2 border-gray-200 dark:border-gray-700">
+                          <div className="mt-4 pl-5 border-l-2 border-border">
                             <div className="grid grid-cols-2 gap-4 text-sm">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-gray-500 dark:text-gray-400">Source IP:</span>
+                                <span className="text-muted-foreground">Source IP:</span>
                                 {alert.sourceIp
                                   ? <><IpReputationBadge ip={alert.sourceIp} /><EnrichmentBadge ip={alert.sourceIp} /></>
                                   : <span className="ml-2 font-mono text-muted-foreground">N/A</span>
                                 }
                               </div>
                               <div>
-                                <span className="text-gray-500 dark:text-gray-400">Destination IP:</span>
+                                <span className="text-muted-foreground">Destination IP:</span>
                                 <span className="ml-2 font-mono">{alert.destinationIp || 'N/A'}</span>
                               </div>
                               {alert.acknowledgedAt && (
                                 <div>
-                                  <span className="text-gray-500 dark:text-gray-400">Acknowledged:</span>
+                                  <span className="text-muted-foreground">Acknowledged:</span>
                                   <span className="ml-2">{!isNaN(new Date(alert.acknowledgedAt).getTime()) ? new Date(alert.acknowledgedAt).toLocaleString() : "—"}</span>
                                 </div>
                               )}
                               {alert.escalatedAt && (
                                 <div>
-                                  <span className="text-gray-500 dark:text-gray-400">Escalated:</span>
+                                  <span className="text-muted-foreground">Escalated:</span>
                                   <span className="ml-2">{!isNaN(new Date(alert.escalatedAt).getTime()) ? new Date(alert.escalatedAt).toLocaleString() : "—"}</span>
                                 </div>
                               )}
@@ -771,7 +772,7 @@ export default function SIEMAlerts() {
                 )}
               </CardContent>
             </Card>
-          </div>
+          </PageContainer>
 
         <Dialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
           <DialogContent className="max-w-2xl">
@@ -785,23 +786,23 @@ export default function SIEMAlerts() {
                   <Badge className={statusColors[selectedAlert.status]}>{(selectedAlert.status || '').replace('_', ' ')}</Badge>
                 </div>
                 <h3 className="text-lg font-semibold">{selectedAlert.title}</h3>
-                <p className="text-gray-600 dark:text-gray-400">{selectedAlert.description}</p>
+                <p className="text-muted-foreground dark:text-muted-foreground">{selectedAlert.description}</p>
                 <div className="grid grid-cols-2 gap-4 text-sm">
-                  <div><span className="text-gray-500 dark:text-gray-400">Source:</span> {selectedAlert.source}</div>
+                  <div><span className="text-muted-foreground">Source:</span> {selectedAlert.source}</div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-gray-500 dark:text-gray-400">Source IP:</span>
+                    <span className="text-muted-foreground">Source IP:</span>
                     {selectedAlert.sourceIp
                       ? <><IpReputationBadge ip={selectedAlert.sourceIp} /><EnrichmentBadge ip={selectedAlert.sourceIp} /></>
                       : <span className="ml-1 text-muted-foreground">N/A</span>
                     }
                   </div>
-                  <div><span className="text-gray-500 dark:text-gray-400">Destination IP:</span> {selectedAlert.destinationIp || 'N/A'}</div>
-                  <div><span className="text-gray-500 dark:text-gray-400">Rule:</span> {selectedAlert.ruleName || 'N/A'}</div>
-                  <div><span className="text-gray-500 dark:text-gray-400">MITRE ATT&CK:</span> {selectedAlert.mitreAttackId || 'N/A'}</div>
-                  <div><span className="text-gray-500 dark:text-gray-400">Duplicates:</span> {selectedAlert.duplicateCount}</div>
-                  <div><span className="text-gray-500 dark:text-gray-400">Created:</span> {selectedAlert.createdAt && !isNaN(new Date(selectedAlert.createdAt).getTime()) ? new Date(selectedAlert.createdAt).toLocaleString() : "—"}</div>
+                  <div><span className="text-muted-foreground">Destination IP:</span> {selectedAlert.destinationIp || 'N/A'}</div>
+                  <div><span className="text-muted-foreground">Rule:</span> {selectedAlert.ruleName || 'N/A'}</div>
+                  <div><span className="text-muted-foreground">MITRE ATT&CK:</span> {selectedAlert.mitreAttackId || 'N/A'}</div>
+                  <div><span className="text-muted-foreground">Duplicates:</span> {selectedAlert.duplicateCount}</div>
+                  <div><span className="text-muted-foreground">Created:</span> {selectedAlert.createdAt && !isNaN(new Date(selectedAlert.createdAt).getTime()) ? new Date(selectedAlert.createdAt).toLocaleString() : "—"}</div>
                   {selectedAlert.acknowledgedAt && (
-                    <div><span className="text-gray-500 dark:text-gray-400">Acknowledged:</span> {!isNaN(new Date(selectedAlert.acknowledgedAt).getTime()) ? new Date(selectedAlert.acknowledgedAt).toLocaleString() : "—"}</div>
+                    <div><span className="text-muted-foreground">Acknowledged:</span> {!isNaN(new Date(selectedAlert.acknowledgedAt).getTime()) ? new Date(selectedAlert.acknowledgedAt).toLocaleString() : "—"}</div>
                   )}
                 </div>
                 {/* AI Investigation */}

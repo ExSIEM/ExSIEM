@@ -21,6 +21,7 @@ import { useRole } from "@/hooks/useRole";
 import { apiJson } from "@/lib/queryClient";
 import { relativeTime } from "@/lib/relativeTime";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
 import { AiPlaybookGenerateDialog, type AiDraft } from "@/components/AiPlaybookGenerateDialog";
 import {
@@ -184,7 +185,7 @@ const CATEGORY_TONE_CLASS: Record<string, string> = {
   cyan: "bg-cyan-100 text-cyan-800 dark:bg-cyan-900/30 dark:text-cyan-300",
   violet: "bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-300",
   purple: "bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300",
-  slate: "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200",
+  slate: "bg-slate-100 text-slate-700 dark:bg-muted dark:text-foreground/80",
 };
 
 /** Groups the shipped pack's ~25 categories into response families. */
@@ -260,9 +261,9 @@ function TriggerNode({ data, id }: NodeProps) {
         <button
           aria-label={`Delete trigger node ${id}`}
           onClick={() => d.onDelete!(id)}
-          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+          className="absolute -top-2 -right-2 bg-sidebar border border-sidebar-border rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
-          <X className="h-3 w-3 text-gray-300" />
+          <X className="h-3 w-3 text-sidebar-foreground" />
         </button>
       )}
       <div className="flex items-center gap-2">
@@ -290,9 +291,9 @@ function ActionNode({ data, id }: NodeProps) {
         <button
           aria-label={`Delete action node ${id}`}
           onClick={() => d.onDelete!(id)}
-          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+          className="absolute -top-2 -right-2 bg-sidebar border border-sidebar-border rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
-          <X className="h-3 w-3 text-gray-300" />
+          <X className="h-3 w-3 text-sidebar-foreground" />
         </button>
       )}
       <div className="flex items-center gap-2">
@@ -331,9 +332,9 @@ function ConditionNode({ data, id }: NodeProps) {
         <button
           aria-label={`Delete condition node ${id}`}
           onClick={() => d.onDelete!(id)}
-          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+          className="absolute -top-2 -right-2 bg-sidebar border border-sidebar-border rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
-          <X className="h-3 w-3 text-gray-300" />
+          <X className="h-3 w-3 text-sidebar-foreground" />
         </button>
       )}
     </div>
@@ -349,9 +350,9 @@ function EndNode({ data, id }: NodeProps) {
         <button
           aria-label={`Delete end node ${id}`}
           onClick={() => d.onDelete!(id)}
-          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+          className="absolute -top-2 -right-2 bg-sidebar border border-sidebar-border rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
-          <X className="h-3 w-3 text-gray-300" />
+          <X className="h-3 w-3 text-sidebar-foreground" />
         </button>
       )}
       <div className="flex items-center gap-2 justify-center">
@@ -611,7 +612,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
       <div className="flex-1">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            <Badge variant="outline" className="text-xs border-gray-600 text-gray-400">
+            <Badge variant="outline" className="text-xs border-border text-muted-foreground">
               {steps.length} step{steps.length !== 1 ? "s" : ""}
             </Badge>
             <span className="text-xs text-muted-foreground">Drag nodes to rearrange • Click to inspect</span>
@@ -628,7 +629,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
           </div>
         </div>
 
-        <div style={{ height: 500, background: "#0f172a" }} className="rounded-lg border border-gray-800 overflow-hidden">
+        <div style={{ height: 500 }} className="rounded-lg border border-sidebar-border bg-sidebar overflow-hidden">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -640,10 +641,10 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
             fitViewOptions={{ padding: 0.25 }}
             nodesDraggable
             attributionPosition="bottom-left"
-            className="bg-[#0f172a]"
+            className="bg-sidebar"
           >
-            <Background color="#1e293b" gap={20} size={1} />
-            <Controls className="!bg-gray-800 !border-gray-700" />
+            <Background color="hsl(var(--sidebar-border))" gap={20} size={1} />
+            <Controls className="!bg-sidebar !border-sidebar-border" />
           </ReactFlow>
         </div>
       </div>
@@ -651,13 +652,13 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
       {/* Properties panel */}
       {selectedStep ? (
         <div className="w-72 flex-shrink-0">
-          <Card className="bg-gray-900 border-gray-700">
+          <Card>
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
-                <CardTitle className="text-sm font-semibold text-gray-200">Step Properties</CardTitle>
+                <CardTitle className="text-sm font-semibold text-foreground">Step Properties</CardTitle>
                 <button
                   onClick={() => setSelectedStepId(null)}
-                  className="text-gray-500 dark:text-gray-400 hover:text-gray-300"
+                  className="text-muted-foreground hover:text-foreground"
                   aria-label="Close step properties"
                 >
                   <X className="h-4 w-4" />
@@ -666,21 +667,21 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-2">
-                <Label className="text-xs text-gray-400">Step Name</Label>
+                <Label className="text-xs text-muted-foreground">Step Name</Label>
                 <Input
                   value={selectedStep.name}
                   onChange={(e) => updateStep({ ...selectedStep, name: e.target.value })}
-                  className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                  className="text-sm"
                 />
               </div>
 
               <div className="space-y-2">
-                <Label className="text-xs text-gray-400">Action Type</Label>
+                <Label className="text-xs text-muted-foreground">Action Type</Label>
                 <Select
                   value={selectedStep.actionType}
                   onValueChange={(v) => updateStep({ ...selectedStep, actionType: v })}
                 >
-                  <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-sm">
+                  <SelectTrigger className="text-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -705,7 +706,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
               {/* Config fields per action type */}
               {selectedStep.actionType === "block_ip" && (
                 <div className="space-y-2">
-                  <Label className="text-xs text-gray-400">Target IP / CIDR</Label>
+                  <Label className="text-xs text-muted-foreground">Target IP / CIDR</Label>
                   <Input
                     placeholder="e.g. 10.0.0.1 or {alert.src_ip}"
                     value={(selectedStep.actionConfig?.target as string) ?? ""}
@@ -715,14 +716,14 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                         actionConfig: { ...selectedStep.actionConfig, target: e.target.value },
                       })
                     }
-                    className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                    className="text-sm"
                   />
                 </div>
               )}
 
               {selectedStep.actionType === "isolate_host" && (
                 <div className="space-y-2">
-                  <Label className="text-xs text-gray-400">Hostname / IP</Label>
+                  <Label className="text-xs text-muted-foreground">Hostname / IP</Label>
                   <Input
                     placeholder="e.g. {alert.hostname}"
                     value={(selectedStep.actionConfig?.hostname as string) ?? ""}
@@ -732,7 +733,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                         actionConfig: { ...selectedStep.actionConfig, hostname: e.target.value },
                       })
                     }
-                    className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                    className="text-sm"
                   />
                 </div>
               )}
@@ -740,7 +741,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
               {selectedStep.actionType === "send_notification" && (
                 <>
                   <div className="space-y-2">
-                    <Label className="text-xs text-gray-400">Recipient</Label>
+                    <Label className="text-xs text-muted-foreground">Recipient</Label>
                     <Input
                       placeholder="e.g. soc@company.com"
                       value={(selectedStep.actionConfig?.recipient as string) ?? ""}
@@ -750,11 +751,11 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                           actionConfig: { ...selectedStep.actionConfig, recipient: e.target.value },
                         })
                       }
-                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                      className="text-sm"
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-xs text-gray-400">Message Template</Label>
+                    <Label className="text-xs text-muted-foreground">Message Template</Label>
                     <Textarea
                       placeholder="Alert triggered: {alert.name}"
                       value={(selectedStep.actionConfig?.message as string) ?? ""}
@@ -764,7 +765,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                           actionConfig: { ...selectedStep.actionConfig, message: e.target.value },
                         })
                       }
-                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm resize-none"
+                      className="text-sm resize-none"
                       rows={3}
                     />
                   </div>
@@ -774,7 +775,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
               {selectedStep.actionType === "condition" && (
                 <>
                   <div className="space-y-2">
-                    <Label className="text-xs text-gray-400">Field</Label>
+                    <Label className="text-xs text-muted-foreground">Field</Label>
                     <Input
                       placeholder="e.g. alert.severity"
                       value={(selectedStep.actionConfig?.field as string) ?? ""}
@@ -784,11 +785,11 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                           actionConfig: { ...selectedStep.actionConfig, field: e.target.value },
                         })
                       }
-                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                      className="text-sm"
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-xs text-gray-400">Operator</Label>
+                    <Label className="text-xs text-muted-foreground">Operator</Label>
                     <Select
                       value={(selectedStep.actionConfig?.operator as string) ?? "equals"}
                       onValueChange={(v) =>
@@ -798,7 +799,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                         })
                       }
                     >
-                      <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-sm">
+                      <SelectTrigger className="text-sm">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -811,7 +812,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                     </Select>
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-xs text-gray-400">Value</Label>
+                    <Label className="text-xs text-muted-foreground">Value</Label>
                     <Input
                       placeholder="e.g. critical"
                       value={(selectedStep.actionConfig?.value as string) ?? ""}
@@ -821,7 +822,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                           actionConfig: { ...selectedStep.actionConfig, value: e.target.value },
                         })
                       }
-                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                      className="text-sm"
                     />
                   </div>
                 </>
@@ -830,7 +831,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
               {(selectedStep.actionType === "run_script" ||
                 selectedStep.actionType === "api_call") && (
                 <div className="space-y-2">
-                  <Label className="text-xs text-gray-400">
+                  <Label className="text-xs text-muted-foreground">
                     {selectedStep.actionType === "run_script" ? "Script Path" : "Endpoint URL"}
                   </Label>
                   <Input
@@ -846,13 +847,13 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                         actionConfig: { ...selectedStep.actionConfig, target: e.target.value },
                       })
                     }
-                    className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                    className="text-sm"
                   />
                 </div>
               )}
 
               <div className="space-y-2">
-                <Label className="text-xs text-gray-400">Timeout (seconds)</Label>
+                <Label className="text-xs text-muted-foreground">Timeout (seconds)</Label>
                 <NumberInput
                   min={1}
                   value={selectedStep.timeoutSeconds}
@@ -860,18 +861,18 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                     updateStep({ ...selectedStep, timeoutSeconds: v })
                   }
                   fallback={60}
-                  className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                  className="text-sm"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <Label className="text-xs text-gray-400">On Success</Label>
+                  <Label className="text-xs text-muted-foreground">On Success</Label>
                   <Select
                     value={selectedStep.onSuccess}
                     onValueChange={(v) => updateStep({ ...selectedStep, onSuccess: v })}
                   >
-                    <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-xs h-8">
+                    <SelectTrigger className="text-xs h-8">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -884,12 +885,12 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                   </Select>
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs text-gray-400">On Failure</Label>
+                  <Label className="text-xs text-muted-foreground">On Failure</Label>
                   <Select
                     value={selectedStep.onFailure}
                     onValueChange={(v) => updateStep({ ...selectedStep, onFailure: v })}
                   >
-                    <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-xs h-8">
+                    <SelectTrigger className="text-xs h-8">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -917,8 +918,8 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
         </div>
       ) : (
         <div className="w-72 flex-shrink-0">
-          <Card className="bg-gray-900/50 border-gray-800 border-dashed">
-            <CardContent className="flex flex-col items-center justify-center py-12 text-center text-gray-500 dark:text-gray-400">
+          <Card className="bg-muted/30 border-dashed">
+            <CardContent className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground dark:text-muted-foreground">
               <LayoutDashboard className="h-10 w-10 mb-3 opacity-30" />
               <p className="text-sm font-medium">Click a node</p>
               <p className="text-xs mt-1">Select any step node to inspect and edit its properties</p>
@@ -1498,12 +1499,12 @@ export default function SoarPlaybooksPage() {
       case "running": return "bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-300";
       case "failed": return "bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300";
       case "waiting_approval": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300";
-      default: return "bg-gray-100 text-gray-800 dark:bg-gray-900/20 dark:text-gray-300";
+      default: return "bg-muted text-muted-foreground";
     }
   };
 
   // Every branch needs a dark variant. The old default was
-  // "bg-gray-100 text-gray-800 dark:text-gray-200": in dark mode the background
+  // a light gray-100/gray-800 pair with only a dark text variant: the background
   // stayed light while the text turned light too, so the badge was unreadable —
   // and since only five categories were mapped, that hit twenty of the twenty-
   // five categories the shipped pack actually uses.
@@ -1575,14 +1576,14 @@ export default function SoarPlaybooksPage() {
 
   return (
     <RoleGuard minimum="content_developer" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation
         title="SOAR Playbooks"
         icon={Zap}
         backTo="/"
       />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <PageContainer>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
           <div className="min-w-0">
             <h2 className="text-xl font-semibold tracking-tight">Security Orchestration &amp; Automated Response</h2>
@@ -1839,29 +1840,29 @@ export default function SoarPlaybooksPage() {
 
         {/* Visual Builder Section */}
         {activeView === "visual" && builderPlaybook && (
-          <Card className="mb-6 bg-gray-900 border-gray-700">
+          <Card className="mb-6">
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="flex items-center rounded-md border border-gray-700 overflow-hidden">
+                  <div className="flex items-center rounded-md border border-border overflow-hidden">
                     <button
                       onClick={() => setActiveView("list")}
-                      className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-400 hover:text-gray-200 hover:bg-gray-800 transition-colors"
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
                     >
                       <List className="h-4 w-4" />
                       List View
                     </button>
                     <button
-                      className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-blue-700 text-white"
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-blue-700 text-zinc-50"
                     >
                       <LayoutDashboard className="h-4 w-4" />
                       Visual Builder
                     </button>
                   </div>
-                  <CardTitle className="text-base text-gray-200">
+                  <CardTitle className="text-base text-foreground">
                     {builderPlaybook.name}
                   </CardTitle>
-                  <Badge variant="outline" className="text-xs border-gray-600 text-gray-400">
+                  <Badge variant="outline" className="text-xs border-border text-muted-foreground">
                     {triggerLabel(builderPlaybook.triggerType)}
                   </Badge>
                 </div>
@@ -1872,7 +1873,7 @@ export default function SoarPlaybooksPage() {
                     setActiveView("list");
                     setBuilderPlaybook(null);
                   }}
-                  className="text-gray-400 hover:text-gray-200"
+                  className="text-muted-foreground hover:text-foreground"
                 >
                   <X className="h-4 w-4 mr-1" />
                   Close
@@ -2268,7 +2269,7 @@ export default function SoarPlaybooksPage() {
                               <div className="flex items-center gap-2">
                                 <Button
                                   size="sm"
-                                  className="bg-green-600 hover:bg-green-700 text-white"
+                                  className="bg-green-600 hover:bg-green-700 text-zinc-50"
                                   disabled={approvalMutation.isPending}
                                   onClick={() => approvalMutation.mutate({ id: execution.id, status: "approved" })}
                                   title="Approve and run — a different analyst than the requester must approve"
@@ -2356,7 +2357,7 @@ export default function SoarPlaybooksPage() {
             )}
           </TabsContent>
         </Tabs>
-      </div>
+      </PageContainer>
 
       {/* Dry-run result viewer — shows the resolved step plan from POST
           /api/soar/playbooks/:id/test so content devs can verify what

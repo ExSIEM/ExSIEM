@@ -19,6 +19,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   RadialBarChart,
   RadialBar,
@@ -240,7 +241,7 @@ function ScoreGauge({ score }: { score: number }) {
         >
           {Math.round(score)}
         </span>
-        <span className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">/ 100</span>
+        <span className="text-sm text-muted-foreground mt-0.5">/ 100</span>
       </div>
     </div>
   );
@@ -301,9 +302,9 @@ export default function ZeroTrustPage() {
 
   if (isLoading) {
     return (
-      <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="flex h-screen">
         <SIEMNavigation title="Zero Trust Posture Score" />
-        <div className="flex-1 flex items-center justify-center gap-3 text-gray-500 dark:text-gray-400">
+        <div className="flex-1 flex items-center justify-center gap-3 text-muted-foreground">
           <Loader2 className="h-6 w-6 animate-spin" />
           <span>Running Zero Trust assessment…</span>
         </div>
@@ -313,9 +314,9 @@ export default function ZeroTrustPage() {
 
   if (isError || !assessment) {
     return (
-      <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="flex h-screen">
         <SIEMNavigation title="Zero Trust Posture Score" />
-        <div className="flex-1 flex flex-col items-center justify-center gap-4 text-gray-500 dark:text-gray-400">
+        <div className="flex-1 flex flex-col items-center justify-center gap-4 text-muted-foreground">
           <AlertTriangle className="h-10 w-10 text-red-400" />
           <p>Failed to load Zero Trust assessment.</p>
           <Button onClick={() => assessMutation.mutate()} variant="outline" disabled={assessMutation.isPending}>
@@ -328,27 +329,27 @@ export default function ZeroTrustPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="flex h-screen">
         <SIEMNavigation title="Zero Trust Posture Score" />
 
         <div className="flex-1 overflow-auto">
-          <div className="p-6 space-y-6 max-w-7xl mx-auto">
+          <PageContainer>
             {/* Header */}
             <div className="flex items-start justify-between">
               <div>
-                <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
                   <Shield className="h-7 w-7 text-blue-500" />
                   Zero Trust Posture Score
                 </h1>
-                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                <p className="text-sm text-muted-foreground mt-1">
                   NIST SP 800-207 — Six-pillar Zero Trust evaluation from your log evidence
                 </p>
               </div>
-              <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
+              <div className="flex items-center gap-3 text-sm text-muted-foreground">
                 <Clock className="h-4 w-4" />
                 <span>
                   Last assessed:{" "}
-                  <span className="font-medium text-gray-700 dark:text-gray-300">
+                  <span className="font-medium text-foreground/80">
                     {assessment.assessedAt && !isNaN(new Date(assessment.assessedAt).getTime()) ? new Date(assessment.assessedAt).toLocaleString() : "—"}
                   </span>
                 </span>
@@ -393,7 +394,7 @@ export default function ZeroTrustPage() {
                       {maturity?.label} Maturity
                     </div>
                   )}
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 leading-relaxed">
+                  <p className="text-xs text-muted-foreground mt-2 leading-relaxed">
                     {maturity?.description}
                   </p>
                 </div>
@@ -415,12 +416,12 @@ export default function ZeroTrustPage() {
                           <Icon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                         </div>
                         <div>
-                          <p className="text-xs font-semibold text-gray-700 dark:text-gray-300 leading-tight">
+                          <p className="text-xs font-semibold text-foreground/80 leading-tight">
                             {PILLAR_LABELS[pillar]}
                           </p>
                           <p className={`text-sm font-bold leading-tight ${getScoreColor(score, max)}`}>
                             {score}
-                            <span className="text-xs font-normal text-gray-500 dark:text-gray-400">/{max}</span>
+                            <span className="text-xs font-normal text-muted-foreground">/{max}</span>
                           </p>
                         </div>
                       </div>
@@ -429,15 +430,15 @@ export default function ZeroTrustPage() {
                           <Badge className={`text-xs border-0 px-1.5 py-0.5 ${status.class}`}>
                             {status.label}
                           </Badge>
-                          <span className="text-xs text-gray-500 dark:text-gray-400">{pct}%</span>
+                          <span className="text-xs text-muted-foreground">{pct}%</span>
                         </div>
-                        <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
+                        <div className="w-full bg-muted rounded-full h-1.5">
                           <div
                             className={`h-1.5 rounded-full transition-all ${getScoreBarColor(score, max)}`}
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 leading-tight line-clamp-2">
+                        <p className="text-xs text-muted-foreground leading-tight line-clamp-2">
                           {PILLAR_DESCRIPTIONS[pillar]}
                         </p>
                       </div>
@@ -453,7 +454,7 @@ export default function ZeroTrustPage() {
                 <TabsTrigger value="gaps">
                   Gaps & Recommendations
                   {(assessment.gaps?.length ?? 0) > 0 && (
-                    <span className="ml-1.5 bg-orange-500 text-white text-xs rounded-full px-1.5 py-0.5">
+                    <span className="ml-1.5 bg-orange-500 text-zinc-50 text-xs rounded-full px-1.5 py-0.5">
                       {assessment.gaps.length}
                     </span>
                   )}
@@ -469,13 +470,13 @@ export default function ZeroTrustPage() {
                     <CardTitle className="text-sm font-semibold">
                       Security Gaps &amp; Recommendations
                     </CardTitle>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                    <p className="text-xs text-muted-foreground">
                       Gaps identified from evidence in your log data, sorted by impact severity.
                     </p>
                   </CardHeader>
                   <CardContent className="p-0">
                     {!assessment.gaps?.length ? (
-                      <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
+                      <div className="flex flex-col items-center justify-center py-16 gap-2 text-muted-foreground">
                         <CheckCircle className="h-10 w-10 text-green-400" />
                         <p className="font-medium">No significant gaps identified</p>
                         <p className="text-sm">Your Zero Trust posture looks strong across all pillars.</p>
@@ -503,13 +504,13 @@ export default function ZeroTrustPage() {
                                     </span>
                                   </div>
                                 </TableCell>
-                                <TableCell className="text-xs text-gray-700 dark:text-gray-300 max-w-xs">
+                                <TableCell className="text-xs text-foreground/80 max-w-xs">
                                   <div className="flex items-start gap-1.5">
                                     <AlertTriangle className="h-3.5 w-3.5 text-orange-400 flex-shrink-0 mt-0.5" />
                                     {gap.issue}
                                   </div>
                                 </TableCell>
-                                <TableCell className="text-xs text-gray-500 dark:text-gray-400 max-w-sm">
+                                <TableCell className="text-xs text-muted-foreground max-w-sm">
                                   <div className="flex items-start gap-1.5">
                                     <ChevronRight className="h-3.5 w-3.5 text-blue-400 flex-shrink-0 mt-0.5" />
                                     {gap.recommendation}
@@ -535,13 +536,13 @@ export default function ZeroTrustPage() {
                 <Card>
                   <CardHeader className="pb-3">
                     <CardTitle className="text-sm font-semibold">Improvement Roadmap</CardTitle>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                    <p className="text-xs text-muted-foreground">
                       Prioritized actions to improve your Zero Trust score, sorted by estimated impact.
                     </p>
                   </CardHeader>
                   <CardContent>
                     {!assessment.improvements?.length ? (
-                      <div className="flex flex-col items-center justify-center py-12 gap-2 text-gray-500 dark:text-gray-400">
+                      <div className="flex flex-col items-center justify-center py-12 gap-2 text-muted-foreground">
                         <TrendingUp className="h-10 w-10 text-green-400" />
                         <p className="font-medium">Excellent posture!</p>
                         <p className="text-sm">No significant improvements identified.</p>
@@ -553,7 +554,7 @@ export default function ZeroTrustPage() {
                           return (
                             <div
                               key={`${item.pillar}-${item.action?.slice(0, 20) ?? i}`}
-                              className="flex items-start gap-4 p-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                              className="flex items-start gap-4 p-4 rounded-lg border border-border bg-card hover:bg-muted/50 transition-colors"
                             >
                               {/* Priority number */}
                               <div className="flex-shrink-0 w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
@@ -567,15 +568,15 @@ export default function ZeroTrustPage() {
                                 <div className="flex items-center gap-2 flex-wrap mb-1">
                                   <div className="flex items-center gap-1.5">
                                     <Icon className="h-3.5 w-3.5 text-blue-500 flex-shrink-0" />
-                                    <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                                    <span className="text-xs font-semibold text-muted-foreground uppercase">
                                       {item.pillar}
                                     </span>
                                   </div>
-                                  <span className="text-sm font-semibold text-gray-900 dark:text-white">
+                                  <span className="text-sm font-semibold text-foreground">
                                     {item.action}
                                   </span>
                                 </div>
-                                <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                                <p className="text-xs text-muted-foreground leading-relaxed">
                                   {item.description}
                                 </p>
                               </div>
@@ -611,7 +612,7 @@ export default function ZeroTrustPage() {
                     </CardHeader>
                     <CardContent>
                       {historicalChartData.length < 2 ? (
-                        <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
+                        <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">
                           Need at least 2 assessments to show a trend. Click "Reassess Now" periodically.
                         </div>
                       ) : (
@@ -678,7 +679,7 @@ export default function ZeroTrustPage() {
                     </CardHeader>
                     <CardContent className="p-0">
                       {history.length === 0 ? (
-                        <div className="py-12 text-center text-gray-500 dark:text-gray-400 text-sm">
+                        <div className="py-12 text-center text-muted-foreground text-sm">
                           No assessments yet.
                         </div>
                       ) : (
@@ -736,7 +737,7 @@ export default function ZeroTrustPage() {
                                   <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.visibility, 10)}`}>
                                     {a.pillarScores.visibility}/10
                                   </TableCell>
-                                  <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                                  <TableCell className="text-xs text-muted-foreground">
                                     {Array.isArray(a.gaps) ? a.gaps.length : 0}
                                   </TableCell>
                                 </TableRow>
@@ -750,7 +751,7 @@ export default function ZeroTrustPage() {
                 </div>
               </TabsContent>
             </Tabs>
-          </div>
+          </PageContainer>
         </div>
       </div>
     </RoleGuard>

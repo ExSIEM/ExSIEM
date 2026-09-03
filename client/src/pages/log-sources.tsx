@@ -50,6 +50,7 @@ import {
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import ForwardersPanel from "@/components/ForwardersPanel";
 import { isIpOrCidr, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
 
@@ -80,7 +81,7 @@ interface LogSource {
 const statusColors: Record<string, string> = {
   active: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
   configuring: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
-  paused: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200",
+  paused: "bg-muted text-muted-foreground",
   error: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
 };
 
@@ -93,7 +94,7 @@ function HealthDot({ source }: { source: LogSource }) {
     return <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" title="Source has errors" />;
   }
   if (source.status === "paused") {
-    return <span className="inline-block w-2.5 h-2.5 rounded-full bg-gray-400 shrink-0" title="Source is paused" />;
+    return <span className="inline-block w-2.5 h-2.5 rounded-full bg-muted-foreground/60 shrink-0" title="Source is paused" />;
   }
   if (source.status === "active" && staleHours > 24) {
     return <span className="inline-block w-2.5 h-2.5 rounded-full bg-yellow-500 shrink-0" title="No events in 24+ hours — check source" />;
@@ -104,7 +105,7 @@ function HealthDot({ source }: { source: LogSource }) {
   if (source.status === "active") {
     return <span className="inline-block w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse shrink-0" title="Receiving events" />;
   }
-  return <span className="inline-block w-2.5 h-2.5 rounded-full bg-gray-300 shrink-0" />;
+  return <span className="inline-block w-2.5 h-2.5 rounded-full bg-muted-foreground/40 shrink-0" />;
 }
 
 const sourceTypeIcons: Record<string, any> = {
@@ -308,7 +309,7 @@ const PLATFORM_API_META: Record<PlatformKey, PlatformApiMeta> = {
       { key: "baseUrl",  label: "Okta Domain", placeholder: "https://yourorg.okta.com" },
       { key: "apiToken", label: "SSWS Token",  type: "password", placeholder: "SSWS token from Okta admin" },
     ] },
-  github_audit:    { label: "GitHub Audit Log",        color: "text-gray-300",    authNote: "Personal Access Token",
+  github_audit:    { label: "GitHub Audit Log",        color: "text-foreground/80",    authNote: "Personal Access Token",
     setupGuide: "GitHub → Settings → Developer settings → Personal access tokens (classic) → Generate with read:audit_log scope",
     fields: [
       { key: "apiToken",  label: "Personal Access Token", type: "password", placeholder: "github_pat_..." },
@@ -944,16 +945,16 @@ export default function LogSources() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation title="Log Sources" />
       
-      <div className="container mx-auto py-6 px-4">
+      <PageContainer wide>
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+              <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">
                 Log Sources
               </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
+              <p className="text-sm text-muted-foreground">
                 Configure syslog, webhook, and API log ingestion sources
               </p>
             </div>
@@ -981,11 +982,11 @@ export default function LogSources() {
             <Card className="mb-6 border-amber-500/40" data-testid="card-unknown-sources">
               <CardContent className="pt-6 flex items-center justify-between gap-4">
                 <div>
-                  <p className="text-sm font-medium text-gray-900 dark:text-white">
+                  <p className="text-sm font-medium text-foreground">
                     {unknownCount!.unknown.toLocaleString()} stored logs have an unknown source
                     {" — "}{unknownCount!.recoverable.toLocaleString()} can be re-attributed from their raw payload
                   </p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                  <p className="text-xs text-muted-foreground mt-1">
                     A background process is re-running them gradually. {isAdmin ? "Run a larger pass now, or let it finish on its own." : "They will be re-attributed automatically."}
                   </p>
                 </div>
@@ -1009,7 +1010,7 @@ export default function LogSources() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Sources</p>
+                    <p className="text-sm font-medium text-muted-foreground">Total Sources</p>
                     <p className="text-3xl font-bold text-blue-600">{sources.length}</p>
                   </div>
                   <Server className="h-8 w-8 text-blue-500" />
@@ -1020,7 +1021,7 @@ export default function LogSources() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active Sources</p>
+                    <p className="text-sm font-medium text-muted-foreground">Active Sources</p>
                     <p className="text-3xl font-bold text-green-600">{activeSources}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -1031,7 +1032,7 @@ export default function LogSources() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Events</p>
+                    <p className="text-sm font-medium text-muted-foreground">Total Events</p>
                     <p className="text-3xl font-bold text-purple-600">{totalEvents.toLocaleString()}</p>
                   </div>
                   <Wifi className="h-8 w-8 text-purple-500" />
@@ -1060,7 +1061,7 @@ export default function LogSources() {
           <Card className="mb-6">
             <CardContent className="pt-6">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
                   placeholder="Search log sources..."
                   value={searchQuery}
@@ -1080,15 +1081,15 @@ export default function LogSources() {
             <CardContent>
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                  <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
                 </div>
               ) : sourcesError ? (
                 <div className="text-center py-12 text-red-500">
                   <p>Failed to load log sources. Please refresh the page.</p>
                 </div>
               ) : filteredSources.length === 0 ? (
-                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
-                  <Server className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
+                <div className="text-center py-12 text-muted-foreground">
+                  <Server className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
                   {searchQuery ? (
                     <p>No log sources match &quot;{searchQuery}&quot;</p>
                   ) : (
@@ -1108,18 +1109,18 @@ export default function LogSources() {
                     return (
                       <div
                         key={source.id}
-                        className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                        className="border rounded-lg p-4 hover:bg-muted/50 transition-colors"
                         data-testid={`source-row-${source.id}`}
                       >
                         <div className="flex items-start justify-between">
                           <div className="flex items-start gap-4 flex-1">
-                            <div className="p-2 bg-gray-100 dark:bg-gray-800 rounded-lg">
-                              <ProtocolIcon className="h-6 w-6 text-gray-600 dark:text-gray-400" />
+                            <div className="p-2 bg-muted rounded-lg">
+                              <ProtocolIcon className="h-6 w-6 text-muted-foreground" />
                             </div>
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1 flex-wrap">
                                 <HealthDot source={source} />
-                                <span className="font-medium text-gray-900 dark:text-white">{source.name}</span>
+                                <span className="font-medium text-foreground">{source.name}</span>
                                 <Badge className={statusColors[source.status]}>{source.status}</Badge>
                                 <Badge variant="secondary">{SOURCE_TYPE_LABELS[source.sourceType] ?? source.sourceType}</Badge>
                                 {isSuperAdmin && source.tenantId && (
@@ -1129,9 +1130,9 @@ export default function LogSources() {
                                 )}
                               </div>
                               {source.description && (
-                                <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{source.description}</p>
+                                <p className="text-sm text-muted-foreground mb-2">{source.description}</p>
                               )}
-                              <div className="flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
+                              <div className="flex items-center gap-4 text-xs text-muted-foreground">
                                 <span>Events: {(source.eventsReceived || 0).toLocaleString()}</span>
                                 {source.eventsPerSecond != null && (
                                   <span className="text-blue-500 dark:text-blue-400 font-medium">{source.eventsPerSecond} EPS</span>
@@ -1166,11 +1167,11 @@ export default function LogSources() {
                               )}
                               {source.sourceType === 'webhook' && (
                                 <div className="flex items-center gap-2 mt-1">
-                                  <code className="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded font-mono">
+                                  <code className="text-xs bg-muted px-2 py-0.5 rounded font-mono">
                                     POST {window.location.origin}/api/siem/log-sources/{source.id}/webhook
                                   </code>
                                   <button
-                                    className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                                    className="text-muted-foreground hover:text-foreground"
                                     title="Copy webhook URL"
                                     onClick={async () => {
                                       if (await copyText(`${window.location.origin}/api/siem/log-sources/${source.id}/webhook`)) {
@@ -1329,7 +1330,7 @@ export default function LogSources() {
                       <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin" /></div>
                     ) : (
                       (collectors as EdrCollectorRow[]).map((c) => {
-                        const meta = PLATFORM_API_META[c.platform] || { label: c.platform, color: "text-gray-400", authNote: "" };
+                        const meta = PLATFORM_API_META[c.platform] || { label: c.platform, color: "text-muted-foreground", authNote: "" };
                         return (
                           <div key={c.id} className="border rounded-lg p-4 flex items-center justify-between gap-4">
                             <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -1461,8 +1462,8 @@ export default function LogSources() {
               </strong>
             </DialogDescription>
           </DialogHeader>
-          <div className="rounded border border-slate-700 bg-slate-900 p-3">
-            <code className="block break-all select-all font-mono text-sm text-slate-100" data-testid="uncopied-token">
+          <div className="rounded border border-sidebar-border bg-sidebar p-3">
+            <code className="block break-all select-all font-mono text-sm text-sidebar-foreground" data-testid="uncopied-token">
               {uncopiedToken}
             </code>
           </div>
@@ -1697,7 +1698,7 @@ export default function LogSources() {
                           {endpointValidation.sample.length > 0 && (
                             <div className="mt-1 space-y-1">
                               {endpointValidation.sample.map((e, i) => (
-                                <div key={i} className="text-gray-400 truncate">• {e.message}</div>
+                                <div key={i} className="text-muted-foreground truncate">• {e.message}</div>
                               ))}
                             </div>
                           )}
@@ -1886,7 +1887,7 @@ export default function LogSources() {
                     ))}
                   </SelectContent>
                 </Select>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Logs from this source are stored under the selected tenant.</p>
+                <p className="text-xs text-muted-foreground mt-1">Logs from this source are stored under the selected tenant.</p>
               </div>
             )}
           </div>
@@ -1950,15 +1951,15 @@ export default function LogSources() {
                 <AlertDescription className="mt-2">
                   <div className="text-sm space-y-2">
                     <p className="text-xs text-muted-foreground">Columns can be in any order — the header row is used to identify them. Columns 6–8 are optional and are recorded in the source description for full-text search.</p>
-                    <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg space-y-1.5 text-xs font-mono">
-                      <div><span className="font-bold text-blue-500">name</span> <span className="text-gray-400">(required)</span> — unique display name</div>
-                      <div><span className="text-gray-300">description</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — free-text description</div>
-                      <div><span className="font-bold text-blue-500">sourceType</span> <span className="text-gray-400">(required)</span> — {VALID_SOURCE_TYPES.join(' | ')}</div>
-                      <div><span className="text-gray-300">parserType</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — {VALID_PARSER_TYPES.join(' | ')}</div>
-                      <div><span className="text-gray-300">listenPort</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — TCP/UDP port (default 5514)</div>
-                      <div><span className="text-gray-300">hostname</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — device hostname or IP</div>
-                      <div><span className="text-gray-300">cveIds</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — CVE IDs being monitored, <em>quote if multiple</em></div>
-                      <div><span className="text-gray-300">assetGroup</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — e.g. Production, DMZ, Network</div>
+                    <div className="bg-muted p-3 rounded-lg space-y-1.5 text-xs font-mono">
+                      <div><span className="font-bold text-blue-500">name</span> <span className="text-muted-foreground">(required)</span> — unique display name</div>
+                      <div><span className="text-foreground/80">description</span> <span className="text-muted-foreground">(optional)</span> — free-text description</div>
+                      <div><span className="font-bold text-blue-500">sourceType</span> <span className="text-muted-foreground">(required)</span> — {VALID_SOURCE_TYPES.join(' | ')}</div>
+                      <div><span className="text-foreground/80">parserType</span> <span className="text-muted-foreground">(optional)</span> — {VALID_PARSER_TYPES.join(' | ')}</div>
+                      <div><span className="text-foreground/80">listenPort</span> <span className="text-muted-foreground">(optional)</span> — TCP/UDP port (default 5514)</div>
+                      <div><span className="text-foreground/80">hostname</span> <span className="text-muted-foreground">(optional)</span> — device hostname or IP</div>
+                      <div><span className="text-foreground/80">cveIds</span> <span className="text-muted-foreground">(optional)</span> — CVE IDs being monitored, <em>quote if multiple</em></div>
+                      <div><span className="text-foreground/80">assetGroup</span> <span className="text-muted-foreground">(optional)</span> — e.g. Production, DMZ, Network</div>
                     </div>
                   </div>
                 </AlertDescription>
@@ -1966,7 +1967,7 @@ export default function LogSources() {
 
               <div className="space-y-2">
                 <p className="text-sm font-semibold">Standard template</p>
-                <pre className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg text-xs overflow-x-auto whitespace-pre">{CSV_TEMPLATE}</pre>
+                <pre className="bg-muted p-3 rounded-lg text-xs overflow-x-auto whitespace-pre">{CSV_TEMPLATE}</pre>
                 <Button onClick={() => downloadTemplate(CSV_TEMPLATE, 'log_sources_template.csv')} variant="outline" size="sm" className="w-full">
                   <Download className="h-4 w-4 mr-2" />Download Standard Template
                 </Button>
@@ -1977,7 +1978,7 @@ export default function LogSources() {
                   <Shield className="h-4 w-4 text-orange-400" />CVE-focused template
                 </p>
                 <p className="text-xs text-muted-foreground">Use this format when importing from a vulnerability scanner export (Nessus, Qualys, Tenable). One row per affected device. CVE IDs are recorded in the source description for correlation queries.</p>
-                <pre className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg text-xs overflow-x-auto whitespace-pre">{CVE_CSV_TEMPLATE}</pre>
+                <pre className="bg-muted p-3 rounded-lg text-xs overflow-x-auto whitespace-pre">{CVE_CSV_TEMPLATE}</pre>
                 <Button onClick={() => downloadTemplate(CVE_CSV_TEMPLATE, 'log_sources_cve_template.csv')} variant="outline" size="sm" className="w-full">
                   <Download className="h-4 w-4 mr-2" />Download CVE Template
                 </Button>
@@ -1992,7 +1993,7 @@ export default function LogSources() {
                     className={`border-2 border-dashed rounded-lg p-8 transition-colors cursor-pointer text-center ${
                       isCsvDragActive
                         ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                        : 'border-gray-300 dark:border-gray-600 hover:border-blue-400'
+                        : 'border-border hover:border-blue-400'
                     }`}
                   >
                     <input {...getCsvInputProps()} data-testid="input-csv-upload" />
@@ -2000,12 +2001,12 @@ export default function LogSources() {
                       <Loader2 className="h-10 w-10 mx-auto animate-spin text-blue-500" />
                     ) : (
                       <>
-                        <FileText className="h-10 w-10 mx-auto text-gray-500 dark:text-gray-400 mb-3" />
-                        <p className="text-lg font-medium text-gray-700 dark:text-gray-300">
+                        <FileText className="h-10 w-10 mx-auto text-muted-foreground mb-3" />
+                        <p className="text-lg font-medium text-foreground/80">
                           {isCsvDragActive ? 'Drop your CSV file here' : 'Drag & drop your CSV file here'}
                         </p>
-                        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">or click to browse</p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">Only .csv files are accepted</p>
+                        <p className="text-sm text-muted-foreground mt-1">or click to browse</p>
+                        <p className="text-xs text-muted-foreground mt-3">Only .csv files are accepted</p>
                       </>
                     )}
                   </div>
@@ -2032,7 +2033,7 @@ export default function LogSources() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="font-medium">{parsedSources.length} log source(s) found</p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">
+                      <p className="text-sm text-muted-foreground">
                         {parsedSources.filter(s => s.isValid).length} valid, {parsedSources.filter(s => !s.isValid).length} with errors
                       </p>
                     </div>
@@ -2043,7 +2044,7 @@ export default function LogSources() {
 
                   <div className="max-h-64 overflow-y-auto border rounded-lg">
                     <table className="w-full text-sm">
-                      <thead className="bg-gray-50 dark:bg-gray-800 sticky top-0">
+                      <thead className="bg-muted sticky top-0">
                         <tr>
                           <th className="px-3 py-2 text-left">Status</th>
                           <th className="px-3 py-2 text-left">Name</th>
@@ -2340,7 +2341,7 @@ headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
         </DialogContent>
       </Dialog>
 
-      </div>
+      </PageContainer>
     </div>
     </RoleGuard>
   );

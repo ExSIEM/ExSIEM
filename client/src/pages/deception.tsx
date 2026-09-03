@@ -17,6 +17,7 @@ import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { coalesce } from "@/lib/coalesce";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Shield,
   Plus,
@@ -124,8 +125,8 @@ const HONEYPOT_TYPE_LABELS: Record<string, string> = {
 };
 
 const SEVERITY_COLORS: Record<string, string> = {
-  critical: "bg-red-600 text-white",
-  high: "bg-orange-500 text-white",
+  critical: "bg-red-600 text-zinc-50",
+  high: "bg-orange-500 text-zinc-50",
   medium: "bg-yellow-500 text-black",
 };
 
@@ -429,15 +430,15 @@ export default function DeceptionPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Deception Layer" icon={Fish} backTo="/" />
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <PageContainer>
 
           {/* Header */}
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Deception Layer</h2>
+              <h2 className="text-2xl font-bold text-foreground">Deception Layer</h2>
               <p className="text-muted-foreground mt-1">
                 Honeypots and canary tokens that alert the moment an attacker touches them
               </p>
@@ -528,7 +529,7 @@ export default function DeceptionPage() {
                     <CardTitle className="text-lg">Configured Traps</CardTitle>
                     <Dialog open={isAddTrapOpen} onOpenChange={setIsAddTrapOpen}>
                       <DialogTrigger asChild>
-                        <Button size="sm" className="bg-red-600 hover:bg-red-700 text-white">
+                        <Button size="sm" className="bg-red-600 hover:bg-red-700 text-zinc-50">
                           <Plus className="h-4 w-4 mr-1" /> Add Trap
                         </Button>
                       </DialogTrigger>
@@ -601,7 +602,7 @@ export default function DeceptionPage() {
                             />
                           </div>
                           <Button
-                            className="w-full bg-red-600 hover:bg-red-700 text-white"
+                            className="w-full bg-red-600 hover:bg-red-700 text-zinc-50"
                             disabled={!trapForm.name || createTrapMutation.isPending}
                             onClick={() => createTrapMutation.mutate(trapForm)}
                           >
@@ -615,7 +616,7 @@ export default function DeceptionPage() {
                 </CardHeader>
 
                 {/* Quick-Add Templates */}
-                <CardContent className="pb-3 border-b border-gray-100 dark:border-gray-800">
+                <CardContent className="pb-3 border-b border-border">
                   <p className="text-xs text-muted-foreground mb-2 font-medium">Quick-Add Common Traps</p>
                   <div className="flex flex-wrap gap-2">
                     {TRAP_TEMPLATES.map((tpl) => {
@@ -655,7 +656,7 @@ export default function DeceptionPage() {
                     <div className="overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
-                          <tr className="text-left text-xs text-muted-foreground border-b border-gray-100 dark:border-gray-800">
+                          <tr className="text-left text-xs text-muted-foreground border-b border-border">
                             <th className="pb-2 pr-4">Name</th>
                             <th className="pb-2 pr-4">Type</th>
                             <th className="pb-2 pr-4">Path / Value</th>
@@ -671,7 +672,7 @@ export default function DeceptionPage() {
                             return (
                               <tr
                                 key={hp.id}
-                                className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/30"
+                                className="border-b border-border/60 hover:bg-muted/40"
                               >
                                 <td className="py-2 pr-4">
                                   <div className="flex items-center gap-2">
@@ -685,7 +686,7 @@ export default function DeceptionPage() {
                                   </Badge>
                                 </td>
                                 <td className="py-2 pr-4">
-                                  <code className="text-xs bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded font-mono truncate max-w-[160px] block">
+                                  <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono truncate max-w-[160px] block">
                                     {hp.path || maskToken(hp.tokenValue)}
                                   </code>
                                 </td>
@@ -697,13 +698,13 @@ export default function DeceptionPage() {
                                       disabled={updateTrapMutation.isPending}
                                       aria-label={`${hp.isActive ? 'Deactivate' : 'Activate'} ${hp.name || 'honeypot'}`}
                                     />
-                                    <span className={`text-xs ${hp.isActive ? "text-green-600" : "text-gray-500 dark:text-gray-400"}`}>
+                                    <span className={`text-xs ${hp.isActive ? "text-green-600" : "text-muted-foreground"}`}>
                                       {hp.isActive ? "Active" : "Off"}
                                     </span>
                                   </div>
                                 </td>
                                 <td className="py-2 pr-4">
-                                  <span className={`font-bold ${(hp.triggerCount || 0) > 0 ? "text-red-600" : "text-gray-500 dark:text-gray-400"}`}>
+                                  <span className={`font-bold ${(hp.triggerCount || 0) > 0 ? "text-red-600" : "text-muted-foreground"}`}>
                                     {hp.triggerCount || 0}
                                   </span>
                                 </td>
@@ -833,7 +834,7 @@ export default function DeceptionPage() {
                     </div>
                     <Dialog open={isGenTokenOpen} onOpenChange={setIsGenTokenOpen}>
                       <DialogTrigger asChild>
-                        <Button size="sm" className="bg-orange-600 hover:bg-orange-700 text-white">
+                        <Button size="sm" className="bg-orange-600 hover:bg-orange-700 text-zinc-50">
                           <Key className="h-4 w-4 mr-1" /> Generate Token
                         </Button>
                       </DialogTrigger>
@@ -901,7 +902,7 @@ export default function DeceptionPage() {
                             />
                           </div>
                           <Button
-                            className="w-full bg-orange-600 hover:bg-orange-700 text-white"
+                            className="w-full bg-orange-600 hover:bg-orange-700 text-zinc-50"
                             disabled={!tokenForm.name || generateTokenMutation.isPending}
                             onClick={() => generateTokenMutation.mutate(tokenForm)}
                           >
@@ -927,7 +928,7 @@ export default function DeceptionPage() {
                     <div className="overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
-                          <tr className="text-left text-xs text-muted-foreground border-b border-gray-100 dark:border-gray-800">
+                          <tr className="text-left text-xs text-muted-foreground border-b border-border">
                             <th className="pb-2 pr-4">Name</th>
                             <th className="pb-2 pr-4">Type</th>
                             <th className="pb-2 pr-4">Token Value</th>
@@ -941,7 +942,7 @@ export default function DeceptionPage() {
                           {safeTokens.map((token) => (
                             <tr
                               key={token.id}
-                              className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/30"
+                              className="border-b border-border/60 hover:bg-muted/40"
                             >
                               <td className="py-2 pr-4">
                                 <span className="font-medium">{token.name}</span>
@@ -953,7 +954,7 @@ export default function DeceptionPage() {
                               </td>
                               <td className="py-2 pr-4">
                                 <div className="flex items-center gap-2">
-                                  <code className="text-xs bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded font-mono">
+                                  <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono">
                                     {maskToken(token.tokenValue)}
                                   </code>
                                   <Button
@@ -977,7 +978,7 @@ export default function DeceptionPage() {
                                 </Badge>
                               </td>
                               <td className="py-2 pr-4">
-                                <span className={`font-bold ${(token.triggerCount || 0) > 0 ? "text-red-600" : "text-gray-500 dark:text-gray-400"}`}>
+                                <span className={`font-bold ${(token.triggerCount || 0) > 0 ? "text-red-600" : "text-muted-foreground"}`}>
                                   {token.triggerCount || 0}
                                 </span>
                               </td>
@@ -1053,7 +1054,7 @@ export default function DeceptionPage() {
                       <div className="overflow-x-auto">
                         <table className="w-full text-sm">
                           <thead>
-                            <tr className="text-left text-xs text-muted-foreground border-b border-gray-100 dark:border-gray-800">
+                            <tr className="text-left text-xs text-muted-foreground border-b border-border">
                               <th className="pb-2 pr-2 w-5"></th>
                               <th className="pb-2 pr-4">Time</th>
                               <th className="pb-2 pr-4">Source IP</th>
@@ -1068,7 +1069,7 @@ export default function DeceptionPage() {
                               <Fragment key={evt.id}>
                                 <tr
                                   key={evt.id}
-                                  className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/30 cursor-pointer"
+                                  className="border-b border-border/60 hover:bg-muted/40 cursor-pointer"
                                   onClick={() => setExpandedEvent(expandedEvent === evt.id ? null : evt.id)}
                                 >
                                   <td className="py-2 pr-2 text-muted-foreground">
@@ -1109,7 +1110,7 @@ export default function DeceptionPage() {
                                   </td>
                                 </tr>
                                 {expandedEvent === evt.id && (
-                                  <tr key={`${evt.id}-expand`} className="bg-gray-50 dark:bg-gray-800/50">
+                                  <tr key={`${evt.id}-expand`} className="bg-muted/40">
                                     <td colSpan={7} className="px-4 py-3">
                                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                                         <div className="space-y-1.5">
@@ -1127,7 +1128,7 @@ export default function DeceptionPage() {
                                         </div>
                                         <div>
                                           <p className="font-medium text-muted-foreground mb-1">Request Body:</p>
-                                          <pre className="bg-gray-100 dark:bg-gray-900 p-2 rounded text-xs overflow-auto max-h-32 whitespace-pre-wrap break-all">
+                                          <pre className="bg-muted p-2 rounded text-xs overflow-auto max-h-32 whitespace-pre-wrap break-all">
                                             {evt.requestBody || "(empty)"}
                                           </pre>
                                         </div>
@@ -1192,7 +1193,7 @@ export default function DeceptionPage() {
                     <div className="overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
-                          <tr className="text-left text-xs text-muted-foreground border-b border-gray-100 dark:border-gray-800">
+                          <tr className="text-left text-xs text-muted-foreground border-b border-border">
                             <th className="pb-2 pr-4">#</th>
                             <th className="pb-2 pr-4">Source IP</th>
                             <th className="pb-2 pr-4">Hit Count</th>
@@ -1206,7 +1207,7 @@ export default function DeceptionPage() {
                           {safeIntel.slice(0, 10).map((intel, idx) => (
                             <tr
                               key={intel.sourceIp ?? idx}
-                              className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/30"
+                              className="border-b border-border/60 hover:bg-muted/40"
                             >
                               <td className="py-2 pr-4 text-muted-foreground font-mono text-xs">
                                 #{idx + 1}
@@ -1307,7 +1308,7 @@ export default function DeceptionPage() {
               </Card>
             </TabsContent>
           </Tabs>
-        </div>
+        </PageContainer>
       </div>
     </RoleGuard>
   );

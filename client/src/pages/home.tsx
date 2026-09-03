@@ -83,16 +83,16 @@ interface MetricProps {
 function MetricCard({ label, value, sub, icon: Icon, iconClass, href, pulse }: MetricProps) {
   const content = (
     <div className={cn(
-      "rounded-md border border-white/[0.07] bg-[#0d1525] p-4",
+      "rounded-md border border-border bg-card p-4",
       "flex items-start justify-between gap-3",
-      href && "hover:border-white/[0.14] hover:bg-[#111d35] transition-colors cursor-pointer",
+      href && "hover:border-muted-foreground/40 hover:bg-accent/40 transition-colors cursor-pointer",
     )}>
       <div className="min-w-0">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">{label}</p>
-        <p className="mt-1 text-2xl font-bold text-slate-100 font-mono leading-none">{value}</p>
-        {sub && <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{sub}</p>}
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
+        <p className="mt-1 text-2xl font-bold text-foreground font-mono leading-none">{value}</p>
+        {sub && <p className="mt-1 text-[11px] text-muted-foreground">{sub}</p>}
       </div>
-      <div className={cn("rounded-md p-2 bg-white/[0.04] shrink-0 relative", iconClass)}>
+      <div className={cn("rounded-md p-2 bg-muted/60 shrink-0 relative", iconClass)}>
         <Icon className="h-5 w-5" />
         {pulse && (
           <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current animate-ping opacity-75" />
@@ -107,26 +107,26 @@ function MetricCard({ label, value, sub, icon: Icon, iconClass, href, pulse }: M
 function OffenseRow({ offense }: { offense: Offense }) {
   return (
     <Link href={`/offenses/${offense.id}`}>
-      <a className="flex items-center gap-3 px-4 py-3 hover:bg-white/[0.03] border-b border-white/[0.05] last:border-0 transition-colors group">
+      <a className="flex items-center gap-3 px-4 py-3 hover:bg-accent/30 border-b border-border/60 last:border-0 transition-colors group">
         <Badge variant={severityVariant(offense.severity)} className="shrink-0 w-16 justify-center">
           {offense.severity}
         </Badge>
         <div className="flex-1 min-w-0">
-          <p className="text-sm text-slate-200 truncate font-medium group-hover:text-sky-400 transition-colors">
+          <p className="text-sm text-foreground truncate font-medium group-hover:text-sky-400 transition-colors">
             {offense.title}
           </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
+          <p className="text-[11px] text-muted-foreground mt-0.5 font-mono">
             {offense.source ? `src: ${offense.source}` : "—"}
             {offense.logCount ? ` · ${offense.logCount} logs` : ""}
           </p>
         </div>
         <div className="text-right shrink-0">
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{timeAgo(offense.lastUpdated || offense.firstSeen || offense.createdAt)}</p>
+          <p className="text-[11px] text-muted-foreground font-mono">{timeAgo(offense.lastUpdated || offense.firstSeen || offense.createdAt)}</p>
           {offense.status !== "open" && (
-            <p className="text-[10px] text-slate-600 capitalize">{offense.status}</p>
+            <p className="text-[10px] text-muted-foreground capitalize">{offense.status}</p>
           )}
         </div>
-        <ChevronRight className="h-3.5 w-3.5 text-slate-600 group-hover:text-sky-400 transition-colors shrink-0" />
+        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-sky-400 transition-colors shrink-0" />
       </a>
     </Link>
   );
@@ -243,12 +243,12 @@ export default function Home() {
   );
 
   return (
-    <div className="flex flex-col h-full bg-[#070b14]">
+    <div className="flex flex-col h-full bg-background">
       {/* ── Header strip ── */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.06]">
+      <div className="flex items-center justify-between px-6 py-4 border-b border-border">
         <div>
-          <h1 className="text-base font-semibold text-slate-200">{greeting}</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <h1 className="text-base font-semibold text-foreground">{greeting}</h1>
+          <p className="text-xs text-muted-foreground mt-0.5">
             {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
             {" · "}
             <span className={threatColor}>
@@ -272,7 +272,7 @@ export default function Home() {
               <Button
                 size="sm"
                 variant="outline"
-                className="gap-1.5 bg-transparent border-white/15 text-slate-200 hover:bg-white/10 hover:text-white"
+                className="gap-1.5"
               >
                 <Activity className="h-3.5 w-3.5" />
                 SOC Center
@@ -325,11 +325,11 @@ export default function Home() {
           identical SSE streams and ran two 2s setState loops for the same data.) */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-4 p-6 min-h-0">
         {/* Priority offense queue */}
-        <div className="lg:col-span-2 flex flex-col rounded-md border border-white/[0.07] bg-[#0d1525] overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.07]">
+        <div className="lg:col-span-2 flex flex-col rounded-md border border-border bg-card overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-border">
             <div className="flex items-center gap-2">
               <Shield className="h-4 w-4 text-red-400" />
-              <span className="text-sm font-semibold text-slate-200">Priority Offenses</span>
+              <span className="text-sm font-semibold text-foreground">Priority Offenses</span>
               {criticalCount > 0 && (
                 <span className="rounded px-1.5 py-0.5 text-[9px] font-bold bg-red-500/15 text-red-400 font-mono">
                   {criticalCount} CRITICAL
@@ -344,7 +344,7 @@ export default function Home() {
           </div>
           <div className="flex-1 overflow-y-auto">
             {priorityOffenses.length === 0 ? (
-              <div className="flex flex-col items-center justify-center h-full py-12 text-slate-600">
+              <div className="flex flex-col items-center justify-center h-full py-12 text-muted-foreground">
                 <CheckCircle2 className="h-8 w-8 mb-2" />
                 <p className="text-sm">No open offenses</p>
               </div>
@@ -369,10 +369,10 @@ export default function Home() {
           </div>
 
           {/* System health */}
-          <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
+          <div className="rounded-md border border-border bg-card p-4">
             <div className="flex items-center gap-2 mb-3">
               <Activity className="h-4 w-4 text-emerald-400" />
-              <span className="text-sm font-semibold text-slate-200">System Health</span>
+              <span className="text-sm font-semibold text-foreground">System Health</span>
             </div>
             <div className="space-y-2.5">
               {[
@@ -402,7 +402,7 @@ export default function Home() {
                     {row.ok
                       ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                       : <XCircle className="h-3.5 w-3.5 text-red-400 shrink-0" />}
-                    <span className="text-xs text-slate-400">{row.label}</span>
+                    <span className="text-xs text-muted-foreground">{row.label}</span>
                   </div>
                   <span className={cn("text-[11px] font-mono", row.ok ? "text-emerald-400" : "text-red-400")}>
                     {row.detail}
@@ -413,10 +413,10 @@ export default function Home() {
           </div>
 
           {/* Quick actions */}
-          <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
+          <div className="rounded-md border border-border bg-card p-4">
             <div className="flex items-center gap-2 mb-3">
               <Zap className="h-4 w-4 text-sky-400" />
-              <span className="text-sm font-semibold text-slate-200">Quick Actions</span>
+              <span className="text-sm font-semibold text-foreground">Quick Actions</span>
             </div>
             <div className="space-y-1.5">
               {[
@@ -424,14 +424,14 @@ export default function Home() {
                 { label: "View attack chains",     href: "/attack-chains",     icon: GitBranch,    color: "text-orange-400" },
                 { label: "Run purple team sim",    href: "/purple-team",       icon: Zap,          color: "text-purple-400" },
                 { label: "Check MITRE coverage",   href: "/mitre-coverage",    icon: AlertCircle,  color: "text-emerald-400" },
-                { label: "Manage log sources",     href: "/log-sources",       icon: Database,     color: "text-slate-400" },
+                { label: "Manage log sources",     href: "/log-sources",       icon: Database,     color: "text-muted-foreground" },
                 { label: "Review user activity",   href: "/ueba",              icon: Users,        color: "text-pink-400" },
               ].map((item) => (
                 <Link key={item.href} href={item.href}>
-                  <a className="flex items-center gap-2.5 rounded px-2.5 py-2 text-xs text-slate-400 hover:bg-white/[0.04] hover:text-slate-200 transition-colors group">
+                  <a className="flex items-center gap-2.5 rounded px-2.5 py-2 text-xs text-muted-foreground hover:bg-accent/40 hover:text-foreground transition-colors group">
                     <item.icon className={cn("h-3.5 w-3.5 shrink-0", item.color)} />
                     <span className="flex-1">{item.label}</span>
-                    <ChevronRight className="h-3 w-3 text-slate-700 dark:text-slate-300 group-hover:text-slate-400 transition-colors" />
+                    <ChevronRight className="h-3 w-3 text-muted-foreground/60 group-hover:text-muted-foreground transition-colors" />
                   </a>
                 </Link>
               ))}
@@ -439,10 +439,10 @@ export default function Home() {
           </div>
 
           {/* Recent high-sev offenses sparkline (count by severity) */}
-          <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
+          <div className="rounded-md border border-border bg-card p-4">
             <div className="flex items-center gap-2 mb-3">
-              <Shield className="h-4 w-4 text-slate-400" />
-              <span className="text-sm font-semibold text-slate-200">Severity Breakdown</span>
+              <Shield className="h-4 w-4 text-muted-foreground" />
+              <span className="text-sm font-semibold text-foreground">Severity Breakdown</span>
             </div>
             {(["critical", "high", "medium", "low"] as const).map((sev) => {
               // Use the server-computed totals (the list is bounded to 50 rows, so
@@ -460,10 +460,10 @@ export default function Home() {
               return (
                 <div key={sev} className="mb-2 last:mb-0">
                   <div className="flex items-center justify-between mb-0.5">
-                    <span className="text-[11px] uppercase text-slate-500 dark:text-slate-400 tracking-wide">{sev}</span>
-                    <span className="text-[11px] font-mono text-slate-400">{count}</span>
+                    <span className="text-[11px] uppercase text-muted-foreground tracking-wide">{sev}</span>
+                    <span className="text-[11px] font-mono text-muted-foreground">{count}</span>
                   </div>
-                  <div className="h-1 rounded-full bg-white/[0.05] overflow-hidden">
+                  <div className="h-1 rounded-full bg-muted overflow-hidden">
                     <div
                       className={cn("h-full rounded-full transition-all duration-500", barColor)}
                       style={{ width: `${pct}%` }}
@@ -478,10 +478,10 @@ export default function Home() {
 
       {/* ── Change password modal (kept for user settings) ── */}
       <Dialog open={showPwDialog} onOpenChange={setShowPwDialog}>
-        <DialogContent className="sm:max-w-md bg-[#0d1525] border-white/[0.1]">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="text-slate-200">Change password</DialogTitle>
-            <DialogDescription className="text-slate-500 dark:text-slate-400">
+            <DialogTitle className="text-foreground">Change password</DialogTitle>
+            <DialogDescription className="text-muted-foreground">
               Enter your current password and choose a new one.
             </DialogDescription>
           </DialogHeader>
@@ -497,48 +497,48 @@ export default function Home() {
             }}
           >
             <div className="space-y-1.5">
-              <Label className="text-slate-400">Current password</Label>
+              <Label className="text-muted-foreground">Current password</Label>
               <div className="relative">
                 <Input
                   type={showCurrent ? "text" : "password"}
                   value={pwForm.current}
                   onChange={(e) => setPwForm((p) => ({ ...p, current: e.target.value }))}
-                  className="bg-[#070b14] border-white/[0.1] text-slate-200 pr-10"
+                  className="pr-10"
                 />
                 <button
                   type="button"
                   onClick={() => setShowCurrent((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-300"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground/80"
                 >
                   {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-slate-400">New password</Label>
+              <Label className="text-muted-foreground">New password</Label>
               <div className="relative">
                 <Input
                   type={showNext ? "text" : "password"}
                   value={pwForm.next}
                   onChange={(e) => setPwForm((p) => ({ ...p, next: e.target.value }))}
-                  className="bg-[#070b14] border-white/[0.1] text-slate-200 pr-10"
+                  className="pr-10"
                 />
                 <button
                   type="button"
                   onClick={() => setShowNext((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-300"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground/80"
                 >
                   {showNext ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-slate-400">Confirm new password</Label>
+              <Label className="text-muted-foreground">Confirm new password</Label>
               <Input
                 type="password"
                 value={pwForm.confirm}
                 onChange={(e) => setPwForm((p) => ({ ...p, confirm: e.target.value }))}
-                className="bg-[#070b14] border-white/[0.1] text-slate-200"
+               
               />
             </div>
             <Button

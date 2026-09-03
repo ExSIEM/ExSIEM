@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { NotificationSettings } from "@/components/NotificationSettings";
 
 interface NotificationChannel {
@@ -220,10 +221,10 @@ export default function Notifications() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading notification channels...</p>
+          <p className="mt-4 text-muted-foreground">Loading notification channels...</p>
         </div>
       </div>
     );
@@ -235,9 +236,9 @@ export default function Notifications() {
     // pure channel config with no analyst-only read value. Guarding at analyst let
     // analysts open a page whose every control 403s; match the server at admin.
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       {/* Header */}
-      <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
+      <header className="border-b border-border bg-background/80 backdrop-blur shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
           <div className="flex items-center space-x-4">
             <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
@@ -246,7 +247,7 @@ export default function Notifications() {
             </Button>
             <div className="flex items-center space-x-2">
               <Bell className="h-8 w-8 text-yellow-600" />
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+              <h1 className="text-2xl font-bold text-foreground">
                 Notification Channels
               </h1>
             </div>
@@ -255,7 +256,7 @@ export default function Notifications() {
             onClick={() => setShowForm(true)}
             disabled={!isAdmin}
             title={adminOnly}
-            className="bg-yellow-600 hover:bg-yellow-700 text-gray-900 font-medium"
+            className="bg-yellow-600 hover:bg-yellow-700 text-yellow-950 font-medium"
           >
             <Plus className="h-4 w-4 mr-2" />
             Add Channel
@@ -263,7 +264,7 @@ export default function Notifications() {
         </div>
       </header>
 
-      <main className="container mx-auto px-4 py-8">
+      <PageContainer wide>
         {/* Browser Push Notifications */}
         <div className="mb-8">
           <NotificationSettings />
@@ -271,10 +272,10 @@ export default function Notifications() {
 
         {/* Overview */}
         <div className="mb-8">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+          <h2 className="text-lg font-semibold text-foreground mb-2">
             Notification Channels
           </h2>
-          <p className="text-gray-600 dark:text-gray-300">
+          <p className="text-foreground/80">
             Configure additional notification channels to receive security alerts and system notifications via email, Slack, SMS, mobile push, or webhooks.
           </p>
         </div>
@@ -312,7 +313,7 @@ export default function Notifications() {
                 </CardHeader>
                 <CardContent>
                   <div className="space-y-3">
-                    <div className="text-sm text-gray-600 dark:text-gray-400">
+                    <div className="text-sm text-muted-foreground">
                       {channel.type === "email" && `Email: ${channel.configuration.email}`}
                       {channel.type === "slack" && "Slack webhook configured"}
                       {channel.type === "webhook" && `URL: ${channel.configuration.webhookUrl}`}
@@ -329,7 +330,7 @@ export default function Notifications() {
                         ) : (
                           <div className="w-4 h-4 animate-spin border-2 border-blue-600 border-t-transparent rounded-full" />
                         )}
-                        <span className="text-sm text-gray-600 dark:text-gray-400">
+                        <span className="text-sm text-muted-foreground">
                           Last test: {channel.testStatus}
                         </span>
                       </div>
@@ -381,11 +382,11 @@ export default function Notifications() {
         {channels.length === 0 && (
           <Card className="text-center py-12">
             <CardContent>
-              <Bell className="h-12 w-12 text-gray-400 mx-auto mb-4" />
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+              <Bell className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+              <h3 className="text-lg font-semibold text-foreground mb-2">
                 No notification channels configured
               </h3>
-              <p className="text-gray-600 dark:text-gray-400 mb-4">
+              <p className="text-muted-foreground mb-4">
                 Add your first notification channel to receive security alerts and system notifications.
               </p>
               <Button onClick={() => setShowForm(true)}>
@@ -395,7 +396,7 @@ export default function Notifications() {
             </CardContent>
           </Card>
         )}
-      </main>
+      </PageContainer>
 
       {/* Channel Form Modal */}
       {showForm && (

@@ -15,6 +15,7 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Crosshair,
   Plus,
@@ -157,8 +158,8 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-gray-700">
-        <span className="text-sm font-semibold text-gray-200 flex items-center gap-1.5">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-border">
+        <span className="text-sm font-semibold text-foreground flex items-center gap-1.5">
           <Crosshair className="h-4 w-4 text-cyan-400" />
           Hunt Library
         </span>
@@ -169,13 +170,13 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
 
       {/* Tag filter chips */}
       {allTags.length > 0 && (
-        <div className="flex flex-wrap gap-1 px-3 py-1.5 border-b border-gray-700">
+        <div className="flex flex-wrap gap-1 px-3 py-1.5 border-b border-border">
           <button
             onClick={() => onTagFilter("")}
             className={`text-xs px-2 py-0.5 rounded-full border transition-colors ${
               !tagFilter
                 ? "bg-cyan-800 border-cyan-600 text-cyan-200"
-                : "border-gray-600 text-gray-400 hover:border-gray-400"
+                : "border-border text-muted-foreground hover:border-muted-foreground"
             }`}
           >
             All
@@ -187,7 +188,7 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
               className={`text-xs px-2 py-0.5 rounded-full border transition-colors ${
                 tagFilter === t
                   ? "bg-cyan-800 border-cyan-600 text-cyan-200"
-                  : "border-gray-600 text-gray-400 hover:border-gray-400"
+                  : "border-border text-muted-foreground hover:border-muted-foreground"
               }`}
             >
               {t}
@@ -199,7 +200,7 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
       {/* List */}
       <div className="flex-1 overflow-y-auto">
         {filtered.length === 0 ? (
-          <div className="px-4 py-8 text-center text-gray-500 dark:text-gray-400 text-sm">
+          <div className="px-4 py-8 text-center text-muted-foreground text-sm">
             No hunts yet. Click <strong>New</strong> to create one.
           </div>
         ) : (
@@ -210,14 +211,14 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
               <button
                 key={hunt.id}
                 onClick={() => onSelect(hunt)}
-                className={`w-full text-left px-3 py-2.5 border-b border-gray-800 transition-colors ${
+                className={`w-full text-left px-3 py-2.5 border-b border-border transition-colors ${
                   isSelected
                     ? "bg-cyan-900/40 border-l-2 border-l-cyan-400"
-                    : "hover:bg-gray-800/50"
+                    : "hover:bg-muted/50"
                 }`}
               >
                 <div className="flex items-start justify-between gap-1">
-                  <span className="text-sm font-medium text-gray-100 leading-tight line-clamp-1">
+                  <span className="text-sm font-medium text-foreground leading-tight line-clamp-1">
                     {hunt.name}
                   </span>
                   {/* Triggered indicator */}
@@ -230,11 +231,11 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
                   )}
                 </div>
                 <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-muted-foreground">
                     {hunt.lastRunAt ? `${timeAgo(hunt.lastRunAt)}` : "Not run"}
                   </span>
                   {hunt.lastRunAt && (
-                    <span className={`text-xs font-mono ${(hunt.lastRunCount ?? 0) > 0 ? "text-amber-400" : "text-gray-400"}`}>
+                    <span className={`text-xs font-mono ${(hunt.lastRunCount ?? 0) > 0 ? "text-amber-400" : "text-muted-foreground"}`}>
                       {hunt.lastRunCount ?? 0} results
                     </span>
                   )}
@@ -242,7 +243,7 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
                 {(hunt.tags ?? []).length > 0 && (
                   <div className="flex flex-wrap gap-0.5 mt-1">
                     {(hunt.tags ?? []).slice(0, 3).map((t) => (
-                      <span key={t} className="text-[10px] px-1.5 py-0 rounded-full bg-gray-700 text-gray-400">
+                      <span key={t} className="text-[10px] px-1.5 py-0 rounded-full bg-muted text-muted-foreground">
                         {t}
                       </span>
                     ))}
@@ -309,8 +310,8 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
 
   if (!hunt) {
     return (
-      <div className="flex flex-col items-center justify-center h-full text-gray-500 dark:text-gray-400 gap-3">
-        <Crosshair className="h-12 w-12 text-gray-700 dark:text-gray-300" />
+      <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-3">
+        <Crosshair className="h-12 w-12 text-muted-foreground" />
         <p className="text-sm">Select a hunt from the library or create a new one.</p>
       </div>
     );
@@ -346,8 +347,8 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
   return (
     <div className="flex flex-col h-full overflow-hidden">
       {/* Top toolbar */}
-      <div className="flex items-center gap-2 px-4 py-2 border-b border-gray-700 bg-gray-900/50 flex-shrink-0">
-        <span className="text-sm font-semibold text-gray-100 flex-1 truncate">{hunt.name}</span>
+      <div className="flex items-center gap-2 px-4 py-2 border-b border-border bg-muted/40 flex-shrink-0">
+        <span className="text-sm font-semibold text-foreground flex-1 truncate">{hunt.name}</span>
         <Button
           size="sm"
           variant="outline"
@@ -383,44 +384,44 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
           {/* Name + Description */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label className="text-xs text-gray-400">Hunt Name</Label>
+              <Label className="text-xs text-muted-foreground">Hunt Name</Label>
               <Input
                 value={name}
                 onChange={(e) => { setName(e.target.value); markDirty(); }}
-                className="h-8 text-sm bg-gray-800 border-gray-600"
+                className="h-8 text-sm"
                 placeholder="e.g. Lateral Movement Detection"
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-gray-400">Tags (comma-separated)</Label>
+              <Label className="text-xs text-muted-foreground">Tags (comma-separated)</Label>
               <Input
                 value={tagsInput}
                 onChange={(e) => { setTagsInput(e.target.value); markDirty(); }}
-                className="h-8 text-sm bg-gray-800 border-gray-600"
+                className="h-8 text-sm"
                 placeholder="e.g. ATT&CK, lateral-movement"
               />
             </div>
           </div>
 
           <div className="space-y-1">
-            <Label className="text-xs text-gray-400">Description</Label>
+            <Label className="text-xs text-muted-foreground">Description</Label>
             <Input
               value={description}
               onChange={(e) => { setDescription(e.target.value); markDirty(); }}
-              className="h-8 text-sm bg-gray-800 border-gray-600"
+              className="h-8 text-sm"
               placeholder="What does this hunt detect?"
             />
           </div>
 
           {/* ExQL Query */}
           <div className="space-y-1">
-            <Label className="text-xs text-gray-400 flex items-center gap-1">
+            <Label className="text-xs text-muted-foreground flex items-center gap-1">
               <Activity className="h-3 w-3" /> ExQL Query
             </Label>
             <Textarea
               value={query}
               onChange={(e) => { setQuery(e.target.value); markDirty(); }}
-              className="text-sm font-mono bg-gray-900 border-gray-600 min-h-[100px] resize-y"
+              className="text-sm font-mono min-h-[100px] resize-y"
               placeholder={`category:authentication failed | stats count by sourceIp | where count > 10`}
               spellCheck={false}
             />
@@ -429,11 +430,11 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
           {/* Schedule + Alert */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label className="text-xs text-gray-400 flex items-center gap-1">
+              <Label className="text-xs text-muted-foreground flex items-center gap-1">
                 <Clock className="h-3 w-3" /> Schedule
               </Label>
               <Select value={schedule} onValueChange={(v) => { setSchedule(v); markDirty(); }}>
-                <SelectTrigger className="h-8 text-sm bg-gray-800 border-gray-600">
+                <SelectTrigger className="h-8 text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -446,7 +447,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
             </div>
 
             <div className="space-y-1">
-              <Label className="text-xs text-gray-400 flex items-center gap-1">
+              <Label className="text-xs text-muted-foreground flex items-center gap-1">
                 <Bell className="h-3 w-3" /> Alert Settings
               </Label>
               <div className="flex items-center gap-2 h-8">
@@ -455,21 +456,21 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
                   onCheckedChange={(v) => { setAlertOnResults(v); markDirty(); }}
                   aria-label="Alert when results threshold met"
                 />
-                <span className="text-xs text-gray-400">Alert when results ≥</span>
+                <span className="text-xs text-muted-foreground">Alert when results ≥</span>
                 <NumberInput
                   min={1}
                   value={alertThreshold}
                   disabled={!alertOnResults}
                   onValueChange={(v) => { setAlertThreshold(v); markDirty(); }}
                   fallback={1}
-                  className="h-7 w-16 text-sm bg-gray-800 border-gray-600 text-center"
+                  className="h-7 w-16 text-sm text-center"
                   aria-label="Alert results threshold"
                 />
               </div>
             </div>
           </div>
 
-          <Separator className="border-gray-700" />
+          <Separator className="border-border" />
 
           {/* Run result summary */}
           {runResult && (
@@ -496,7 +497,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
                     : `${runResult.resultCount} events found`}
                 </span>
                 {!runResult.error && (
-                  <span className="text-xs text-gray-400 ml-auto">{runResult.durationMs}ms</span>
+                  <span className="text-xs text-muted-foreground ml-auto">{runResult.durationMs}ms</span>
                 )}
               </div>
               {runResult.error && (
@@ -507,16 +508,16 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
 
           {/* Results table */}
           {runResultRows.length > 0 && columns.length > 0 && (
-            <div className="rounded-md border border-gray-700 overflow-hidden">
-              <div className="text-xs text-gray-400 px-3 py-1 border-b border-gray-700 bg-gray-800/50">
+            <div className="rounded-md border border-border overflow-hidden">
+              <div className="text-xs text-muted-foreground px-3 py-1 border-b border-border bg-muted/50">
                 Showing {Math.min(runResultRows.length, 100)} rows
               </div>
               <div className="overflow-x-auto max-h-60">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="bg-gray-800/80">
+                    <tr className="bg-muted/80">
                       {columns.slice(0, 8).map((col) => (
-                        <th key={col} className="text-left px-3 py-1.5 text-gray-400 font-medium whitespace-nowrap">
+                        <th key={col} className="text-left px-3 py-1.5 text-muted-foreground font-medium whitespace-nowrap">
                           {col}
                         </th>
                       ))}
@@ -524,9 +525,9 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
                   </thead>
                   <tbody>
                     {runResultRows.slice(0, 100).map((row, i) => (
-                      <tr key={i} className="border-t border-gray-800 hover:bg-gray-800/30">
+                      <tr key={i} className="border-t border-border hover:bg-muted/40">
                         {columns.slice(0, 8).map((col) => (
-                          <td key={col} className="px-3 py-1.5 text-gray-300 whitespace-nowrap max-w-[200px] truncate">
+                          <td key={col} className="px-3 py-1.5 text-foreground/80 whitespace-nowrap max-w-[200px] truncate">
                             {row[col] !== null && row[col] !== undefined ? String(row[col]) : "—"}
                           </td>
                         ))}
@@ -542,10 +543,10 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
           {runHistory.length > 0 && (
             <div>
               <div className="flex items-center gap-2 mb-2">
-                <BarChart2 className="h-4 w-4 text-gray-400" />
-                <span className="text-xs text-gray-400 font-medium">Last {runHistory.length} runs</span>
+                <BarChart2 className="h-4 w-4 text-muted-foreground" />
+                <span className="text-xs text-muted-foreground font-medium">Last {runHistory.length} runs</span>
               </div>
-              <div className="h-20 bg-gray-900 rounded-md border border-gray-700 px-2">
+              <div className="h-20 bg-muted/40 rounded-md border border-border px-2">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={sparkData} margin={{ top: 8, right: 4, left: -24, bottom: 0 }}>
                     <defs>
@@ -576,20 +577,20 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
           )}
 
           {/* Hunt metadata */}
-          <div className="grid grid-cols-3 gap-2 text-xs text-gray-500 dark:text-gray-400">
-            <div className="bg-gray-800/40 rounded px-2 py-1.5">
-              <div className="text-gray-400 font-medium mb-0.5">Schedule</div>
+          <div className="grid grid-cols-3 gap-2 text-xs text-muted-foreground">
+            <div className="bg-muted/40 rounded px-2 py-1.5">
+              <div className="text-muted-foreground font-medium mb-0.5">Schedule</div>
               <div className="flex items-center gap-1">
                 <Clock className="h-3 w-3" />
                 {scheduleLabel(hunt.schedule)}
               </div>
             </div>
-            <div className="bg-gray-800/40 rounded px-2 py-1.5">
-              <div className="text-gray-400 font-medium mb-0.5">Last Run</div>
+            <div className="bg-muted/40 rounded px-2 py-1.5">
+              <div className="text-muted-foreground font-medium mb-0.5">Last Run</div>
               <div>{timeAgo(hunt.lastRunAt)}</div>
             </div>
-            <div className="bg-gray-800/40 rounded px-2 py-1.5">
-              <div className="text-gray-400 font-medium mb-0.5">Alert</div>
+            <div className="bg-muted/40 rounded px-2 py-1.5">
+              <div className="text-muted-foreground font-medium mb-0.5">Alert</div>
               <div className="flex items-center gap-1">
                 {hunt.alertOnResults ? (
                   <><Bell className="h-3 w-3 text-amber-400" /> ≥{hunt.alertThreshold}</>
@@ -640,9 +641,9 @@ function NewHuntDialog({ open, onClose, onCreate }: NewHuntDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-xl bg-gray-900 border-gray-700">
+      <DialogContent className="max-w-xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-gray-100">
+          <DialogTitle className="flex items-center gap-2 text-foreground">
             <Crosshair className="h-5 w-5 text-cyan-400" />
             New Hunt
           </DialogTitle>
@@ -650,18 +651,18 @@ function NewHuntDialog({ open, onClose, onCreate }: NewHuntDialogProps) {
 
         {useTemplate ? (
           <div className="space-y-2 py-2">
-            <p className="text-xs text-gray-400 mb-3">Choose a template to start from:</p>
+            <p className="text-xs text-muted-foreground mb-3">Choose a template to start from:</p>
             {HUNT_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.name}
                 onClick={() => loadTemplate(tpl)}
-                className="w-full text-left px-3 py-2.5 rounded border border-gray-700 hover:border-cyan-600 hover:bg-gray-800/60 transition-colors"
+                className="w-full text-left px-3 py-2.5 rounded border border-border hover:border-cyan-600 hover:bg-muted/50 transition-colors"
               >
-                <div className="text-sm font-medium text-gray-100">{tpl.name}</div>
-                <div className="text-xs text-gray-400 mt-0.5">{tpl.description}</div>
+                <div className="text-sm font-medium text-foreground">{tpl.name}</div>
+                <div className="text-xs text-muted-foreground mt-0.5">{tpl.description}</div>
                 <div className="flex gap-1 mt-1">
                   {tpl.tags.map((t) => (
-                    <span key={t} className="text-[10px] px-1.5 py-0 rounded-full bg-gray-700 text-gray-400">{t}</span>
+                    <span key={t} className="text-[10px] px-1.5 py-0 rounded-full bg-muted text-muted-foreground">{t}</span>
                   ))}
                 </div>
               </button>
@@ -673,20 +674,20 @@ function NewHuntDialog({ open, onClose, onCreate }: NewHuntDialogProps) {
         ) : (
           <div className="space-y-3 py-2">
             <div className="space-y-1">
-              <Label className="text-xs text-gray-400">Hunt Name</Label>
+              <Label className="text-xs text-muted-foreground">Hunt Name</Label>
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="bg-gray-800 border-gray-600"
+                
                 placeholder="e.g. Lateral Movement Detection"
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-gray-400">ExQL Query</Label>
+              <Label className="text-xs text-muted-foreground">ExQL Query</Label>
               <Textarea
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                className="font-mono text-sm bg-gray-900 border-gray-600 min-h-[80px]"
+                className="font-mono text-sm min-h-[80px]"
                 placeholder="category:authentication failed | stats count by sourceIp | where count > 10"
               />
             </div>
@@ -703,7 +704,7 @@ function NewHuntDialog({ open, onClose, onCreate }: NewHuntDialogProps) {
 
         {!useTemplate && (
           <DialogFooter>
-            <Button variant="outline" onClick={onClose} className="border-gray-600">Cancel</Button>
+            <Button variant="outline" onClick={onClose} className="border-border">Cancel</Button>
             <Button
               onClick={() => mutation.mutate({ name, query })}
               disabled={!name || !query || mutation.isPending}
@@ -868,20 +869,20 @@ export default function HuntWorkbenchPage() {
 
   return (
     <RoleGuard minimum="analyst">
-      <div className="min-h-screen bg-[#060e1a] text-gray-100">
+      <div>
         <SIEMNavigation title="Hunt Workbench" icon={Crosshair} />
-        <div className="max-w-screen-2xl mx-auto px-4 py-4">
+        <PageContainer className="max-w-screen-2xl py-4">
           {/* Page header */}
           <div className="flex items-center gap-3 mb-4">
             <Crosshair className="h-6 w-6 text-cyan-400" />
             <div>
-              <h1 className="text-xl font-bold text-gray-100">Threat Hunt Workbench</h1>
-              <p className="text-xs text-gray-400">
+              <h1 className="text-xl font-bold text-foreground">Threat Hunt Workbench</h1>
+              <p className="text-xs text-muted-foreground">
                 Build, schedule, and run ExQL queries as persistent hunts — get alerted when results appear.
               </p>
             </div>
             <div className="ml-auto flex items-center gap-2">
-              <Badge variant="outline" className="text-xs text-gray-400 border-gray-600">
+              <Badge variant="outline" className="text-xs text-muted-foreground border-border">
                 {hunts.length} hunt{hunts.length !== 1 ? "s" : ""}
               </Badge>
             </div>
@@ -890,7 +891,7 @@ export default function HuntWorkbenchPage() {
           {/* Two-panel layout */}
           <div className="flex gap-4 h-[calc(100vh-160px)] min-h-[500px]">
             {/* Left: Library (~30%) */}
-            <div className="w-72 flex-shrink-0 rounded-lg border border-gray-700 bg-gray-900/60 overflow-hidden flex flex-col">
+            <div className="w-72 flex-shrink-0 rounded-lg border border-border bg-card overflow-hidden flex flex-col">
               {isLoading ? (
                 <div className="flex items-center justify-center h-full">
                   <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
@@ -908,7 +909,7 @@ export default function HuntWorkbenchPage() {
             </div>
 
             {/* Right: Editor + Results (~70%) */}
-            <div className="flex-1 rounded-lg border border-gray-700 bg-gray-900/60 overflow-hidden flex flex-col">
+            <div className="flex-1 rounded-lg border border-border bg-card overflow-hidden flex flex-col">
               <HuntEditor
                 hunt={selectedHunt}
                 onSave={handleSave}
@@ -921,7 +922,7 @@ export default function HuntWorkbenchPage() {
               />
             </div>
           </div>
-        </div>
+        </PageContainer>
 
         <NewHuntDialog
           open={isNewDialogOpen}

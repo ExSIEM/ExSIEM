@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Activity,
   Gauge,
@@ -150,7 +151,7 @@ function formatNumber(n: number): string {
 // sees literally), so the active tier rendered with no color. Full literal strings
 // survive purging.
 const TIER_COLOR_CLASSES: Record<string, { box: string; dot: string; text: string }> = {
-  gray:   { box: "border-gray-500 bg-gray-50 dark:bg-gray-950/40",     dot: "bg-gray-500",   text: "text-gray-700 dark:text-gray-300" },
+  gray:   { box: "border-border bg-muted/50",     dot: "bg-muted-foreground",   text: "text-muted-foreground" },
   blue:   { box: "border-blue-500 bg-blue-50 dark:bg-blue-950/40",     dot: "bg-blue-500",   text: "text-blue-700 dark:text-blue-300" },
   purple: { box: "border-purple-500 bg-purple-50 dark:bg-purple-950/40", dot: "bg-purple-500", text: "text-purple-700 dark:text-purple-300" },
   orange: { box: "border-orange-500 bg-orange-50 dark:bg-orange-950/40", dot: "bg-orange-500", text: "text-orange-700 dark:text-orange-300" },
@@ -203,10 +204,10 @@ export default function ObservabilityPage() {
 
   if (dataError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <XCircle className="h-8 w-8 text-red-500 mx-auto mb-2" />
-          <p className="text-gray-500 dark:text-gray-400">Failed to load observability data.</p>
+          <p className="text-muted-foreground">Failed to load observability data.</p>
         </div>
       </div>
     );
@@ -214,7 +215,7 @@ export default function ObservabilityPage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
       </div>
     );
@@ -234,7 +235,7 @@ export default function ObservabilityPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation title="System Observability" icon={Gauge} backTo="/">
         <Button 
           variant="outline" 
@@ -247,7 +248,7 @@ export default function ObservabilityPage() {
         </Button>
       </SIEMNavigation>
 
-      <main className="container mx-auto px-4 py-6 space-y-6">
+      <PageContainer wide>
         {/* AI Resource Manager Alert Banner */}
         {aiResource?.alerts && aiResource.alerts.length > 0 && aiResource.alerts.some(a => !a.resolved) && (
           <div className="space-y-2">
@@ -552,19 +553,19 @@ export default function ObservabilityPage() {
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
-                <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
+                <div className="text-center p-3 bg-muted rounded-lg">
                   <div className="text-2xl font-bold">{formatNumber(data?.aiModels?.totalRequests || 0)}</div>
                   <div className="text-xs text-muted-foreground">Total Requests</div>
                 </div>
-                <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
+                <div className="text-center p-3 bg-muted rounded-lg">
                   <div className="text-2xl font-bold">{data?.aiModels?.avgLatency || 0}ms</div>
                   <div className="text-xs text-muted-foreground">Avg Latency</div>
                 </div>
-                <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
+                <div className="text-center p-3 bg-muted rounded-lg">
                   <div className="text-2xl font-bold">{formatNumber(data?.aiModels?.totalTokens || 0)}</div>
                   <div className="text-xs text-muted-foreground">Tokens Used</div>
                 </div>
-                <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
+                <div className="text-center p-3 bg-muted rounded-lg">
                   <div className="text-2xl font-bold">{data?.aiModels?.queueDepth || 0}</div>
                   <div className="text-xs text-muted-foreground">Queue Depth</div>
                 </div>
@@ -583,7 +584,7 @@ export default function ObservabilityPage() {
                   data.aiModels.models.map((model) => (
                     <div 
                       key={model.id} 
-                      className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-800 rounded"
+                      className="flex items-center justify-between p-2 bg-muted rounded"
                     >
                       <div className="flex items-center gap-2">
                         {model.healthy && !model.circuitOpen ? (
@@ -703,7 +704,7 @@ export default function ObservabilityPage() {
                       <div key={tier} className={`relative p-2 rounded-lg border-2 text-center transition-all ${
                         active
                           ? tc.box
-                          : 'border-gray-200 dark:border-gray-700 opacity-50'
+                          : 'border-border opacity-50'
                       }`}>
                         {active && (
                           <div className={`absolute -top-1.5 left-1/2 -translate-x-1/2 w-3 h-3 rounded-full ${tc.dot} animate-pulse`} />
@@ -720,21 +721,21 @@ export default function ObservabilityPage() {
                   })}
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-                  <div className="p-2 rounded bg-gray-50 dark:bg-gray-800">
+                  <div className="p-2 rounded bg-muted">
                     <div className="text-muted-foreground text-xs">Current EPS</div>
                     <div className="font-bold">{(aiResource?.state?.currentEps ?? 0).toLocaleString()}</div>
                   </div>
-                  <div className="p-2 rounded bg-gray-50 dark:bg-gray-800">
+                  <div className="p-2 rounded bg-muted">
                     <div className="text-muted-foreground text-xs">Avg AI Latency</div>
                     <div className="font-bold">{Math.round(aiResource?.state?.avgAiLatencyMs ?? 0)}ms</div>
                   </div>
-                  <div className="p-2 rounded bg-gray-50 dark:bg-gray-800">
+                  <div className="p-2 rounded bg-muted">
                     <div className="text-muted-foreground text-xs">GPU Models</div>
                     <div className={`font-bold ${(aiResource?.state?.gpuModelCount ?? 0) > 0 ? 'text-green-600' : 'text-muted-foreground'}`}>
                       {aiResource?.state?.gpuModelCount ?? 0} configured
                     </div>
                   </div>
-                  <div className="p-2 rounded bg-gray-50 dark:bg-gray-800">
+                  <div className="p-2 rounded bg-muted">
                     <div className="text-muted-foreground text-xs">CPU Models</div>
                     <div className="font-bold">{aiResource?.state?.cpuModelCount ?? 0} configured</div>
                   </div>
@@ -764,7 +765,7 @@ export default function ObservabilityPage() {
                         className={`w-full text-left p-3 rounded-lg border-2 transition-all flex items-start gap-3 disabled:opacity-60 disabled:cursor-not-allowed ${
                           isActive
                             ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40'
-                            : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'
+                            : 'border-border hover:border-muted-foreground/50'
                         }`}
                       >
                         <span className="text-lg leading-none">{icon}</span>
@@ -824,7 +825,7 @@ export default function ObservabilityPage() {
             </div>
           </CardContent>
         </Card>
-      </main>
+      </PageContainer>
     </div>
     </RoleGuard>
   );

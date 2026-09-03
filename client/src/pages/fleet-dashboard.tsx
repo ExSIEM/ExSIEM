@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { PageContainer } from "@/components/layout/PageContainer";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import {
@@ -222,7 +223,7 @@ function getDiskBarColor(usedPct: number): string {
 function EpsTrendChart({ trend }: { trend: EpsTrend | undefined }) {
   if (!trend || trend.series.length === 0) {
     return (
-      <div className="flex items-center justify-center h-60 text-gray-500 dark:text-gray-400">
+      <div className="flex items-center justify-center h-60 text-muted-foreground">
         <Activity className="w-6 h-6 mr-2 opacity-40" />
         <span className="text-sm">No EPS trend data available</span>
       </div>
@@ -300,13 +301,13 @@ function ResourceBar({
 
   return (
     <div className="space-y-0.5">
-      <div className="flex items-center justify-between text-xs text-gray-400">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span>{label}</span>
         <span className="tabular-nums">
           {value.toFixed(1)}/{max.toFixed(1)} {unit}
         </span>
       </div>
-      <div className="h-1.5 bg-gray-700 rounded-full overflow-hidden">
+      <div className="h-1.5 bg-muted rounded-full overflow-hidden">
         <div
           className={`h-full rounded-full transition-all ${barColor}`}
           style={{ width: `${pct}%` }}
@@ -344,8 +345,8 @@ function NodeCard({ node }: { node: FleetNode }) {
 
   return (
     <div
-      className={`relative rounded-xl border bg-gray-800/50 p-4 flex flex-col gap-3 transition-all
-        ${isOffline ? "opacity-50 border-gray-700" : "border-gray-700 hover:border-gray-500"}
+      className={`relative rounded-xl border bg-card p-4 flex flex-col gap-3 transition-all
+        ${isOffline ? "opacity-50 border-border" : "border-border hover:border-muted-foreground/60"}
       `}
     >
       {/* OFFLINE banner */}
@@ -360,9 +361,9 @@ function NodeCard({ node }: { node: FleetNode }) {
       {/* Header */}
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded-lg bg-gray-700/60">{getNodeTypeIcon(node.nodeType)}</div>
+          <div className="p-1.5 rounded-lg bg-muted/60">{getNodeTypeIcon(node.nodeType)}</div>
           <div>
-            <p className="text-sm font-semibold text-white leading-tight">{node.nodeName}</p>
+            <p className="text-sm font-semibold text-foreground leading-tight">{node.nodeName}</p>
             <span
               className={`inline-block text-xs px-2 py-0.5 rounded-full border font-medium mt-0.5 ${getNodeTypeBadgeClass(node.nodeType)}`}
             >
@@ -372,15 +373,15 @@ function NodeCard({ node }: { node: FleetNode }) {
         </div>
         <div className="flex items-center gap-1.5 mt-1">
           <span className={`inline-block w-2.5 h-2.5 rounded-full ${getStatusDotClass(node.status)}`} />
-          <span className="text-xs text-gray-400 capitalize">{node.status}</span>
+          <span className="text-xs text-muted-foreground capitalize">{node.status}</span>
         </div>
       </div>
 
       {/* IP:Port */}
-      <p className="font-mono text-xs text-gray-400">
+      <p className="font-mono text-xs text-muted-foreground">
         {node.ipAddress}:{node.port}
         {node.version && (
-          <span className="ml-2 text-gray-600">v{node.version}</span>
+          <span className="ml-2 text-muted-foreground">v{node.version}</span>
         )}
       </p>
 
@@ -388,10 +389,10 @@ function NodeCard({ node }: { node: FleetNode }) {
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-1.5">
           <Zap className="w-3.5 h-3.5 text-yellow-400" />
-          <span className="text-sm font-bold text-white tabular-nums">
+          <span className="text-sm font-bold text-foreground tabular-nums">
             {formatWithCommas(node.epsCurrent)}
           </span>
-          <span className="text-xs text-gray-500 dark:text-gray-400">EPS</span>
+          <span className="text-xs text-muted-foreground">EPS</span>
         </div>
         {node.alertsCritical > 0 && (
           <span className="text-xs px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30 font-medium tabular-nums">
@@ -440,7 +441,7 @@ function NodeCard({ node }: { node: FleetNode }) {
       </div>
 
       {/* Footer row */}
-      <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
         <div className="flex flex-col gap-0.5">
           {node.responseMs !== null && (
             <span>{node.responseMs}ms response</span>
@@ -465,7 +466,7 @@ function NodeCard({ node }: { node: FleetNode }) {
           variant="outline"
           disabled={pingMutation.isPending}
           onClick={() => pingMutation.mutate()}
-          className={`h-7 text-xs border-gray-600 hover:bg-gray-700
+          className={`h-7 text-xs border-border hover:bg-muted
             ${pingResult === "ok" ? "border-green-500/50 text-green-400" : ""}
             ${pingResult === "fail" ? "border-red-500/50 text-red-400" : ""}
           `}
@@ -527,7 +528,7 @@ function AlertFeed({ alerts, coverage, isError }: { alerts: FleetAlert[] | undef
     return (
       <div className="space-y-2">
         {[0, 1, 2, 3].map((i) => (
-          <Skeleton key={i} className="h-10 w-full bg-gray-700/50" />
+          <Skeleton key={i} className="h-10 w-full bg-muted/50" />
         ))}
       </div>
     );
@@ -564,7 +565,7 @@ function AlertFeed({ alerts, coverage, isError }: { alerts: FleetAlert[] | undef
       <CoverageBanner coverage={coverage} />
       <table className="w-full text-xs">
         <thead>
-          <tr className="border-b border-gray-700 text-gray-400">
+          <tr className="border-b border-border text-muted-foreground">
             <th className="py-2 pr-3 text-left font-medium">Severity</th>
             <th className="py-2 pr-3 text-left font-medium">Time</th>
             <th className="py-2 pr-3 text-left font-medium">Alert</th>
@@ -576,24 +577,24 @@ function AlertFeed({ alerts, coverage, isError }: { alerts: FleetAlert[] | undef
           {displayed.map((alert) => (
             <tr
               key={alert.id}
-              className="border-b border-gray-700/50 hover:bg-gray-800/50 transition-colors"
+              className="border-b border-border/60 hover:bg-muted/50 transition-colors"
             >
               <td className="py-2 pr-3">
                 <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${getSeverityBadgeClass(alert.severity)}`}>
                   {alert.severity}
                 </span>
               </td>
-              <td className="py-2 pr-3 text-gray-400 tabular-nums whitespace-nowrap">
+              <td className="py-2 pr-3 text-muted-foreground tabular-nums whitespace-nowrap">
                 {formatAlertTime(alert.createdAt)}
               </td>
-              <td className="py-2 pr-3 text-gray-200 max-w-xs truncate">{alert.title}</td>
+              <td className="py-2 pr-3 text-foreground max-w-xs truncate">{alert.title}</td>
               <td className="py-2 pr-3">
                 <div className="flex flex-col">
-                  <span className="text-gray-300">{alert.nodeName}</span>
-                  <span className="font-mono text-gray-500 dark:text-gray-400">{alert.nodeIp}</span>
+                  <span className="text-foreground/80">{alert.nodeName}</span>
+                  <span className="font-mono text-muted-foreground">{alert.nodeIp}</span>
                 </div>
               </td>
-              <td className="py-2 font-mono text-gray-400">
+              <td className="py-2 font-mono text-muted-foreground">
                 {alert.sourceIp ?? "—"}
               </td>
             </tr>
@@ -601,7 +602,7 @@ function AlertFeed({ alerts, coverage, isError }: { alerts: FleetAlert[] | undef
         </tbody>
       </table>
       {alerts.length > 50 && (
-        <div className="py-3 text-center text-xs text-gray-500 dark:text-gray-400">
+        <div className="py-3 text-center text-xs text-muted-foreground">
           Showing 50 of {alerts.length} alerts.{" "}
           <button onClick={() => setLocation("/siem-alerts")} className="text-cyan-400 hover:underline">View All</button>
         </div>
@@ -620,7 +621,7 @@ function StorageOverview({ storage, isError }: { storage: StorageNode[] | undefi
     return (
       <div className="space-y-3">
         {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-10 w-full bg-gray-700/50" />
+          <Skeleton key={i} className="h-10 w-full bg-muted/50" />
         ))}
       </div>
     );
@@ -628,7 +629,7 @@ function StorageOverview({ storage, isError }: { storage: StorageNode[] | undefi
 
   if (storage.length === 0) {
     return (
-      <div className="flex items-center justify-center py-6 text-gray-500 dark:text-gray-400 text-sm">
+      <div className="flex items-center justify-center py-6 text-muted-foreground text-sm">
         <HardDrive className="w-5 h-5 mr-2 opacity-40" />
         No storage data available
       </div>
@@ -644,21 +645,21 @@ function StorageOverview({ storage, isError }: { storage: StorageNode[] | undefi
 
         return (
           <div key={node.nodeId} className="flex items-center gap-3">
-            <span className="text-sm text-gray-300 w-32 truncate shrink-0">{node.nodeName}</span>
+            <span className="text-sm text-foreground/80 w-32 truncate shrink-0">{node.nodeName}</span>
             {hasData ? (
               <>
-                <div className="flex-1 h-2 bg-gray-700 rounded-full overflow-hidden">
+                <div className="flex-1 h-2 bg-muted rounded-full overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${barColor}`}
                     style={{ width: `${pct}%` }}
                   />
                 </div>
-                <span className="text-xs text-gray-400 tabular-nums whitespace-nowrap w-28 text-right">
+                <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap w-28 text-right">
                   {(node.diskUsedGb ?? 0).toFixed(1)} / {(node.diskTotalGb ?? 0).toFixed(1)} GB
                 </span>
               </>
             ) : (
-              <span className="text-xs text-gray-600 italic">No data</span>
+              <span className="text-xs text-muted-foreground italic">No data</span>
             )}
           </div>
         );
@@ -674,7 +675,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
     return (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[0, 1, 2, 3].map((i) => (
-          <Skeleton key={i} className="h-24 rounded-xl bg-gray-700/50" />
+          <Skeleton key={i} className="h-24 rounded-xl bg-muted/50" />
         ))}
       </div>
     );
@@ -685,7 +686,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
       {/* Fleet Status */}
-      <Card className="bg-gray-800/50 border-gray-700">
+      <Card>
         <CardContent className="pt-5 pb-4">
           <div className="flex items-center gap-2 mb-2">
             <span
@@ -693,55 +694,55 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
                 allOnline ? "bg-green-400" : "bg-red-400"
               }`}
             />
-            <p className="text-xs text-gray-400 font-medium uppercase tracking-wider">Fleet Status</p>
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Fleet Status</p>
           </div>
-          <p className="text-2xl font-bold text-white tabular-nums">
+          <p className="text-2xl font-bold text-foreground tabular-nums">
             {overview.onlineNodes}
-            <span className="text-base text-gray-500 dark:text-gray-400"> / {overview.totalNodes}</span>
+            <span className="text-base text-muted-foreground"> / {overview.totalNodes}</span>
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">nodes online</p>
+          <p className="text-xs text-muted-foreground mt-1">nodes online</p>
         </CardContent>
       </Card>
 
       {/* Combined EPS */}
-      <Card className="bg-gray-800/50 border-yellow-500/20 bg-yellow-500/5">
+      <Card className="border-yellow-500/20 bg-yellow-500/5">
         <CardContent className="pt-5 pb-4">
           <div className="flex items-center gap-2 mb-2">
             <Activity className="w-4 h-4 text-yellow-400" />
-            <p className="text-xs text-gray-400 font-medium uppercase tracking-wider">Combined EPS</p>
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Combined EPS</p>
           </div>
-          <p className="text-2xl font-bold text-white tabular-nums">
+          <p className="text-2xl font-bold text-foreground tabular-nums">
             {formatWithCommas(overview.totalEps)}
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">events/sec</p>
+          <p className="text-xs text-muted-foreground mt-1">events/sec</p>
         </CardContent>
       </Card>
 
       {/* Critical Alerts */}
-      <Card className={`bg-gray-800/50 border-gray-700 ${overview.totalCritical > 0 ? "border-red-500/30 bg-red-500/5" : "border-green-500/20 bg-green-500/5"}`}>
+      <Card className={overview.totalCritical > 0 ? "border-red-500/30 bg-red-500/5" : "border-green-500/20 bg-green-500/5"}>
         <CardContent className="pt-5 pb-4">
           <div className="flex items-center gap-2 mb-2">
             <AlertTriangle className={`w-4 h-4 ${overview.totalCritical > 0 ? "text-red-400" : "text-green-400"}`} />
-            <p className="text-xs text-gray-400 font-medium uppercase tracking-wider">Critical Alerts</p>
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Critical Alerts</p>
           </div>
           <p className={`text-2xl font-bold tabular-nums ${overview.totalCritical > 0 ? "text-red-400" : "text-green-400"}`}>
             {overview.totalCritical}
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{overview.totalAlerts24h} total / 24h</p>
+          <p className="text-xs text-muted-foreground mt-1">{overview.totalAlerts24h} total / 24h</p>
         </CardContent>
       </Card>
 
       {/* Total Storage */}
-      <Card className="bg-gray-800/50 border-blue-500/20 bg-blue-500/5">
+      <Card className="border-blue-500/20 bg-blue-500/5">
         <CardContent className="pt-5 pb-4">
           <div className="flex items-center gap-2 mb-2">
             <HardDrive className="w-4 h-4 text-blue-400" />
-            <p className="text-xs text-gray-400 font-medium uppercase tracking-wider">Total Storage</p>
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Total Storage</p>
           </div>
-          <p className="text-2xl font-bold text-white tabular-nums">
+          <p className="text-2xl font-bold text-foreground tabular-nums">
             {(overview.totalLogsGb ?? 0).toFixed(1)}
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">GB logs stored</p>
+          <p className="text-xs text-muted-foreground mt-1">GB logs stored</p>
         </CardContent>
       </Card>
     </div>
@@ -804,16 +805,16 @@ export default function FleetDashboard() {
     // page at "admin" let a non-superadmin admin in only to hit four 403s and a
     // permanently broken page. Match the API requirement.
     <RoleGuard minimum="superadmin" fallback="page">
-      <div className="flex h-screen bg-gray-900 text-white">
+      <div className="flex h-screen">
         <SIEMNavigation title="Fleet Management" icon={Globe} />
         <div className="flex-1 overflow-auto">
-          <div className="p-6 space-y-6 max-w-screen-2xl mx-auto">
+          <PageContainer className="max-w-screen-2xl">
 
             {/* ── Header ───────────────────────────────────────────── */}
             <div className="flex items-center justify-between">
               <div>
-                <h1 className="text-2xl font-bold text-white">Fleet Management</h1>
-                <p className="text-gray-400 text-sm mt-0.5">Central pane of glass for all ExSIEM nodes</p>
+                <h1 className="text-2xl font-bold text-foreground">Fleet Management</h1>
+                <p className="text-muted-foreground text-sm mt-0.5">Central pane of glass for all ExSIEM nodes</p>
               </div>
               <Badge className="bg-blue-500/20 text-blue-300 border border-blue-500/30 text-xs font-semibold px-3 py-1">
                 {deploymentMode}
@@ -824,9 +825,9 @@ export default function FleetDashboard() {
             <StatsBar overview={overview} />
 
             {/* ── EPS Trend ────────────────────────────────────────── */}
-            <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+            <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-semibold text-gray-300 flex items-center gap-2">
+                <CardTitle className="text-sm font-semibold text-foreground/80 flex items-center gap-2">
                   <Activity className="w-4 h-4 text-cyan-400" />
                   EPS Trend — Last 24 Hours
                 </CardTitle>
@@ -838,11 +839,11 @@ export default function FleetDashboard() {
 
             {/* ── Node Cards Grid ──────────────────────────────────── */}
             <div>
-              <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4 flex items-center gap-2">
-                <Server className="w-4 h-4 text-gray-400" />
+              <h2 className="text-sm font-semibold text-foreground/80 uppercase tracking-wider mb-4 flex items-center gap-2">
+                <Server className="w-4 h-4 text-muted-foreground" />
                 Connected Nodes
                 {!overviewLoading && (
-                  <span className="text-gray-500 dark:text-gray-400 font-normal normal-case tracking-normal">
+                  <span className="text-muted-foreground font-normal normal-case tracking-normal">
                     ({nodes.length} registered)
                   </span>
                 )}
@@ -856,24 +857,24 @@ export default function FleetDashboard() {
               ) : overviewLoading ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                   {[0, 1, 2].map((i) => (
-                    <div key={i} className="rounded-xl border border-gray-700 bg-gray-800/50 p-5 animate-pulse">
+                    <div key={i} className="rounded-xl border border-border bg-muted/40 p-5 animate-pulse">
                       <div className="flex items-center gap-3 mb-4">
-                        <div className="w-8 h-8 rounded-lg bg-gray-700" />
-                        <div className="h-4 w-32 bg-gray-700 rounded" />
+                        <div className="w-8 h-8 rounded-lg bg-muted" />
+                        <div className="h-4 w-32 bg-muted rounded" />
                       </div>
                       <div className="space-y-2">
-                        <div className="h-3 w-24 bg-gray-700 rounded" />
-                        <div className="h-3 w-16 bg-gray-700 rounded" />
-                        <div className="h-3 w-20 bg-gray-700 rounded" />
+                        <div className="h-3 w-24 bg-muted rounded" />
+                        <div className="h-3 w-16 bg-muted rounded" />
+                        <div className="h-3 w-20 bg-muted rounded" />
                       </div>
                     </div>
                   ))}
                 </div>
               ) : nodes.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 gap-3 border border-dashed border-gray-700 rounded-xl text-center">
-                  <WifiOff className="w-10 h-10 text-gray-600" />
-                  <p className="text-gray-400 font-medium">No nodes registered yet</p>
-                  <p className="text-gray-500 dark:text-gray-400 text-sm max-w-md">
+                <div className="flex flex-col items-center justify-center py-16 gap-3 border border-dashed border-border rounded-xl text-center">
+                  <WifiOff className="w-10 h-10 text-muted-foreground" />
+                  <p className="text-muted-foreground font-medium">No nodes registered yet</p>
+                  <p className="text-muted-foreground text-sm max-w-md">
                     Install ExSIEM on additional servers using &apos;Ingest Node&apos; mode to see them here.
                   </p>
                 </div>
@@ -889,13 +890,13 @@ export default function FleetDashboard() {
             {/* ── Alert Feed + Storage (side by side on lg+) ───────── */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Alert Feed */}
-              <Card className="bg-gray-800/50 border-gray-700">
+              <Card>
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-sm font-semibold text-foreground flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 text-orange-400" />
                     Unified Alert Feed
                     {alerts && alerts.length > 0 && (
-                      <span className="ml-auto text-xs font-normal text-gray-400">
+                      <span className="ml-auto text-xs font-normal text-muted-foreground">
                         {alerts.length} alert{alerts.length !== 1 ? "s" : ""}
                       </span>
                     )}
@@ -907,9 +908,9 @@ export default function FleetDashboard() {
               </Card>
 
               {/* Storage Overview */}
-              <Card className="bg-gray-800/50 border-gray-700">
+              <Card>
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-sm font-semibold text-foreground flex items-center gap-2">
                     <HardDrive className="w-4 h-4 text-blue-400" />
                     Storage Overview
                   </CardTitle>
@@ -920,7 +921,7 @@ export default function FleetDashboard() {
               </Card>
             </div>
 
-          </div>
+          </PageContainer>
         </div>
       </div>
     </RoleGuard>
