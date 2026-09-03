@@ -297,7 +297,7 @@ export default function ScheduledReportsPage() {
         <div className="flex items-center gap-3">
           <CalendarClock className="h-6 w-6 text-sky-400" />
           <div>
-            <h1 className="text-xl font-bold text-white">Scheduled Reports</h1>
+            <h1 className="text-xl font-bold text-foreground">Scheduled Reports</h1>
             <p className="text-sm text-slate-400">
               Automate compliance, executive, and threat report delivery
             </p>
@@ -316,7 +316,7 @@ export default function ScheduledReportsPage() {
           <Button
             size="sm"
             onClick={() => setShowNewDialog(true)}
-            className="gap-1.5 bg-sky-600 hover:bg-sky-700 text-white"
+            className="gap-1.5 bg-sky-600 hover:bg-sky-700 text-zinc-50"
           >
             <Plus className="h-3.5 w-3.5" />
             New Schedule
@@ -331,17 +331,17 @@ export default function ScheduledReportsPage() {
           { label: "Active",          value: schedules.filter((s) => s.is_active).length },
           { label: "Inactive",        value: schedules.filter((s) => !s.is_active).length },
         ].map((stat) => (
-          <Card key={stat.label} className="bg-[#0d1424] border-white/[0.06]">
+          <Card key={stat.label}>
             <CardContent className="p-4 flex items-center justify-between">
               <p className="text-xs text-slate-400">{stat.label}</p>
-              <p className="text-2xl font-bold text-white">{stat.value}</p>
+              <p className="text-2xl font-bold text-foreground">{stat.value}</p>
             </CardContent>
           </Card>
         ))}
       </div>
 
       {/* Table */}
-      <Card className="bg-[#0d1424] border-white/[0.06]">
+      <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-medium text-slate-300 flex items-center gap-2">
             <FileText className="h-4 w-4" />
@@ -378,10 +378,10 @@ export default function ScheduledReportsPage() {
                   {schedules.map((sched) => (
                     <tr
                       key={sched.id}
-                      className="border-b border-white/[0.04] hover:bg-white/[0.02] transition-colors"
+                      className="border-b border-border/60 hover:bg-muted/40 transition-colors"
                     >
                       {/* Name */}
-                      <td className="px-4 py-3 font-medium text-white">
+                      <td className="px-4 py-3 font-medium text-foreground">
                         {sched.name}
                         {sched.framework && (
                           <span className="ml-1.5 text-xs text-slate-500 dark:text-slate-400">({sched.framework})</span>

@@ -101,7 +101,7 @@ function StatusBadge({ status }: { status: string }) {
     in_progress: "bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
     pending: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
     resolved: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
-    closed: "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300",
+    closed: "bg-muted text-muted-foreground",
   };
   const label: Record<string, string> = {
     open: "Open",
@@ -771,7 +771,7 @@ export default function Cases() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Case Management" icon={FolderOpen} backTo="/" />
 
         <main className="container mx-auto px-4 py-6 space-y-6">

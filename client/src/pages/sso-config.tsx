@@ -109,12 +109,12 @@ export default function SsoConfig() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="SSO / LDAP Configuration" icon={Key} />
 
         <div className="container mx-auto py-6 px-4 space-y-6">
           <div>
-            <h2 className="text-2xl font-bold text-gray-900 dark:text-white">SSO / LDAP Configuration</h2>
+            <h2 className="text-2xl font-bold text-foreground">SSO / LDAP Configuration</h2>
             <p className="text-sm text-gray-500 dark:text-gray-400">
               Configure SAML single sign-on and LDAP directory sync for your deployment.
             </p>
@@ -149,7 +149,7 @@ export default function SsoConfig() {
                 ) : samlEnabled ? (
                   <>
                     <CheckCircle className="h-5 w-5 text-green-500" />
-                    <Badge className="bg-green-500 text-white">Enabled</Badge>
+                    <Badge className="bg-green-500 text-zinc-50">Enabled</Badge>
                     <span className="text-sm text-gray-600 dark:text-gray-400">
                       SAML SSO is active. SP metadata is available.
                     </span>
@@ -199,7 +199,7 @@ export default function SsoConfig() {
                 {ENV_VARS.map((v) => (
                   <div key={v.name} className="grid grid-cols-3 gap-4 items-center">
                     <div>
-                      <code className="text-sm font-mono bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded">
+                      <code className="text-sm font-mono bg-muted px-2 py-0.5 rounded">
                         {v.name}
                       </code>
                     </div>
@@ -219,7 +219,7 @@ export default function SsoConfig() {
                 <CardTitle>Service Provider Metadata (XML)</CardTitle>
               </CardHeader>
               <CardContent>
-                <pre className="text-xs font-mono bg-gray-100 dark:bg-gray-800 p-4 rounded-lg overflow-x-auto whitespace-pre-wrap break-all max-h-72 overflow-y-auto">
+                <pre className="text-xs font-mono bg-muted p-4 rounded-lg overflow-x-auto whitespace-pre-wrap break-all max-h-72 overflow-y-auto">
                   {metadataRaw}
                 </pre>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
@@ -247,7 +247,7 @@ export default function SsoConfig() {
                 {LDAP_ENV_VARS.map((v) => (
                   <div key={v.name} className="grid grid-cols-3 gap-4 items-center">
                     <div>
-                      <code className="text-sm font-mono bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded">
+                      <code className="text-sm font-mono bg-muted px-2 py-0.5 rounded">
                         {v.name}
                       </code>
                     </div>
@@ -297,7 +297,7 @@ export default function SsoConfig() {
                 {ldapResult.message && (
                   <p className="text-gray-600 dark:text-gray-400">{ldapResult.message}</p>
                 )}
-                <pre className="text-xs bg-gray-100 dark:bg-gray-800 p-3 rounded overflow-auto max-h-48">
+                <pre className="text-xs bg-muted p-3 rounded overflow-auto max-h-48">
                   {JSON.stringify(ldapResult, null, 2)}
                 </pre>
               </div>

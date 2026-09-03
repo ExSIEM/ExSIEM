@@ -69,7 +69,7 @@ const SEVERITY_BADGE_CLASSES: Record<string, string> = {
   high: "bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200",
   medium: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
   low: "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200",
-  unknown: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200",
+  unknown: "bg-muted text-muted-foreground",
 };
 
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "unknown"];
@@ -175,7 +175,7 @@ export default function VulnerabilitiesPage() {
 
   if (isError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <p className="text-red-500 text-lg">Failed to load vulnerabilities. Please refresh the page.</p>
       </div>
     );
@@ -183,7 +183,7 @@ export default function VulnerabilitiesPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
+      <div className="p-6">
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-4">

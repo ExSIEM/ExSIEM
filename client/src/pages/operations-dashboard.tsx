@@ -160,7 +160,7 @@ export default function OperationsDashboard() {
 
   if (summaryError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <p className="text-red-500 text-lg">Failed to load operations dashboard. Please refresh the page.</p>
       </div>
     );
@@ -168,7 +168,7 @@ export default function OperationsDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Operations Dashboard" />
         <div className="container mx-auto py-6 px-4">
           <div className="flex items-center justify-between mb-6">
@@ -221,13 +221,13 @@ export default function OperationsDashboard() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation title="Operations Dashboard" />
       
         <div className="container mx-auto py-6 px-4">
             <div className="flex items-center justify-between mb-6">
               <div>
-                <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+                <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">
                   Operations Dashboard
                 </h1>
                 <p className="text-sm text-gray-500 dark:text-gray-400">

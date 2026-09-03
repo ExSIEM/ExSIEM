@@ -250,7 +250,7 @@ export default function APIDocumentation() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div>
         <SIEMNavigation
           title="API Documentation"
           icon={FileText}
@@ -288,7 +288,7 @@ export default function APIDocumentation() {
               data-testid="api-docs-version-banner"
               className={`mb-6 rounded-lg border px-4 py-3 text-sm ${
                 docsMeta.inSync
-                  ? "border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400"
+                  ? "border-border bg-card text-muted-foreground"
                   : "border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300"
               }`}
             >
@@ -473,7 +473,7 @@ export default function APIDocumentation() {
                     
                       <div>
                         <h4 className="font-medium mb-2">2. Base Configuration</h4>
-                        <div className="bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
+                        <div className="bg-muted rounded-lg p-4">
                           <pre className="text-sm">
   {`# Environment Variables
   EXSIEM_BASE_URL="https://your-exsiem-instance.com"
@@ -513,7 +513,7 @@ export default function APIDocumentation() {
                         <CardDescription>{example.description}</CardDescription>
                       </CardHeader>
                       <CardContent>
-                        <div className="bg-gray-900 rounded-lg p-4 overflow-x-auto">
+                        <div className="bg-sidebar rounded-lg p-4 overflow-x-auto">
                           <pre className="text-sm text-gray-100">
                             <code>{example.code}</code>
                           </pre>

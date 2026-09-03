@@ -77,7 +77,7 @@ export default function SupportPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
     <SIEMNavigation title="Support" icon={LifeBuoy} />
     <div className="container mx-auto max-w-3xl py-8 px-4 space-y-6">
       <div className="flex items-center gap-3">

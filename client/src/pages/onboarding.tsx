@@ -215,7 +215,7 @@ export default function OnboardingWizard() {
 
   if (progressError) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <p className="text-red-500 text-lg">Failed to load onboarding progress. Please refresh the page.</p>
       </div>
     );
@@ -223,7 +223,7 @@ export default function OnboardingWizard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <div className="text-center">
           <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-blue-600 mx-auto"></div>
           <p className="mt-4 text-gray-600 dark:text-gray-300">Loading onboarding...</p>
@@ -233,7 +233,7 @@ export default function OnboardingWizard() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation 
         title="ExSIEM Setup" 
         icon={Shield}
@@ -272,7 +272,7 @@ export default function OnboardingWizard() {
                         ? 'bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800' 
                         : isStepCompleted(step.id)
                         ? 'bg-green-50 dark:bg-green-900/20'
-                        : 'hover:bg-gray-50 dark:hover:bg-gray-800'
+                        : 'hover:bg-muted/50'
                     }`}
                     onClick={() => goToStep(step.id)}
                     data-testid={`step-${step.id}-nav`}
@@ -288,7 +288,7 @@ export default function OnboardingWizard() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className={`text-sm font-medium ${
-                        currentStep === step.id ? 'text-blue-900 dark:text-blue-100' : 'text-gray-900 dark:text-white'
+                        currentStep === step.id ? 'text-blue-900 dark:text-blue-100' : 'text-foreground'
                       }`}>
                         {step.title}
                       </p>

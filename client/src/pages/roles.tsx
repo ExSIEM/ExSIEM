@@ -393,7 +393,7 @@ export default function RolesPage() {
   // Check admin access (superadmin is a superset of admin)
   if (currentUser && !['admin', 'superadmin'].includes((currentUser as any).role)) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+      <div className="flex min-h-[60vh] items-center justify-center">
         <Card className="max-w-md w-full">
           <CardHeader>
             <CardTitle className="text-red-600">Access Denied</CardTitle>
@@ -409,7 +409,7 @@ export default function RolesPage() {
 
   return (
     <RoleGuard minimum="admin" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div>
       <SIEMNavigation 
         title="Access Control" 
         icon={Shield}

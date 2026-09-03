@@ -3,6 +3,109 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1220.0] - 2026-09-03
+
+### The Go fast path invented users the reference parser refused
+
+`parser-parity` had been red on main on six corpus lines:
+
+```
+✗ cortex-xdr-alert-cef       [go=cef  node=cef]  user: go=acme\\rgreen    node=acme\rgreen
+✗ trendmicro-apexone-syslog  [go=cef  node=cef]  user: go=DOMAIN\\amiller node=DOMAIN\amiller
+✗ cortex-xdr-agent-syslog-leef [go=leef node=leef] user: go=corp\\wpayne  node=corp\wpayne
+   … and three more
+```
+
+CEF and LEEF both escape a backslash in an extension value, so a Windows
+principal arrives doubled. `CORP\\jdoe` and `CORP\jdoe` are different strings, so
+the same person lands in storage under two identities: a rule grouped by user
+counts one principal as two and neither half reaches its threshold, and a search
+for the account returns half its activity. `server/parsers/common.ts` has handled
+this since `safeUser()` was written.
+
+**The Go lane had no user normalizer at all** — it assigned `kv["suser"]`,
+`kv["usrName"]`, `kv["user"]` and friends raw at nine sites. So it diverged from
+the reference on three counts, not one:
+
+- **backslash escaping** — the third the corpus happened to cover;
+- **trimming**, including the U+FEFF BOM that JavaScript's `trim()` strips and
+  Go's `unicode.IsSpace` does not, so a BOM riding on a field made the two lanes
+  disagree on input that looks identical in any log viewer;
+- **placeholder principals** — a device writing `suser=-`, `usrName=N/A`,
+  `unknown` or `<none>` is saying *no user*. Node rejects those. Go published
+  them, minting an account that alerts, dashboards and threshold rules group by.
+
+`safeUser` is now mirrored in Go and applied at all nine sites, with a 26-case
+unit test pinning it against the TypeScript semantics, and four corpus lines
+added so all three behaviours are covered rather than one.
+
+### The gate was built so it could not see the other two thirds
+
+The comparison required **both** lanes to be non-empty:
+
+```js
+if (gv != null && gv !== "" && nv != null && nv !== "" && String(gv) !== String(nv))
+```
+
+That silently exempted the more dangerous direction — the fast path inventing an
+identity field the reference withholds. It is why `suser=-` could never have been
+caught no matter what the corpus contained.
+
+Tightening it surfaced **four more pre-existing divergences on the first run**,
+two of them real defects:
+
+- **CloudTrail put a hostname in an IP column.** `sourceIPAddress` is not always
+  an address: for a call AWS makes on your behalf it holds the service DNS name,
+  which is how an `AssumeRole` by a service appears. Stored raw, `ec2.amazonaws.com`
+  went into `SourceIP`, where geo lookup, IP correlation and blocklist matching
+  all take a value that is not an address. Now `ipOrEmpty`, as CEF and LEEF in the
+  same file already were — and the generic JSON reader, which had the same gap.
+- **A malware family became a user.** A GreyNoise IP-context record is a dossier
+  *about* an address, not an event, and its `actor` field names the adversary.
+  Read by the generic JSON lane, `actor: "Mirai"` became the principal. Go now
+  punts that shape to the Node parser that exists for it.
+
+The remaining two are flattened synthetic fixtures where Go's generic lane meets
+one of Node's vendor parsers. That is a routing difference rather than a
+disagreement about the same reading — Node's own generic extractor treats `actor`
+as a user key too, and only avoids the GreyNoise case because it has a GreyNoise
+parser. Failing the build there would be asking the Go lane to know the Node
+vendor list, so they are **reported and counted, not silently exempted**.
+
+Parity is **0 mis-claims over 3,198 corpus lines** (1,391 Go-claimed).
+
+### The page walk is not fixed, and the theory about it was discarded
+
+`http-integration` fails on a handful of the 94 routes, a different handful every
+run. That is starvation rather than a wedged route, and the obvious suspect was
+the server: on becoming leader a node starts ~15 singleton engines, two of them
+on 60-second cycles, and `tests/page-walk.mjs` records in its own comment that
+"the stalls in that run arrived every ~60-75s."
+
+It was built, and measured on the runner end to end:
+
+```
+walk WITH the singleton engines running : 28m59s
+walk WITHOUT them (advisory lock held)  : 28m04s
+delta                                   : 55s — 3.2%
+```
+
+The suppression worked — the engines demonstrably did not start — and bought
+almost nothing; the walk failed identically. The period matching was a
+coincidence read as a cause, so the change was **reverted** rather than carried
+for a gain that fixes nothing.
+
+What the numbers do say is that a route costs **~18s on a two-core runner against
+~1.1s on a four-core development box**, a gap of roughly 16× that two-versus-four
+cores does not explain and the engines are not responsible for. The next attempt
+should start by instrumenting per-route timings on a runner, so it aims at
+something measured.
+
+`classifyVisit` and its budgets are deliberately untouched. A starved renderer
+and a genuinely wedged one produce an identical signature, so raising the ceiling
+would blind the check to the thing it exists to catch, converting a visible flake
+into an invisible regression. The walk stays red exactly as it is on main.
+
 ## [2.1219.0] - 2026-09-02
 
 ### The cloud IAM lanes

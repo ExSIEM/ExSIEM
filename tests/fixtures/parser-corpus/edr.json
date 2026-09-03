@@ -637,5 +637,43 @@
   "wantFields": {
    "category": "*"
   }
+ },
+ {
+  "label": "cef-placeholder-principal-dash",
+  "line": "CEF:0|McAfee|Endpoint Security|10.7.0|18060|Scan Completed|3|dvchost=ENS-EP-77 suser=- act=allowed cat=On-Demand Scan src=10.5.9.40",
+  "wantSourceIp": "10.5.9.40",
+  "wantFields": {
+   "category": "*",
+   "action": "*",
+   "hostname": "*"
+  }
+ },
+ {
+  "label": "cef-placeholder-principal-unknown",
+  "line": "CEF:0|Trend Micro|Apex One|14.0|700210|Virus Detected|6|dvchost=APEX-EP-12 suser=unknown act=quarantined cat=Malware fname=evil.exe src=10.6.3.21",
+  "wantSourceIp": "10.6.3.21",
+  "wantFields": {
+   "category": "*",
+   "action": "*",
+   "hostname": "*"
+  }
+ },
+ {
+  "label": "cef-principal-leading-bom",
+  "line": "CEF:0|Palo Alto Networks|PAN-OS|10.2|threat|Threat Detected|7|dvchost=PA-FW-03 suser=﻿CORP\\\\kwilson act=blocked cat=Threat src=10.7.4.9",
+  "wantSourceIp": "10.7.4.9",
+  "wantFields": {
+   "category": "*",
+   "action": "*",
+   "user": "CORP\\kwilson"
+  }
+ },
+ {
+  "label": "leef-placeholder-principal",
+  "line": "LEEF:1.0|Palo Alto Networks|Cortex XDR|2.0|Agent Alert|devTime=2026-05-13T09:14:02Z\tusrName=N/A\tsrc=10.8.1.55\taction=blocked\tcat=Exploit",
+  "wantSourceIp": "10.8.1.55",
+  "wantFields": {
+   "action": "*"
+  }
  }
 ]

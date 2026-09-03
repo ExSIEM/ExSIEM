@@ -96,12 +96,12 @@ interface EvidenceItem {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 const statusColors: Record<string, string> = {
-  draft:              "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
+  draft:              "bg-muted text-muted-foreground",
   active:             "bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300",
   evidence_gathering: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300",
   analyzing:          "bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300",
   concluded:          "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300",
-  false_positive:     "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400",
+  false_positive:     "bg-muted text-muted-foreground",
 };
 
 const priorityDots: Record<string, string> = {
@@ -1101,7 +1101,7 @@ export default function ThreatHunting() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
+      <div className="flex h-screen overflow-hidden">
         <SIEMNavigation title="Threat Hunting" />
 
         <div className="flex-1 flex overflow-hidden">
@@ -1152,7 +1152,7 @@ export default function ThreatHunting() {
                     onClick={() => setStatusFilter(f)}
                     className={`flex-1 text-xs py-1 rounded-md capitalize transition-colors ${
                       statusFilter === f
-                        ? "bg-blue-600 text-white"
+                        ? "bg-blue-600 text-zinc-50"
                         : "text-muted-foreground hover:bg-muted"
                     }`}
                   >
