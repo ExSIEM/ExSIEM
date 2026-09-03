@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1222.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,363 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1223.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,363 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -170,7 +170,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1222.0):** CVSS **10.0** — the highest score the scale defines — was not matched. One rule read `CVSS.*[9-9]\.[0-9]`, a character class holding a single digit, so it covered 9.0 through 9.9 and stopped; its near-twin covered 9.5–9.9 and 10.0 but skipped **9.0–9.4**. Between them a 9.2 and a perfect 10 on an internet-facing asset were both invisible. Plus **five** rules on cryptomining, four of them prose — and the two cloud-cryptojacking ones are retired rather than rewritten, because what separates cryptojacking from an ML team's Tuesday is a principal launching GPU capacity it does not normally launch, which is a baseline question and not a pattern one.
+> **Latest (2.1223.0):** A threshold rule counting the wrong thing. `APT Staging Directory Usage` counts **10 distinct file paths per host** — and its condition matched *any* file write into ProgramData or Temp, which every host does hundreds of times an hour. The counter was measuring Tuesday. It now needs an archive, dump or blob in a world-writable directory. Plus the departing-employee pair — `Data Staging Before Departure` and `Departing Employee Data Staging`, the same six words reordered — which between them wanted *departing*, *resignation*, *offboarding*, *notice period*, *terminating* and *ex-employee* to appear beside a copy verb in one free-text line. **A file server does not know somebody resigned.** The DLP product that was told does, and puts it in its event type.
+
+> **2.1222.0**: CVSS **10.0** — the highest score the scale defines — was not matched. One rule read `CVSS.*[9-9]\.[0-9]`, a character class holding a single digit, so it covered 9.0 through 9.9 and stopped; its near-twin covered 9.5–9.9 and 10.0 but skipped **9.0–9.4**. Between them a 9.2 and a perfect 10 on an internet-facing asset were both invisible. Plus **five** rules on cryptomining, four of them prose — and the two cloud-cryptojacking ones are retired rather than rewritten, because what separates cryptojacking from an ML team's Tuesday is a principal launching GPU capacity it does not normally launch, which is a baseline question and not a pattern one.
 
 > **2.1221.0**: Eight parsers kept the word a product graded a finding with and dropped the number — severity "High" without score 80, level MAJOR without CVSS 10.0. The number is what orders a queue. Box Shield alerts were also attributed to Box Shield's own service account rather than the user they are about, so every one in a tenant named the same robot.
 

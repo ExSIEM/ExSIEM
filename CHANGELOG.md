@@ -3,6 +3,57 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1223.0] - 2026-09-03
+
+### A threshold rule counting the wrong thing
+
+`APT Staging Directory Usage` counts **10 distinct file paths per host** — a
+volume signal, and the right shape for detecting collection. But its condition
+matched any file write into `ProgramData` or `Temp`, and every host writes
+hundreds of temp files an hour, so the counter was measuring ordinary activity.
+Three of its five branches were verdict relays besides: `APT.*staging.*directory`
+and `exfil.*stage.*hidden.*directory` need the log to have named the campaign.
+
+Narrowed to the artefact staging actually leaves: an archive, dump or blob
+sitting in a world-writable directory. **Ten distinct ones on a host is
+collection; ten temp files is Tuesday.**
+
+The character run between the directory and the extension excludes **dots**
+rather than slashes. Excluding slashes was the first draft and it missed
+`C:\ProgramData\svc\collect-01.7z` outright, because real staging paths have a
+subdirectory. Excluding dots keeps the property that matters — the first
+extension after the directory is the one matched — so a `.txt` in Temp cannot
+reach an unrelated `.dat` later on the same record.
+
+### A file server does not know somebody resigned
+
+`Data Staging Before Departure` and `Departing Employee Data Staging` are the
+same six words reordered: same technique, same severity, both all-prose. Between
+them they wanted *departing*, *resignation*, *offboarding*, *notice period*,
+*terminating*, *ex-employee*, *resign*, *leaving* and *termination* to appear
+beside a copy verb in one free-text line.
+
+That correlation is real but it does not live in a filesystem log. What carries
+it is the DLP or UEBA product that was **told**: Code42 puts its watchlist type
+in the event type field, and every product in this space has a
+departing-employee or flight-risk list. The surviving rule reads a product's own
+departure tag beside a data-movement event, in either order.
+
+### Gates
+
+- Detection efficacy **1,143 → 1,148 scenarios**, all detected (floor 636).
+- Benign corpus **+4 decoys** — a temp manifest write, a nightly backup tarball,
+  an HR system recording a notice period with no data movement anywhere near it,
+  and a CI build packing its own output. False-positive rate **0.00%**.
+- **New invariant 857.** The efficacy gate cannot protect this rule: a scenario
+  counts as detected when ANY rule fires, and the staged-archive lines are also
+  matched by the file-write counter feeding the ransomware rule — so restoring
+  the old prose leaves the suite at 1,148/1,148 and says nothing. 857 asserts the
+  rule directly against both the artefact it exists for and the ordinary write it
+  must ignore, and is shown to fail on each defect shape separately.
+- **Prose-chain ratchet 646 → 643**, shown to fail at 642.
+- Alert multiplicity holds at **1.43** with coverage **1,052 → 1,055**.
+
 ## [2.1222.0] - 2026-09-03
 
 ### Two vulnerability rules, two gaps, in opposite directions
