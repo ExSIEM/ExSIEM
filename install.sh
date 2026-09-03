@@ -1422,6 +1422,13 @@ CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
 CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
 GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 ALTER USER ${DB_USER} CREATEDB;
+-- Read-only visibility of other backends' transaction start times. The audit
+-- sealer uses it to tell an honest slow writer (a transaction that opened
+-- before a checkpoint and wrote after it) from a back-dated insert; without it
+-- every other backend's xact_start reads NULL and the sealer records no bound,
+-- so verification reports such rows instead of convicting them. Grants no data
+-- access. Ignored on a managed instance that forbids it — sealing still works.
+GRANT pg_read_all_stats TO ${DB_USER};
 SQL
         sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
     fi
@@ -1691,6 +1698,13 @@ CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
 CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
 GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 ALTER USER ${DB_USER} CREATEDB;
+-- Read-only visibility of other backends' transaction start times. The audit
+-- sealer uses it to tell an honest slow writer (a transaction that opened
+-- before a checkpoint and wrote after it) from a back-dated insert; without it
+-- every other backend's xact_start reads NULL and the sealer records no bound,
+-- so verification reports such rows instead of convicting them. Grants no data
+-- access. Ignored on a managed instance that forbids it — sealing still works.
+GRANT pg_read_all_stats TO ${DB_USER};
 SQL
         # Always sync the password — handles the case where CREATE USER was skipped above
         sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true

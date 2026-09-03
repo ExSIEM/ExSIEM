@@ -88,7 +88,7 @@ import { escapeLike } from "./storage";
 import { isSafeRegex } from "./customParserEngine";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 import { canonicalIpVariants } from "./threatIntelHub";
-import { ECS_DOTTED_FIELD_FAMILIES } from "./dataFieldCatalog";
+import { ECS_DOTTED_FIELD_FAMILIES, DOTLESS_NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
@@ -2763,6 +2763,13 @@ function normalizeField(field: string): string {
   };
   const lower = field.toLowerCase();
   if (map[lower]) return map[lower];
+  // Catalogued non-scalars with no dot (`tags`, `labels`) live at the root of the
+  // normalized tree, so the dotted-family rule below could never reach them and
+  // both were reported "unknown field" by a validator reading the same catalogue
+  // that advertised them (V87-002). Routed here to the JSONB column they are
+  // actually stored in, which makes them real filters rather than valid-looking
+  // ones: `tags` matches by array membership, `labels` by child path.
+  if (DOTLESS_NON_SCALAR_CATALOG_FIELDS.has(lower)) return "np." + lower;
   // Any other dotted path in a catalog-known ECS family (source.geo.city_name,
   // cloud.provider, tls.client.ja3, …) routes to the normalized_payload JSONB
   // column. This is what makes the built-in field catalog
@@ -7839,19 +7846,34 @@ function buildCondition(table: any, filter: Filter): any {
     // Defense-in-depth: safeField() already validated, but confirm only safe chars before sql.raw
     if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return sql`1=0`;
     const jsonExpr = sql.raw(`normalized_payload #>> '{${rawPath}}'`);
+    // The same path as a jsonb NODE rather than as text, so an array can be
+    // matched by MEMBER. `#>>` renders an array as its JSON text — `["a","b"]` —
+    // and comparing against that is wrong in both directions: `= "a"` never
+    // matches a list containing exactly "a", while `contains ","` matches every
+    // list. 41 catalogued fields are arrays, so this was not an edge case; it is
+    // the same defect as V87-001 on the search side. A non-array node falls to
+    // the ELSE branch and behaves exactly as it always did.
+    const jsonNode = sql.raw(`normalized_payload #> '{${rawPath}}'`);
+    const anyMember = (pattern: string) => sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+      THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ILIKE ${pattern})
+      ELSE ${jsonExpr} ILIKE ${pattern} END)`;
+    // Negation is "no member matches", not "the text does not match". NULL is
+    // preserved as a match exactly as before — a missing field satisfies a
+    // negation rather than being dropped from the result.
+    const noMember = (pattern: string) => sql`(${jsonExpr} IS NULL OR NOT ${anyMember(pattern)})`;
     switch (filter.operator) {
       case "=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
-        return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
+        return anyMember(escapeLike(filter.value));
       case "!=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value)})`;
-      case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
-      case "not_contains":return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
-      case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
-      case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
-      case "not_startswith": return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
-      case "not_endswith":   return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
+        return noMember(escapeLike(filter.value));
+      case "contains":    return anyMember("%" + escapeLike(filter.value) + "%");
+      case "not_contains":return noMember("%" + escapeLike(filter.value) + "%");
+      case "starts_with": return anyMember(escapeLike(filter.value) + "%");
+      case "ends_with":   return anyMember("%" + escapeLike(filter.value));
+      case "not_startswith": return noMember(escapeLike(filter.value) + "%");
+      case "not_endswith":   return noMember("%" + escapeLike(filter.value));
       case ">":           return numericCompare(jsonExpr, ">", filter.value);
       case "<":           return numericCompare(jsonExpr, "<", filter.value);
       case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
@@ -7860,9 +7882,11 @@ function buildCondition(table: any, filter: Filter): any {
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
         if (!safeRegex(filter.value)) return sql`1=0`;
-        return sql`${jsonExpr} ~* ${filter.value}`;
+        return sql`(CASE WHEN jsonb_typeof(${jsonNode}) = 'array'
+          THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jsonNode}) AS _m(v) WHERE _m.v ~* ${filter.value})
+          ELSE ${jsonExpr} ~* ${filter.value} END)`;
       }
-      default: return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
+      default: return anyMember(escapeLike(filter.value));
     }
   }
 

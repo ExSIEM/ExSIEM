@@ -1292,3 +1292,180 @@ export const ECS_DOTTED_FIELD_FAMILIES: ReadonlySet<string> = new Set([
 
 /** Catalog size — used by the seed route's response and the docs gate. */
 export const BUILT_IN_DATA_FIELD_COUNT = BUILT_IN_DATA_FIELDS.length;
+
+/**
+ * Field CAPABILITY — what an analyst can actually do with a catalogued field.
+ *
+ * The catalog advertises 1,065 names. Until this existed, three surfaces each
+ * decided independently what a name meant: the ExQL validator kept its own
+ * allow-list, the correlation resolver funnelled every field through a
+ * scalar-only conversion, and the Data Fields page listed all of them with no
+ * distinction at all. The three disagreed, and the disagreements were silent —
+ * an external validation measured 0/41 array and 0/8 object fields matching a
+ * rule condition while the editor accepted and enabled those rules, and found
+ * `tags` and `labels` listed as searchable while the query validator rejected
+ * them as unknown.
+ *
+ * A capability is derived from the declared dataType, so it cannot drift from
+ * the catalog the way a hand-maintained parallel list did:
+ *
+ *   scalar (string/integer/ip/…) → condition-capable, groupable, searchable
+ *   array                        → condition-capable by MEMBER, never groupable
+ *   object                       → existence and child paths only, never groupable
+ *
+ * "Never groupable" is a security property, not an omission. A groupBy or
+ * uniqueField key is an ENTITY; stringifying an array or object yields
+ * "[object Object]" or a comma-join, collapsing unrelated entities into one
+ * bogus group — a distinct-count rule then reads 1 instead of N and a threshold
+ * rule lumps unrelated hosts together. scalarKey() in realtimePipeline.ts fails
+ * those closed and must keep doing so.
+ */
+/** Case-folded name → definition. Every capability answer is derived from the
+ *  catalog itself, so a new field gets its capability the moment it is added. */
+const BUILT_IN_FIELDS_BY_NAME: ReadonlyMap<string, BuiltInDataField> = new Map(
+  BUILT_IN_DATA_FIELDS.map((f) => [f.fieldName.toLowerCase(), f] as const),
+);
+
+export type FieldValueShape = "scalar" | "array" | "object";
+
+export interface FieldCapability {
+  shape: FieldValueShape;
+  /** May appear in an ExQL `where` clause at all. */
+  searchable: boolean;
+  /** May be the field of a correlation-rule condition, for SOME operator. */
+  conditionCapable: boolean;
+  /** May be a threshold groupBy / uniqueField key. Non-scalars never may. */
+  groupable: boolean;
+  /**
+   * Operators this field's shape supports in a rule condition. A scalar takes
+   * every operator; an array takes the text/numeric operators with MEMBER
+   * semantics (any member satisfying the test satisfies the condition) plus
+   * existence; an object takes existence only — a whole object has no
+   * meaningful substring, and serialising one to text so `contains` "works" is
+   * how a rule comes to match on JSON punctuation.
+   */
+  operators: "all" | "member" | "existence";
+}
+
+const ARRAY_MEMBER_OPERATORS: ReadonlySet<string> = new Set([
+  "equals", "contains", "contains_any", "starts_with", "ends_with", "regex",
+  "in", "in_referenceset", "gt", "lt", "gte", "lte", "exists",
+]);
+
+const OBJECT_OPERATORS: ReadonlySet<string> = new Set(["exists"]);
+
+/** The declared shape of a catalogued field, defaulting to scalar for names the
+ *  catalog does not carry (custom parser fields, vendor labels). */
+export function fieldValueShape(fieldName: string): FieldValueShape {
+  const f = BUILT_IN_FIELDS_BY_NAME.get(fieldName.toLowerCase());
+  if (!f) return "scalar";
+  return f.dataType === "array" ? "array" : f.dataType === "object" ? "object" : "scalar";
+}
+
+export function fieldCapability(fieldName: string): FieldCapability {
+  const shape = fieldValueShape(fieldName);
+  if (shape === "array") {
+    return { shape, searchable: true, conditionCapable: true, groupable: false, operators: "member" };
+  }
+  if (shape === "object") {
+    return { shape, searchable: true, conditionCapable: true, groupable: false, operators: "existence" };
+  }
+  return { shape, searchable: true, conditionCapable: true, groupable: true, operators: "all" };
+}
+
+/**
+ * Whether a rule condition on `fieldName` using `operator` can ever match.
+ *
+ * Negation operators are deliberately absent from the array/object sets. The
+ * engine widens only POSITIVE operators to member semantics — widening a
+ * negation would let vendor-supplied array content SATISFY a `not_contains` and
+ * SUPPRESS an alert, which is the one direction a detector must never move in.
+ * A negation on a non-scalar therefore reads the narrow flat surface, matches
+ * nothing there, and is reported here as unsupported rather than left to look
+ * as though it were enforcing something.
+ */
+export function isSupportedConditionOperator(fieldName: string, operator: string): boolean {
+  const cap = fieldCapability(fieldName);
+  if (cap.operators === "all") return true;
+  if (cap.operators === "member") return ARRAY_MEMBER_OPERATORS.has(operator);
+  return OBJECT_OPERATORS.has(operator);
+}
+
+/** Catalogued fields whose value is an array or an object. The correlation
+ *  engine installs member/existence semantics for exactly these, so a rule on
+ *  any other field pays no cost at all. */
+export const NON_SCALAR_CATALOG_FIELDS: ReadonlyMap<string, FieldValueShape> = new Map(
+  BUILT_IN_DATA_FIELDS
+    .filter((f) => f.dataType === "array" || f.dataType === "object")
+    .map((f) => [f.fieldName.toLowerCase(), f.dataType === "array" ? "array" : "object"] as const),
+);
+
+export interface UnsupportedRuleFieldUse {
+  field: string;
+  /** Operator-shaped uses name the operator; key uses name the slot. */
+  use: string;
+  reason: string;
+}
+
+/**
+ * Every way a rule as submitted would be permanently inert, named before it is
+ * stored.
+ *
+ * The engine already fails these closed, which is correct and is not the
+ * problem. The problem is that it does so SILENTLY: an analyst picks an array
+ * field out of the catalogue, gives it `not_contains`, saves, sees the rule
+ * listed as enabled — and is not covered. An external validation found 49
+ * catalogued fields in exactly that state. A rule that cannot fire must be
+ * refused at the door with the reason, the same way an unknown operator already
+ * is (unknownRuleOperators), rather than accepted and quietly disabled.
+ *
+ * Non-scalar grouping is listed here too. It stays forbidden — an array or
+ * object collapsed into an entity key merges unrelated entities and makes a
+ * distinct-count rule read 1 instead of N — so the fix is to say so, not to
+ * start coercing.
+ */
+export function unsupportedRuleFieldUses(
+  conditions: unknown, groupBy?: unknown, uniqueField?: unknown,
+): UnsupportedRuleFieldUse[] {
+  const out: UnsupportedRuleFieldUse[] = [];
+  if (Array.isArray(conditions)) {
+    for (const c of conditions) {
+      const field = (c as any)?.field;
+      const operator = (c as any)?.operator;
+      if (typeof field !== "string" || !field) continue;
+      // An absent operator defaults to "contains" in the engine, so judge that.
+      const op = typeof operator === "string" && operator ? operator : "contains";
+      const cap = fieldCapability(field);
+      if (cap.operators === "all" || isSupportedConditionOperator(field, op)) continue;
+      out.push({
+        field, use: op,
+        reason: cap.shape === "array"
+          ? `"${field}" holds a list. It matches by MEMBER — ${[...ARRAY_MEMBER_OPERATORS].join(", ")} — and "${op}" is not one of those. A negation over a list is deliberately unsupported: vendor-supplied list content must never be able to satisfy it and suppress an alert.`
+          : `"${field}" holds a structured object, which has no members and no meaningful text. It supports "exists" only; use a catalogued child path such as "${field}.<key>" to match a value inside it.`,
+      });
+    }
+  }
+  for (const [slot, name] of [["groupBy", groupBy], ["uniqueField", uniqueField]] as const) {
+    if (typeof name !== "string" || !name) continue;
+    const cap = fieldCapability(name);
+    if (cap.groupable) continue;
+    out.push({
+      field: name, use: slot,
+      reason: `"${name}" holds ${cap.shape === "array" ? "a list" : "a structured object"}, which cannot be an entity key: collapsing it into one would merge unrelated entities, so a distinct count reads 1 instead of N and a threshold groups unrelated hosts together. Group by a scalar field instead.`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Catalogued non-scalar fields with NO dot in their name — today `tags` (array)
+ * and `labels` (object). They sit at the ROOT of the normalized tree rather than
+ * under a family, so the dotted-family routing rule never reached them: the
+ * catalogue listed both as built-in searchable system fields while the ExQL
+ * validator rejected both as unknown, which is the one pair of the 1,065 that
+ * failed (V87-002). An analyst discovering a field from the catalogue got
+ * "unknown field" from the search bar.
+ */
+export const DOTLESS_NON_SCALAR_CATALOG_FIELDS: ReadonlySet<string> = new Set(
+  [...NON_SCALAR_CATALOG_FIELDS.keys()].filter((n) => !n.includes(".")),
+);

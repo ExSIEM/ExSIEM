@@ -418,6 +418,61 @@ Mode `0700` is not cosmetic: a backup file is the entire tenant — offenses, al
 
 ---
 
+## Audit Tamper-Evidence
+
+`security_audit_events` is the record an auditor asks about — user and tenant
+deletion, MFA disable, retention purge, data export. It is sealed periodically
+into signed checkpoints so that database write access alone is not enough to
+rewrite history. Sealing is on whenever a signing key exists; it uses
+`FIELD_ENCRYPTION_KEY`, falling back to `SESSION_SECRET`. With neither set,
+sealing is **disabled rather than unsigned** — an unsigned checkpoint is worse
+than none, because it looks like protection.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `AUDIT_SEAL_INTERVAL_MS` | `300000` (5 min) | How often a checkpoint is cut. Floored at 60 s. |
+| `AUDIT_SEAL_SETTLE_MS` | `60000` (60 s) | Only rows at least this old are sealed. Sealing right up to "now" is unsound: a row written a moment later can sort *inside* a range that was just closed. The unsealed tail is at least this long. |
+| `AUDIT_SEAL_MAX_ROWS` | `10000` | Rows per checkpoint. Floored at 100. Bounds memory and keeps one checkpoint verifiable in a single pass. |
+
+### `pg_read_all_stats` on the application role
+
+`install.sh` grants this when it creates the database role, so a standard
+install already has it. Grant it by hand on an existing install, or on a managed
+instance that refused it. It confers no data access — only read-only visibility
+of other backends' transaction start times.
+
+Verification has to tell two things apart that look identical in the row itself:
+
+* an **honest slow transaction** — one that opened before a checkpoint was cut
+  and wrote its audit event afterwards. `created_at` defaults to `NOW()`, which
+  in PostgreSQL is transaction-**start** time, so such a row is stamped inside a
+  range that has already been sealed.
+* a **back-dated write** — a fabricated record dropped into a window that had
+  already closed.
+
+The separator is the oldest transaction that was still open when the checkpoint
+was cut: an honest late arrival cannot be stamped before it. Reading that
+requires observing other backends, which needs `pg_read_all_stats` (or
+superuser):
+
+```sql
+GRANT pg_read_all_stats TO exsiem;   -- the role in your DATABASE_URL
+```
+
+Without it, every other backend's transaction start reads NULL, and a bound
+derived from that would be the sealer's own transaction — far too new, turning
+every honest late arrival into a tamper alarm. So when the sealer cannot observe
+backends it records **no bound**, and verification **reports** those rows
+(`unprovableLateArrivals` in `GET /api/admin/audit/verify`) instead of judging
+them. Everything else still verifies exactly as before: modifying a sealed row,
+deleting one, clearing its seal mark, and removing, reordering or forging a
+checkpoint are all detected without this grant. What the grant adds is the
+ability to *convict* a back-dated write rather than merely report it.
+
+A tamper alarm that cannot tell a slow writer from a forgery trains the operator
+to ignore the one that matters, so the unprovable case is always reported and
+never failed.
+
 ## Security Headers
 
 | Variable | Default | Description |

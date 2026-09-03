@@ -23,7 +23,7 @@
  */
 
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
-import { ECS_DOTTED_FIELD_FAMILIES } from "./dataFieldCatalog";
+import { ECS_DOTTED_FIELD_FAMILIES, NON_SCALAR_CATALOG_FIELDS } from "./dataFieldCatalog";
 import { aiAnalysisSampler } from "./aiAnalysisSampler";
 import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from "./aiService";
 import { isOverBudget, recordUsage } from "./aiTokenBudget";
@@ -548,6 +548,23 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
   // vacuously returns true, so an enabled rule whose conditions array is
   // empty (bad import, partial save) would otherwise fire on EVERY log —
   // an instant alert/offense storm at ingest rate.
+  // Member/existence semantics for the catalogued array and object fields
+  // (V87-001). Applied as a strictly ADDITIVE alternative to the scalar check —
+  // `scalarCheck(log) || memberCheck(log)` — so no rule that matches today stops
+  // matching, and only the ~49 catalogued non-scalar fields build the extra
+  // closure at all. Negations are never widened (see matchNonScalarCondition).
+  for (let i = 0; i < r.conditions.length && i < checks.length; i++) {
+    const c = r.conditions[i];
+    const field = c.field || "message";
+    if (!usesNonScalarSemantics(field)) continue;
+    const op = c.operator;
+    const value = c.value || "";
+    const rx = c.regex;
+    const tenant = r.tenantId;
+    const scalarCheck = checks[i];
+    checks[i] = (log, lc) => scalarCheck(log, lc) || matchNonScalarCondition(log, field, op, value, rx, tenant);
+  }
+
   if (checks.length === 0) return () => false;
   if (checks.length === 1) return checks[0];
   if (checks.length === 2) { const a = checks[0], b = checks[1]; return (log, lc) => a(log, lc) && b(log, lc); }
@@ -1787,6 +1804,131 @@ function resolveEntryField(entry: any, field: string): string {
   return resolveFromLabels(np, field, mapped);
 }
 
+/**
+ * The value of a catalogued NON-SCALAR field, for positive matching only.
+ *
+ * resolveEntryField above converts every tier through scalarKey, which rejects
+ * arrays and objects — correctly, because a group key must be an entity. But the
+ * SAME scalar-only result was then used for rule CONDITIONS, so the 41 array and
+ * 8 object fields the catalog advertises could not match anything: an external
+ * validation measured 0/41 `contains` and 0/8 `exists` through both the compiled
+ * matcher and the interpreted recount, on rules the editor had accepted and
+ * enabled (V87-001). Silent detection loss, on exactly the fields that carry
+ * multiple indicators, related entities and structured metadata.
+ *
+ * This walks the same tiers and returns the value UNCONVERTED, and is consulted
+ * only where the scalar resolution found nothing — so it can add matches and can
+ * never change one. Own-property traversal and the same family whitelist as
+ * above: no unrestricted path traversal, no prototype segments.
+ */
+function resolveEntryNonScalar(entry: any, field: string): unknown {
+  if (!entry || !field) return undefined;
+  const np = entry.normalizedPayload;
+  const mapped = normalizeGroupByField(field) ?? field;
+  const snakeField = field.replace(/([A-Z])/g, "_$1").toLowerCase();
+  for (const path of (ownGet(PAYLOAD_FIELD_PATHS, field) ?? ownGet(PAYLOAD_FIELD_PATHS, mapped)
+                      ?? ownGet(PAYLOAD_FIELD_PATHS, snakeField) ?? [])) {
+    const v = getByPath(np, path);
+    if (v != null && typeof v === "object") return v;
+  }
+  if (np && field.indexOf(".") > 0) {
+    const family = field.slice(0, field.indexOf(".")).toLowerCase();
+    if (ECS_DOTTED_FIELD_FAMILIES.has(family)) {
+      const v = getByPath(np, field);
+      if (v != null && typeof v === "object") return v;
+    }
+  } else if (np) {
+    // Dotless catalogued non-scalars (`tags`, `labels`) live at the root of the
+    // normalized tree rather than under a family.
+    const v = ownGet(np as Record<string, unknown>, field);
+    if (v != null && typeof v === "object") return v;
+  }
+  const rp = entry.rawPayload;
+  if (rp && typeof rp === "object") {
+    for (const k of [field, mapped, snakeField]) {
+      const v = ownGet(rp as Record<string, unknown>, k);
+      if (v != null && typeof v === "object") return v;
+    }
+  }
+  return undefined;
+}
+
+/** Bound on how many array members one condition inspects. A vendor controls
+ *  array length; an unbounded scan on the synchronous ingest path is a denial of
+ *  service dressed as a detection. */
+const MAX_ARRAY_MEMBERS_SCANNED = 256;
+
+/** Array members as scalars, lower-cased, capped. Non-scalar members are
+ *  dropped rather than stringified — `String({})` is "[object Object]", which
+ *  would match a `contains "object"` rule on any nested structure. */
+function memberStrings(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (let i = 0; i < v.length && out.length < MAX_ARRAY_MEMBERS_SCANNED; i++) {
+    const s = scalarKey(v[i]);
+    if (s !== "") out.push(s);
+  }
+  return out;
+}
+
+/**
+ * Positive-operator matching against a non-scalar field, by MEMBER.
+ *
+ * Shared verbatim by compileRule and evaluateCondition. That is the point: the
+ * compiled matcher fires the trigger and the interpreted one recounts the
+ * threshold window, and this repository has twice shipped a divergence between
+ * them where a rule matched once and then counted zero survivors forever. One
+ * function, both callers.
+ *
+ * NEGATIONS ARE ABSENT BY DESIGN. Widening a positive operator can only ADD
+ * matches, which is safe. Widening `not_contains` / `not_in` / `not_equals`
+ * would let vendor-supplied array content SATISFY a negation and SUPPRESS an
+ * alert — the one direction a detector must never move in. A negation on a
+ * non-scalar therefore reads the narrow flat surface, matches nothing there, and
+ * is refused at rule-save time (isSupportedConditionOperator) rather than left
+ * looking as though it enforced something.
+ */
+function matchNonScalarCondition(
+  entry: any, field: string, operator: string, value: string,
+  regex: RegExp | undefined, tenantId: string,
+): boolean {
+  const v = resolveEntryNonScalar(entry, field);
+  if (v === undefined) return false;
+  // An object has no members and no meaningful substring. Serialising one so
+  // `contains` "works" is how a rule comes to match on JSON punctuation, so the
+  // only thing an object answers is whether it is there.
+  if (!Array.isArray(v)) {
+    return operator === "exists" && Object.keys(v as Record<string, unknown>).length > 0;
+  }
+  if (operator === "exists") return v.length > 0;
+  const members = memberStrings(v);
+  if (members.length === 0) return false;
+  const lower = members.map((m) => m.toLowerCase());
+  const cLower = value.toLowerCase();
+  switch (operator) {
+    case "equals":         return members.some((m) => m === value);
+    case "contains":       return lower.some((m) => m.includes(cLower));
+    case "contains_any":   { const ns = parseAnyList(value); return lower.some((m) => ns.some((n) => m.includes(n))); }
+    case "starts_with":    return lower.some((m) => m.startsWith(cLower));
+    case "ends_with":      return lower.some((m) => m.endsWith(cLower));
+    case "regex":          return regex ? lower.some((m) => regexTest(regex, m.length > 4096 ? m.slice(0, 4096) : m)) : false;
+    case "in":             { const set = new Set(cLower.split(",").map((x) => x.trim())); return lower.some((m) => set.has(m)); }
+    case "in_referenceset": { const n = cLower.trim(); return lower.some((m) => referenceSetHas(tenantId, n, m)); }
+    case "gt":  { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a > b; }); }
+    case "lt":  { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a < b; }); }
+    case "gte": { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a >= b; }); }
+    case "lte": { const b = Number(value); return !isNaN(b) && members.some((m) => { const a = Number(m); return !isNaN(a) && a <= b; }); }
+    default:               return false;
+  }
+}
+
+/** Whether a condition needs the member/existence path at all. Decided ONCE at
+ *  compile time from the catalog, so a rule on any of the other ~1,016 fields
+ *  pays nothing on the ingest hot path. */
+function usesNonScalarSemantics(field: string): boolean {
+  return NON_SCALAR_CATALOG_FIELDS.has((field || "").toLowerCase());
+}
+
 // Case-folded group/threshold key. Threshold rules count "N events sharing an entity"
 // (user/host/source/…) and the entities we group by are case-INSENSITIVE in AD, DNS and
 // most IdPs — `admin`, `Admin`, `ADMIN` are ONE account. The rule CONDITION matcher
@@ -2153,6 +2295,14 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
   const posValue = String(resolvedRaw ?? "");
   const posLower = posValue.toLowerCase();
   const condLower = cond.value.toLowerCase();
+  // The interpreted recount must reach the identical verdict as compileRule, or
+  // a threshold rule matches once and then counts zero survivors forever. Same
+  // helper, same additive placement: the scalar switch below decides first, and
+  // the member/existence path is consulted only when it said no.
+  if (usesNonScalarSemantics(cond.field)
+      && matchNonScalarCondition(log, cond.field, cond.operator, cond.value, cond.regex, String((log as any).tenantId ?? ""))) {
+    return true;
+  }
   switch (cond.operator) {
     case "contains":      return posLower.includes(condLower);
     case "not_contains":  return !lower.includes(condLower);

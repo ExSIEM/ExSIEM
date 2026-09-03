@@ -4269,6 +4269,25 @@ export const auditCheckpoints = pgTable("audit_checkpoints", {
   // it is destroyed and anchored where database write access cannot reach it.
   // Non-zero is a tamper finding, not a statistic.
   backdatedCount: integer("backdated_count").notNull().default(0),
+  // The oldest transaction that was still OPEN when this checkpoint was cut.
+  //
+  // This is the bound that separates an honest slow writer from a forgery, and
+  // it replaces an earlier attempt that used xmin for the same job. xmin does
+  // not answer the question: PostgreSQL assigns a transaction its xid when it
+  // first WRITES, not when it begins, so an ordinary request that opens a
+  // transaction, reads, and writes its audit event last is stamped with a
+  // created_at from before the seal and an xmin from after it — indistinguishable
+  // from a back-dated insert, and reported as one. No transaction older than
+  // this bound was in flight, so a row stamped before it cannot be an honest
+  // late commit.
+  //
+  // NULL means "not bounded, do not judge": the sealer could not observe other
+  // backends (no pg_read_all_stats and not superuser — measured: every other
+  // backend's xact_start reads NULL, which would make this bound far too new
+  // and turn every honest late arrival into an alarm), or the checkpoint hit
+  // MAX_ROWS_PER_CHECKPOINT and honest unsealed rows may remain inside its
+  // range. Signed, like every other field verification relies on.
+  oldestOpenXact: timestamp("oldest_open_xact"),
   chainRoot: text("chain_root").notNull(),
   prevHash: text("prev_hash").notNull(),
   signature: text("signature").notNull(),

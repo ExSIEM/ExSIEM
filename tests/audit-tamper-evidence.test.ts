@@ -164,11 +164,31 @@ await client.query(
 v = await verifyAuditLog();
 // Under v2 this was caught as a count divergence — the interval held one row
 // more than the checkpoint sealed. That test could not tell a forgery from a
-// transaction that merely committed late, and called both tampering. v3
-// separates them: this row's INSERTING TRANSACTION started after the checkpoint
-// was sealed, which a slow commit's cannot have, so it is still caught — and
-// caught for the right reason.
-ok(!v.ok, `inserting a back-dated event into a sealed range is caught: ${v.failures[0]?.reason ?? "(no failure reported)"}`);
+// transaction that merely committed late, and called both tampering. v3 tried to
+// separate them with the row's xmin and could not: xmin records a transaction's
+// first WRITE, not its start, so an ordinary read-then-write request looked
+// identical to a forgery (V87-003).
+//
+// v4 separates them with the oldest transaction OPEN at seal time, which an
+// honest late arrival cannot precede. Reading that needs pg_read_all_stats or
+// superuser, so the verdict is capability-dependent and this asserts BOTH modes
+// rather than only the one this database happens to allow — the missing branch
+// is exactly how a gate comes to pass for the wrong reason.
+const canConvict: boolean = (await client.query(
+  `SELECT (pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')
+           OR COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false)) AS v`
+)).rows[0].v === true;
+if (canConvict) {
+  ok(!v.ok && v.failures.some((f) => /older than the oldest transaction open when it was sealed/.test(f.reason)),
+    `inserting a back-dated event into a sealed range is caught: ${v.failures[0]?.reason ?? "(no failure reported)"}`);
+} else {
+  // No bound could be recorded, so the trail genuinely cannot tell this from an
+  // honest slow writer. It must SAY so — reported, not silently filed as clean,
+  // and never failed, because an alarm that cannot tell them apart is the thing
+  // v4 removes. Grant pg_read_all_stats to convict instead of report.
+  ok(v.ok && v.unprovableLateArrivals >= 1,
+    `without pg_read_all_stats a back-dated event is reported as unprovable, not judged (ok=${v.ok}, unprovable=${v.unprovableLateArrivals})`);
+}
 
 console.log("\n── 5. DELETING a checkpoint is detected (the chain, not just the rows) ──");
 await reset();
