@@ -1626,7 +1626,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1071", desc: "Established connection to a Metasploit default handler port", line: "<134>Sep  1 09:10:02 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.13 DST=198.51.100.7 PROTO=TCP DPT=4444 connect established" },
   { technique: "T1071", desc: "Established connection to a Cobalt Strike team-server port", line: "<134>Sep  1 09:10:03 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.16 DST=203.0.113.90 PROTO=TCP DPT=50050 connect established" },
 
-  // ── 2.1235.0 — container/VM escape and NTDS.dit extraction ────────────
+  // ── 2.1236.0 — container/VM escape and NTDS.dit extraction ────────────
   // Five critical rules covered T1611; three were prose chains that could not
   // match the technique they named. These are the lines they missed.
   { technique: "T1611", desc: "nsenter into PID 1's namespaces from a container", line: "<134>Sep  4 10:00:02 k8s01 auditd: type=EXECVE argc=5 a0=\"nsenter\" a1=\"--target\" a2=\"1\" a3=\"--mount\" a4=\"/bin/bash\"" },

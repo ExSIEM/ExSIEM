@@ -1910,7 +1910,7 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "fw-allow-dns-to-public-resolver", bucket: "clean", why: "A workstation reaching a public resolver on 53. The destination-pivoted beaconing rule needs high-abuse infrastructure, not merely an allowed outbound connection.",
     line: `<134>Sep  1 08:0{i}:05 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.1{i} DST=8.8.8.8 PROTO=UDP DPT=53 connect allowed` },
 
-  // ── 2.1235.0 — container startup and DC backups ───────────────────────
+  // ── 2.1236.0 — container startup and DC backups ───────────────────────
   // The first two were arriving as CRITICAL breakouts before this release; the
   // last three as CRITICAL credential theft, nightly, on every domain controller.
   { id: "runc-init-proc-self-exe", bucket: "clean", why: "runc re-executing itself through /proc/self/exe, which is how EVERY container starts. CVE-2019-5736 is about OVERWRITING that path, so the escape rule now requires the write verb.",

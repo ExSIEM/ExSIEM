@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1236.0] - 2026-09-04
+
+### Fixed
+
+- **Container escape was reported on every container start.** `Container Runtime Escape Detected` matched `/proc/self/exe`, the path runc re-executes itself through on every single container launch, and `cap_sys_admin`, which is a line in a pod spec rather than an event. Both raised CRITICAL alerts on ordinary operation, confirmed against the live pipeline. Overwriting `/proc/self/exe` is the actual CVE-2019-5736 technique, so the write is now required; `/proc/1/root` — reaching into PID 1's filesystem, which has no benign reading — still fires on its own. Capability and `hostPID` settings are reported by `Kubernetes Privileged Container Deployment`, which is where a deployment choice belongs.
+- **Three escape rules could not match the escapes they named.** `Namespace Escape on Linux` and `Linux Container Escape via cgroup` were written as prose chains that required the word "escape" or "exploit" to appear beside the evidence, so an auditd record of `unshare --mount --pid --fork`, a write to a cgroup `notify_on_release`, and the release_agent write all passed them silently. The five rules covering this technique are now three lanes — container runtime, Linux kernel primitive, and hypervisor — that exclude one another, so a line satisfying two of them raises one alert instead of two.
+- **`VM Escape Attempt Detected` retired into `Hypervisor Escape Attempt`**, which reads VMware's real advisory-ID format and pairs CVEs with hypervisor context rather than hoping for word order. The `exploit` verb and the ESXi product name came across in the merge, because that is what vmkernel logs actually write.
+- **The NTDS.dit theft rule fired on every domain-controller backup.** It matched the filename alone at CRITICAL, and domain controllers name that file in routine logging daily — a Veeam job, an ntbackup system-state set, and a performance record stating the database size all triggered it. A critical alert that arrives every night is one nobody reads on the night it is real. The file being copied is now the event, not the file being mentioned, with backup products excluded by name; `ntdsutil ... ifm`, `esentutl /y /vss`, and a copy out of a shadow-copy path all still fire.
+- **`NTDS.dit Extraction Attempt` retired** as strictly subsumed by that rule, and strictly worse at the same job: its pattern required the copy verb to appear *after* the filename, so the standard shadow-copy theft command — which puts the verb first — passed it.
+
+### Notes
+
+- Detection efficacy 1,173 of 1,173 scenarios. False-positive rate 0.00%. Alert multiplicity 1.42 with coverage up from 1,064 to 1,075 detections. 690 rules proven against real vendor lines, none noisy. Untested rules down to 645, critical untested down from 52 to 48.
+
 ## [2.1235.0] - 2026-09-04
 
 ### Fixed
