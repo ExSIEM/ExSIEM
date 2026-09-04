@@ -936,7 +936,18 @@ export const RULES_PACK11: SeedRule[] = [
             // Survivor of a name-collision pair found by `npm run rules:names`. The
       // union keeps every alternative both sides had; the twin is retired so one
       // event raises one alert.
-      { field: "message", operator: "regex", value: "(?i)(hypervisor[^\\n]{0,30}(escape|breakout)|\\bVM[^\\n]{0,20}escape|guest[^\\n]{0,20}to[^\\n]{0,20}host[^\\n]{0,20}escape|(VMware|vSphere|KVM|QEMU|VirtualBox|Hyper-V)[^\\n]{0,40}(escape|breakout)|VMSA-\\d{4}-\\d{4}|CVE-\\d{4}-\\d{4,7}[^\\n]{0,40}(hypervisor|vm[\\s_-]?escape))" },
+      // Absorbed 'VM Escape Attempt Detected', which covered the same technique
+      // (T1611, critical, same category) with five prose chains — `vm.*escape`,
+      // `hypervisor.*exploit`, `qemu.*exploit`. This rule was already the better
+      // build: it reads VMware's real advisory-ID format (VMSA-YYYY-NNNN) and
+      // pairs a CVE with hypervisor context instead of hoping for word order.
+      // Two things came across in the merge. `exploit` joins escape/breakout as
+      // a verb, because a hypervisor advisory says "exploit attempt" far more
+      // often than "escape" — without it, retiring the other rule would have
+      // cost the `qemu process exploit attempt` shape its only match. And ESXi
+      // joins the product list; it is the product name that actually appears in
+      // vmkernel logs, where "VMware" frequently does not.
+      { field: "message", operator: "regex", value: "(?i)(hypervisor[^\\n]{0,30}(escape|breakout|exploit)|\\bVM[^\\n]{0,20}escape|guest[^\\n]{0,20}to[^\\n]{0,20}host[^\\n]{0,20}escape|(VMware|vSphere|ESXi|KVM|QEMU|VirtualBox|Hyper-V)[^\\n]{0,40}(escape|breakout|exploit)|VMSA-\\d{4}-\\d{4}|CVE-\\d{4}-\\d{4,7}[^\\n]{0,40}(hypervisor|vm[\\s_-]?escape))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1378,21 +1378,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
 
   // ── Virtualization & Hypervisor Security ─────────────────────────────────
   {
-    name: "VM Escape Attempt Detected",
-    description: "Detects attempts to break out of virtualized environments targeting hypervisor vulnerabilities.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vm.*escape|hypervisor.*exploit|vmware.*escape|vbox.*escape|qemu.*exploit|CVE.*hypervisor|guest.*to.*host.*escape)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Virtual Machine Escape Attempt",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Hypervisor Shell or SSH Access Enabled",
     description: "Detects access to vSphere, Hyper-V, or other hypervisor management consoles from IPs outside the approved admin range.",
     ruleType: "pattern_match",

@@ -1849,8 +1849,12 @@ export function parseCiscoAMP(obj: any): NormalizedLog | null {
     // said it was W32.Ransom.Conti, and the family is what a ransomware rule,
     // a campaign pivot and an analyst all key on. The file name is the
     // instance; the family is the finding. Both, not either.
+    // The basename alone says the file was stopped; the DIRECTORY says whether
+    // it came out of Downloads or was already resident in System32, which is
+    // the question an analyst opens the alert to answer.
     message: [`${obj.event_type}:`,
               obj.file?.file_name || "",
+              obj.file?.file_path ? `path=${String(obj.file.file_path).slice(0, 300)}` : "",
               (obj.threat_name || obj.detection)
                 ? `threat=${obj.threat_name || obj.detection}` : "",
               `on ${obj.computer.hostname}`].filter(Boolean).join(" "),
@@ -3181,7 +3185,19 @@ export function parseBitdefender(obj: any): NormalizedLog | null {
     source: "bitdefender",
     level: /blocked|quarantined|deleted/i.test(action) ? "warn" : "error",
     category: "malware",
-    message: `[${obj.module}] ${threat} on ${obj.computer_name} action=${action}`,
+    // WHAT was quarantined. The family and the host were named and the file was
+    // not, so "Gen:Variant.Ursu.774411 on GZ-EP-27" gave an analyst nothing to
+    // look at and no message-keyed rule could see the path — Downloads versus
+    // System32 being most of what an AV detection is about.
+    message: [`[${obj.module}] ${threat}`,
+              `on ${obj.computer_name}`,
+              // `path=`, not `file=`: with `file=` the segment landed directly
+              // after the hostname, and "GZ-EP-91 file" satisfies the
+              // `\d{2,}\s*files?` clause of the Ransomware Mass Rename rule —
+              // manufacturing a match out of a hostname suffix. Same spelling
+              // as the Cisco AMP path segment either way.
+              obj.file_path ? `path=${String(obj.file_path).slice(0, 300)}` : "",
+              `action=${action}`].filter(Boolean).join(" "),
     user: safeUser(obj.user_name || obj.user),
     hostname: obj.computer_name,
     // Network Attack Defense records the offending peer in attacker_ip;

@@ -1909,4 +1909,28 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep  1 08:0{i}:04 proxy01 squid[771]: 172542240{i}.001 120 10.0.0.1{i} TCP_MISS/200 4021 CONNECT teams.microsoft.com:8080 - HIER_DIRECT/23.4.5.7 -` },
   { id: "fw-allow-dns-to-public-resolver", bucket: "clean", why: "A workstation reaching a public resolver on 53. The destination-pivoted beaconing rule needs high-abuse infrastructure, not merely an allowed outbound connection.",
     line: `<134>Sep  1 08:0{i}:05 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.1{i} DST=8.8.8.8 PROTO=UDP DPT=53 connect allowed` },
+
+  // ── 2.1236.0 — container startup and DC backups ───────────────────────
+  // The first two were arriving as CRITICAL breakouts before this release; the
+  // last three as CRITICAL credential theft, nightly, on every domain controller.
+  { id: "runc-init-proc-self-exe", bucket: "clean", why: "runc re-executing itself through /proc/self/exe, which is how EVERY container starts. CVE-2019-5736 is about OVERWRITING that path, so the escape rule now requires the write verb.",
+    line: `<134>Sep  4 12:0{i}:00 k8s0{i} dockerd: starting container c9f{i} runc init /proc/self/exe` },
+  // POLICY, not clean, and the distinction is the point of the fix. Granting a
+  // pod CAP_SYS_ADMIN is not an attack and must not be reported as a container
+  // BREAKOUT — that was the defect. But it is a security-relevant configuration
+  // choice, and 'Kubernetes Privileged Container Deployment' reporting it is a
+  // decision an organisation gets to make, which is exactly what this bucket is
+  // for. Filing it as clean would have asserted that nothing should fire, which
+  // contradicts the gate that checks the coverage MOVED here rather than
+  // vanishing.
+  { id: "pod-spec-cap-sys-admin", bucket: "policy", why: "A capability named in a pod spec. node-exporter legitimately asks for CAP_SYS_ADMIN, so this is a configuration choice (T1610 deployment), not a breakout in progress (T1611) — the escape rules must stay silent, while the privileged-container rule reporting it is a policy decision.",
+    line: `<134>Sep  4 12:0{i}:01 k8s0{i} kubelet: SecurityContext capabilities add CAP_SYS_ADMIN for pod monitoring/node-exporter-{i}` },
+  { id: "nspawn-unshare-user-ns", bucket: "clean", why: "An unprivileged user namespace. Rootless podman, bubblewrap and systemd-nspawn all run on `unshare --user`; only mapping yourself to root buys privilege, which is why the rule requires --map-root-user or mount+pid.",
+    line: `<134>Sep  4 12:0{i}:02 lin0{i} systemd-nspawn: unshare --user for machine container ubuntu-ci-{i}` },
+  { id: "veeam-dc-backup-ntds", bucket: "clean", why: "A nightly domain-controller backup naming ntds.dit. The rule matched a bare `ntds.dit` at CRITICAL, so every DC with a backup schedule raised one of these every night.",
+    line: `<134>Sep  4 12:0{i}:03 dc0{i} backup: Veeam job DC-Daily backing up C:\\Windows\\NTDS\\ntds.dit (41{i} MB) completed successfully` },
+  { id: "ntbackup-system-state-ntds", bucket: "clean", why: "A system-state backup listing the file it is required to include.",
+    line: `<134>Sep  4 12:0{i}:04 dc0{i} ntbackup: system state backup includes C:\\Windows\\NTDS\\ntds.dit and SYSVOL` },
+  { id: "perfmon-ntds-db-size", bucket: "clean", why: "A health record stating the database size. Naming ntds.dit is not stealing it.",
+    line: `<134>Sep  4 12:0{i}:05 dc0{i} perfmon: NTDS database ntds.dit size 41{i}MB free space 18% checkpoint depth ok` },
 ];

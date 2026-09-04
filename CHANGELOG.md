@@ -3,19 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1236.0] - 2026-09-04
+
+### Fixed
+
+- **Container escape was reported on every container start.** `Container Runtime Escape Detected` matched `/proc/self/exe`, the path runc re-executes itself through on every single container launch, and `cap_sys_admin`, which is a line in a pod spec rather than an event. Both raised CRITICAL alerts on ordinary operation, confirmed against the live pipeline. Overwriting `/proc/self/exe` is the actual CVE-2019-5736 technique, so the write is now required; `/proc/1/root` — reaching into PID 1's filesystem, which has no benign reading — still fires on its own. Capability and `hostPID` settings are reported by `Kubernetes Privileged Container Deployment`, which is where a deployment choice belongs.
+- **Three escape rules could not match the escapes they named.** `Namespace Escape on Linux` and `Linux Container Escape via cgroup` were written as prose chains that required the word "escape" or "exploit" to appear beside the evidence, so an auditd record of `unshare --mount --pid --fork`, a write to a cgroup `notify_on_release`, and the release_agent write all passed them silently. The five rules covering this technique are now three lanes — container runtime, Linux kernel primitive, and hypervisor — that exclude one another, so a line satisfying two of them raises one alert instead of two.
+- **`VM Escape Attempt Detected` retired into `Hypervisor Escape Attempt`**, which reads VMware's real advisory-ID format and pairs CVEs with hypervisor context rather than hoping for word order. The `exploit` verb and the ESXi product name came across in the merge, because that is what vmkernel logs actually write.
+- **The NTDS.dit theft rule fired on every domain-controller backup.** It matched the filename alone at CRITICAL, and domain controllers name that file in routine logging daily — a Veeam job, an ntbackup system-state set, and a performance record stating the database size all triggered it. A critical alert that arrives every night is one nobody reads on the night it is real. The file being copied is now the event, not the file being mentioned, with backup products excluded by name; `ntdsutil ... ifm`, `esentutl /y /vss`, and a copy out of a shadow-copy path all still fire.
+- **`NTDS.dit Extraction Attempt` retired** as strictly subsumed by that rule, and strictly worse at the same job: its pattern required the copy verb to appear *after* the filename, so the standard shadow-copy theft command — which puts the verb first — passed it.
+
+### Notes
+
+- Detection efficacy 1,173 of 1,173 scenarios. False-positive rate 0.00%. Alert multiplicity 1.42 with coverage up from 1,064 to 1,075 detections. 690 rules proven against real vendor lines, none noisy. Untested rules down to 645, critical untested down from 52 to 48.
+
 ## [2.1235.0] - 2026-09-04
 
 ### Fixed
 
-- **`GET /api/api-keys` answered 500 on every upgraded install.** 2.1234.0 added `issued_role` to the `api_keys` Drizzle model, to `shared/schema.ts` and to `migrations/0023_api_key_issued_role_ceiling.sql`, but not to `ensureApiKeyColumns()` — the boot-time `ALTER TABLE … ADD COLUMN IF NOT EXISTS` block that every other column added to this table over the years is listed in, and whose docstring states the contract: "so existing installs work without a manual migration (drizzle push adds them on fresh installs)". A fresh install pushes the schema from the model and is fine; an install that upgrades keeps its old table, and Drizzle then selected a column that did not exist. The API Keys page was dead. Fixed by adding the column to that block, which is what an upgrade actually runs.
-
-### Added
-
-- `tests/api-key-schema-upgrade-path.test.ts` — 13 checks. Written for the class, not the column: it drops each of the nine `api_keys` columns that depend on the boot upgrade path, runs `ensureApiKeyColumns()`, and requires the full model SELECT — the query the route issues — to succeed. Red-proved by restoring exactly what 2.1234.0 shipped, which reproduces the same `Failed query` the server logged.
-
-### Changed
-
-- `tests/page-walk.mjs` now measures instead of only judging. Every route records nav / content / eval wall-clock, printed per route and summarised as an end-of-walk profile (total, median, slowest eight). When a route stalls it additionally asks the **browser process** what Node cannot answer: a fixed arithmetic loop (is the renderer CPU-starved?) and a `fetch()` over the browser's own HTTP stack (does it differ from Node's?). The existing probe only ever asked Node, which had already established that `/api/health` answers in single-digit milliseconds while the page cannot navigate. No budget was widened and no classification relaxed. Local baseline: 93 visits, 104 s, median 1.1 s.
+- **Every Windows path containing a space was cut there.** The shared detection-field extractor passed a value pattern that excluded whitespace, so `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE` was stored as `C:\Program` — a fabricated value, not a short one. `_kvMatch` already handles this correctly (a quoted value runs to its closing quote, a bare one is cut at the next ` key=` pair) and a pattern that never captured the space defeated it. Swept afterwards for the opposite failure: 76 path-ish values, none welded.
+- **Sysmon JSON DNS queries never named the domain.** The image won the fallback chain ahead of `QueryName`, so a lookup of a C2 domain rendered as "DNS Query: chrome.exe". `QueryResults` — the join between a domain seen in DNS and an address seen in a connection — reached nothing.
+- **The 4688 process-create message carried basenames only**, so a masquerading `C:\Users\Public\powershell.exe` read byte-for-byte like the real one in System32. It also asserted `parent=?` and `user=?` on records carrying neither.
+- **Bitdefender and Cisco AMP named the malware family and the host, not the file.**
 
 ## [2.1234.0] - 2026-09-04
 

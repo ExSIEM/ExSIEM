@@ -1877,7 +1877,20 @@ export function _extractDetectionFields(raw: string, msg: string): Record<string
                                // `s` of "actor_process" and the `i` of "image_name" — so each vendor
                                // spelling has to be listed in full or it is simply never found.
                                "actor_process_image_name", "os_actor_process_image_name",
-                               "process_image_name", "target_process_image_name"], "[^\",;\\s]{1,300}");
+                               "process_image_name", "target_process_image_name"],
+                               // NOT `[^",;\\s]` — excluding whitespace cut every path at its
+                               // first space, so `C:\\Program Files\\Microsoft Office\\root\\
+                               // Office16\\WINWORD.EXE` was stored as `C:\\Program`. That is a
+                               // fabricated value, not a short one: no such path exists, and it
+                               // groups every Program Files binary in the estate into one bucket
+                               // while a query for the real path matches nothing. _kvMatch already
+                               // solves this — it leaves a QUOTED value to its closing quote and
+                               // cuts a bare one at the next ` key=` pair, "because Windows paths
+                               // legitimately contain spaces" in its own words — but a value
+                               // pattern that never captures the space defeats it. Same pattern
+                               // the filePath caller uses, which is why filePath was correct and
+                               // processName was not.
+                               "[^\",;]{1,300}");
   // `Image` is in that list for Sysmon, where it is a filesystem path to the
   // executable (`Image=C:\Windows\System32\cmd.exe`). Container tooling spells
   // a CONTAINER IMAGE the same way — `image="registry.acme.io/payments/api:1.24.3"`
@@ -1910,7 +1923,7 @@ export function _extractDetectionFields(raw: string, msg: string): Record<string
   // Parent process (Sysmon EventID 1 / EDR alerts).
   const parent = _kvMatch(text, ["ParentImage", "ParentProcessName", "parent_process_name", "parent_image", "parentImage",
                                  "InitiatingProcessFileName", "parent_name",
-                                 "causality_actor_process_image_name"], "[^\",;\\s]{1,300}");
+                                 "causality_actor_process_image_name"], "[^\",;]{1,300}");   // see processName above
   if (parent) out.parentProcess = parent;
   // HTTP status code — KV/JSON form OR Apache `"... HTTP/1.x" NNN` form.
   const status = _kvMatch(text, ["status_code", "sc-status", "EdgeResponseStatus", "response_status", "http_status", "httpStatus", "statusCode"], "[1-5]\\d{2}")

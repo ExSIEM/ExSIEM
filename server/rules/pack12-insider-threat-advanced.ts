@@ -1346,7 +1346,34 @@ export const RULES_PACK12: SeedRule[] = [
       // Survivor of the NTDS pair. One ntdsutil IFM raised three criticals (this,
       // its twin, and the SAM/NTDS rule); the twin is folded in here and the
       // SAM rule keeps its own scope.
-      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|ntdsa\\.dll[^\\n]{0,20}copy|ntdsutil[^\\n]{0,60}(\\bifm|\\bsnapshot)|(\\bvss|\\bdiskshadow|volume shadow|shadow copy)[^\\n]{0,60}ntds|secretsdump|Active[^\\n]{0,10}Directory[^\\n]{0,10}database[^\\n]{0,20}(\\bsteal|\\btheft|\\bcopy|\\bextract)|domain[^\\n]{0,10}hashes[^\\n]{0,20}(\\bdump|\\bextract))" },
+      // A BARE `ntds.dit` WAS THE WHOLE PROBLEM. The file is named in ordinary
+      // domain-controller logging every single day, and the rule is CRITICAL at
+      // threshold 1. Probed through the live pipeline, three routine lines fired
+      // it: a Veeam job reporting `backing up C:\Windows\NTDS\ntds.dit`,
+      // ntbackup listing the file in a system-state backup, and a perfmon record
+      // stating the database size. Every DC with a backup schedule produced a
+      // critical alert nightly — and a critical that arrives nightly is one
+      // nobody reads by the time it is real.
+      //
+      // The file being MENTIONED is not the event; the file being COPIED is. So
+      // the bare branch is replaced by ntds.dit beside a copy/extract verb, or
+      // beside a shadow-copy device path (`GLOBALROOT`, `HarddiskVolumeShadowCopy1`)
+      // which is how the file is taken while the OS holds it locked. All three
+      // dominant real techniques still fire: `ntdsutil ... ifm`, `esentutl /y /vss
+      // ... ntds.dit`, and a copy out of a shadow-copy path.
+      //
+      // `cop(y|i)` and not `copy`: the past tense is "copied", whose stem is
+      // COPI — `\bcopy` does not match it. A decoy written as `Windows Server
+      // Backup copied ...ntds.dit` slipped past the positive branch entirely,
+      // which meant an attacker line reading `copied ntds.dit` would have been
+      // missed too. Found by debugging why a gate would not go red, not by
+      // reading the pattern.
+      { field: "message", operator: "regex", value: "(?i)((\\bcop(y|i)|xcopy|robocopy|esentutl|\\bextract|\\bexfil|\\bsteal|\\bdump|GLOBALROOT|ShadowCopy\\d)[^\\n]{0,70}ntds\\.dit|ntds\\.dit[^\\n]{0,40}(\\bcop(y|i)|\\bextract|\\bexfil|\\bsteal|\\bdump)|ntdsa\\.dll[^\\n]{0,20}copy|ntdsutil[^\\n]{0,60}(\\bifm|\\bsnapshot)|(\\bvss|\\bdiskshadow|volume shadow|shadow copy)[^\\n]{0,60}ntds|secretsdump|Active[^\\n]{0,10}Directory[^\\n]{0,10}database[^\\n]{0,20}(\\bsteal|\\btheft|\\bcopy|\\bextract)|domain[^\\n]{0,10}hashes[^\\n]{0,20}(\\bdump|\\bextract))" },
+      // The verb alone is not enough, because a backup product legitimately
+      // COPIES this file and says so. Naming the backup vocabulary is what keeps
+      // `Windows Server Backup copied ...ntds.dit to \\bkp01` quiet while
+      // `esentutl /y /vss ...ntds.dit` still fires.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bveeam|ntbackup|system[\\s_-]?state[\\s_-]?backup|backup[^\\n]{0,20}(job|set|completed|successful)|commvault|netbackup|windows[\\s_-]?server[\\s_-]?backup|checkpoint[\\s_-]?depth|\\bdefrag)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1895,6 +1895,39 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "C2 Beaconing — Periodic Outbound Connections": "C2 Beaconing — Multiple Internal Hosts To One External Host",
   "Directory Traversal Attack Detected": "Path Traversal Attack",
 
+  // Five critical rules split one technique (T1611, container/VM escape), all
+  // in the same category, three of them pure prose. Consolidated to three:
+  // a runtime lane, a kernel-primitive lane, and a hypervisor lane.
+  //
+  // The cgroup rule's whole subject — the release_agent breakout — was already
+  // covered better by the survivor, which matches the literal `release_agent`
+  // rather than the English sentence `cgroup.*release.*agent.*escape`. Probed
+  // against a real write to `notify_on_release`, the retired rule missed it: its
+  // branch demanded the word "exploit" beside it. It also carried a branch for
+  // `rdocker.*cgroup.*breakout`, which is not a program that exists.
+  "Linux Container Escape via cgroup": "Namespace Escape on Linux",
+
+  // Same technique, same severity, same category as the hypervisor rule it maps
+  // to, and built worse: `vm.*escape|hypervisor.*exploit|qemu.*exploit` against
+  // a survivor that reads VMware's real advisory-ID format and pairs CVEs with
+  // hypervisor context. Its one distinct contribution — the `exploit` verb,
+  // which is what vmkernel logs actually write — was merged into the survivor
+  // rather than retired with it.
+  "VM Escape Attempt Detected": "Hypervisor Escape Attempt",
+
+  // Strictly subsumed, branch for branch, by the survivor — same technique
+  // (T1003.003), same severity, same category, and every one of its seven
+  // patterns is something the survivor already matches more broadly:
+  // `ntds\.dit.*copy`, `ntds\.dit.*shadow` and `ifm.*ntds\.dit` against the
+  // survivor's own ntds.dit branch; `ntdsutil.*snapshot` against
+  // `ntdsutil[^\n]{0,60}(ifm|snapshot)`; `vssadmin.*ntds` against
+  // `(vss|diskshadow|volume shadow|shadow copy)[^\n]{0,60}ntds`; and
+  // `secretsdump.*ntds` against a bare `secretsdump`. Its `.*` bridges also
+  // made it strictly WORSE at the same job: `ntds\.dit.*copy` demands the verb
+  // AFTER the filename, so the standard shadow-copy theft command — which puts
+  // `copy` first — passed it while matching the survivor.
+  "NTDS.dit Extraction Attempt": "NTDS.dit Active Directory Database Theft",
+
   // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
   // survivor is the best-built of them: two ANDed conditions, cloud-agnostic
   // (it catches an Azure NSG "any source" rule the AWS-specific ones miss), and

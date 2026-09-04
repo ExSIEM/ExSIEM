@@ -18020,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 639;
+  const CEILING = 637;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18384,6 +18384,121 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       "860: …and does fire on an allowed outbound connection to dynamic-DNS infrastructure");
     ok(!holds("TCP_MISS/200 4021 CONNECT updates.microsoft.com:443 - HIER_DIRECT/23.4.5.6"),
       "860: …and not on an ordinary proxied fetch of a vendor update");
+  }
+}
+
+// ── 861. One breakout raises one alert, and a config choice raises none ────
+{
+  // FIVE critical rules covered T1611 — container/VM escape — in the same
+  // category, three of them written as prose chains that could not match the
+  // technique they named. Probed against real evidence, `Namespace Escape on
+  // Linux` missed an auditd EXECVE of `unshare --mount --pid --fork` and a write
+  // to `notify_on_release`, because both of its branches demanded the English
+  // word "escape" beside them. `Linux Container Escape via cgroup` missed the
+  // same release_agent write for the same reason, and carried a branch for
+  // `rdocker`, which is not a program.
+  //
+  // Worse, the one PROVEN rule among them was firing on ordinary operation at
+  // CRITICAL. `/proc/self/exe` matched `runc init /proc/self/exe` — how every
+  // container on the host starts — and `cap_sys_admin` matched a node-exporter
+  // pod spec. Both were confirmed through the live pipeline.
+  //
+  // Now three lanes: runtime, kernel primitive, hypervisor. The lanes must stay
+  // DISJOINT, because a line like `container_escape write to …/release_agent`
+  // satisfies two of them and one breakout must not arrive as two criticals.
+  const escFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const lenses: { name: string; pos: RegExp[]; neg: RegExp[] }[] = [];
+  for (const f of escFiles) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = nocomments(read(f));
+    for (const m of src.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = src.lastIndexOf("{", m.index!);
+      if (start < 0) continue;
+      const nextName = src.indexOf('name: "', m.index! + 5);
+      const block = src.slice(start, nextName < 0 ? src.length : nextName);
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of block.matchAll(/field: "message", operator: "(not_)?regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] ? neg : pos).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate owns anything that will not compile */ }
+      }
+      if (pos.length) lenses.push({ name: JSON.parse('"' + m[1] + '"') as string, pos, neg });
+    }
+  }
+  ok(lenses.length > 500, `861: the rule library was actually read  [${lenses.length} rules]`);
+  const firesOn = (line: string) =>
+    lenses.filter((l) => l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line))).map((l) => l.name);
+  // The three surviving escape lanes. Counted together, never individually: the
+  // property is "exactly one of these", which is not visible one rule at a time.
+  const ESCAPE = ["Container Runtime Escape Detected", "Namespace Escape on Linux", "Hypervisor Escape Attempt"];
+  const escapesOn = (line: string) => firesOn(line).filter((n) => ESCAPE.includes(n));
+  for (const [line, lane, why] of [
+    ['type=EXECVE argc=5 a0="nsenter" a1="--target" a2="1" a3="--mount" a4="/bin/bash"', "Container Runtime Escape Detected", "nsenter into PID 1's namespaces"],
+    ["runc process attempted to overwrite /proc/self/exe (CVE-2019-5736)", "Container Runtime Escape Detected", "the runc /proc/self/exe overwrite"],
+    ["container_escape write to /sys/fs/cgroup/memory/release_agent by pid 4412", "Container Runtime Escape Detected", "a line satisfying BOTH container lanes — the disjointness case"],
+    ["echo 1 > /sys/fs/cgroup/rdma/notify_on_release by pid 4413", "Namespace Escape on Linux", "the cgroup notify_on_release write the retired rule missed"],
+    ['type=SYSCALL comm="unshare" exe="/usr/bin/unshare" a0="--mount" a1="--pid" a2="--fork" uid=0', "Namespace Escape on Linux", "the unshare the retired rule named and could not match"],
+    ["root shell via unshare -rm /bin/bash on node worker-3", "Namespace Escape on Linux", "unshare short-form root mapping"],
+    ["cat /proc/1/root/etc/shadow", "Namespace Escape on Linux", "reaching into PID 1's filesystem"],
+    ["VMSA-2024-0006 exploit attempt detected against vmx process world 2098311", "Hypervisor Escape Attempt", "VMware's own advisory-ID format"],
+    ["qemu process exploit attempt from guest domain win10-vm", "Hypervisor Escape Attempt", "the `exploit` verb carried over from the retired VM rule"],
+  ] as const) {
+    const hit = escapesOn(line);
+    ok(hit.length === 1 && hit[0] === lane,
+      `861: ${why} raises exactly one escape alert, from the right lane  [${hit.join(" + ") || "NOTHING"}]`);
+  }
+  // …and ordinary operation raises none of them. The first two are the lines
+  // that were arriving as CRITICAL breakouts before this change.
+  for (const [line, why] of [
+    ["starting container c9f2 runc init /proc/self/exe", "runc re-executing itself, which is how EVERY container starts"],
+    ["SecurityContext capabilities add CAP_SYS_ADMIN for pod monitoring/node-exporter", "a capability in a pod spec — a configuration choice, not a breakout"],
+    ["systemd-nspawn: unshare --user for machine container ubuntu-ci", "an unprivileged user namespace, which is how rootless containers work"],
+    ["bwrap: bubblewrap sandbox started with unshare --user --pid", "bubblewrap sandboxing itself"],
+    ["kubelet: successfully created container nginx in pod web-7f4", "a container starting normally"],
+  ] as const) {
+    const hit = escapesOn(line);
+    ok(hit.length === 0, `861: no escape rule fires on ${why}  [${hit.join(", ") || "silent"}]`);
+  }
+  // The config properties still have a home — they are a T1610 deployment
+  // finding, not a T1611 escape — so removing them from the escape lane must not
+  // have dropped them on the floor.
+  ok(firesOn("SecurityContext capabilities add CAP_SYS_ADMIN for pod monitoring/node-exporter")
+      .includes("Kubernetes Privileged Container Deployment"),
+    "861: …but a privileged pod spec is still reported by the rule that owns deployment, so the coverage MOVED rather than vanished");
+
+  // ── 862. Naming ntds.dit is not stealing it ──────────────────────────────
+  //
+  // `NTDS.dit Active Directory Database Theft` matched a bare `ntds.dit` at
+  // threshold 1 and CRITICAL. Domain controllers name that file in routine
+  // logging every day: a Veeam job reporting the backup, ntbackup listing it in
+  // a system-state set, and a perfmon record stating its size all fired it
+  // through the live pipeline. A critical alert that arrives nightly is one
+  // nobody reads on the night it is real.
+  //
+  // The file being MENTIONED is not the event; the file being COPIED is.
+  for (const [line, why] of [
+    ["Veeam job DC-Daily backing up C:\\Windows\\NTDS\\ntds.dit (412 MB) completed successfully", "a nightly DC backup naming the file"],
+    ["ntbackup: system state backup includes C:\\Windows\\NTDS\\ntds.dit and SYSVOL", "a system-state backup listing it"],
+    ["perfmon: NTDS database ntds.dit size 412MB free space 18% checkpoint depth ok", "a health record stating its size"],
+    ["Windows Server Backup copied C:\\Windows\\NTDS\\ntds.dit to \\\\bkp01\\dc archive", "a backup product that genuinely COPIES it — the verb alone is not enough"],
+  ] as const) {
+    const hit = firesOn(line);
+    ok(!hit.includes("NTDS.dit Active Directory Database Theft"),
+      `862: ${why} is not a theft alert  [${hit.join(", ") || "silent"}]`);
+  }
+  // All three dominant real techniques still fire. Asserted BY NAME: several of
+  // these lines are also matched by staging and living-off-the-land rules, so
+  // "something fired" would pass with this rule's coverage deleted.
+  for (const [line, why] of [
+    ['ntdsutil "ac i ntds" "ifm" "create full C:\\temp\\x" q q', "ntdsutil IFM, the built-in extraction path"],
+    ["esentutl.exe /y /vss C:\\Windows\\NTDS\\ntds.dit /d C:\\temp\\ntds.dit", "esentutl copying the live file through VSS"],
+    ["copy \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1\\Windows\\NTDS\\ntds.dit C:\\temp\\", "a copy out of a shadow-copy device path — the retired duplicate missed this, because its `ntds.dit.*copy` demanded the verb AFTER the filename"],
+  ] as const) {
+    const hit = firesOn(line);
+    ok(hit.includes("NTDS.dit Active Directory Database Theft"),
+      `862: ${why} still fires the theft rule  [${hit.join(", ") || "NOTHING"}]`);
   }
 }
 

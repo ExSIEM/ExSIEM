@@ -1625,4 +1625,21 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1071", desc: "Allowed outbound connection to a dynamic-DNS host", line: "<134>Sep  1 09:10:01 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.11 DST=203.0.113.44 PROTO=TCP DPT=443 host=malware-cdn.duckdns.org connect" },
   { technique: "T1071", desc: "Established connection to a Metasploit default handler port", line: "<134>Sep  1 09:10:02 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.13 DST=198.51.100.7 PROTO=TCP DPT=4444 connect established" },
   { technique: "T1071", desc: "Established connection to a Cobalt Strike team-server port", line: "<134>Sep  1 09:10:03 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.16 DST=203.0.113.90 PROTO=TCP DPT=50050 connect established" },
+
+  // ── 2.1236.0 — container/VM escape and NTDS.dit extraction ────────────
+  // Five critical rules covered T1611; three were prose chains that could not
+  // match the technique they named. These are the lines they missed.
+  { technique: "T1611", desc: "nsenter into PID 1's namespaces from a container", line: "<134>Sep  4 10:00:02 k8s01 auditd: type=EXECVE argc=5 a0=\"nsenter\" a1=\"--target\" a2=\"1\" a3=\"--mount\" a4=\"/bin/bash\"" },
+  { technique: "T1611", desc: "runc overwriting /proc/self/exe — CVE-2019-5736", line: "<134>Sep  4 10:00:04 k8s01 dockerd: runc process attempted to overwrite /proc/self/exe (CVE-2019-5736)" },
+  { technique: "T1611", desc: "Write to a cgroup release_agent from inside a container", line: "<134>Sep  4 10:00:03 k8s01 kernel: container_escape write to /sys/fs/cgroup/memory/release_agent by pid 4412 in container c9f2" },
+  { technique: "T1611", desc: "Write to cgroup notify_on_release, the other half of the release_agent escape", line: "<134>Sep  4 10:00:06 k8s01 auditd: echo 1 > /sys/fs/cgroup/rdma/notify_on_release by pid 4413" },
+  { technique: "T1611", desc: "unshare building a mount+pid namespace", line: "<134>Sep  4 10:00:01 k8s01 auditd: type=SYSCALL comm=\"unshare\" exe=\"/usr/bin/unshare\" a0=\"--mount\" a1=\"--pid\" a2=\"--fork\" uid=0 success=yes" },
+  { technique: "T1611", desc: "unshare short-form root mapping into a new namespace", line: "<134>Sep  4 10:00:14 lin04 auditd: root shell via unshare -rm /bin/bash on node worker-3" },
+  { technique: "T1611", desc: "VMware advisory ID in a vmkernel exploit record", line: "<134>Sep  4 10:00:07 esxi01 vmkernel: VMSA-2024-0006 exploit attempt detected against vmx process world 2098311" },
+  { technique: "T1611", desc: "QEMU guest-to-host exploit attempt in libvirtd", line: "<134>Sep  4 10:00:09 kvm01 libvirtd: qemu process exploit attempt from guest domain win10-vm" },
+  // NTDS.dit: the three dominant extraction paths, none of which the retired
+  // duplicate could match — its `ntds.dit.*copy` demanded the verb AFTERWARDS.
+  { technique: "T1003.003", desc: "ntdsutil IFM, the built-in Active Directory extraction path", line: "<134>Sep  4 11:00:01 dc01 sysmon: Process Create CommandLine: ntdsutil \"ac i ntds\" \"ifm\" \"create full C:\\temp\\x\" q q" },
+  { technique: "T1003.003", desc: "esentutl copying the live ntds.dit through VSS", line: "<134>Sep  4 11:00:02 dc01 sysmon: Process Create CommandLine: esentutl.exe /y /vss C:\\Windows\\NTDS\\ntds.dit /d C:\\temp\\ntds.dit" },
+  { technique: "T1003.003", desc: "ntds.dit copied out of a shadow-copy device path", line: "<134>Sep  4 11:00:03 dc01 sysmon: Process Create CommandLine: copy \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1\\Windows\\NTDS\\ntds.dit C:\\temp\\" },
 ];
