@@ -50,7 +50,8 @@ const ok = (cond: any, msg: string) => {
 };
 
 const {
-  compileRule, rejectedRegexConditions, _compileRuleRegexForTests, _evaluateConditionForTests,
+  compileRule, rejectedRegexConditions, rejectedCompiledRegexConditions,
+  _compileRuleRegexForTests, _evaluateConditionForTests,
 } = await import("../server/realtimePipeline") as any;
 
 /** Patterns the gate refuses, one per rejection reason the report names. */
@@ -161,8 +162,32 @@ console.log("\n── 4. An already-enabled rule carrying one is disabled at loa
   const src = read("server/realtimePipeline.ts");
   const i = src.indexOf("async function refreshCorrelationRules");
   const refresh = src.slice(i, src.indexOf("\n}", src.indexOf("rulesLastRefreshed = Date.now()", i)));
-  ok(/rejectedRegexConditions\(/.test(refresh),
-    "the refresh identifies rules whose regex the gate refuses");
+  // BEHAVIOURAL first. An earlier version of this section matched the detection
+  // helper's source text, and survived that detection being replaced by an empty
+  // array — a gate that could not fail, which is the one thing this repo says a
+  // gate must never be. So: drive the real function.
+  const compiledRule = (ops: Array<[string, string]>) => ({
+    conditions: ops.map(([operator, value]) => ({
+      field: "message", operator, value,
+      regex: (operator === "regex" || operator === "not_regex") ? _compileRuleRegexForTests(value) : undefined,
+    })),
+  });
+  const flaggedBad = rejectedCompiledRegexConditions(compiledRule([["contains", "ok"], ["not_regex", "(a+)+$"]]));
+  ok(flaggedBad.length === 1 && flaggedBad[0].index === 1 && flaggedBad[0].operator === "not_regex",
+    `a compiled rule whose regex was refused is identified, at its index (${JSON.stringify(flaggedBad)})`);
+  ok(rejectedCompiledRegexConditions(compiledRule([["regex", ACCEPTED], ["not_regex", ACCEPTED]])).length === 0,
+    "…and a rule whose regexes all compiled is not");
+  ok(rejectedCompiledRegexConditions(compiledRule([["contains", "(a+)+$"], ["equals", "x"]])).length === 0,
+    "…nor is a rule with no regex operators at all");
+
+  // Then the wiring: the refresh must actually filter through it.
+  ok(/nextRules\.filter\(\(r\) => rejectedCompiledRegexConditions\(r\)\.length > 0\)/.test(refresh),
+    "the refresh identifies unusable rules by running that function over the compiled set");
+  // And must NOT re-run the compile-from-scratch sibling on its 120s timer:
+  // measured at 809 ms of blocked event loop per cold pass over 1,282 rules,
+  // which stalled the server and took the 94-route walk from green to 87/94.
+  ok(!/rejectedRegexConditions\(/.test(refresh),
+    "…and does not re-run the regex safety gate a second time per refresh");
   ok(/isEnabled:\s*false/.test(refresh),
     "…disables them, so they stop listing as coverage that does not exist");
   ok(/correlation_rule_disabled/.test(refresh),

@@ -1246,19 +1246,26 @@ async function refreshCorrelationRules(): Promise<void> {
     // silently INERT while still listed as ENABLED. That reads to an
     // administrator as coverage they do not have. Disable it where they can see
     // it, record which condition is at fault, and drop it from this cycle.
-    const unusableRules = rules.filter((rule: any) =>
-      rejectedRegexConditions(
-        (rule.conditions as any[])?.length ? rule.conditions : (rule.ruleLogic as any)?.conditions,
-      ).length > 0);
+    //
+    // Read off the regexes the mapping ABOVE already compiled. Calling the
+    // standalone `rejectedRegexConditions` here instead — which is what this did
+    // first — re-runs safeRegex from scratch for every regex condition of every
+    // rule, INCLUDING its adversarial execution-budget probe, on a 120-second
+    // timer. Measured: 809 ms of blocked event loop per cold pass over 1,282
+    // rules, and a CI database seeds 3,846. It stalled the server periodically
+    // and took the 94-route walk from green to 87/94, in a rhythm that matched
+    // RULES_REFRESH_INTERVAL exactly. Same answer, no extra work — and the
+    // disable decision now reads the very object the matcher runs, so the two
+    // cannot disagree.
+    const unusableRules = nextRules.filter((r) => rejectedCompiledRegexConditions(r).length > 0);
     if (unusableRules.length > 0) {
-      const ids = unusableRules.map((r: any) => r.id);
+      const ids = unusableRules.map((r) => r.id);
       try {
         await db.update(correlationRules)
           .set({ isEnabled: false })
           .where(inArray(correlationRules.id, ids));
         for (const rule of unusableRules) {
-          const bad = rejectedRegexConditions(
-            (rule.conditions as any[])?.length ? rule.conditions : (rule.ruleLogic as any)?.conditions);
+          const bad = rejectedCompiledRegexConditions(rule);
           const where = bad.map((b) => `condition ${b.index} (${b.field} ${b.operator})`).join(", ");
           plog.error(
             `Correlation rule "${rule.name}" DISABLED: ${where} was refused by the regex safety gate, so the rule can never match`,
@@ -1269,7 +1276,7 @@ async function refreshCorrelationRules(): Promise<void> {
             source: "detection_engine",
             description: `Rule "${rule.name}" was disabled: ${where} was refused by the regex safety gate, so the rule could never match.`,
             details: { ruleId: rule.id, ruleName: rule.name, reason: "rejected_regex", rejectedRegex: bad },
-            tenantId: rule.tenantId,
+            tenantId: rule.tenantId || null,
             resourceType: "correlation_rule",
             resourceId: rule.id,
             outcome: "success",
@@ -1283,7 +1290,7 @@ async function refreshCorrelationRules(): Promise<void> {
     }
     const usableRules = unusableRules.length === 0
       ? nextRules
-      : nextRules.filter((r) => !unusableRules.some((u: any) => u.id === r.id));
+      : nextRules.filter((r) => !unusableRules.includes(r));
 
     // Rebuild the inverted index. Done together with compiledRules to keep
     // the two collections in lockstep — readers that capture compiledRules
@@ -1495,6 +1502,29 @@ export function _compileRuleRegexForTests(pattern: string): RegExp | undefined {
  * silent-inert state a catalogued-but-unsupported field used to have. Refuse it
  * at the door instead, and say which condition is at fault.
  */
+/**
+ * Which of a COMPILED rule's regex conditions the safety gate refused.
+ *
+ * The sibling below answers the same question for a rule being saved, by
+ * compiling its patterns. This one answers it for a rule the engine has already
+ * compiled, by reading the result — because the refresh runs on a 120-second
+ * timer over every enabled rule, and re-compiling there costs a measured 809 ms
+ * of blocked event loop per cold pass over 1,282 rules (a CI database seeds
+ * 3,846). It also cannot disagree with the matcher: this reads the very RegExp
+ * the matcher will run.
+ */
+export function rejectedCompiledRegexConditions(
+  rule: { conditions: ReadonlyArray<{ field: string; operator: string; regex?: RegExp }> },
+): { index: number; field: string; operator: string }[] {
+  const out: { index: number; field: string; operator: string }[] = [];
+  rule.conditions.forEach((c, index) => {
+    if ((c.operator === "regex" || c.operator === "not_regex") && !c.regex) {
+      out.push({ index, field: c.field, operator: c.operator });
+    }
+  });
+  return out;
+}
+
 export function rejectedRegexConditions(conditions: unknown): { index: number; field: string; operator: string }[] {
   if (!Array.isArray(conditions)) return [];
   const out: { index: number; field: string; operator: string }[] = [];
