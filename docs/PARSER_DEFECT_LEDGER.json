@@ -2590,6 +2590,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-xml-image-load-never-named-the-loaded-module",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-xml-unsigned-module-load-graded-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-xml-network-connect-message-omitted-the-peer",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-xml-network-connect-dropped-the-protocol",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sysmon-xml-autorun-registry-write-graded-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
