@@ -1506,6 +1506,16 @@ export function parseNetFlow(line: string): NormalizedLog | null {
 //     XML events via WinCollect/NXLog/syslog, or text EventID format
 // ══════════════════════════════════════════════════════════════════════════════
 
+/** Registry locations Windows executes from at logon or boot. A write here is
+ *  persistence; a write anywhere else in the hive usually is not. */
+export const AUTORUN_KEY = new RegExp([
+  "CurrentVersion\\\\+Run(?:Once)?(?:Ex)?\\\\",
+  "CurrentVersion\\\\+(?:Explorer\\\\+)?Shell\\s?Folders",
+  "Winlogon\\\\+(?:Shell|Userinit)",
+  "CurrentVersion\\\\+Image File Execution Options\\\\",
+  "Policies\\\\+Explorer\\\\+Run\\\\",
+].join("|"), "i");
+
 export const SYSMON_EVENTS: Record<string, { category: string; level: "error" | "warn" | "info" }> = {
   "1": { category: "process", level: "info" },         // Process creation
   "2": { category: "process", level: "info" },         // File creation time changed
@@ -1623,6 +1633,25 @@ export function parseSysmon(line: string): NormalizedLog | null {
   const queryName    = xField("QueryName");
   const pipeName     = xField("PipeName");
   const targetFile   = xField("TargetFilename");
+  // …and the same argument reaches two events that pass missed.
+  //
+  // EventID 7 (ImageLoad): the loaded MODULE is the subject. `ImageLoaded`,
+  // `Signed` and the module's hash all reached nothing, so an unsigned
+  // C:\Users\Public\evil.dll loaded into lsass.exe rendered, in full, as
+  // "C:\Windows\System32\lsass.exe" — the actor, which is a signed Microsoft
+  // binary doing nothing unusual. That is the textbook credential-theft shape
+  // and no message-keyed rule could see it.
+  const imageLoaded  = xField("ImageLoaded");
+  const signedFlag   = xField("Signed");
+  const isUnsigned   = /^false$/i.test(String(signedFlag ?? ""));
+  // EventID 3 (NetworkConnect): the PEER is the subject. The destination
+  // reached the typed columns and never the message — and 1412 of the 1440
+  // shipped rule conditions read `message`, so no rule could see where a
+  // Sysmon-observed connection actually went.
+  const proto        = xField("Protocol");
+  const netPeer      = eventId === "3" && dstIp
+    ? `dst=${dstIp}${dstPortRaw ? `:${dstPortRaw}` : ""}${proto ? ` proto=${String(proto).toLowerCase()}` : ""}`
+    : "";
   let eventType      = xField("EventType");
   // Sysmon forwarded as PLAIN TEXT carries the verb in the phrase rather than in
   // an EventType field — "Registry value set:" versus "Registry value queried:".
@@ -1644,6 +1673,9 @@ export function parseSysmon(line: string): NormalizedLog | null {
     queryName ? `query=${queryName}` : "",
     pipeName ? `pipe=${pipeName}` : "",
     targetFile ? `file=${targetFile}` : "",
+    imageLoaded ? `loaded=${imageLoaded}` : "",
+    imageLoaded && signedFlag ? `signed=${String(signedFlag).toLowerCase()}` : "",
+    netPeer,
   ].filter(Boolean).join(" ");
   // Command line still wins when present — process creation is unchanged. The
   // object is appended after the image for the events that have one, so nothing
@@ -1671,7 +1703,18 @@ export function parseSysmon(line: string): NormalizedLog | null {
 
   return {
     timestamp: time ? new Date(time) : new Date(),
-    source: "sysmon", level: evt.level, category: evt.category,
+    source: "sysmon",
+    // The table grades an ImageLoad `info` and a registry value set `info`,
+    // which is right for the ordinary case and wrong for the two the record
+    // itself distinguishes. An UNSIGNED module loaded into a process, and a
+    // write to an autorun location, are the conditions the JSON sibling of this
+    // very parser already grades `warn` — same product, same event, two shapes.
+    // Only raise, never lower: the table still wins wherever it is stricter.
+    level: (isUnsigned && eventId === "7")
+        || (/^1[234]$/.test(String(eventId)) && AUTORUN_KEY.test(String(targetObject ?? "")))
+      ? (evt.level === "error" ? "error" : "warn")
+      : evt.level,
+    category: evt.category,
     message: sysmonMessage.slice(0, 800),
     // When the only IP on the line is the DestinationIp field, the old
     // extractIPs fallback copied it into sourceIp too — the victim's outbound
@@ -1679,6 +1722,10 @@ export function parseSysmon(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp || (dstIp ? undefined : extractIPs(line)[0])),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPortRaw),
+    // `<Data Name='Protocol'>tcp</Data>` sits on every EventID 3 record and
+    // reached no column, so a Sysmon-observed connection had a destination and
+    // a port and no transport.
+    protocol: safeProto(proto),
     user, hostname: computer,
     // Image path is the canonical pivot for process events
     // (application="C:\\Windows\\System32\\cmd.exe").
@@ -1690,11 +1737,16 @@ export function parseSysmon(line: string): NormalizedLog | null {
     // …and this shape emitted NO fields at all, while its JSON sibling emits
     // eventId / processName / commandLine / parentProcess. Same product, same
     // event, two shapes, and a filter on processName saw only one of them.
-    fields: (eventId || image || cmdLine || parentImage) ? {
+    fields: (eventId || image || cmdLine || parentImage || imageLoaded || targetObject) ? {
       ...(eventId ? { eventId: Number(eventId) } : {}),
       ...(image ? { processName: String(image).slice(0, 500) } : {}),
       ...(cmdLine ? { commandLine: String(cmdLine).slice(0, 500) } : {}),
       ...(parentImage ? { parentProcess: String(parentImage).slice(0, 500) } : {}),
+      // The object acted upon, as a column: the loaded module on an ImageLoad,
+      // the key on a registry event. Both were message-only at best.
+      ...(imageLoaded || targetObject
+        ? { targetObject: String(imageLoaded || targetObject).slice(0, 300) } : {}),
+      ...(imageLoaded && signedFlag ? { moduleSigned: String(signedFlag).toLowerCase() } : {}),
     } : undefined,
     rawLine: line, parserUsed: "sysmon",
   };
