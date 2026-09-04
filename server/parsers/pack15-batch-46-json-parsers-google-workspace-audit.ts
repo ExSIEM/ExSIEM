@@ -851,6 +851,11 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
   const destIp = ed?.DestinationIp ?? obj?.DestinationIp;
   const destPort = ed?.DestinationPort ?? obj?.DestinationPort;
   const queryName = ed?.QueryName ?? obj?.QueryName;
+  // Sysmon writes the answers as a semicolon-terminated list, often with
+  // "type: 5 " CNAME prefixes. Keep the addresses and names, drop the padding.
+  const dnsAnswers = String(ed?.QueryResults ?? obj?.QueryResults ?? "")
+    .split(";").map(s => s.replace(/^type:\s*\d+\s*/i, "").trim())
+    .filter(Boolean).slice(0, 8).join(",") || undefined;
   const sysmonEventMap: Record<string, { desc: string; level: "error" | "warn" | "info" }> = {
     "1": { desc: "Process Create", level: "info" },
     "2": { desc: "File Time Changed", level: "warn" },
@@ -889,6 +894,18 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
     // actor-then-object order as 8/10, for the same reason.
     : (eidStr === "12" || eidStr === "13" || eidStr === "14") && targetObject
     ? `${image ?? "?"} -> ${targetObject}${regDetails ? ` = ${String(regDetails).slice(0, 200)}` : ""}`
+    // EventID 22 (DNSEvent). The DOMAIN QUERIED is the subject, and `image`
+    // won the `??` chain ahead of it — so a lookup of c2.evil-domain.example
+    // rendered as "Sysmon [22] DNS Query: chrome.exe", naming the browser and
+    // not the domain. Every DNS-based detection there is reads the name. The
+    // XML sibling of this parser extracts QueryName already; this shape did
+    // not. Same actor-then-object order as the registry and 8/10 branches.
+    //
+    // QueryResults carries what the name RESOLVED to — "91.240.118.168;" — and
+    // it is the join between a domain seen in DNS and an address seen in a
+    // connection. It reached nothing at all.
+    : eidStr === "22" && queryName
+    ? `${image ?? "?"} -> ${queryName}${dnsAnswers ? ` answers=${dnsAnswers}` : ""}`
     : (image ?? targetImg ?? queryName ?? destIp ?? "?");
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
@@ -1138,9 +1155,27 @@ export function parseWindowsProcessCreateJson(obj: any): NormalizedLog | null {
     source: "windows-security",
     level: (isSuspicious && isParentSuspicious) ? "error" : isSuspicious ? "warn" : "info",
     category: "process",
-    message: `[EID 4688] Process Create: ${procName} parent=${parentName ?? "?"} user=${fullUser ?? "?"}${cmdLine ? " cmd=" + cmdLine.slice(0, 80) + (cmdLine.length > 80 ? "..." : "") : ""}`,
+    // The message carried BASENAMES only, so a masquerading
+    // C:\Users\Public\powershell.exe rendered byte-for-byte identically to the
+    // real one in System32 — and the message is what 1412 of the 1440 shipped
+    // rule conditions read, so no rule could tell them apart. The basename
+    // leads (nothing that matched before stops matching) and the full path
+    // follows. `parent=?` and `user=?` also asserted values the record did not
+    // carry; omit those segments instead.
+    message: [`[EID 4688] Process Create: ${procName}`,
+              newProc && newProc !== procName ? `image=${newProc}` : "",
+              parentName ? `parent=${parentName}` : "",
+              parentProc && parentProc !== parentName ? `parentImage=${parentProc}` : "",
+              fullUser ? `user=${fullUser}` : "",
+              cmdLine ? "cmd=" + cmdLine.slice(0, 80) + (cmdLine.length > 80 ? "..." : "") : "",
+             ].filter(Boolean).join(" "),
     user: safeUser(fullUser),
     hostname: computer,
+    fields: {
+      ...(newProc ? { processName: String(newProc).slice(0, 500) } : {}),
+      ...(parentProc ? { parentProcess: String(parentProc).slice(0, 500) } : {}),
+      ...(cmdLine ? { commandLine: String(cmdLine).slice(0, 500) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseWindowsProcessCreateJson",
   };

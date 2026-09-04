@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1235.0] - 2026-09-04
+
+### Fixed
+
+- **Every Windows path containing a space was cut there.** The shared detection-field extractor passed a value pattern that excluded whitespace, so `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE` was stored as `C:\Program` — a fabricated value, not a short one. `_kvMatch` already handles this correctly (a quoted value runs to its closing quote, a bare one is cut at the next ` key=` pair) and a pattern that never captured the space defeated it. Swept afterwards for the opposite failure: 76 path-ish values, none welded.
+- **Sysmon JSON DNS queries never named the domain.** The image won the fallback chain ahead of `QueryName`, so a lookup of a C2 domain rendered as "DNS Query: chrome.exe". `QueryResults` — the join between a domain seen in DNS and an address seen in a connection — reached nothing.
+- **The 4688 process-create message carried basenames only**, so a masquerading `C:\Users\Public\powershell.exe` read byte-for-byte like the real one in System32. It also asserted `parent=?` and `user=?` on records carrying neither.
+- **Bitdefender and Cisco AMP named the malware family and the host, not the file.**
+
 ## [2.1234.0] - 2026-09-04
 
 ### Fixed
