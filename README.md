@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1231.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,360 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1232.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,360 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -170,7 +170,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (v2.1231.0):** Two canonical columns were holding something else. `fields.outcome` — which answers "did this succeed or fail" — carried lifecycle states across nine parsers, so `outcome=failure` silently skipped every unresolved finding. And 35 sites filed the MACHINE NAME in `source`, the product column 22 shipped rules read, giving every endpoint its own source.
+> **Latest (v2.1232.0):** An unsigned DLL loaded into `lsass.exe` rendered, in full, as "C:\Windows\System32\lsass.exe" — the loaded module reached neither the message nor a field, and the event was graded `info`. A Sysmon network connection likewise named the process and never where it went.
+
+> **2.1231.0**: Two canonical columns were holding something else. `fields.outcome` — which answers "did this succeed or fail" — carried lifecycle states across nine parsers, so `outcome=failure` silently skipped every unresolved finding. And 35 sites filed the MACHINE NAME in `source`, the product column 22 shipped rules read, giving every endpoint its own source.
 
 > **2.1230.0**: A rule that fired on every build log and missed the textbook exploit. `Local File Inclusion (LFI) Attempt` had a bare `../` as its first branch at **threshold 1 and HIGH severity** — so a webpack module-not-found error, a node stack trace naming `'../lib/config'`, and npm reporting a patched `../node_modules` path all raised alerts. Meanwhile `php://filter/convert.base64-encode/resource=` — the classic PHP wrapper technique — **missed entirely**. Bare sequences belong to `Path Traversal Attack`, which counts five in sixty seconds; what stays at one is a traversal inside a request **parameter**, and the stream wrappers that exist for nothing else. Four existing invariants pinned the old regex's exact *text* and went red on the improvement — all four rewritten to test behaviour.
 

@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1232.0] - 2026-09-04
+
+### Fixed
+
+- **Sysmon ImageLoad (EventID 7) never named the loaded module.** `ImageLoaded` and `Signed` reached nothing, so an unsigned `C:\Users\Public\evil.dll` inside `lsass.exe` rendered as the actor alone — a signed Microsoft binary doing nothing unusual. No message-keyed rule could see it, and that is 1412 of the 1440 shipped rule conditions.
+- **Sysmon NetworkConnect (EventID 3) omitted the peer from the message.** The destination and port reached the typed columns only, so the message was the image path alone. The record's own `Protocol` reached no column, leaving connections with a destination, a port and no transport.
+- **Two levels raised on conditions the record states**: an unsigned module load, and a registry write to an autorun location. The JSON sibling of this parser already graded both `warn`; the two shapes now agree. A signed module load and an ordinary registry write both remain `info`.
+
 ## [2.1231.0] - 2026-09-03
 
 ### Fixed
