@@ -102,6 +102,8 @@ async function waitForResponsive(maxWaitMs = 180000) {
   return { waitedMs: Date.now() - started, responsive: false };
 }
 
+/** Per-route wall-clock, kept for the end-of-walk profile. */
+const timings = [];
 const queue = ROUTES.map((r) => ({ route: r, attempt: 1 }));
 while (queue.length) {
   const { route, attempt } = queue.shift();
@@ -125,6 +127,12 @@ while (queue.length) {
   // job timeout killed it. The watchdog fails the ROUTE and the walk recreates
   // the page so one bad route can never take the other ninety down with it.
   let wedged = false;
+  // Wall-clock per phase. The walk's whole open question is WHERE the time
+  // goes on a shared runner, and until now the output carried no number at
+  // all for a route that passed — so a route drifting from 1.2s to 40s was
+  // invisible right up until it crossed a budget and became a hard failure.
+  const t0Route = Date.now();
+  const timing = { navMs: 0, contentMs: 0, evalMs: 0, totalMs: 0 };
   // A retry gets a materially longer budget than the first attempt. Measured on
   // a GitHub runner: /sso-config's retry ran at 21:52:45 immediately after five
   // other retries had each loaded in 1.2s and after /api/health answered inside
@@ -149,7 +157,10 @@ while (queue.length) {
     await p.evaluate((flagKey) => {
       try { sessionStorage.setItem('__pl', '0'); sessionStorage.removeItem(flagKey); } catch (e) { }
     }, CHUNK_RELOAD_FLAG).catch(() => { });
+    const tNav = Date.now();
     await p.goto(BASE + route, { waitUntil: 'domcontentloaded', timeout: navBudget });
+    timing.navMs = Date.now() - tNav;
+    const tContent = Date.now();
     // Wait for the page to actually render, rather than sleeping a fixed amount.
     // A flat 2.6s reported /ueba as EMPTY purely because that page hydrates more
     // slowly than the others — a harness artefact indistinguishable, in the
@@ -159,7 +170,9 @@ while (queue.length) {
       () => (document.body.innerText || '').trim().length > 60,
       undefined, { timeout: 15000 },
     ).catch(() => { /* fall through — the assertions below record what it is */ });
+    timing.contentMs = Date.now() - tContent;
     await p.waitForTimeout(900);   // let the last render settle
+    const tEval = Date.now();
     info = await p.evaluate((flagKey) => ({
       kids: document.getElementById('root')?.childElementCount ?? 0,
       text: (document.body.innerText || '').replace(/\s+/g, ' ').trim(),
@@ -174,9 +187,12 @@ while (queue.length) {
       // check for a completely unrelated reason.
       crashed: !!document.querySelector('[data-testid="error-boundary"]'),
     }), CHUNK_RELOAD_FLAG);
+    timing.evalMs = Date.now() - tEval;
   } catch (e) { errs.push('NAV: ' + e.message.slice(0, 100)); }
   })();
   await Promise.race([visit, watchdog]);
+  timing.totalMs = Date.now() - t0Route;
+  timings.push({ route, attempt, ...timing });
   p.off('pageerror', onErr); p.off('response', onRes);
   if (wedged) {
     errs.push('WEDGED: route did not settle within 75s — page recreated');
@@ -193,23 +209,70 @@ while (queue.length) {
     // versus a starved BROWSER or runner (health answers in milliseconds while
     // the page cannot navigate). Three rounds of widening never collected it.
     let health = 'not probed';
+    let inPage = '';
     if (stallOnly) {
       const t0 = Date.now();
       try {
         const r = await p.request.get(BASE + '/api/health', { timeout: 10000 });
         health = `/api/health ${r.status()} in ${Date.now() - t0}ms`;
       } catch (e) { health = `/api/health did not answer within ${Date.now() - t0}ms`; }
+      // Node saying "the server is fine" is only half the question, and it is
+      // the half already answered: every recorded stall shows /api/health in
+      // single-digit ms while the page cannot navigate. So ask the BROWSER the
+      // same two questions in its own process:
+      //   cpu — a fixed arithmetic loop. ~5-15ms on an unloaded core. If this
+      //         reads hundreds of ms, the renderer is CPU-starved and no server
+      //         change can help; the walk is competing with the runner.
+      //   net — fetch() over the browser's own HTTP stack. If Node is fast and
+      //         this is slow, the two clients differ (connection limits,
+      //         keep-alive, socket exhaustion) rather than the loop being busy.
+      // Bounded and best-effort: a wedged renderer cannot answer, and saying so
+      // is itself the datum.
+      const probe = await Promise.race([
+        p.evaluate(async (base) => {
+          const out = {};
+          const c0 = performance.now();
+          let x = 0; for (let i = 0; i < 5e6; i++) x += i;
+          out.cpuMs = Math.round(performance.now() - c0);
+          out.sink = x;
+          const n0 = performance.now();
+          try { const r = await fetch(base + '/api/health', { cache: 'no-store' }); out.net = r.status; }
+          catch (e) { out.net = 'ERR'; }
+          out.netMs = Math.round(performance.now() - n0);
+          return out;
+        }, BASE).catch((e) => ({ err: String(e).split('\n')[0].slice(0, 60) })),
+        new Promise((res) => setTimeout(() => res({ err: 'renderer did not answer in 15s' }), 15000)),
+      ]);
+      inPage = probe?.err
+        ? ` | in-page: ${probe.err}`
+        : ` | in-page: cpu ${probe.cpuMs}ms, fetch ${probe.net} in ${probe.netMs}ms`;
     }
-    console.log(`  ↻ ${route.padEnd(26)} transient (${why}) [${health}] — will retry once at end of walk`);
+    console.log(`  ↻ ${route.padEnd(26)} transient (${why}) [${health}${inPage}] — will retry once at end of walk`);
     queue.push({ route, attempt: 2 });
     continue;
   }
   // (retries wait for a responsive server first — see waitForResponsive above)
   ok(!bad, `${route} — ${why}`);
   if (bad) { broken.push({ route, why: why + (attempt > 1 ? ' (persisted across retry)' : '') }); console.log(`  ✗ ${route.padEnd(26)} ${why}`); }
-  else console.log(`  ✓ ${route.padEnd(26)} ${info.text.slice(0, 52).replace(/\n/g, ' ')}`);
+  else console.log(`  ✓ ${route.padEnd(26)} ${String((timing.totalMs / 1000).toFixed(1)).padStart(5)}s  ${info.text.slice(0, 44).replace(/\n/g, ' ')}`);
 }
 
+// A profile, not a verdict. The walk's budgets are unchanged; this only makes
+// the shape of the time visible, so the next person reading a failure can see
+// whether the walk is drifting toward its limits or sitting comfortably inside
+// them — the thing that was missing every previous time this was investigated.
+const done = timings.filter((x) => x.totalMs > 0);
+if (done.length) {
+  const total = done.reduce((a, x) => a + x.totalMs, 0);
+  const sorted = [...done].sort((a, b) => a.totalMs - b.totalMs);
+  const median = sorted[Math.floor(sorted.length / 2)].totalMs;
+  console.log(`\nroute timing — ${done.length} visits, ${(total / 1000).toFixed(0)}s total, ` +
+    `median ${(median / 1000).toFixed(1)}s, slowest:`);
+  for (const x of sorted.slice(-8).reverse()) {
+    console.log(`  ${String((x.totalMs / 1000).toFixed(1)).padStart(6)}s  ${x.route.padEnd(26)}` +
+      ` nav ${x.navMs}ms · content ${x.contentMs}ms · eval ${x.evalMs}ms${x.attempt > 1 ? ' (retry)' : ''}`);
+  }
+}
 console.log(`\n${pass} pages OK, ${fail} broken (of ${ROUTES.length} routes)`);
 if (broken.length) { console.log('\nBROKEN:'); broken.forEach(x => console.log(`  ${x.route}\n      ${x.why}`)); }
 await b.close();
