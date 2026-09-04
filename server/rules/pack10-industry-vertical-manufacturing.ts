@@ -216,10 +216,39 @@ export const RULES_PACK10: SeedRule[] = [
   },
   {
     name: "Namespace Escape on Linux",
-    description: "Detects Linux namespace escape attempts from containers or sandboxes.",
+    description:
+      "The KERNEL-PRIMITIVE half of container escape: a write to a cgroup release_agent or notify_on_release, an unshare that maps the caller to root or builds a mount+pid namespace, or a read through /proc/1/root into PID 1's filesystem. Its twin 'Container Runtime Escape Detected' holds the runtime half — named CVEs, runc, nsenter, container/docker breakout wording — and this rule excludes those tokens, so a line carrying both raises one alert rather than two. Splitting them is what makes both patterns fit the shape gate's length limit; a rejected pattern ships enabled and never runs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(linux.*namespace.*escape|container.*namespace.*breakout|unshare.*ns.*escape|user.*namespace.*privesc|pivot_root.*namespace.*escape)" },
+      // WHAT THIS REPLACED, and why every branch of it was dead. The rule shipped
+      // as `linux.*namespace.*escape|container.*namespace.*breakout|unshare.*ns
+      // .*escape|user.*namespace.*privesc|pivot_root.*namespace.*escape` — five
+      // prose chains, each demanding that a kernel or auditd record narrate the
+      // attack in English and in that word order. It never could. Probed against
+      // the real evidence it names, the rule missed all of it: an auditd EXECVE
+      // of `unshare --mount --pid --fork`, a write to `notify_on_release`, and a
+      // `pivot_root` record all passed it silently, because none of them contains
+      // the word "escape". A rule that names a technique and cannot match that
+      // technique's log is worse than no rule — it occupies the slot.
+      //
+      // `pivot_root` is deliberately NOT carried over, and that is a judgement
+      // rather than an oversight: every container runtime calls pivot_root on
+      // every container start, so the syscall alone cannot separate a breakout
+      // from Tuesday. The retired rule only "covered" it by also demanding the
+      // word "escape", which is what made it dead. Better to leave the gap
+      // visible than to fill it with something that fires on every launch.
+      { field: "message", operator: "regex", value: "(?i)(cgroup[^\\n]{0,24}(release_agent|notify_on_release)|namespace[^\\n]{0,16}(escape|breakout)|unshare[^\\n]{0,40}(--map-root-user|--mount[^\\n]{0,16}--pid|--pid[^\\n]{0,16}--mount)|unshare\\s+-[a-z]{0,4}r|/proc/1/root)" },
+      // `--map-root-user` (or its short form `-r`), or mount+pid together — NOT a
+      // bare `--user`. Unprivileged user namespaces are how rootless podman,
+      // bubblewrap and systemd-nspawn work; `unshare --user` is their ordinary
+      // operation and a decoy written against it fired this pattern in an earlier
+      // draft. Mapping yourself to root is the part that buys privilege.
+      //
+      // The exclusion keeps the two lanes disjoint. Without it
+      // `container_escape write to /sys/fs/cgroup/memory/release_agent` matches
+      // BOTH rules — the runtime lane on "container escape" and this one on
+      // release_agent — and one breakout becomes two criticals.
+      { field: "message", operator: "not_regex", value: "(?i)(CVE-\\d{4}-\\d{4,7}|\\brunc\\b|nsenter|(container|docker)[^\\n]{0,24}(escape|breakout))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

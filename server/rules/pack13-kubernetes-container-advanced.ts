@@ -1379,21 +1379,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1014"],
   },
   {
-    name: "Linux Container Escape via cgroup",
-    description: "Detects container escape using cgroup release_agent technique.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cgroup.*release.*agent.*escape|container.*escape.*cgroup|cgroup.*notify_on_release.*exploit|docker.*escape.*cgroup.*v1|rdocker.*cgroup.*breakout|container.*breakout.*cgroup.*release)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Container Escape via cgroup release_agent Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Linux Kernel Module Rootkit",
     description: "Detects suspicious kernel module loading that may indicate rootkit installation.",
     ruleType: "pattern_match",
@@ -1533,7 +1518,31 @@ export const RULES_PACK13: SeedRule[] = [
       // /proc/1/root, --pid host, and a bind mount of /proc. The containerd-shim
       // branch was dropped to make room under the 500-char cap — it is already
       // covered by the generic container-escape alternative.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2022-0492|CVE-2024-21626|leaky[\\s_-]?vessels|runc[^\\n]{0,50}(exploit|overwrit|escape|leaked?[\\s_-]?fd)|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s{0,2}1|-t\\s{0,2}1|--mount|\\bmount\\b)|\\/proc\\/(self|1)\\/(exe|root)|--pid[\\s=]{0,2}host|mount[^\\n]{0,20}--bind[^\\n]{0,20}\\/proc|cap_sys_admin)" },
+      // THE RUNTIME lane. Its twin, 'Namespace Escape on Linux', holds the
+      // kernel-primitive lane (cgroup release_agent, unshare, /proc/1/root) and
+      // excludes this lane's tokens, so a line carrying both raises ONE alert —
+      // the more specific one. The split is not cosmetic: the two lanes together
+      // exceed the 500-character shape limit, and a rejected pattern ships
+      // enabled and never runs.
+      //
+      // THREE BRANCHES WERE REMOVED, and each was firing on ordinary operation
+      // at CRITICAL. Confirmed through the live pipeline, not read off:
+      //
+      //   `/proc/self/exe` matched `runc init /proc/self/exe` — which is how
+      //   EVERY container starts. runc re-executes itself through that path by
+      //   design. CVE-2019-5736 is about OVERWRITING it, so the write verb is
+      //   now required and `/proc/1/root` (reaching into PID 1's filesystem,
+      //   which has no benign reading) is kept unconditional.
+      //
+      //   `cap_sys_admin` and `--pid host` are pod CONFIGURATION properties, not
+      //   events. Every privileged pod spec carries them, and node-exporter
+      //   legitimately asks for CAP_SYS_ADMIN. They already have a home in
+      //   'Kubernetes Privileged Container Deployment', which reads
+      //   `host(PID|Network|IPC).*true` and `capabilities.*add.*SYS_ADMIN` and is
+      //   mapped to T1610 (deploy a container) rather than T1611 (escape one).
+      //   Removing them here costs no coverage; it stops a configuration choice
+      //   being reported as a breakout in progress.
+      { field: "message", operator: "regex", value: "(?i)(CVE-(?:2019-5736|2020-15257|2022-0185|2022-0492|2024-21626)|leaky[\\s_-]?vessels|runc[^\\n]{0,50}(exploit|overwrit|escape|leaked?[\\s_-]?fd)|(container|docker)[^\\n]{0,24}(escape|breakout)|nsenter[^\\n]{0,40}(--?t(arget)?\\s{0,2}1|--mount|\\bmount\\b)|(overwrit|replac|symlink)[^\\n]{0,30}/proc/self/exe|/proc/self/exe[^\\n]{0,30}(overwrit|replac|symlink)|mount[^\\n]{0,20}--bind[^\\n]{0,20}/proc)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

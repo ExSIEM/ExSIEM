@@ -331,21 +331,6 @@ export const RULES_PACK03: SeedRule[] = [
 
   // ── Credential Dumping & Harvesting ───────────────────────────────────────
   {
-    name: "NTDS.dit Extraction Attempt",
-    description: "Detects attempts to extract the Active Directory database (NTDS.dit) which contains all domain password hashes.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit.*copy|ntdsutil.*snapshot|ntds\\.dit.*shadow|vssadmin.*ntds|ifm.*ntds\\.dit|ntdsutil.*ac.*inst|secretsdump.*ntds)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "NTDS.dit Active Directory Database Extraction",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.003"],
-  },
-  {
     name: "Browser Credential Theft",
     description: "Detects attempts to steal saved passwords from browsers (Chrome, Firefox, Edge) by accessing credential store files.",
     ruleType: "pattern_match",
