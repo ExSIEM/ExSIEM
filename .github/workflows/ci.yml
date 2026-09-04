@@ -1445,7 +1445,23 @@ jobs:
       - name: 'First-run journey in a real browser (virgin install → INITIAL SETUP → first admin → dashboard; asserts exactly ONE document load, because two reload loops once made this a blank page with zero JS errors)'
         run: |
           set -e
-          npx playwright install --with-deps chromium >/dev/null 2>&1 || true
+          # Pin the installer to the SAME version as the playwright-core this
+          # repo actually launches with, and let it fail loudly.
+          #
+          # The repo declares only `playwright-core` (^1.62.1). The `playwright`
+          # CLI is not installed, so a bare `npx playwright install` fetches
+          # whatever the registry calls latest AT JOB TIME and downloads the
+          # browser revision THAT version expects — while the launcher, running
+          # on the pinned playwright-core, looks for a different one. The moment
+          # npm publishes a playwright newer than the pinned core they disagree,
+          # and the job dies ninety seconds later inside first-run-journey with
+          # `browserType.launch: Executable doesn't exist at
+          # .../chromium_headless_shell-<rev>/...` — which names the launcher,
+          # not the install that actually went wrong. `|| true` and the redirect
+          # to /dev/null are what let it get that far silently.
+          PW_VER="$(node -p "require('playwright-core/package.json').version")"
+          echo "installing browsers with playwright@$PW_VER (matching playwright-core)"
+          npx --yes "playwright@$PW_VER" install --with-deps chromium
           # Production mode, or the bundled server mounts vite dev middleware and
           # serves nothing (ERR_EMPTY_RESPONSE — proven on the first real run);
           # COOKIE_SECURE=false so the login cookie survives plain-HTTP loopback.
