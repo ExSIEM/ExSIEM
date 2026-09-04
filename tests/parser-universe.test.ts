@@ -45,7 +45,7 @@ import { parseLogLine } from "../server/logParsers";
 import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseClarotyDragosSyslog } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall";
-import { normalizeOutcomeFields } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields } from "../server/parsers/common";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4685,7 +4685,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 413;    // may only grow
+  const FIXED_FLOOR = 420;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10412,6 +10412,122 @@ const covered = new Set<string>();
   ok(jsonLoad?.level === runKey?.level,
     `3du: the two Sysmon shapes grade the same event alike ` +
     `(json=${jsonLoad?.level} xml=${runKey?.level})`);
+}
+
+// ── 3dv. A path cut at its first space ──────────────────────────────────────
+// The shared extractor's process/parent value pattern excluded whitespace, so
+// every Windows path containing one stopped there:
+// `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE` was stored as
+// `C:\Program`. That is a FABRICATED value, not a short one — no such path
+// exists, it groups every Program Files binary in the estate into one bucket,
+// and a query for the real path matches nothing. _kvMatch already solves this
+// (a quoted value runs to its closing quote, a bare one is cut at the next
+// ` key=` pair, "because Windows paths legitimately contain spaces" in its own
+// words) — a value pattern that never captures the space defeated it.
+{
+  const p4688 = parseLogLine(JSON.stringify({
+    EventTime: "2026-08-06 13:05:41", Hostname: "WKSTN-4471.corp.example.com", EventID: 4688,
+    SourceName: "Microsoft-Windows-Security-Auditing", Channel: "Security",
+    Category: "Process Creation", SubjectUserName: "a.okafor", SubjectDomainName: "CORP",
+    NewProcessId: "0x1a44",
+    NewProcessName: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    ParentProcessName: "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+    CommandLine: "powershell.exe -nop -w hidden -enc SQBFAFgA" }));
+  ok((p4688 as any)?.fields?.parentProcess === "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+    `3dv: a path with a space survives whole (got ${JSON.stringify((p4688 as any)?.fields?.parentProcess)})`);
+  // …asserted against the shared extractor directly, not only through a parser.
+  // A parser that sets the key itself WINS the merge, so routing this only
+  // through parseWindowsProcessCreateJson would mask the helper the moment that
+  // parser populated it — which is exactly what happened while writing this.
+  {
+    const ex = _extractDetectionFields(JSON.stringify({
+      NewProcessName: "C:\\Program Files\\Acme Corp\\bin\\svc.exe",
+      ParentProcessName: "C:\\Program Files (x86)\\Vendor\\host.exe" }), "") ?? {};
+    ok(ex.processName === "C:\\Program Files\\Acme Corp\\bin\\svc.exe",
+      `3dv: the extractor itself keeps the whole path (got ${JSON.stringify(ex.processName)})`);
+    ok(ex.parentProcess === "C:\\Program Files (x86)\\Vendor\\host.exe",
+      `3dv: …and the whole parent path (got ${JSON.stringify(ex.parentProcess)})`);
+  }
+  // …and the widened pattern must not weld the NEXT field onto the path.
+  const bareKv = parseLogLine(
+    "Aug  9 14:22:31 web01 edr: Image=C:\\Program Files\\Acme\\svc.exe User=CORP\\amcguire action=blocked");
+  ok(!/\s+[A-Za-z_][\w.-]{1,30}\s*=/.test(String((bareKv as any)?.fields?.processName ?? "")),
+    `3dv: …and an unquoted value still stops at the next key ` +
+    `(got ${JSON.stringify((bareKv as any)?.fields?.processName)})`);
+
+  // The message carried BASENAMES only, so a masquerading powershell.exe in a
+  // world-writable directory rendered byte-for-byte like the real one — and the
+  // message is what the rules read.
+  const masq = parseLogLine(JSON.stringify({
+    EventTime: "2026-08-06 13:05:41", Hostname: "WKSTN-4471", EventID: 4688,
+    SourceName: "Microsoft-Windows-Security-Auditing", Channel: "Security",
+    SubjectUserName: "a.okafor", SubjectDomainName: "CORP",
+    NewProcessName: "C:\\Users\\Public\\powershell.exe",
+    ParentProcessName: "C:\\Windows\\explorer.exe", CommandLine: "powershell.exe -enc AAA" }));
+  ok(/C:\\Users\\Public\\powershell\.exe/.test(String(masq?.message)),
+    `3dv: a 4688 message names the image, not only the basename (got ${JSON.stringify(masq?.message)})`);
+  ok(String(masq?.message) !== String(p4688?.message),
+    `3dv: …so a masquerading binary is distinguishable from the real one`);
+  const noParent = parseLogLine(JSON.stringify({
+    EventID: 4688, SourceName: "Microsoft-Windows-Security-Auditing", Channel: "Security",
+    NewProcessName: "C:\\Windows\\System32\\cmd.exe" }));
+  ok(!/parent=\?|user=\?/.test(String(noParent?.message)),
+    `3dv: …and a record with no parent or user states neither (got ${JSON.stringify(noParent?.message)})`);
+
+  // The Sysmon JSON DNS event named the browser and not the domain: `image` won
+  // the `??` chain ahead of QueryName. Its XML sibling extracted QueryName all
+  // along — the same shape asymmetry as EventID 7 and 3 last round.
+  const dns = parseLogLine(JSON.stringify({
+    EventID: 22, Provider: "Microsoft-Windows-Sysmon", Computer: "WKS-SYSMON-09",
+    UtcTime: "2026-06-30 13:20:00.000", ProcessId: "8899",
+    Image: "C:\\Program Files\\Google\\Chrome\\chrome.exe",
+    QueryName: "c2.evil-domain.example", QueryStatus: "0",
+    QueryResults: "91.240.118.168;", User: "CORP\\dwhite" }));
+  ok(/c2\.evil-domain\.example/.test(String(dns?.message)),
+    `3dv: a DNS query names the domain queried (got ${JSON.stringify(dns?.message)})`);
+  ok(/91\.240\.118\.168/.test(String(dns?.message)),
+    `3dv: …and what it resolved to, which joins it to a connection (got ${JSON.stringify(dns?.message)})`);
+  ok((dns as any)?.fields?.processName === "C:\\Program Files\\Google\\Chrome\\chrome.exe",
+    `3dv: …with the querying process whole (got ${JSON.stringify((dns as any)?.fields?.processName)})`);
+
+  // Two AV detections named the family and the host and not the file.
+  const bd = parseLogLine(JSON.stringify({
+    module: "antimalware", computer_name: "GZ-EP-27", computer_ip: "10.55.6.9", user: "osmith",
+    malware_name: "Gen:Variant.Ursu.774411", malware_type: "file",
+    file_path: "C:\\Users\\osmith\\Downloads\\payload.scr", final_status: "blocked",
+    detection_type: "on-access", threat_type: "trojan" }));
+  ok(String(bd?.message).includes("path=C:\\Users\\osmith\\Downloads\\payload.scr"),
+    `3dv: an AV detection names what it quarantined (got ${JSON.stringify(bd?.message)})`);
+  const amp = parseLogLine(JSON.stringify({
+    date: "2026-08-08T14:22:31+00:00", event_type: "Threat Detected",
+    computer: { hostname: "FIN-WS-2214.corp.example", ip_addresses: ["10.44.2.117"] },
+    threat_name: "W32.7F83B1657F-95.SBX.TG",
+    file: { file_name: "invoice_scan.exe", file_path: "C:\\Users\\amcguire\\Downloads\\invoice_scan.exe" } }));
+  ok(/Downloads/.test(String(amp?.message)),
+    `3dv: …and where it was, not only its basename (got ${JSON.stringify(amp?.message)})`);
+
+  // The class: no canonical path field may end at a directory that does not
+  // exist. `C:\Program` is the signature of the cut this fixes.
+  {
+    const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+    const CUT = /^[A-Za-z]:\\(?:Program|Documents|Users\\All)$/i;
+    const bad = new Set<string>();
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+      for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+        const line = typeof c === "string" ? c : c?.line;
+        if (typeof line !== "string") continue;
+        let r: any; try { r = parseLogLine(line); } catch { continue; }
+        for (const k of ["processName", "parentProcess", "filePath"]) {
+          const v = r?.fields?.[k];
+          if (typeof v === "string" && CUT.test(v)) bad.add(`${r?.parserUsed}.${k}=${v}`);
+        }
+      }
+    }
+    ok(bad.size === 0,
+      `3dv: no path field ends at a cut directory (${[...bad].slice(0, 6).join(", ")})`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
