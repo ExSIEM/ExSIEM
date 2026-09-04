@@ -1891,4 +1891,22 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 31 21:0{i}:00 app0{i} node: Error: Cannot find module '../lib/config' at Function.Module._resolveFilename` },
   { id: "npm-install-relative-path", bucket: "clean", why: "npm reporting a patched path under node_modules. The LFI rule now requires the traversal to sit inside a request PARAMETER, which build output does not have.",
     line: `<134>Aug 31 21:0{i}:00 build01 npm: added 41{i} packages, patched ../node_modules/.bin/tsc` },
+
+  // ── 2.1232.0 — mail authentication is a TXT query ─────────────────────
+  // `DNS Tunneling Indicator` carried a bare qtype=TXT / IN TXT branch at
+  // threshold 1 and HIGH severity. All three of these fired it through the live
+  // pipeline. Every mail server makes these lookups continuously, so the rule
+  // was a high-severity alert on Tuesday.
+  { id: "dns-dmarc-txt-lookup", bucket: "clean", why: "A DMARC policy lookup. DMARC records live in TXT, so a TXT query is what checking one looks like — the record type cannot be evidence by itself.",
+    line: `<134>Sep  1 08:0{i}:00 resolver named[912]: client @0x7f 10.0.0.53#4123{i} (_dmarc.example.com): query: _dmarc.example.com IN TXT + (10.0.0.53)` },
+  { id: "dns-spf-txt-lookup", bucket: "clean", why: "An SPF lookup on a plain domain. Every outbound message check makes one.",
+    line: `<134>Sep  1 08:0{i}:01 resolver named[912]: client @0x7f 10.0.0.53#4124{i} (example.com): query: example.com IN TXT + (10.0.0.53) qtype=TXT` },
+  { id: "dns-dkim-selector-txt-lookup", bucket: "clean", why: "A DKIM selector lookup. The label is long-ish and dotted, which is why the long-label half of the tunnelling rule requires THIRTY characters in the FIRST label rather than merely a complicated name.",
+    line: `<134>Sep  1 08:0{i}:02 resolver named[912]: client @0x7f 10.0.0.53#4125{i} (selector1._domainkey.corp.com): query: selector1._domainkey.corp.com IN TXT + (10.0.0.53)` },
+  { id: "dns-cdn-hashed-hostname", bucket: "clean", why: "A CDN hostname whose first label is 32 hex characters. Matching a long label ALONE flags every one of these, which is why the tunnelling lane also requires the query to be TXT or NULL — a CDN lookup is an A query.",
+    line: `<134>Sep  1 08:0{i}:03 resolver named[912]: client @0x7f 10.0.0.53#4126{i} (d1234567890abcdef1234567890abcdef.cloudfront.net): query: d1234567890abcdef1234567890abcdef.cloudfront.net IN A + (10.0.0.53)` },
+  { id: "proxy-connect-teams-8080", bucket: "clean", why: "A proxied CONNECT to Teams on 8080. The retired beaconing rule listed 8080 and 8443 as C2 ports; they are the corporate proxy and alt-HTTPS, so only 4444 and 50050 were carried into the survivor.",
+    line: `<134>Sep  1 08:0{i}:04 proxy01 squid[771]: 172542240{i}.001 120 10.0.0.1{i} TCP_MISS/200 4021 CONNECT teams.microsoft.com:8080 - HIER_DIRECT/23.4.5.7 -` },
+  { id: "fw-allow-dns-to-public-resolver", bucket: "clean", why: "A workstation reaching a public resolver on 53. The destination-pivoted beaconing rule needs high-abuse infrastructure, not merely an allowed outbound connection.",
+    line: `<134>Sep  1 08:0{i}:05 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.1{i} DST=8.8.8.8 PROTO=UDP DPT=53 connect allowed` },
 ];

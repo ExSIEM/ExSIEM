@@ -226,6 +226,20 @@ for (const r of all) {
   // rules read `action contains "SetContainerACL"` and nothing else.
   for (const c of conds) {
     if (["message", "source", "level", "category"].includes(c.field)) continue;
+    // A PRESENCE requirement is satisfiable, and skipping it made the rule
+    // holding one look unsatisfiable. `not_equals ""` on a non-message field
+    // means "this field must be populated" — the evaluator resolves an absent
+    // field to "" — which is how a threshold rule keeps its groupBy pivot
+    // meaningful instead of bucketing every destination-less record together.
+    // Because the value is EMPTY, both guards below skipped the condition, the
+    // field was never set, and the constructed record then failed the very
+    // condition the audit had declined to satisfy. It was reported as
+    // "conditions could not be satisfied together" while the rule fired
+    // perfectly well on real traffic.
+    if ((c.operator === "not_equals" || c.operator === "not_in") && !c.value) {
+      if (ev[c.field] == null) ev[c.field] = /ip$/i.test(c.field) ? "203.0.113.9" : "present";
+      continue;
+    }
     if (String(c.operator).startsWith("not_") || !c.value) continue;
     if (c.operator === "regex") {
       const lit = (strip(c.value).match(/[A-Za-z0-9_.@/-]{3,}/) ?? [null])[0];

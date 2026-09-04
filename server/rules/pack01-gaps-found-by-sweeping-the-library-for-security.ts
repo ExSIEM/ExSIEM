@@ -168,7 +168,32 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     ruleType: "threshold",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bconnect|tcp_miss|\\btunnel|established|\\ballowed)" },
-      { field: "message", operator: "regex", value: "(?i)(\\.top\\b|\\.xyz\\b|\\.tk\\b|\\.gq\\b|\\.ml\\b|\\.cf\\b|\\.ga\\b|\\.buzz\\b|\\.click\\b|duckdns\\.org|no-ip\\.|ddns\\.net|\\.onion\\b)" },
+      // The destination half. Absorbed 'Beaconing Behavior Detected' (pack03),
+      // which was the same detection built worse: one condition instead of two,
+      // a shorter TLD list, threshold 10 instead of 5, and a
+      // `ruleLogic.pattern: "periodic"` that the DETECTION PIPELINE never reads
+      // — nothing in realtimePipeline touches `pattern`, so the periodicity its
+      // name and description both promised was never computed and it ran as a
+      // plain count of ten. The key is not inert everywhere, which is worse:
+      // the rule-preview endpoint in routes/productionSiem.ts compiles it as a
+      // REGEX over message/source, so "periodic" behaved there as /periodic/i
+      // and filtered the preview down to lines containing that literal word.
+      // Preview and production therefore disagreed about the same rule.
+      // Two of its branches were dropped rather than merged:
+      // `user-agent:\s*$` matches any proxy line that logs an empty UA field,
+      // and ports 8080/8443 are the corporate proxy and alt-HTTPS — at ten
+      // events per source per hour that is a description of a working network.
+      // 4444 (Metasploit's default handler) and 50050 (the Cobalt Strike team
+      // server) carried the actual signal and are kept, because neither has an
+      // ordinary reason to appear beside an allowed outbound connection.
+      //
+      // BOTH spellings of the port, because the inherited one only had the
+      // colon form. A netfilter line writes `DPT=4444`, not `:4444`, and
+      // netfilter is the dominant producer of these events - so `:PORT`
+      // alone matched proxy and URL text while missing the firewall logs
+      // this branch exists to read. Probed, not assumed: the colon-only
+      // pattern returned no hit on `ACCEPT ... DPT=4444 connect established`.
+      { field: "message", operator: "regex", value: "(?i)(\\.top\\b|\\.xyz\\b|\\.tk\\b|\\.gq\\b|\\.ml\\b|\\.cf\\b|\\.ga\\b|\\.buzz\\b|\\.click\\b|duckdns\\.org|no-ip\\.|ddns\\.net|\\.onion\\b|\\b(?:dpt|dport|dst_port|port)[=: ]*(?:4444|50050)\\b|:(?:4444|50050)\\b)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 15,
@@ -723,7 +748,37 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // event its only single-event rule. A browser using DoH normally -- which
       // Firefox and Chrome both do by default -- stays quiet: the tunnel or
       // exfil wording has to be beside it.
-      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(\\btunnel|\\bexfil|\\bcovert)|\\bDoH\\b[^\\n]{0,24}(\\btunnel|\\bexfil|\\bcovert|\\bc2|\\bbeacon)|(\\btunnel|\\bexfil|\\bcovert|\\bc2)[^\\n]{0,24}\\bDoH\\b|\\biodine|\\bdnscat|\\bdns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(\\bTXT|\\bNULL)\\s|[a-zA-Z0-9+/=-]{30,200}\\.[a-z0-9.-]{2,30}\\t|long.*subdomain.*dns|named.*query.*base64)" },
+      //
+      // WHAT WAS REMOVED, AND WHY IT MATTERED MORE THAN WHAT IS LEFT. This rule
+      // used to carry a bare `qtype[= ]*(TXT|NULL)` branch and a bare
+      // `IN\s+(TXT|NULL)\s` branch, at threshold 1 and severity HIGH. A TXT
+      // lookup is not an anomaly - it is how mail authentication works. DMARC
+      // (`_dmarc.example.com IN TXT`), SPF (`example.com IN TXT`) and DKIM
+      // (`selector1._domainkey.corp.com IN TXT`) are TXT queries that every mail
+      // server and every outbound message check makes continuously, and all
+      // three were confirmed firing this rule through the live pipeline. A
+      // high-severity alert on routine mail DNS is how a feed gets muted, and a
+      // muted feed is why the iodine/dnscat evidence below - which is
+      // unambiguous - would never have been read.
+      //
+      // The record type only means something ALONGSIDE a long encoded label,
+      // and that conjunction is already a rule: 'DNS Tunneling over TXT/NULL
+      // Records - Long Encoded Label' ANDs the two halves, so it fires on
+      // chunked exfiltration and stays silent on `_dmarc`. The long-label
+      // branches are removed here for the same reason - a 30+ character label
+      // ALONE is every hashed CDN hostname. That rule now also reads BIND's
+      // `query: <label>. ... IN TXT` spelling, so this removal costs no
+      // coverage; it moves the coverage to the lane that qualifies it.
+      //
+      // `dnscat2?` and not `dnscat`: the tool everyone actually runs is named
+      // dnscat2, and a trailing \\b after `dnscat` rejects the digit, so the
+      // common spelling stopped matching. Caught by probing the pipeline, not
+      // by reading the pattern.
+      // What stays is evidence with no benign reading: the names of DNS
+      // tunnelling tools, and DoH or DNS beside explicit tunnel/exfil/covert
+      // wording - an IDS/NGFW signature relay, which is a legitimate source of
+      // that phrasing because a resolver never volunteers it.
+      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(\\btunnel|\\bexfil|\\bcovert)|\\bDoH\\b[^\\n]{0,24}(\\btunnel|\\bexfil|\\bcovert|\\bc2|\\bbeacon)|(\\btunnel|\\bexfil|\\bcovert|\\bc2)[^\\n]{0,24}\\bDoH\\b|\\biodine\\b|\\bdnscat2?\\b|\\bdns2tcp\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -737,7 +792,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   {
     name: "DNS Tunneling over TXT/NULL Records - Long Encoded Label",
     description:
-      "A DNS query whose FIRST label is 30+ characters of encoded data, asked as TXT or NULL. Both halves are required and that is the point. 'DNS Tunneling Indicator' already covers BIND/named text logs, but its patterns assume that format throughout — `qtype[= ]*TXT` cannot match JSON's `\"qtype\":\"TXT\"`, and its long-label branch requires a literal TAB that only BIND's query log emits — so a resolver exporting JSON matched nothing at all. Matching the long label ALONE was the obvious fix and is wrong: a CDN hostname like `d1234567890abcdef1234567890abcdef.cloudfront.net` is a 32-character label and entirely ordinary, which is how a DNS rule becomes a noise cannon that gets muted before it ever catches anything. Requiring TXT/NULL alongside it is what separates chunked exfiltration from a hashed CDN name, because a CDN lookup is an A or AAAA query.",
+      "A DNS query whose FIRST label is 30+ characters of encoded data, asked as TXT or NULL. Both halves are required and that is the point, and this rule is now the ONLY place the record type is read. 'DNS Tunneling Indicator' used to match a bare TXT/NULL query on its own, at threshold 1 and HIGH severity; DMARC, SPF and DKIM lookups are TXT queries, so every mail server fired it continuously. That rule keeps the unambiguous tool evidence (iodine, dnscat, dns2tcp) and this one took over the record type, qualified by the label. It reads all three spellings — BIND's `query: <label>. ... IN TXT`, key-value `query=`/`qtype=`, and the JSON form — because a JSON DNS line does not reach a rule as JSON: parseLogLine normalises it first, so a pattern written against the wire format matches in a fixture built from raw lines and never fires on a real event. Matching the long label ALONE was the obvious fix and is wrong: a CDN hostname like `d1234567890abcdef1234567890abcdef.cloudfront.net` is a 32-character label and entirely ordinary, which is how a DNS rule becomes a noise cannon that gets muted before it ever catches anything. Requiring TXT/NULL alongside it is what separates chunked exfiltration from a hashed CDN name, because a CDN lookup is an A or AAAA query.",
     ruleType: "pattern_match",
     conditions: [
       // Split into two ANDed conditions rather than one pattern. Both must hold,
@@ -751,8 +806,21 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // the wire format therefore matches in a fixture built from raw lines and
       // never fires on a single real event. The JSON form is kept because the
       // structured ingest path passes an explicit message through unparsed.
-      { field: "message", operator: "regex", value: "(?i)(?:\"(?:dns_)?query\"\\s*:\\s*\"|\\b(?:dns_)?query=)[a-z0-9+/=_-]{30,}\\." },
-      { field: "message", operator: "regex", value: "(?i)(?:\"q(?:type|uery_type)\"\\s*:\\s*\"(?:\\bTXT|\\bNULL)\"|\\bq(?:type|uery_type)=(?:\\bTXT|\\bNULL)\\b)" },
+      //
+      // BIND's own spelling was added here when the bare TXT/NULL branches were
+      // taken OUT of 'DNS Tunneling Indicator'. Those branches fired that rule
+      // at HIGH on every DMARC, SPF and DKIM lookup, because mail
+      // authentication IS a TXT query — so the record type had to stop being
+      // sufficient on its own. It is still real evidence when a 30+ character
+      // encoded label is asked as TXT, which is exactly the conjunction this
+      // rule enforces, so the coverage moved here rather than disappearing:
+      // `query[=:]` now reads `query: <label>.` from named's query log as well
+      // as `query=` from key-value exports, and the record-type half reads
+      // `IN TXT` alongside `qtype=TXT` and the JSON form. `_dmarc.example.com
+      // IN TXT` satisfies the second condition and fails the first — six
+      // characters, not thirty — so it stays silent.
+      { field: "message", operator: "regex", value: "(?i)(?:\"(?:dns_)?query\"\\s*:\\s*\"|\\b(?:dns_)?query[=:]\\s*)[a-z0-9+/=_-]{30,}\\." },
+      { field: "message", operator: "regex", value: "(?i)(?:\"q(?:type|uery_type)\"\\s*:\\s*\"(?:TXT|NULL)\"|\\bq(?:type|uery_type)[=:]\\s*(?:TXT|NULL)\\b|\\bIN\\s+(?:TXT|NULL)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -935,13 +1003,48 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTechniqueIds: ["T1071.001", "T1573"],
   },
   {
-    name: "C2 Beaconing — Periodic Outbound Connections",
-    description: "Regular periodic connections to external host suggesting C2 beaconing",
+    name: "C2 Beaconing — Multiple Internal Hosts To One External Host",
+    description:
+      "Four or more DISTINCT internal hosts making outbound connections to the SAME external host on high-abuse or dynamic-DNS infrastructure within thirty minutes. This is the destination-pivoted half of C2 detection: 'C2 Beacon - Repeated Connections To Suspicious Host' groups by source and answers 'is this machine beaconing', which is the wrong question once more than one machine is. Counting DISTINCT sources per destination answers 'how far has this spread', and the count is the blast radius — four hosts on one dynamic-DNS name is a foothold that already moved, not a single infection.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bbeacon|c2.*callback|heartbeat.*external|periodic.*connection|check.in.*C2)" },
+      // WHAT THIS REPLACED. The rule shipped as one prose pattern —
+      // `\bbeacon|c2.*callback|heartbeat.*external|periodic.*connection|check.in.*C2`
+      // — against log.message. Every branch of it waits for a log line to
+      // announce the verdict in English. A firewall, proxy or netflow record
+      // never says "beacon"; the only producer of that word is a detection
+      // product that already decided, so the rule could relay someone else's
+      // alert and detect nothing on its own. Its NAME promised periodicity,
+      // which the threshold engine cannot compute — realtimePipeline reads
+      // threshold, groupBy and uniqueField and nothing else — so the name moved
+      // to what this actually measures rather than the measurement being
+      // faked.
+      { field: "message", operator: "regex", value: "(?i)(\\bconnect|tcp_miss|\\btunnel|established|\\ballowed|\\baccept)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.top\\b|\\.xyz\\b|\\.tk\\b|\\.gq\\b|\\.ml\\b|\\.cf\\b|\\.ga\\b|\\.buzz\\b|\\.click\\b|duckdns\\.org|no-ip\\.|ddns\\.net|\\.onion\\b|\\b(?:dpt|dport|dst_port|port)[=: ]*(?:4444|50050)\\b|:(?:4444|50050)\\b)" },
+      // The pivot has to EXIST or the pivot is a lie. resolveGroupKey returns ""
+      // for an absent field, so every event without a destination IP — which is
+      // most DNS and many proxy records — lands in one shared "" bucket, and
+      // four unrelated hosts reaching four unrelated bad domains would be
+      // counted as four hosts reaching ONE. Requiring the field to LOOK like an
+      // address keeps the group key meaningful; the source-pivoted sibling
+      // still covers the events this drops.
+      //
+      // `not_equals ""` and not a regex, after two attempts that each broke a
+      // different audit. A bare `\\d` presence check is read by invariant 839
+      // without regard to the FIELD it is scoped to, so it registered as a rule
+      // firing on `svc-xesc81042-node7`; an anchored address shape fixed that
+      // and then went UNKNOWN in the reachability audit, which builds a record
+      // from a rule's own conditions and cannot reverse an anchored regex on a
+      // non-message field — a rule nothing can demonstrate firing is exactly
+      // what that audit exists to refuse. An absent field resolves to "" in the
+      // evaluator, so this says "the pivot is present" directly, in the one
+      // form both audits can read.
+      { field: "destinationIp", operator: "not_equals", value: "" },
     ],
-    ruleLogic: { threshold: 5, groupBy: "destinationIp" },
+    // uniqueField, not a bare count: threshold 4 here means FOUR DISTINCT
+    // SOURCE IPs, not four packets. Without it one chatty host retrying a dead
+    // domain reaches any count you pick and reports itself as an outbreak.
+    ruleLogic: { threshold: 4, groupBy: "destinationIp", uniqueField: "sourceIp" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Command & Control",
@@ -1730,7 +1833,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
       { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|\\.\\.\\\\\\.\\.|%2e%2e%2f|%2e%2e/|\\.\\.%2[Ff]|%252e%252e|\\.\\.%5[Cc]|/etc/(\\bpasswd|\\bshadow)|\\bwin\\.ini\\b|boot\\.ini|directory.*traversal|path.*traversal|dotdot.*path|\\.\\.%252f)" },
       { field: "message", operator: "not_regex", value: "(?i)(type=(?:SYSCALL|EXECVE|PATH|AVC|USER_[A-Z]+)\\b|Cannot find module|Module not found|node_modules|\\bwebpack\\b|\\brollup\\b|\\bvite\\b|tsconfig|Traceback\\s+\\(most recent|\\bimport\\b[^\\n]{0,40}\\bfrom\\b)" },
     ],
-    ruleLogic: { threshold: 5, timeWindowSeconds: 60 },
+    // `timeWindowSeconds: 60` was removed from here: the engine reads the
+    // top-level timeWindowMinutes and nothing in ruleLogic, so the key set no
+    // window while CONTRADICTING the one that applies — anyone reading this
+    // rule to tune it would have believed the window was 60 seconds when it
+    // has always been 120.
+    ruleLogic: { threshold: 5 },
     timeWindowMinutes: 2,
     outputSeverity: "high",
     outputCategory: "Web Attack",

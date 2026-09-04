@@ -1869,6 +1869,30 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "MFA Fatigue Attack (Push Bombing)": "MFA Fatigue Attack Detected",
   "DNS Tunneling Detected": "DNS Tunneling Indicator",
   "DNS Tunneling or Exfiltration Detected": "DNS Tunneling Indicator",
+
+  // Three rules split one detection: beaconing to command-and-control. This
+  // one was the weakest of the three and duplicated the survivor outright —
+  // one condition where the survivor has two, a shorter suspicious-TLD list,
+  // and threshold 10 against the survivor's 5, so the survivor fires first on
+  // every event this could see. Its `ruleLogic.pattern: "periodic"` was not
+  // honoured by the detection pipeline: nothing in realtimePipeline reads
+  // `pattern`, so the interval analysis its name and description both
+  // advertised was never computed and it ran as a plain count. The key is read
+  // in exactly one place — the rule-preview endpoint, which compiles it as a
+  // REGEX over message/source — so "periodic" acted as /periodic/i there and
+  // the preview disagreed with production about the same rule. Its one
+  // non-duplicated signal —
+  // outbound connections to a Metasploit or Cobalt Strike listener port — was
+  // merged into the survivor's destination condition rather than retired with
+  // it.
+  "Beaconing Behavior Detected": "C2 Beacon - Repeated Connections To Suspicious Host",
+
+  // A RENAME, not a merger: same rule, same pack, now named for what it
+  // measures. It promised periodicity the engine cannot compute and matched on
+  // the word "beacon" appearing in a log line. It now counts DISTINCT source
+  // IPs per external destination, which is a real question the threshold
+  // engine can answer, so the name had to stop describing the other one.
+  "C2 Beaconing — Periodic Outbound Connections": "C2 Beaconing — Multiple Internal Hosts To One External Host",
   "Directory Traversal Attack Detected": "Path Traversal Attack",
 
   // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
