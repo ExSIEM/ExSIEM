@@ -11810,8 +11810,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // A CONNECT is not an event. `TCP_TUNNEL.*CONNECT` matched every HTTPS request
   // through the proxy and raised a medium on each; one benign template exposed it
   // at 100/100. What is anomalous is the PORT or a raw-IP destination.
-  ok(oob.includes("[a-z0-9.-]{1,80}:(?!443"),
-    "proxy tunnelling alerts on a non-standard port or a raw IP, not on CONNECT itself");
+  //
+  // ASSERTED BY BEHAVIOUR, because the first version of this pinned the literal
+  // text `[a-z0-9.-]{1,80}:(?!443` — and then a SECOND benign template found the
+  // same rule still firing 100/100 on `CONNECT teams.microsoft.com:8080`. The
+  // exclusion had named only 443 and 8443, so every other port still alerted,
+  // and widening it to the ordinary web ports turned the text assertion red on a
+  // strictly better rule. Grading the spelling fails a correct fix and passes an
+  // incomplete one; what matters is which lines come out the other side.
+  {
+    const NAME = "Proxy Tunneling / CONNECT Method";
+    const at = oob.indexOf(`name: "${NAME}"`);
+    ok(at > 0, `the proxy-tunnelling rule is still shipped  [${NAME}]`);
+    const nextName = oob.indexOf('name: "', at + 8);
+    const block = oob.slice(at, nextName < 0 ? oob.length : nextName);
+    const pos: RegExp[] = [];
+    for (const c of block.matchAll(/field: "message", operator: "regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+      try { pos.push(new RegExp((JSON.parse(c[1]) as string).replace(/^\(\?i\)/, ""), "i")); }
+      catch { /* the shape gate owns anything that will not compile */ }
+    }
+    const fires = (line: string) => pos.length > 0 && pos.every((r) => r.test(line));
+    // Every HTTPS request through a proxy is a CONNECT. None of these is an event.
+    for (const [line, why] of [
+      ["1725422404.001 120 10.0.0.14 TCP_MISS/200 4021 CONNECT updates.microsoft.com:443 - HIER_DIRECT/23.4.5.6 -", "443, the overwhelming majority of proxy traffic"],
+      ["1725422405.001 120 10.0.0.15 TCP_MISS/200 4021 CONNECT teams.microsoft.com:8080 - HIER_DIRECT/23.4.5.7 -", "8080, the corporate proxy port — this is the line that alerted 100/100"],
+      ["1725422406.001 120 10.0.0.16 TCP_MISS/200 4021 CONNECT api.corp.com:8443 - HIER_DIRECT/23.4.5.8 -", "8443, alt-HTTPS"],
+    ] as const) {
+      ok(!fires(line), `proxy tunnelling stays quiet on an ordinary proxied request  [${why}]`);
+    }
+    // …and still alerts on a tunnel to somewhere HTTPS does not go.
+    ok(fires("1725422407.001 120 10.0.0.17 TCP_MISS/200 0 CONNECT evil.tld:22 - HIER_DIRECT/45.9.148.99 -"),
+      "…and DOES alert on SSH tunnelled through the proxy");
+    ok(fires("1725422408.001 120 10.0.0.18 TCP_MISS/200 0 CONNECT relay.example:9001 - HIER_DIRECT/45.9.148.98 -"),
+      "…and on a Tor-style high port, so the rule still reads the PORT rather than the verb");
+  }
 
   // ── Benign-corpus template ids must be unique ─────────────────────────────
   // A batch of sixteen routine templates was added and one reused an existing
@@ -17988,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 640;
+  const CEILING = 639;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18108,6 +18140,251 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `854: pre-flight returns neighbours for a real rule  [got ${scores.length}]`);
   ok(scores.some((s) => s < 0.6),
     `854: …and returns pairs BELOW the sweep's 0.60 floor, which is the whole point — both duplicates it was built to catch scored 0.29 and 0.33  [lowest ${Math.min(...scores)}]`);
+}
+
+// ── 858. A DNS record TYPE is not evidence on its own ───────────────────────
+{
+  // `DNS Tunneling Indicator` shipped a bare `qtype[= ]*(TXT|NULL)` branch and a
+  // bare `IN\s+(TXT|NULL)\s` branch, at threshold 1 and severity HIGH. A TXT
+  // lookup is not an anomaly — it is how mail authentication works. DMARC, SPF
+  // and DKIM are all TXT queries, every mail server makes them continuously, and
+  // all three were confirmed firing this rule through the live pipeline. That is
+  // a high-severity alert on Tuesday, which is how a feed gets muted, and a muted
+  // feed is why the iodine/dnscat evidence in the same rule would never be read.
+  //
+  // WHY THIS IS ASSERTED HERE AND NOT LEFT TO THE BENCHES. The false-positive
+  // bench excludes threshold rules and reported 0.00% throughout; the efficacy
+  // suite counts a scenario detected when ANY rule fires, and the tunnelling
+  // scenarios are also matched by the DGA rule — so restoring the bare branches
+  // leaves both headline numbers unmoved. The lines themselves are the only
+  // thing that shows it.
+  //
+  // Both directions matter equally. Removing the branches is only correct
+  // because the coverage MOVED: the long-label rule now reads BIND's
+  // `query: <label>. … IN TXT` spelling, so a real tunnel still fires. A gate
+  // that only asserted the silence would pass on a library that detects nothing.
+  const dnsFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  // Routine mail authentication, in BIND's query-log format. None of these may
+  // match any shipped rule whose every condition holds.
+  const MAIL_AUTH = [
+    "client 10.0.0.53#41234 (_dmarc.example.com): query: _dmarc.example.com IN TXT + (10.0.0.53)",
+    "client 10.0.0.53#41235 (example.com): query: example.com IN TXT + (10.0.0.53) qtype=TXT",
+    "client 10.0.0.53#41236 (selector1._domainkey.corp.com): query: selector1._domainkey.corp.com IN TXT + (10.0.0.53)",
+    // A hashed CDN hostname: a 32-character label, and entirely ordinary,
+    // because a CDN lookup is an A query.
+    "client 10.0.0.53#41237 (d1234567890abcdef1234567890abcdef.cloudfront.net): query: d1234567890abcdef1234567890abcdef.cloudfront.net IN A + (10.0.0.53)",
+  ];
+  // Chunked exfiltration: a 43-character encoded first label asked as TXT. The
+  // conjunction is the evidence, and it must still be caught.
+  const TUNNEL = "client 10.0.0.9#41238 (x.tunnel.evil.tld): query: aGVsbG93b3JsZHRoaXNpc2V4ZmlsdHJhdGVkZGF0YQ.tunnel.evil.tld IN TXT + (10.0.0.53)";
+
+  // Walk every shipped rule block and collect its compiled conditions. Comments
+  // are stripped first: invariant 853 learned that an apostrophe in English
+  // prose desynchronises a brace walk, and the explanatory comments added to
+  // these very rules quote the patterns they removed — which would make this
+  // gate read its own prose and pass on a library that no longer works.
+  const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  type Lens = { name: string; pos: RegExp[]; neg: RegExp[] };
+  const lenses: Lens[] = [];
+  for (const f of dnsFiles) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = nocomments(read(f));
+    for (const m of src.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = src.lastIndexOf("{", m.index!);
+      if (start < 0) continue;
+      // Bound the block at the next rule's `name:` rather than brace-walking.
+      const nextName = src.indexOf('name: "', m.index! + 5);
+      const block = src.slice(start, nextName < 0 ? src.length : nextName);
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of block.matchAll(/operator: "(not_)?regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] ? neg : pos).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate owns anything that will not compile */ }
+      }
+      if (pos.length) lenses.push({ name: JSON.parse('"' + m[1] + '"') as string, pos, neg });
+    }
+  }
+  const firesOn = (line: string) =>
+    lenses.filter((l) => l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line))).map((l) => l.name);
+
+  ok(lenses.length > 500, `858: the rule library was actually read  [${lenses.length} rules]`);
+  for (const line of MAIL_AUTH) {
+    const hits = firesOn(line);
+    ok(hits.length === 0,
+      `858: routine mail-authentication DNS raises nothing  [${line.slice(28, 62)} → ${hits.join(", ") || "silent"}]`);
+  }
+  // BY NAME, and the first draft of this was wrong in the way this repo keeps
+  // rediscovering. Asserting only `tunnelHits.length > 0` passed with the
+  // TXT/NULL rule's BIND spelling deleted, because the DGA rule also matches a
+  // 43-character random label — so the assertion that was supposed to prove the
+  // coverage had MOVED was satisfied by a different rule entirely, and would
+  // have certified an empty lane. Deleting the spelling now goes red.
+  const LANE = "DNS Tunneling over TXT/NULL Records - Long Encoded Label";
+  const tunnelHits = firesOn(TUNNEL);
+  ok(tunnelHits.includes(LANE),
+    `858: …and a 43-character encoded label asked as TXT is still caught BY THE LANE THAT TOOK OVER, so the coverage moved rather than vanished  [${tunnelHits.join(", ") || "NOTHING"}]`);
+}
+
+// ── 859. A rule may not advertise analysis the engine does not perform ──────
+{
+  // `Beaconing Behavior Detected` shipped `ruleLogic: { threshold: 10,
+  // groupBy: "source_ip", pattern: "periodic" }`. The DETECTION PIPELINE does
+  // not read `pattern` — realtimePipeline destructures ruleLogic into
+  // threshold, groupBy and uniqueField and nothing else — so the interval
+  // analysis its NAME, its description and its alert title all promised was
+  // never computed. It ran as a plain count of ten events per source and said
+  // "periodic" to the analyst reading the alert. That is worse than a rule that
+  // misses: it reports a property nobody measured, and whoever trusts it
+  // triages on an established fact that was never established.
+  //
+  // AND THE KEY IS NOT INERT, which is the part worth gating. It has exactly
+  // one consumer — the rule-preview endpoint in routes/productionSiem.ts —
+  // and that consumer compiles it as a REGEX over message/source. So the value
+  // "periodic" behaved there as /periodic/i and filtered the preview down to
+  // lines containing that literal word, while production ignored it entirely.
+  // Preview and production disagreed about the same rule, in the screen an
+  // author uses to decide whether the rule works.
+  //
+  // Hence two assertions, because there are two failure modes. A ruleLogic key
+  // NOTHING reads is dead config; `pattern` on a built-in rule is live config
+  // pointing at a second, divergent engine. Any pattern worth applying belongs
+  // in `conditions`, where the pipeline actually applies it.
+  //
+  // Read from SOURCE, not pinned as a list: the honoured set is extracted from
+  // the server itself — including the SQL `ruleLogic->>'key'` form the Sigma
+  // importer uses for sigmaId — so genuinely live metadata is not reported as
+  // dead, and adding real support for a key makes this gate accept it instead
+  // of going red on a working feature.
+  const honoured = new Set<string>();
+  const walk = (dir: string): string[] => readdirSync(join(ROOT, dir), { withFileTypes: true })
+    .flatMap((d) => d.isDirectory() ? walk(dir + "/" + d.name)
+      : (d.name.endsWith(".ts") ? [dir + "/" + d.name] : []));
+  for (const f of walk("server")) {
+    for (const m of read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "")
+      .matchAll(/(?:ruleLogic|logic)\.([A-Za-z_$][\w$]*)|(?:ruleLogic|rule_logic)\}?\s*->>\s*'([A-Za-z_$][\w$]*)'/g)) {
+      honoured.add(m[1] ?? m[2]);
+    }
+  }
+  // sigmaId and type are the two that prove the SQL forms are covered: the
+  // Sigma importer reads `ruleLogic->>'sigmaId'` and the cloud seeder reads
+  // `rule_logic->>'type' = 'cloud'` in snake_case. Both looked dead to a first
+  // draft of this gate that only matched property access, and reporting live,
+  // load-bearing metadata as dead config would have invited someone to delete
+  // the cloud seeder's own idempotency filter.
+  ok(honoured.has("threshold") && honoured.has("groupBy") && honoured.has("uniqueField")
+      && honoured.has("sigmaId") && honoured.has("type"),
+    `859: the honoured-key set was actually extracted from the server, property AND SQL forms  [${[...honoured].sort().join(", ")}]`);
+
+  const logicFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  //
+  // ENABLED is the line this gate draws, and it is drawn there because the
+  // library itself already draws it. Thirteen rules configure analysis the
+  // engine does not perform — `sequenceMaxGapMinutes` on seven "A followed by
+  // B" rules, `deviation: "3_sigma"` and `baselineDays` on three baselining
+  // rules — and every one of the thirteen ships `isEnabled: false`. That is a
+  // deliberate pattern, not an oversight: a rule whose analysis does not exist
+  // yet is parked, and parked rules are a roadmap rather than a lie.
+  //
+  // `Beaconing Behavior Detected` was the one that was BOTH dead-configured and
+  // ENABLED, which is why it was the one that mattered — it counted ten events
+  // and told the analyst "periodic". So the assertion is not "no rule may carry
+  // an unread key"; it is that a rule may not SHIP a promise the engine cannot
+  // keep. Re-enabling any of the thirteen without implementing its analysis
+  // turns this red, which is exactly when someone should be stopped.
+  const deadEnabled: string[] = [], deadParked: string[] = [], preview: string[] = [];
+  let logics = 0;
+  for (const f of logicFiles) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    for (const m of src.matchAll(/ruleLogic: \{([^}]*)\}/g)) {
+      logics++;
+      // The rule's own block, bounded by the next rule's name, so `isEnabled`
+      // is read from THIS rule rather than whichever one happens to follow.
+      const nameAt = src.lastIndexOf('name: "', m.index!);
+      const nextName = src.indexOf('name: "', m.index!);
+      const block = src.slice(nameAt < 0 ? m.index! : nameAt, nextName < 0 ? src.length : nextName);
+      const parked = /isEnabled:\s*false/.test(block);
+      const label = `${f.replace(/^server\//, "")}: ${/name: "((?:[^"\\]|\\.)*)"/.exec(block)?.[1] ?? "?"} → `;
+      for (const k of m[1].matchAll(/([A-Za-z_$][\w$]*)\s*:/g)) {
+        if (!honoured.has(k[1])) (parked ? deadParked : deadEnabled).push(label + k[1]);
+        if (k[1] === "pattern") preview.push(label + k[1]);
+      }
+    }
+  }
+  ok(logics > 500, `859: the ruleLogic blocks were actually read  [${logics} blocks]`);
+  ok(deadEnabled.length === 0,
+    `859: no ENABLED rule configures analysis the engine never performs  [${deadEnabled.slice(0, 6).join("; ") || "none"}]`);
+  ok(preview.length === 0,
+    `859: …and no rule sets \`pattern\`, whose only consumer is the preview endpoint's regex filter — it makes preview disagree with production rather than adding analysis  [${preview.slice(0, 4).join("; ") || "none"}]`);
+  // The parked backlog may shrink but never grow: a new aspirational rule is
+  // fine, but it should replace one, not accumulate beside it.
+  const PARKED_CEILING = 13;
+  ok(deadParked.length <= PARKED_CEILING,
+    `859: the parked unimplemented-analysis backlog did not grow  [${deadParked.length}, ceiling ${PARKED_CEILING}]`);
+  ok(deadParked.length >= PARKED_CEILING - 4,
+    `859: …and the ceiling still tracks it — lower it to ${deadParked.length}  [ceiling ${PARKED_CEILING}]`);
+}
+
+// ── 860. The C2 convergence rule counts HOSTS, and its pivot exists ─────────
+{
+  // `C2 Beaconing — Periodic Outbound Connections` matched
+  // `\bbeacon|c2.*callback|heartbeat.*external|periodic.*connection` against
+  // log.message. Every branch waits for a log line to announce the verdict in
+  // English, and no firewall, proxy or netflow record ever says "beacon" — the
+  // only producer of that word is a detection product that already decided. It
+  // could relay someone else's alert and detect nothing itself.
+  //
+  // Rewritten, it answers a question the threshold engine genuinely can: how
+  // many DISTINCT internal hosts reached the same external host on high-abuse
+  // infrastructure. Two properties make that true rather than approximately
+  // true, and both are invisible in the headline benches:
+  //
+  //   uniqueField — without it, `threshold: 4` counts four PACKETS, so one
+  //   chatty host retrying a dead domain reports itself as an outbreak.
+  //
+  //   a destinationIp presence condition — resolveGroupKey returns "" for an
+  //   absent field, so every event without a destination IP (most DNS, many
+  //   proxy records) lands in ONE shared bucket, and four unrelated hosts
+  //   reaching four unrelated bad domains would be counted as four hosts
+  //   reaching one. The alert would name a blast radius that never existed.
+  const NAME = "C2 Beaconing — Multiple Internal Hosts To One External Host";
+  const src = read("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const at = src.indexOf(`name: "${NAME}"`);
+  ok(at > 0, `860: the convergence rule is still shipped under its measured name  [${NAME}]`);
+  if (at > 0) {
+    const next = src.indexOf('name: "', at + 8);
+    const block = src.slice(at, next < 0 ? src.length : next);
+    const logic = /ruleLogic: \{([^}]*)\}/.exec(block)?.[1] ?? "";
+    ok(/uniqueField:\s*"sourceIp"/.test(logic),
+      `860: it counts DISTINCT source IPs, not events — otherwise one host is an outbreak  [${logic.trim()}]`);
+    ok(/groupBy:\s*"destinationIp"/.test(logic),
+      `860: …grouped by destination, which is the pivot the source-grouped sibling cannot offer  [${logic.trim()}]`);
+    ok(/field: "destinationIp"/.test(block),
+      "860: …and the pivot must EXIST on the event, or every destination-less record shares one bucket");
+    // Behaviour, not just shape: the verdict relay must be gone. A line reading
+    // "beacon" with nothing else on it is what the old rule fired on.
+    // ONLY the message-field conditions, because they are the only ones a log
+    // line can satisfy. The destinationIp condition is asserted above by shape;
+    // feeding it the message text would fail every line and make every
+    // behavioural assertion below pass for the wrong reason.
+    const pos: RegExp[] = [];
+    for (const c of block.matchAll(/field: "message", operator: "regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+      try { pos.push(new RegExp((JSON.parse(c[1]) as string).replace(/^\(\?i\)/, ""), "i")); }
+      catch { /* shape gate owns this */ }
+    }
+    ok(pos.length >= 2, `860: the rule's message conditions were actually read  [${pos.length}]`);
+    const holds = (line: string) => pos.length > 0 && pos.every((r) => r.test(line));
+    ok(!holds("IDS alert: beacon detected from 10.0.0.5"),
+      "860: the rule no longer fires on a log line that merely says 'beacon'");
+    ok(holds("ACCEPT IN=eth0 SRC=10.0.0.11 DST=203.0.113.44 PROTO=TCP DPT=443 host=malware-cdn.duckdns.org connect"),
+      "860: …and does fire on an allowed outbound connection to dynamic-DNS infrastructure");
+    ok(!holds("TCP_MISS/200 4021 CONNECT updates.microsoft.com:443 - HIER_DIRECT/23.4.5.6"),
+      "860: …and not on an ordinary proxied fetch of a vendor update");
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");

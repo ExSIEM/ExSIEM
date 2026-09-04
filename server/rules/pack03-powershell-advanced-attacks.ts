@@ -582,21 +582,6 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTechniqueIds: ["T1543"],
   },
   {
-    name: "Beaconing Behavior Detected",
-    description: "Detects regular periodic outbound connections at consistent intervals, a hallmark of C2 beaconing behavior.",
-    ruleType: "aggregation",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.top\\b|\\.xyz\\b|\\.tk\\b|duckdns\\.org|ddns\\.net|no-ip\\.|\\bconnect\\b.*:(4444|8080|8443|50050)\\b|user-agent:\\s*$)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "source_ip", pattern: "periodic" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "C2 Beaconing Behavior Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
     name: "Domain Generation Algorithm (DGA) Traffic",
     description: "Detects DNS queries to algorithmically generated domains commonly used by malware for resilient C2 communication.",
     ruleType: "pattern_match",

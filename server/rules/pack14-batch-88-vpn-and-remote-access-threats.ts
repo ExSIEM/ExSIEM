@@ -673,7 +673,17 @@ export const RULES_PACK14: SeedRule[] = [
       // are what this matches now. Tunnels to named hosts on 443/8443 — which is
       // essentially all legitimate traffic — stay quiet, and the C2 and DoH rules
       // still cover the destination-based cases on 443.
-      { field: "message", operator: "regex", value: "(?i)CONNECT\\s+[a-z0-9.-]{1,80}:(?!443\\b|8443\\b)\\d{2,5}|CONNECT\\s+\\d{1,3}[\\d.]{5,13}:\\d+|proxy[^\\n]{0,30}CONNECT[^\\n]{0,30}(non-?standard|\\bunusual)[^\\n]{0,10}port|SSL[^\\n]{0,10}bump[^\\n]{0,20}CONNECT[^\\n]{0,30}(\\bfail|\\berror|\\bbypass)" },
+      // The exclusion list, not the inclusion list, is what this rule turns on,
+      // and it named only 443 and 8443 — so a CONNECT to ANY other port fired
+      // it at medium, threshold 1. A proxied request to `teams.microsoft.com:8080`
+      // alerted 100 times out of 100 in the false-positive corpus: 8080 is the
+      // corporate proxy port, CONNECT is how every HTTPS request traverses a
+      // proxy, and the combination is the most ordinary line a proxy emits.
+      // The ordinary web and proxy ports are now all excluded, which leaves the
+      // branch meaning what its name says: a tunnel to somewhere HTTPS does not
+      // go. 8080 has to be listed explicitly — `(?!80\\b)` does not exclude it,
+      // because `80` followed by `8` is not a word boundary.
+      { field: "message", operator: "regex", value: "(?i)CONNECT\\s+[a-z0-9.-]{1,80}:(?!(?:80|443|8000|8008|8080|8443|8888)\\b)\\d{2,5}|CONNECT\\s+\\d{1,3}[\\d.]{5,13}:\\d+|proxy[^\\n]{0,30}CONNECT[^\\n]{0,30}(non-?standard|\\bunusual)[^\\n]{0,10}port|SSL[^\\n]{0,10}bump[^\\n]{0,20}CONNECT[^\\n]{0,30}(\\bfail|\\berror|\\bbypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
