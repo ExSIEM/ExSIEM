@@ -348,6 +348,26 @@ user row and served the customer's session audit with a 200.
 An API key is confined to the tenant that issued it and cannot switch at all;
 the header is ignored on key-authenticated requests.
 
+### API keys cannot outlive the clamp
+
+The clamp above is **per request**. An API key is not, so a key minted while
+viewing a granted customer tenant would carry that tenant with the owner's home
+role attached to it — an identity no single authorization decision ever granted.
+Two rules close that:
+
+* **Issuance is refused inside a granted tenant.** `POST /api/api-keys` answers
+  `403` while `X-Selected-Tenant` is in effect. Create the key from your own
+  tenant.
+* **A key carries the role it was issued under.** `api_keys.issued_role` records
+  the request's *effective* role at issuance, and authentication grants
+  `min(owner's current role, issued_role)`. A ceiling can only lower a key, never
+  raise one, so demoting a user demotes their keys with them.
+
+Keys created before this column existed store `issued_role = NULL`. NULL is not
+read as unlimited: a key whose tenant is not its owner's home tenant could only
+have come from a switched session, so it is treated as `analyst`. A same-tenant
+legacy key keeps its owner's role, which is what it always meant.
+
 ### Multi-Tenant Security Architecture
 
 ExSIEM implements strict tenant isolation to ensure data separation:

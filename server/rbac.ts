@@ -30,6 +30,42 @@ export function roleAtLeast(userRole: string | null | undefined, minimumRole: Ro
   return userIdx >= 0 && minIdx >= 0 && userIdx >= minIdx;
 }
 
+/**
+ * The role an API key authenticates with: the LOWER of its owner's current role
+ * and the ceiling the key was issued under.
+ *
+ * Authentication used to compose the key's TENANT with the owner's stored ROLE,
+ * and those two come from different authorization decisions. Inside a switched
+ * MSSP view the caller is clamped to analyst — view and triage only — but a key
+ * minted there stored the CUSTOMER's tenant against the OWNER's id, so the next
+ * request rebuilt a home administrator scoped to a tenant the grant never
+ * allowed them to administer. Persistently, long after the per-request clamp was
+ * gone (V89-002).
+ *
+ * `issuedRole` is NULL on keys created before the column existed, and NULL is
+ * NOT read as unlimited. A key whose tenant differs from its owner's home tenant
+ * could only have been created from a switched session, so it is inferred to
+ * analyst; a same-tenant legacy key keeps the owner's role, which is what it
+ * always meant.
+ */
+export function apiKeyEffectiveRole(opts: {
+  ownerRole: string | null | undefined;
+  ownerHomeTenantId: string | null | undefined;
+  keyTenantId: string | null | undefined;
+  issuedRole: string | null | undefined;
+}): Role {
+  // Fail closed on an unknown owner role, exactly as the session paths do.
+  const owner = (ROLE_ORDER.includes((opts.ownerRole ?? "") as Role) ? opts.ownerRole : "viewer") as Role;
+  const inferred: Role =
+    opts.ownerHomeTenantId && opts.keyTenantId && opts.keyTenantId !== opts.ownerHomeTenantId
+      ? "analyst"
+      : owner;
+  const declared = opts.issuedRole && ROLE_ORDER.includes(opts.issuedRole as Role)
+    ? (opts.issuedRole as Role)
+    : inferred;
+  return roleAtLeast(owner, declared) ? declared : owner;
+}
+
 /** Returns true if the user has one of the specified roles (exact match) */
 export function hasAnyRole(userRole: string | undefined, ...roles: Role[]): boolean {
   return roles.includes((userRole ?? "viewer") as Role);

@@ -62,6 +62,7 @@ import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimi
 import { parseCsvTable } from "@shared/csvRecords";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
+import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
@@ -18184,6 +18185,17 @@ Be specific, actionable, and concise. Use security terminology.`;
           unsupported: _badFields,
         });
       }
+      // A regex the safety gate refuses can never match. The runtime fails it
+      // closed in both polarities now (V89-003), but storing it as an ENABLED
+      // rule that silently cannot fire is the same inert state an unsupported
+      // field used to have — refuse it and name the condition.
+      const _badRe = rejectedRegexConditions((ruleBody.ruleLogic as any)?.conditions ?? b.conditions);
+      if (_badRe.length) {
+        return res.status(400).json({
+          message: `Rejected by the regex safety gate: ${_badRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")}. A rule with an unusable regex would never match.`,
+          rejectedRegex: _badRe,
+        });
+      }
       // `match` is not a field this API accepts; conditions go in `conditions[]`.
       // Zod strips unknown keys, so a caller sending `match` previously got a 201
       // for a rule with NO conditions at all — silently discarded intent.
@@ -18233,6 +18245,13 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({
           message: `Unknown condition operator(s): ${_patchBadOps.join(", ")}. A rule using an operator the engine cannot evaluate would never match.`,
           validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
+      const _patchBadRe = rejectedRegexConditions((rawUpdate as any)?.ruleLogic?.conditions ?? (rawUpdate as any)?.conditions);
+      if (_patchBadRe.length) {
+        return res.status(400).json({
+          message: `Rejected by the regex safety gate: ${_patchBadRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")}. A rule with an unusable regex would never match.`,
+          rejectedRegex: _patchBadRe,
         });
       }
       const _patchBadFields = unsupportedRuleFieldUses(

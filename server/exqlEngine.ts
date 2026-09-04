@@ -269,6 +269,237 @@ interface Filter {
   _userRegex?: RegExp | null;
 }
 
+// ── ExQL shortcut registry (V89-001) ─────────────────────────────────────────
+//
+// Every `alias:value` shortcut used to be its own imperative parse branch that
+// called `filters.push({ operator: "=" | "contains", … })` directly. Polarity was
+// therefore a per-branch decision, and only the seven branches a previous
+// validation round happened to exercise (user, port, proto, action, severity,
+// category, level) ever looked at a leading NOT. A measured ledger over the
+// remaining families found 18 of 25 emitting a POSITIVE operator under `NOT`:
+//
+//   logs NOT app:nginx last 1h   →   source CONTAINS 'nginx'
+//
+// which returns exactly the rows the analyst asked to exclude and drops the ones
+// they wanted. Silent inversion of an exact search, not a no-op (V89-001).
+//
+// The shape of the bug is the fix: as long as each alias is free to construct its
+// own predicate, the next alias added will omit polarity again. So an alias now
+// DECLARES its target, comparison mode and value transform here, and the parser's
+// single `applyShortcut` entry point is the only thing that builds a filter from
+// it — reading the token's polarity from the query text and flipping the operator
+// through EXQL_NEGATED_OP. There is no positive-only path left to forget.
+//
+// An alias whose operator has no entry in that table, or that is declared
+// `negatable: false`, REFUSES the NOT form with a typed error. Refusing is the
+// point: converting it to a positive predicate is the defect.
+
+type FilterOp = Filter["operator"];
+
+/**
+ * Operator negation table. A shortcut's NOT form is its positive filter with the
+ * operator inverted and nothing else changed. An operator missing here has no
+ * safe inversion, and the alias carrying it is refused rather than silently
+ * emitted positive. Exported so a gate can assert the table is total over the
+ * operators the registry can actually produce.
+ */
+export const EXQL_NEGATED_OP: Readonly<Partial<Record<FilterOp, FilterOp>>> = Object.freeze({
+  "=": "!=", "!=": "=",
+  ">": "<=", "<=": ">", "<": ">=", ">=": "<",
+  contains: "not_contains", not_contains: "contains",
+  in: "not_in", not_in: "in",
+  in_numeric: "not_in_numeric", not_in_numeric: "in_numeric",
+  or_contains: "not_or_contains", not_or_contains: "or_contains",
+  between: "not_between", not_between: "between",
+  ilike: "not_ilike", not_ilike: "ilike",
+  like: "not_like", not_like: "like",
+  starts_with: "not_startswith", startswith: "not_startswith", not_startswith: "startswith",
+  ends_with: "not_endswith", endswith: "not_endswith", not_endswith: "endswith",
+  is_null: "is_not_null", is_not_null: "is_null",
+  regex: "not_regex", not_regex: "regex",
+} as Partial<Record<FilterOp, FilterOp>>);
+
+/**
+ * True when a filter carries a NEGATED operator.
+ *
+ * The multi-target shortcuts (`domain:`, `host:`, `email:`, `process:`, `rule:`,
+ * `org:`, and `ip:X/N`) expand to an OR over two storage paths, and their
+ * executor branches used to build that OR while IGNORING the operator — so a
+ * negated form would have been answered as its own positive (V89-001). Negating
+ * an OR is De Morgan, so the whole group is wrapped rather than each side
+ * flipped independently.
+ */
+export function isNegatedFilterOperator(op: string): boolean {
+  return op === "!=" || op === "is_null" || op.startsWith("not_");
+}
+
+/** How a single value compares, and how several values of the same polarity merge. */
+export type ExqlShortcutMode = "equals" | "equals_numeric" | "contains";
+
+const EXQL_SHORTCUT_MODE_OPS: Record<ExqlShortcutMode, { one: FilterOp; notOne: FilterOp; many: FilterOp; notMany: FilterOp }> = {
+  equals:         { one: "=",        notOne: "!=",           many: "in",         notMany: "not_in" },
+  equals_numeric: { one: "=",        notOne: "!=",           many: "in_numeric", notMany: "not_in_numeric" },
+  contains:       { one: "contains", notOne: "not_contains", many: "or_contains", notMany: "not_or_contains" },
+};
+
+export interface ExqlShortcutSpec {
+  /** Stable key the parser routes by. */
+  id: string;
+  /** Alias spellings, as documented in the SHORTCUTS header block. */
+  names: string[];
+  /** Value extractor. Group 1 unless `capture` says otherwise; `g` is added if absent. */
+  pattern: RegExp;
+  /** Normalized target column / np path. A function selects per value (sha256 full vs truncated). */
+  field: string | ((value: string) => string);
+  /** Comparison mode; a function selects per value alongside `field`. */
+  mode: ExqlShortcutMode | ((value: string) => ExqlShortcutMode);
+  /** Pull the raw value out of a match when it isn't group 1 (quoted alternatives, flag aliases). */
+  capture?: (m: RegExpMatchArray) => string;
+  /** One raw token → several values (comma lists). */
+  expand?: (raw: string) => string[];
+  /** Normalize a value (case folding, canonical spelling). */
+  transform?: (value: string) => string;
+  /**
+   * False when the alias has no semantically safe negation — its executor selects
+   * a SOURCE rather than comparing a value, so an inverted operator would be
+   * inert. `NOT <alias>:` is refused, never quietly emitted positive.
+   */
+  negatable?: boolean;
+}
+
+/**
+ * The declarative alias registry. Order here is documentation only; the parser
+ * applies each entry at its historical position so filter ordering (which the
+ * `ip:` source/destination pair detection reads) is unchanged.
+ */
+export const EXQL_SHORTCUT_SPECS: readonly ExqlShortcutSpec[] = Object.freeze([
+  // Identity / infrastructure
+  { id: "host",        names: ["host", "hostname"],                    pattern: /\b(?:hostname?|host):([^\s()]+)/gi,                 field: "_hostname", mode: "contains" },
+  { id: "app",         names: ["app"],                                 pattern: /\bapp:([^\s()]+)/gi,                                field: "source",    mode: "contains" },
+  { id: "domain",      names: ["domain"],                              pattern: /\bdomain:([\w.\-]+)/gi,                             field: "_domain",   mode: "equals" },
+  { id: "email",       names: ["email"],                               pattern: /\bemail:([\w.+@\-]+)/gi,                            field: "_email",    mode: "equals" },
+  { id: "process",     names: ["process"],                             pattern: /\bprocess:([\w.\-]+)/gi,                            field: "_process",  mode: "contains" },
+  { id: "org",         names: ["org", "dept"],                         pattern: /\b(?:org|dept):([^\s()]+)/gi,                       field: "_org",      mode: "equals" },
+  { id: "rule",        names: ["rule"],                                pattern: /\brule:([^\s()]+)/gi,                               field: "_rule",     mode: "equals" },
+  { id: "agent",       names: ["agent"],                               pattern: /\bagent:([^\s()]+)/gi,                              field: "source",    mode: "contains" },
+  { id: "sensor",      names: ["sensor"],                              pattern: /\bsensor:([^\s()]+)/gi,                             field: "source",    mode: "contains" },
+  { id: "source",      names: ["source"],                              pattern: /\bsource:(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/gi,     field: "source",    mode: "contains", capture: (m) => m[1] || m[2] || m[3] },
+  { id: "message",     names: ["message", "msg", "log", "logtext"],    pattern: /\b(?:message|msg|log(?:text)?):(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/gi, field: "message", mode: "contains", capture: (m) => m[1] || m[2] || m[3] },
+
+  // Network
+  { id: "net",         names: ["net", "cidr"],                         pattern: /\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/g, field: "_cidr", mode: "equals" },
+  { id: "src",         names: ["src", "src_ip", "srcip", "sourceIp", "source_ip"], pattern: /\b(?:src|src_ip|srcip|sourceIp|source_ip):([\d.\/]+)/gi, field: "sourceIp", mode: "equals" },
+  { id: "dst",         names: ["dst", "dest", "destination", "dst_ip", "dstip", "destIp", "destinationIp", "destination_ip"], pattern: /\b(?:dst|dest(?:ination)?|dst_ip|dstip|destIp|destinationIp|destination_ip):([\d.\/]+)/gi, field: "destinationIp", mode: "equals" },
+
+  // Threat intelligence
+  // `mitre:T1059` used to fire BOTH this branch and the message branch below,
+  // ANDing "technique contains T1059" with "message contains T1059" — an
+  // expansion no caller asked for and one whose negation has no single correct
+  // form. Each mitre token now resolves to exactly one predicate: a technique
+  // (T…) against the technique column, a tactic (TA…) against the message.
+  { id: "mitre",       names: ["mitre"],                               pattern: /mitre:(T\d{4}(?:\.\d{3})?)/gi,                     field: "mitreTechnique", mode: "contains" },
+  { id: "mitre_tactic", names: ["mitre"],                              pattern: /\bmitre:(TA\d{4})\b/gi,                             field: "message",   mode: "contains", transform: (v) => v.toUpperCase() },
+  { id: "ttp",         names: ["ttp"],                                 pattern: /\bttp:(T\d{4}(?:\.\d{3})?)/gi,                      field: "mitreTechnique", mode: "contains", transform: (v) => v.toUpperCase() },
+  { id: "tactic",      names: ["tactic"],                              pattern: /\btactic:(TA\d{4})\b/gi,                            field: "message",   mode: "contains", transform: (v) => v.toUpperCase() },
+  { id: "technique",   names: ["technique"],                           pattern: /\btechnique:(T\d{4}(?:\.\d{3})?)\b/gi,              field: "message",   mode: "contains", transform: (v) => v.toUpperCase() },
+  { id: "hash",        names: ["hash"],                                pattern: /\bhash:([a-fA-F0-9]{32,64})/gi,                     field: "message",   mode: "contains" },
+  { id: "cve",         names: ["cve"],                                 pattern: /\bcve:(CVE-[\d-]+|\S+)/gi,                          field: "message",   mode: "contains", transform: (v) => v.toUpperCase() },
+  { id: "actor",       names: ["actor"],                               pattern: /\bactor:([^\s()]+)/gi,                              field: "message",   mode: "contains" },
+  { id: "sig",         names: ["sig"],                                 pattern: /\bsig:([^\s()]+)/gi,                                field: "message",   mode: "contains" },
+  { id: "family",      names: ["family"],                              pattern: /\bfamily:([^\s()]+)/gi,                             field: "message",   mode: "contains" },
+  { id: "verdict",     names: ["verdict"],                             pattern: /\bverdict:(malicious|benign|suspicious|clean|unknown)\b/gi, field: "message", mode: "contains", transform: (v) => v.toLowerCase() },
+  { id: "asn",         names: ["asn"],                                 pattern: /\basn:(AS\d+)/gi,                                   field: "message",   mode: "contains", transform: (v) => v.toUpperCase() },
+  { id: "os",          names: ["os"],                                  pattern: /\bos:(windows|linux|macos|mac|unix|android|ios|solaris|freebsd)\b/gi, field: "message", mode: "contains" },
+  { id: "country",     names: ["country"],                             pattern: /\bcountry:([\w .\-]+?)(?=\s|$|\|)/gi,               field: "message",   mode: "contains" },
+
+  // Windows / endpoint normalized payload
+  { id: "eventid",     names: ["eventid", "eid"],                      pattern: /\b(?:eventid|eid):(\d+)/gi,                         field: "np.winlog.event_id",   mode: "equals" },
+  { id: "logontype",   names: ["logontype"],                           pattern: /\blogontype:(\d+)/gi,                               field: "np.winlog.logon_type", mode: "equals" },
+  { id: "cmdline",     names: ["cmdline"],                             pattern: /\bcmdline:([\S]+)/gi,                               field: "np.process.command_line", mode: "contains" },
+  { id: "regkey",      names: ["regkey"],                              pattern: /\bregkey:([\S]+)/gi,                                field: "np.registry.key",      mode: "contains" },
+  { id: "filepath",    names: ["filepath"],                            pattern: /\bfilepath:([\S]+)/gi,                              field: "np.file.path",         mode: "contains" },
+  // A full-length digest is an exact JSONB match; a truncated one falls back to a
+  // message substring search — so field AND mode are per-value here.
+  { id: "sha256",      names: ["sha256"],                              pattern: /\bsha256:([a-fA-F0-9]+)/gi, transform: (v) => v.toLowerCase(), field: (v) => v.length === 64 ? "np.process.hash.sha256" : "message", mode: (v) => v.length === 64 ? "equals" : "contains" },
+  { id: "sha1",        names: ["sha1"],                                pattern: /\bsha1:([a-fA-F0-9]+)/gi,   transform: (v) => v.toLowerCase(), field: (v) => v.length === 40 ? "np.process.hash.sha1"   : "message", mode: (v) => v.length === 40 ? "equals" : "contains" },
+  { id: "md5",         names: ["md5"],                                 pattern: /\bmd5:([a-fA-F0-9]+)/gi,    transform: (v) => v.toLowerCase(), field: (v) => v.length === 32 ? "np.process.hash.md5"    : "message", mode: (v) => v.length === 32 ? "equals" : "contains" },
+
+  // Web / files / misc message probes
+  { id: "file",        names: ["file"],                                pattern: /\bfile:([\w.\-\/\\]+)/gi,                           field: "message",   mode: "contains" },
+  { id: "cmd",         names: ["cmd"],                                 pattern: /\bcmd:([\w.\-\/\\]+)/gi,                            field: "message",   mode: "contains" },
+  { id: "url",         names: ["url"],                                 pattern: /\burl:([^\s()]+)/gi,                                field: "message",   mode: "contains" },
+  { id: "status",      names: ["status"],                              pattern: /\bstatus:(\d+|[1-5]xx)\b/gi,                        field: "status",    mode: "contains" },
+  { id: "method",      names: ["method"],                              pattern: /\bmethod:(GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD)\b/gi, field: "message", mode: "contains", transform: (v) => v.toUpperCase() },
+  { id: "bytes",       names: ["bytes"],                               pattern: /\bbytes:([><=!]{0,2})(\d+)/gi,                      field: "message",   mode: "contains", capture: (m) => m[2] },
+  { id: "alert",       names: ["alert"],                               pattern: /\balert:([^\s()]+)/gi,                              field: "message",   mode: "contains" },
+  { id: "offense",     names: ["offense"],                             pattern: /\boffense:(\d+)/gi,                                 field: "message",   mode: "contains" },
+  { id: "id",          names: ["id"],                                  pattern: /\bid:([^\s()]+)/gi,                                 field: "message",   mode: "contains" },
+
+  // Storage / classification
+  { id: "storageTier", names: ["storageTier"],                         pattern: /\bstorageTier:(hot|warm|cold)\b/gi,                 field: "storageTier", mode: "equals", transform: (v) => v.toLowerCase() },
+  { id: "tag",         names: ["tag"],                                 pattern: /\btag:([^\s()]+)/gi,                                field: "category",  mode: "contains" },
+
+  // Bare severity/level and action flags (`high:`, `blocked:` …) — the value is
+  // the alias itself, so `capture` supplies it.
+  { id: "flag_high",     names: ["high"],            pattern: /\bhigh:\b/gi,                    field: "level",  mode: "equals", capture: () => "high" },
+  { id: "flag_medium",   names: ["med", "medium"],   pattern: /\bmed(?:ium)?:\b/gi,             field: "level",  mode: "equals", capture: () => "medium" },
+  { id: "flag_low",      names: ["low"],             pattern: /\blow:\b/gi,                     field: "level",  mode: "equals", capture: () => "low" },
+  { id: "flag_critical", names: ["crit", "critical"], pattern: /\bcrit(?:ical)?:\b/gi,          field: "level",  mode: "equals", capture: () => "critical" },
+  { id: "flag_warn",     names: ["warn", "warning"], pattern: /\bwarn(?:ing)?:\b/gi,            field: "level",  mode: "equals", capture: () => "warn" },
+  { id: "flag_info",     names: ["info", "informational"], pattern: /\binfo(?:rmational)?:\b/gi, field: "level", mode: "equals", capture: () => "info" },
+  { id: "flag_error",    names: ["err", "error", "errors"], pattern: /\b(?:err(?:or)?|errors?):\b/gi, field: "level", mode: "equals", capture: () => "error" },
+  { id: "flag_allowed",  names: ["allow", "allowed"], pattern: /\ballowed?:\b/gi,               field: "action", mode: "equals", capture: () => "allow" },
+  { id: "flag_blocked",  names: ["block", "blocked"], pattern: /\bblocked?:\b/gi,               field: "action", mode: "equals", capture: () => "block" },
+  { id: "flag_denied",   names: ["deny", "denied"],   pattern: /\bdenied?:\b/gi,                field: "action", mode: "equals", capture: () => "deny" },
+  { id: "flag_failed",   names: ["fail", "failed"],   pattern: /\bfailed?:\b/gi,                field: "action", mode: "equals", capture: () => "fail" },
+  { id: "flag_success",  names: ["success", "successful"], pattern: /\bsuccess(?:ful)?:\b/gi,   field: "action", mode: "equals", capture: () => "success" },
+
+  // `tenant:` picks the tenants SOURCE; its executor never compares an operator,
+  // so an inverted one would be inert. Refuse the NOT form instead.
+  { id: "tenant",      names: ["tenant"],                              pattern: /\btenant:([\w.\- ]+?)(?=\s|$|\|)/gi,                field: "_tenant_name", mode: "equals", transform: (v) => v.trim(), negatable: false },
+]);
+
+const EXQL_SHORTCUT_BY_ID: ReadonlyMap<string, ExqlShortcutSpec> =
+  new Map(EXQL_SHORTCUT_SPECS.map((s) => [s.id, s]));
+
+/**
+ * Remove every DECLARED shortcut token from a query string.
+ *
+ * What is left of a query after the shortcuts are parsed becomes a free-text
+ * `message contains` search, and the residue used to be cleaned by a
+ * hand-maintained list of `.replace(/\balias:\S+/)` calls — the same per-alias
+ * bookkeeping the parser itself carried, and just as incomplete. `filepath:`,
+ * `regkey:` and `cmdline:` were never added to it, so `NOT filepath:/etc/passwd`
+ * emitted the correct exclusion AND a positive `message contains
+ * "filepath:/etc/passwd"` beside it. Aliases whose name doubles as a
+ * source-routing word (`rule`, `agent`, `blocked`) fared worse: the word-level
+ * strip ran first, removed the word, and left `:value` behind as free text.
+ *
+ * Sweeping the registry retires the bookkeeping — an alias the parser can read
+ * is an alias the keyword pass can strip, including any added later.
+ */
+export function stripDeclaredShortcuts(text: string): string {
+  let out = text;
+  for (const spec of EXQL_SHORTCUT_SPECS) {
+    const flags = spec.pattern.flags.includes("g") ? spec.pattern.flags : spec.pattern.flags + "g";
+    out = out.replace(new RegExp(spec.pattern.source, flags), " ");
+  }
+  return out;
+}
+
+/**
+ * A `NOT <alias>:` form the parser cannot express. Thrown rather than degraded so
+ * the analyst is told their exclusion was not applied — silently answering the
+ * positive query is the V89-001 defect this replaces.
+ */
+export class ExQLUnsupportedNegationError extends Error {
+  readonly code = "EXQL_UNSUPPORTED_NEGATION";
+  constructor(readonly shortcut: string, readonly exqlSource: string = "logs") {
+    super(`The "${shortcut}:" shortcut has no negated form — it selects a data source rather than comparing a value. Remove NOT, or exclude with an explicit "| where <field> != …" clause.`);
+    this.name = "ExQLUnsupportedNegationError";
+  }
+}
+
 type PipeType =
   | "where" | "where_or" | "top" | "rare" | "count" | "sort" | "head" | "tail" | "timeline"
   | "stats" | "enrich" | "dedup" | "table" | "eval" | "search" | "rename"
@@ -893,39 +1124,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   else if (/^(?:microsoft_mfa|azure_mfa|totp|fido2)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_auth", operator: "=", value: "auth" }); }
 
   // ── Shortcuts ──
-
-  // mitre:TXXXX
-  if (/mitre:(T\d{4})/i.test(baseSegment)) {
-    const m = baseSegment.match(/mitre:(T\d{4}(?:\.\d{3})?)/i)!;
-    filters.push({ field: "mitreTechnique", operator: "contains", value: m[1] });
-  }
-
-  // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
-  // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
-  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
-  if (ipShortcut) {
-    if (ipShortcut[1].includes("/")) {
-      // CIDR notation — route to CIDR filter (works for both IPv4 and IPv6 via PostgreSQL INET)
-      filters.push({ field: "_cidr", operator: "=", value: ipShortcut[1] });
-    } else {
-      filters.push({ field: "sourceIp", operator: "=", value: ipShortcut[1] });
-      filters.push({ field: "destinationIp", operator: "=", value: ipShortcut[1] });
-    }
-  }
-
-  // net:10.0.0.0/24 or cidr:10.0.0.0/24 — CIDR match on source or destination IP
-  const netShortcut = baseSegment.match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
-  if (netShortcut) {
-    filters.push({ field: "_cidr", operator: "=", value: netShortcut[1] });
-  }
-
-  // Bare CIDR notation: 10.0.0.0/8 or 192.168.0.0/24 (no prefix required)
-  if (!ipShortcut && !netShortcut) {
-    const bareCidr = baseSegment.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})\s*$/);
-    if (bareCidr) {
-      filters.push({ field: "_cidr", operator: "=", value: bareCidr[1] });
-    }
-  }
+  //
+  // Polarity first: every shortcut below reads it from the TOKEN, not from a
+  // per-field boolean, and every one that emits a filter does so through
+  // `applyShortcut` / `pushWithPolarity`. See EXQL_SHORTCUT_SPECS for why (V89-001).
 
   // ── Shortcut polarity ────────────────────────────────────────────────────
   //
@@ -961,7 +1163,6 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   };
   const commaList = (raw: string) => raw.split(",").map((v) => v.trim()).filter(Boolean);
   /** Emit at most one positive and one negative filter for a value field. */
-  type FilterOp = Filter["operator"];
   const pushPolarised = (
     field: string, pos: string[], neg: string[],
     ops: { one: FilterOp; notOne: FilterOp; many: FilterOp; notMany: FilterOp },
@@ -971,6 +1172,105 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     if (neg.length === 1) filters.push({ field, operator: ops.notOne, value: neg[0] });
     else if (neg.length > 1) filters.push({ field, operator: ops.notMany, value: neg.join(",") });
   };
+
+  /**
+   * Push explicit filters under one token's polarity. Every operator is inverted
+   * through EXQL_NEGATED_OP; an operator with no inversion refuses the query
+   * rather than emitting the positive predicate the analyst asked to exclude.
+   * Used by the shortcuts whose expansion is bespoke (`ip:` emits a pair,
+   * `score:` carries its own comparison operator).
+   */
+  const pushWithPolarity = (negated: boolean, shortcut: string, ...fs: Filter[]): void => {
+    if (!negated) { filters.push(...fs); return; }
+    const flipped: Filter[] = [];
+    for (const f of fs) {
+      const inv = EXQL_NEGATED_OP[f.operator];
+      if (!inv) throw new ExQLUnsupportedNegationError(shortcut);
+      flipped.push({ ...f, operator: inv });
+    }
+    filters.push(...flipped);
+  };
+
+  /**
+   * The single entry point that turns a declared shortcut into filters. Scans
+   * every occurrence of the alias (not just the first), groups the values by
+   * resolved target and polarity, and emits at most one positive and one
+   * negative filter per target. There is no positive-only path left: an alias
+   * that cannot be negated refuses instead.
+   */
+  const applyShortcut = (id: string): void => {
+    const spec = EXQL_SHORTCUT_BY_ID.get(id);
+    if (!spec) throw new Error(`ExQL shortcut "${id}" is not declared in EXQL_SHORTCUT_SPECS`);
+    // A fresh RegExp per call: the declared one is module-scope and a `g` regex
+    // carries lastIndex between uses.
+    const flags = spec.pattern.flags.includes("g") ? spec.pattern.flags : spec.pattern.flags + "g";
+    const matches = [...baseSegment.matchAll(new RegExp(spec.pattern.source, flags))];
+    if (matches.length === 0) return;
+    if (spec.negatable === false && matches.some(tokenNegated)) {
+      throw new ExQLUnsupportedNegationError(spec.names[0]);
+    }
+    // Target AND comparison mode can both vary per value (a full-length digest is
+    // an exact JSONB match, a truncated one a message substring), so group by the
+    // pair before merging same-polarity values.
+    const groups = new Map<string, { field: string; mode: ExqlShortcutMode; pos: string[]; neg: string[] }>();
+    for (const m of matches) {
+      const raw = spec.capture ? spec.capture(m) : (m[1] ?? "");
+      if (!raw) continue;
+      const negated = tokenNegated(m);
+      for (const v0 of (spec.expand ? spec.expand(raw) : [raw])) {
+        const value = spec.transform ? spec.transform(v0) : v0;
+        if (!value) continue;
+        const field = typeof spec.field === "function" ? spec.field(value) : spec.field;
+        const mode = typeof spec.mode === "function" ? spec.mode(value) : spec.mode;
+        const key = `${field} ${mode}`;
+        let g = groups.get(key);
+        if (!g) groups.set(key, g = { field, mode, pos: [], neg: [] });
+        (negated ? g.neg : g.pos).push(value);
+      }
+    }
+    for (const g of groups.values()) {
+      pushPolarised(g.field, [...new Set(g.pos)], [...new Set(g.neg)], EXQL_SHORTCUT_MODE_OPS[g.mode]);
+    }
+  };
+
+  // mitre:TXXXX — technique against the technique column (mitre:TA…, a tactic,
+  // is handled by its own spec further down against the message).
+  applyShortcut("mitre");
+
+  // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
+  // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
+  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
+  if (ipShortcut) {
+    const ipNegated = tokenNegated(ipShortcut);
+    if (ipShortcut[1].includes("/")) {
+      // CIDR notation — route to CIDR filter (works for both IPv4 and IPv6 via PostgreSQL INET)
+      pushWithPolarity(ipNegated, "ip", { field: "_cidr", operator: "=", value: ipShortcut[1] });
+    } else {
+      // `ip:X` means "X as source OR destination": an equal-valued PAIR that the
+      // executor (and the historical-tier residual pass) detect and OR together.
+      // Its negation is De Morgan — NOT(src=X OR dst=X) is src!=X AND dst!=X —
+      // and the filter list is ANDed, so flipping both operators is exactly that.
+      // Both OR-pairing detectors key on `operator === "="`, so the negated pair
+      // correctly stops being OR-joined instead of becoming "src!=X OR dst!=X",
+      // which every row satisfies.
+      pushWithPolarity(ipNegated, "ip",
+        { field: "sourceIp", operator: "=", value: ipShortcut[1] },
+        { field: "destinationIp", operator: "=", value: ipShortcut[1] });
+    }
+  }
+
+  // net:10.0.0.0/24 or cidr:10.0.0.0/24 — CIDR match on source or destination IP
+  const netShortcut = baseSegment.match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
+  if (netShortcut) applyShortcut("net");
+
+  // Bare CIDR notation: 10.0.0.0/8 or 192.168.0.0/24 (no prefix required).
+  // Anchored to the whole segment, so there is no NOT form to carry.
+  if (!ipShortcut && !netShortcut) {
+    const bareCidr = baseSegment.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})\s*$/);
+    if (bareCidr) {
+      filters.push({ field: "_cidr", operator: "=", value: bareCidr[1] });
+    }
+  }
 
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
   // user:* matches any non-null user; user:adm* supports trailing wildcards
@@ -1000,10 +1300,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // hostname:name / host:name — search source OR message (security_logs has no hostname column)
-  const hostShortcut = baseSegment.match(/\b(?:hostname?|host):([^\s()]+)/i);
-  if (hostShortcut) {
-    filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
-  }
+  applyShortcut("host");
 
   // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
   // Multiple port: shortcuts (including a mix of range and single) are all collected and merged.
@@ -1084,16 +1381,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // hash:MD5orSHA256
-  const hashShortcut = baseSegment.match(/\bhash:([a-fA-F0-9]{32,64})/i);
-  if (hashShortcut) {
-    filters.push({ field: "message", operator: "contains", value: hashShortcut[1] });
-  }
+  applyShortcut("hash");
 
   // cve:CVE-YYYY-N (also handles partial like cve:CVE-2024 or cve:log4j)
-  const cveShortcut = baseSegment.match(/\bcve:(CVE-[\d-]+|\S+)/i);
-  if (cveShortcut) {
-    filters.push({ field: "message", operator: "contains", value: cveShortcut[1].toUpperCase() });
-  }
+  applyShortcut("cve");
 
   // proto:tcp/udp/http/dns — supports proto:tcp,udp (comma list) or multiple proto: entries
   const protoShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bproto(?:col)?:([^\s()]+)/gi)];
@@ -1111,7 +1402,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // Fallback: sev:X with unrecognized value still adds a filter (returns 0 rows rather than wildcard)
     const unknownSev = baseSegment.match(/\bsev(?:erity)?:(\S+)/i);
     if (unknownSev) {
-      filters.push({ field: "severity", operator: "=", value: unknownSev[1].toLowerCase() });
+      pushWithPolarity(tokenNegated(unknownSev), "severity",
+        { field: "severity", operator: "=", value: unknownSev[1].toLowerCase() });
     }
   }
 
@@ -1145,149 +1437,67 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // app:nginx/apache/sshd — matches source field
-  const appShortcut = baseSegment.match(/\bapp:([^\s()]+)/i);
-  if (appShortcut) {
-    filters.push({ field: "source", operator: "contains", value: appShortcut[1] });
-  }
+  applyShortcut("app");
 
-  // domain:evil.com — hostname or message contains domain
-  const domainShortcut = baseSegment.match(/\bdomain:([\w.\-]+)/i);
-  if (domainShortcut) {
-    filters.push({ field: "_domain", operator: "=", value: domainShortcut[1] });
-  }
+  // domain:evil.com — source or message contains domain
+  applyShortcut("domain");
 
   // email:user@example.com — message or user contains email
-  const emailShortcut = baseSegment.match(/\bemail:([\w.+@\-]+)/i);
-  if (emailShortcut) {
-    filters.push({ field: "_email", operator: "=", value: emailShortcut[1] });
-  }
+  applyShortcut("email");
 
   // process:cmd.exe — query normalized_payload.process.name (JSONB) with message fallback
-  const processShortcut = baseSegment.match(/\bprocess:([\w.\-]+)/i);
-  if (processShortcut) {
-    filters.push({ field: "_process", operator: "contains", value: processShortcut[1] });
-  }
+  applyShortcut("process");
 
   // eventid:4625 or eid:4625 — query normalized_payload.winlog.event_id (JSONB)
-  const eidShortcut = baseSegment.match(/\b(?:eventid|eid):(\d+)/i);
-  if (eidShortcut) {
-    filters.push({ field: "np.winlog.event_id", operator: "=", value: eidShortcut[1] });
-  }
+  applyShortcut("eventid");
 
   // sha256:HASH or sha1:HASH or md5:HASH — query process.hash JSONB
   // Full-length hash → exact JSONB match; partial/truncated hash → message ILIKE fallback
-  const sha256Match = baseSegment.match(/\bsha256:([a-fA-F0-9]+)/i);
-  if (sha256Match) {
-    const hashVal = sha256Match[1].toLowerCase();
-    if (hashVal.length === 64) {
-      filters.push({ field: "np.process.hash.sha256", operator: "=", value: hashVal });
-    } else {
-      // Partial hash — fall back to message/rawData ILIKE search
-      filters.push({ field: "message", operator: "contains", value: hashVal });
-    }
-  }
-  const sha1Match = baseSegment.match(/\bsha1:([a-fA-F0-9]+)/i);
-  if (sha1Match) {
-    const hashVal = sha1Match[1].toLowerCase();
-    if (hashVal.length === 40) {
-      filters.push({ field: "np.process.hash.sha1", operator: "=", value: hashVal });
-    } else {
-      filters.push({ field: "message", operator: "contains", value: hashVal });
-    }
-  }
-  const md5Match = baseSegment.match(/\bmd5:([a-fA-F0-9]+)/i);
-  if (md5Match) {
-    const hashVal = md5Match[1].toLowerCase();
-    if (hashVal.length === 32) {
-      filters.push({ field: "np.process.hash.md5", operator: "=", value: hashVal });
-    } else {
-      filters.push({ field: "message", operator: "contains", value: hashVal });
-    }
-  }
+  applyShortcut("sha256");
+  applyShortcut("sha1");
+  applyShortcut("md5");
 
   // cmdline:value — query normalized_payload.process.command_line
-  const cmdlineShortcut = baseSegment.match(/\bcmdline:([\S]+)/i);
-  if (cmdlineShortcut) {
-    filters.push({ field: "np.process.command_line", operator: "contains", value: cmdlineShortcut[1] });
-  }
+  applyShortcut("cmdline");
 
   // regkey:HKLM — query normalized_payload.registry.key
-  const regkeyShortcut = baseSegment.match(/\bregkey:([\S]+)/i);
-  if (regkeyShortcut) {
-    filters.push({ field: "np.registry.key", operator: "contains", value: regkeyShortcut[1] });
-  }
+  applyShortcut("regkey");
 
   // filepath:value — query normalized_payload.file.path
-  const filepathShortcut = baseSegment.match(/\bfilepath:([\S]+)/i);
-  if (filepathShortcut) {
-    filters.push({ field: "np.file.path", operator: "contains", value: filepathShortcut[1] });
-  }
+  applyShortcut("filepath");
 
   // logontype:3 — query normalized_payload.winlog.logon_type
-  const logonTypeShortcut = baseSegment.match(/\blogontype:(\d+)/i);
-  if (logonTypeShortcut) {
-    filters.push({ field: "np.winlog.logon_type", operator: "=", value: logonTypeShortcut[1] });
-  }
+  applyShortcut("logontype");
 
   // asn:AS15169 — message contains ASN
-  const asnShortcut = baseSegment.match(/\basn:(AS\d+)/i);
-  if (asnShortcut) {
-    filters.push({ field: "message", operator: "contains", value: asnShortcut[1].toUpperCase() });
-  }
+  applyShortcut("asn");
 
   // storageTier:hot/warm/cold — direct field filter on storage_tier column
-  const storageTierShortcut = baseSegment.match(/\bstorageTier:(hot|warm|cold)\b/i);
-  if (storageTierShortcut) {
-    filters.push({ field: "storageTier", operator: "=", value: storageTierShortcut[1].toLowerCase() });
-  }
+  applyShortcut("storageTier");
 
   // tag:value — category or message contains tag
-  const tagShortcut = baseSegment.match(/\btag:([^\s()]+)/i);
-  if (tagShortcut) {
-    filters.push({ field: "category", operator: "contains", value: tagShortcut[1] });
-  }
+  applyShortcut("tag");
 
   // rule:name — message or source contains rule name
-  const ruleShortcut = baseSegment.match(/\brule:([^\s()]+)/i);
-  if (ruleShortcut) {
-    filters.push({ field: "_rule", operator: "=", value: ruleShortcut[1] });
-  }
+  applyShortcut("rule");
 
   // country:US / country:China — message contains country
-  const countryShortcut = baseSegment.match(/\bcountry:([\w .\-]+?)(?=\s|$|\|)/i);
-  if (countryShortcut) {
-    filters.push({ field: "message", operator: "contains", value: countryShortcut[1] });
-  }
+  applyShortcut("country");
 
   // org:finance / dept:hr — user department or category filter
-  const orgShortcut = baseSegment.match(/\b(?:org|dept):([^\s()]+)/i);
-  if (orgShortcut) {
-    filters.push({ field: "_org", operator: "=", value: orgShortcut[1] });
-  }
+  applyShortcut("org");
 
   // os:windows / os:linux — operating system in message
-  const osShortcut = baseSegment.match(/\bos:(windows|linux|macos|mac|unix|android|ios|solaris|freebsd)\b/i);
-  if (osShortcut) {
-    filters.push({ field: "message", operator: "contains", value: osShortcut[1] });
-  }
+  applyShortcut("os");
 
   // actor:APT28 — threat actor name in message
-  const actorShortcut = baseSegment.match(/\bactor:([^\s()]+)/i);
-  if (actorShortcut) {
-    filters.push({ field: "message", operator: "contains", value: actorShortcut[1] });
-  }
+  applyShortcut("actor");
 
   // ttp:T1078 — alias for mitre:
-  const ttpShortcut = baseSegment.match(/\bttp:(T\d{4}(?:\.\d{3})?)/i);
-  if (ttpShortcut) {
-    filters.push({ field: "mitreTechnique", operator: "contains", value: ttpShortcut[1].toUpperCase() });
-  }
+  applyShortcut("ttp");
 
   // sig:sigma-rule-id — Sigma rule ID in message
-  const sigShortcut = baseSegment.match(/\bsig:([^\s()]+)/i);
-  if (sigShortcut) {
-    filters.push({ field: "message", operator: "contains", value: sigShortcut[1] });
-  }
+  applyShortcut("sig");
 
   // score:N or score:>N or threat_score>N or threat_score:N or score>N — risk/threat score filter
   const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
@@ -1295,25 +1505,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     ?? baseSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i)
     ?? baseSegment.match(/\bscore\s*([><=!]{1,2})\s*(\d+)/i);
   if (scoreShortcut) {
-    const op = (scoreShortcut[1] || ">=") as any;
-    filters.push({ field: "threatScore", operator: op || ">=", value: scoreShortcut[2] });
+    const op = (scoreShortcut[1] || ">=") as FilterOp;
+    // `NOT score:>80` inverts the COMPARISON (>80 becomes <=80), not the field.
+    pushWithPolarity(tokenNegated(scoreShortcut), "score",
+      { field: "threatScore", operator: op, value: scoreShortcut[2] });
   }
 
-  // host: is handled by the hostname?:/host: regex above; no duplicate needed
+  // host: is handled by the hostname?:/host: registry entry above; no duplicate needed
 
   // source:name or source:"Windows Security" or source:'Palo Alto FW' — match on the source/log-source name field
-  const sourceFieldShortcut = baseSegment.match(/\bsource:(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/i);
-  if (sourceFieldShortcut) {
-    const val = sourceFieldShortcut[1] || sourceFieldShortcut[2] || sourceFieldShortcut[3];
-    filters.push({ field: "source", operator: "contains", value: val });
-  }
+  applyShortcut("source");
 
   // message:"text" or msg:"text" or message:word — search in the message/log body field
-  const msgShortcut = baseSegment.match(/\b(?:message|msg|log(?:text)?):(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/i);
-  if (msgShortcut) {
-    const val = msgShortcut[1] || msgShortcut[2] || msgShortcut[3];
-    filters.push({ field: "message", operator: "contains", value: val });
-  }
+  applyShortcut("message");
 
   // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
   // NOT level:X negates the filter (level != X)
@@ -1328,93 +1532,71 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // level values return 0 rows instead of silently becoming a wildcard "*" query.
     const unknownLevel = baseSegment.match(/\blevel:(\S+)/i);
     if (unknownLevel) {
-      filters.push({ field: "level", operator: "=", value: unknownLevel[1].toLowerCase() });
+      pushWithPolarity(tokenNegated(unknownLevel), "level",
+        { field: "level", operator: "=", value: unknownLevel[1].toLowerCase() });
     }
   }
 
   // src:IP / src_ip:IP / srcip:IP / sourceIp:IP / source_ip:IP — source IP (alias for ip:)
-  const srcShortcut = baseSegment.match(/\b(?:src|src_ip|srcip|sourceIp|source_ip):([\d.\/]+)/i);
-  if (srcShortcut) filters.push({ field: "sourceIp", operator: "=", value: srcShortcut[1] });
+  applyShortcut("src");
 
   // dst:IP / dest:IP / dst_ip:IP / destIp:IP / destinationIp:IP — destination IP filter
-  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?|dst_ip|dstip|destIp|destinationIp|destination_ip):([\d.\/]+)/i);
-  if (dstShortcut) filters.push({ field: "destinationIp", operator: "=", value: dstShortcut[1] });
+  applyShortcut("dst");
 
   // file:name.exe — filename in message
-  const fileShortcut = baseSegment.match(/\bfile:([\w.\-\/\\]+)/i);
-  if (fileShortcut) filters.push({ field: "message", operator: "contains", value: fileShortcut[1] });
+  applyShortcut("file");
 
   // cmd:command — command line in message
-  const cmdShortcut = baseSegment.match(/\bcmd:([\w.\-\/\\]+)/i);
-  if (cmdShortcut) filters.push({ field: "message", operator: "contains", value: cmdShortcut[1] });
+  applyShortcut("cmd");
 
   // url:path — URL or path in message
-  const urlShortcut = baseSegment.match(/\burl:([^\s()]+)/i);
-  if (urlShortcut) filters.push({ field: "message", operator: "contains", value: urlShortcut[1] });
+  applyShortcut("url");
 
   // status:200 / status:4xx — HTTP response status
-  const statusShortcut = baseSegment.match(/\bstatus:(\d+|[1-5]xx)\b/i);
-  if (statusShortcut) filters.push({ field: "status", operator: "contains", value: statusShortcut[1] });
+  applyShortcut("status");
 
   // method:POST/GET/PUT — HTTP method
-  const methodShortcut = baseSegment.match(/\bmethod:(GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD)\b/i);
-  if (methodShortcut) filters.push({ field: "message", operator: "contains", value: methodShortcut[1].toUpperCase() });
+  applyShortcut("method");
 
   // family:mirai — malware family in message
-  const familyShortcut = baseSegment.match(/\bfamily:([^\s()]+)/i);
-  if (familyShortcut) filters.push({ field: "message", operator: "contains", value: familyShortcut[1] });
+  applyShortcut("family");
 
   // verdict:malicious/benign/suspicious — classification verdict in message
-  const verdictShortcut = baseSegment.match(/\bverdict:(malicious|benign|suspicious|clean|unknown)\b/i);
-  if (verdictShortcut) filters.push({ field: "message", operator: "contains", value: verdictShortcut[1].toLowerCase() });
+  applyShortcut("verdict");
 
   // agent:name — agent/collector name in source
-  const agentShortcut = baseSegment.match(/\bagent:([^\s()]+)/i);
-  if (agentShortcut) filters.push({ field: "source", operator: "contains", value: agentShortcut[1] });
+  applyShortcut("agent");
 
   // sensor:name — sensor/log source name
-  const sensorShortcut = baseSegment.match(/\bsensor:([^\s()]+)/i);
-  if (sensorShortcut) filters.push({ field: "source", operator: "contains", value: sensorShortcut[1] });
+  applyShortcut("sensor");
 
   // high: / med: / medium: / low: / warn: / info: / error: — severity/level quick filters
-  if (/\bhigh:\b/i.test(baseSegment))   filters.push({ field: "level", operator: "=", value: "high" });
-  if (/\bmed(?:ium)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "medium" });
-  if (/\blow:\b/i.test(baseSegment))    filters.push({ field: "level", operator: "=", value: "low" });
-  if (/\bcrit(?:ical)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "critical" });
-  if (/\bwarn(?:ing)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "warn" });
-  if (/\binfo(?:rmational)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "info" });
-  if (/\b(?:err(?:or)?|errors?):\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "error" });
+  applyShortcut("flag_high");
+  applyShortcut("flag_medium");
+  applyShortcut("flag_low");
+  applyShortcut("flag_critical");
+  applyShortcut("flag_warn");
+  applyShortcut("flag_info");
+  applyShortcut("flag_error");
 
-  // allowed: — action allow/permit/pass
-  if (/\ballowed?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "allow" });
-
-  // blocked: — action block/deny/drop
-  if (/\bblocked?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "block" });
-
-  // denied: — action deny
-  if (/\bdenied?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "deny" });
-
-  // failed: — action fail or level error
-  if (/\bfailed?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "fail" });
-
-  // success: — action success/accept
-  if (/\bsuccess(?:ful)?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "success" });
+  // allowed: / blocked: / denied: / failed: / success: — action quick filters
+  applyShortcut("flag_allowed");
+  applyShortcut("flag_blocked");
+  applyShortcut("flag_denied");
+  applyShortcut("flag_failed");
+  applyShortcut("flag_success");
 
   // tactic:TA0001 — MITRE tactic ID in message
-  const tacticShortcut = baseSegment.match(/\btactic:(TA\d{4})\b/i);
-  if (tacticShortcut) filters.push({ field: "message", operator: "contains", value: tacticShortcut[1].toUpperCase() });
+  applyShortcut("tactic");
 
   // technique:T1059 — MITRE technique alias for ttp:
-  const techniqueShortcut = baseSegment.match(/\btechnique:(T\d{4}(?:\.\d{3})?)\b/i);
-  if (techniqueShortcut) filters.push({ field: "message", operator: "contains", value: techniqueShortcut[1].toUpperCase() });
+  applyShortcut("technique");
 
-  // mitre:TA0001 or mitre:T1059 — general MITRE ID (tactic or technique)
-  const mitreShortcut = baseSegment.match(/\bmitre:((T|TA)\d{4}(?:\.\d{3})?)\b/i);
-  if (mitreShortcut) filters.push({ field: "message", operator: "contains", value: mitreShortcut[1].toUpperCase() });
+  // mitre:TA0001 — MITRE tactic ID in message (mitre:T… is the technique branch above)
+  applyShortcut("mitre_tactic");
 
   // bytes:>N — bytes transferred filter (message contains or threshold)
-  const bytesShortcut = baseSegment.match(/\bbytes:([><=!]{0,2})(\d+)/i);
-  if (bytesShortcut) filters.push({ field: "message", operator: "contains", value: bytesShortcut[2] });
+  applyShortcut("bytes");
 
   // since:YYYY-MM-DD — override time range start
   const sinceShortcut = baseSegment.match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
@@ -1425,24 +1607,22 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (beforeShortcut && !end) { const ed = new Date(beforeShortcut[1]); if (!isNaN(ed.getTime())) end = ed; }
 
   // alert:name — alert name in message
-  const alertShortcut = baseSegment.match(/\balert:([^\s()]+)/i);
-  if (alertShortcut) filters.push({ field: "message", operator: "contains", value: alertShortcut[1] });
+  applyShortcut("alert");
 
   // offense:ID — offense ID reference
-  const offenseShortcut = baseSegment.match(/\boffense:(\d+)/i);
-  if (offenseShortcut) filters.push({ field: "message", operator: "contains", value: offenseShortcut[1] });
+  applyShortcut("offense");
 
   // id:value — specific log/event ID
-  const idShortcut = baseSegment.match(/\bid:([^\s()]+)/i);
-  if (idShortcut) filters.push({ field: "message", operator: "contains", value: idShortcut[1] });
+  applyShortcut("id");
 
-  // tenant:name — switch to tenants source and filter by name (superadmin only)
+  // tenant:name — switch to tenants source and filter by name (superadmin only).
+  // Declared non-negatable: it picks the SOURCE, so an inverted operator would be
+  // inert. `NOT tenant:x` is refused rather than answered as `tenant:x`.
   const tenantShortcut = baseSegment.match(/\btenant:([\w.\- ]+?)(?=\s|$|\|)/i);
   if (tenantShortcut) {
     source = "tenants";
-    filters.push({ field: "_tenant_name", operator: "=", value: tenantShortcut[1].trim() });
+    applyShortcut("tenant");
   }
-
   // ── key=value filters ──
   const KV_ALLOWED_FIELDS = new Set([
     "source", "level", "category", "sourceip", "destinationip", "user", "action",
@@ -1629,7 +1809,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
     }
   }
-  const _kwStructural = baseSegment
+  const _kwStructural = stripDeclaredShortcuts(baseSegment)
     // strip field=value / field op value patterns first — before word-level strips eat the value token
     .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
     .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
@@ -3045,6 +3225,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const orgFilters = parsed.filters.filter(f => f.field === "_org");
         const processFilters = parsed.filters.filter(f => f.field === "_process");
         const specialFields = new Set(["_cidr", "_domain", "_hostname", "_email", "_rule", "_org", "_process", ...virtualFilters.map(f => f.field)]);
+        /**
+         * One multi-target shortcut as SQL: "value appears in ANY of these
+         * columns", negated as a whole when the token carried NOT.
+         *
+         * NULL-safe on purpose. `NOT (source ILIKE … OR message ILIKE …)` is NULL
+         * — not TRUE — when both columns are NULL, so a row carrying neither
+         * would be dropped from an exclusion it plainly satisfies. COALESCE to
+         * empty string first and the complement is total.
+         */
+        const shortcutSpan = (f: Filter, cols: any[]) => {
+          const pat = `%${escapeLike(f.value)}%`;
+          const any = or(...cols.map((c) => sql`COALESCE(${c}, '') ILIKE ${pat}`))!;
+          return isNegatedFilterOperator(f.operator) ? not(any) : any;
+        };
         const regularFilters = parsed.filters.filter(f => !specialFields.has(f.field) && f.field !== "sourceIp" && f.field !== "destinationIp");
 
         // Virtual source category matching
@@ -3626,55 +3820,29 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         }
 
         // domain: shortcut — source or message
-        for (const df of domainFilters) {
-          conditions.push(or(
-            ilike(securityLogs.source, `%${escapeLike(df.value)}%`),
-            ilike(securityLogs.message, `%${escapeLike(df.value)}%`),
-          ));
-        }
+        for (const df of domainFilters) conditions.push(shortcutSpan(df, [securityLogs.source, securityLogs.message]));
 
         // hostname:/host: shortcut — source or message (security_logs has no hostname column)
-        for (const hf of hostnameFilters) {
-          conditions.push(or(
-            ilike(securityLogs.source, `%${escapeLike(hf.value)}%`),
-            ilike(securityLogs.message, `%${escapeLike(hf.value)}%`),
-          ));
-        }
+        for (const hf of hostnameFilters) conditions.push(shortcutSpan(hf, [securityLogs.source, securityLogs.message]));
 
         // email: shortcut — user or message
-        for (const ef of emailFilters) {
-          conditions.push(or(
-            ilike(securityLogs.user, `%${escapeLike(ef.value)}%`),
-            ilike(securityLogs.message, `%${escapeLike(ef.value)}%`),
-          ));
-        }
+        for (const ef of emailFilters) conditions.push(shortcutSpan(ef, [securityLogs.user, securityLogs.message]));
 
         // rule: shortcut — source or message contains rule name
-        for (const rf of ruleFilters) {
-          conditions.push(or(
-            ilike(securityLogs.source, `%${escapeLike(rf.value)}%`),
-            ilike(securityLogs.message, `%${escapeLike(rf.value)}%`),
-          ));
-        }
+        for (const rf of ruleFilters) conditions.push(shortcutSpan(rf, [securityLogs.source, securityLogs.message]));
 
         // org/dept: shortcut — category or user contains org name
-        for (const of_ of orgFilters) {
-          conditions.push(or(
-            ilike(securityLogs.category, `%${escapeLike(of_.value)}%`),
-            ilike(securityLogs.user, `%${escapeLike(of_.value)}%`),
-          ));
-        }
+        for (const of_ of orgFilters) conditions.push(shortcutSpan(of_, [securityLogs.category, securityLogs.user]));
 
         // process: shortcut — np.process.name JSONB OR message ILIKE fallback
         for (const pf of processFilters) {
-          const npPath = sql.raw(`normalized_payload #>> '{process,name}'`);
-          conditions.push(or(
-            sql`${npPath} ILIKE ${"%" + escapeLike(pf.value) + "%"}`,
-            ilike(securityLogs.message, `%${escapeLike(pf.value)}%`),
-          ));
+          conditions.push(shortcutSpan(pf, [sql.raw(`normalized_payload #>> '{process,name}'`), securityLogs.message]));
         }
 
-        if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value) {
+        // Only the POSITIVE pair is OR-joined. `NOT ip:X` emits src!=X AND dst!=X
+        // (De Morgan); OR-joining those would match every row (V89-001).
+        if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value
+            && ipFilters[0].operator === "=" && ipFilters[1].operator === "=") {
           conditions.push(or(
             eq(securityLogs.sourceIp, ipFilters[0].value),
             sql`${securityLogs.destinationIp} = ${ipFilters[0].value}`
@@ -3726,6 +3894,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // CIDR filter using PostgreSQL inet operators — guard against non-IP strings in source_ip/destination_ip
         if (cidrFilter) {
           const raw = String(cidrFilter.value);
+          // `NOT net:10.0.0.0/24` excludes the subnet on EITHER side: NOT(src in
+          // net OR dst in net). Each side is already NULL-safe (guarded by
+          // IS NOT NULL AND …, so it is FALSE rather than NULL for a missing
+          // address), which makes the complement total.
+          const cidrNegated = isNegatedFilterOperator(cidrFilter.operator);
+          const pushCidr = (c: any) => conditions.push(cidrNegated ? not(c) : c);
           const v4m = raw.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
           const validV4 = !!v4m && [v4m[1],v4m[2],v4m[3],v4m[4]].every(o => parseInt(o) <= 255) && parseInt(v4m[5]) <= 32;
           // IPv6 CIDR: hex/colon address + prefix ≤128. The parser routes IPv6 CIDRs
@@ -3740,7 +3914,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // masklen /32, so `host::inet << host/32::inet` is FALSE (equal networks
             // aren't strictly contained) — an exact-host CIDR (203.0.113.5/32, a
             // standard single-host feed representation) matched nothing. <<= fixes it.
-            conditions.push(sql`(
+            pushCidr(sql`(
               (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ipRe} AND ${securityLogs.sourceIp}::inet <<= ${raw}::inet)
               OR
               (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ipRe} AND ${securityLogs.destinationIp}::inet <<= ${raw}::inet)
@@ -3750,7 +3924,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // it's excluded here (a v4 address is never inside a v6 subnet), which also
             // avoids a cross-family ::inet cast.
             const ip6Re = "^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$";
-            conditions.push(sql`(
+            pushCidr(sql`(
               (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ip6Re} AND ${securityLogs.sourceIp}::inet <<= ${raw}::inet)
               OR
               (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ip6Re} AND ${securityLogs.destinationIp}::inet <<= ${raw}::inet)
@@ -5432,6 +5606,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       // machine-readable client error rather than re-parsing the message.
       ...(err instanceof ExQLUnsupportedFieldError
         ? { errorCode: err.code, errorSource: err.exqlSource, supportedFields: err.supportedFields }
+        : {}),
+      // A NOT form the grammar cannot express is a refusal too — answering it as
+      // the positive query is the defect (V89-001), and a bare 500 would hide it.
+      ...(err instanceof ExQLUnsupportedNegationError
+        ? { errorCode: err.code, errorSource: err.exqlSource }
         : {}),
     };
   }
@@ -7730,12 +7909,14 @@ export function filterTierRows(rows: any[], filters: Filter[]): any[] {
         String(r.sourceIp ?? "").toLowerCase() !== ipEither &&
         String(r.destinationIp ?? "").toLowerCase() !== ipEither) return false;
     // Each _cidr filter must contain the source OR destination IP (mirrors the
-    // hot/warm SQL `<<=` OR); multiple CIDR filters AND together.
+    // hot/warm SQL `<<=` OR); multiple CIDR filters AND together. A NEGATED
+    // subnet (`NOT net:…`) excludes a row matching on EITHER side — the same
+    // De Morgan complement the SQL path applies (V89-001).
     for (const cf of cidrFilters) {
       const cidr = String(cf.value);
       const s = r.sourceIp != null && ipInCidr(String(r.sourceIp), cidr);
       const d = r.destinationIp != null && ipInCidr(String(r.destinationIp), cidr);
-      if (!s && !d) return false;
+      if (isNegatedFilterOperator(cf.operator) ? (s || d) : (!s && !d)) return false;
     }
     // Custom-field predicates: resolve the value from the row's customFields
     // map under the label filter's key and reuse the standard operator
@@ -7858,9 +8039,18 @@ function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any
 }
 
 function buildCondition(table: any, filter: Filter): any {
-  // mitreTechnique is not a DB column — search in message field
+  // mitreTechnique is not a DB column — search in message field.
+  //
+  // The operator used to be discarded here: `NOT mitre:T1059` compiled to the
+  // same positive ILIKE as `mitre:T1059`, so the exclusion returned exactly the
+  // technique it excluded (V89-001). The comparison is NULL-safe before it is
+  // complemented, so a row with no message stays in an exclusion it satisfies.
   if (filter.field === "mitreTechnique") {
-    return ilike(table.message, `%${escapeLike(filter.value)}%`);
+    const vals = (filter.operator === "or_contains" || filter.operator === "not_or_contains")
+      ? String(filter.value).split(",").map((v) => v.trim()).filter(Boolean)
+      : [String(filter.value)];
+    const any = or(...vals.map((v) => sql`COALESCE(${table.message}, '') ILIKE ${`%${escapeLike(v)}%`}`))!;
+    return isNegatedFilterOperator(filter.operator) ? not(any) : any;
   }
 
   const validField = safeField(filter.field);
@@ -9741,6 +9931,7 @@ export const EXQL_SYNTAX_HELP = {
     { shortcut: "playbooks",              description: "Query SOAR playbook library" },
     { shortcut: "agents",                 description: "Query log collection agents" },
     { shortcut: "iocs",                   description: "Query IOC / threat intelligence entries" },
+    { shortcut: "NOT <shortcut>:value",   description: "Exclude instead of select — works on EVERY shortcut above (NOT app:nginx, NOT ip:10.0.0.1, NOT storageTier:cold). Mixing polarities is fine: `app:nginx NOT app:apache`. `NOT tenant:` is refused, since that shortcut picks a data source rather than comparing a value" },
     { shortcut: "A OR B",                 description: "OR keyword search in log messages" },
     { shortcut: "A AND B",                description: "AND keyword search (both terms required)" },
     { shortcut: "last Nh/Nd/Nw/Nm",      description: "Relative time range (hours/days/weeks/minutes)" },

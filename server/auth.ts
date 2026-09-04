@@ -12,6 +12,7 @@ import { interactivePool } from "./db";
 import { storage } from "./storage";
 import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
+import { apiKeyEffectiveRole } from "./rbac";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 // Fail fast at module load when SESSION_SECRET is missing, too short, or an
@@ -840,14 +841,41 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
             authLog.warn(`API key ${apiKey.keyPrefix} rejected: owner ${dbUser.id} is deactivated`);
             return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
           }
+          // The role a key authenticates with is the LOWER of the owner's
+          // current role and the ceiling the key was issued under.
+          //
+          // Composing the key's tenant with the owner's stored role is what made
+          // V89-002: inside a switched MSSP view the caller is clamped to
+          // analyst, but a key minted there carried the CUSTOMER's tenant and
+          // the OWNER's id, so this line handed back a home administrator scoped
+          // to a tenant the grant only ever allowed them to read — persistently,
+          // long after the per-request clamp was gone.
+          //
+          // A key issued before `issued_role` existed carries NULL, and NULL is
+          // NOT treated as unlimited: a key whose tenant is not the owner's home
+          // tenant could only have come from a switched session, so it is
+          // inferred to analyst. A same-tenant legacy key keeps the owner's role,
+          // which is what it always meant.
+          const ownerRole = ((dbUser as any).role || 'viewer') as string;
+          const ownerHomeTenant = (dbUser as any).tenantId ?? null;
+          const keyTenant = apiKey.tenantId || ownerHomeTenant || DEFAULT_TENANT_ID;
+          const effectiveKeyRole = apiKeyEffectiveRole({
+            ownerRole,
+            ownerHomeTenantId: ownerHomeTenant,
+            keyTenantId: apiKey.tenantId,
+            issuedRole: (apiKey as any).issuedRole,
+          });
+          if (effectiveKeyRole !== ownerRole) {
+            authLog.info(`API key ${apiKey.keyPrefix} authenticates as ${effectiveKeyRole} (owner is ${ownerRole}) — the key's issued ceiling applies`);
+          }
           (req as any).user = {
             id: dbUser.id,
             email: dbUser.email,
-            tenantId: apiKey.tenantId || (dbUser as any).tenantId || DEFAULT_TENANT_ID,
+            tenantId: keyTenant,
             // Fail CLOSED to viewer on a missing DB role (see native path / OIDC
             // path); the previous `|| 'analyst'` let a no-role key owner reach
             // write routes the same user is denied via OIDC.
-            role: (dbUser as any).role || 'viewer',
+            role: effectiveKeyRole,
             claims: { sub: dbUser.id, email: dbUser.email, tenant_id: apiKey.tenantId },
             expires_at: Math.floor(Date.now() / 1000) + 3600,
           };

@@ -1,0 +1,15 @@
+-- V89-002: an API key carries the role it was ISSUED under.
+--
+-- A key authenticates as its owner. That was assumed to mean it can never
+-- exceed the owner's role — true only while the key's tenant is the owner's
+-- tenant. Inside a switched MSSP customer view the caller is clamped to
+-- analyst, but a key minted there stored the CUSTOMER tenant with the OWNER's
+-- id, and authentication rebuilt the role from the owner's home record: a
+-- persistent administrator credential in a tenant the grant only ever allowed
+-- that person to read.
+--
+-- NULL means "issued before this column existed". auth.ts does not treat NULL
+-- as unlimited: for a key whose tenant is not the owner's home tenant it infers
+-- an analyst ceiling, because a cross-tenant key could only have been minted
+-- from a switched session in the first place.
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS issued_role varchar;

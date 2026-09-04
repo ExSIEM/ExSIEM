@@ -3,7 +3,7 @@ import { createChildLogger } from "./logger";
 const apiKeyLog = createChildLogger("apiKey");
 import { storage } from "./storage";
 import { createHash, randomBytes } from "crypto";
-import { requireAdmin } from "./rbac";
+import { requireAdmin, effectiveRoleFor } from "./rbac";
 import { db } from "./db";
 import { safeDate } from "./lib/dates";
 import { apiKeys } from "@shared/schema";
@@ -124,6 +124,21 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     try {
       const userId = callerId(req);
       const tenantId = req.tenantId;
+      // A grant is view/triage only, and it is a PER-REQUEST clamp. A key minted
+      // inside a switched customer view outlives that clamp: it stores the
+      // customer's tenant against the owner's id, and authentication then
+      // rebuilt the role from the owner's home record — a persistent customer
+      // administrator (V89-002). Refuse issuance rather than mint a credential
+      // no single authorization policy intended to grant.
+      if ((req as any).grantSwitched) {
+        auditLog(SecurityEvents.UNAUTHORIZED_ACCESS, {
+          reason: "api_key_create_in_switched_grant", tenantId,
+          homeTenantId: (req as any).homeTenantId, userId,
+        }, req);
+        return res.status(403).json({
+          error: "API keys must be created from your own tenant. A tenant grant is view and triage only, so a key issued from it would outlive that limit.",
+        });
+      }
       const { name, description, scopes, expiresAt, allowedIps, rateLimitPerMin } = req.body;
       if (!name || typeof name !== "string" || !name.trim()) {
         return res.status(400).json({ error: "Name is required" });
@@ -158,6 +173,11 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         tenantId, userId, name: name.trim(),
         description: typeof description === "string" ? description.slice(0, 500) : null,
         keyHash, keyPrefix,
+        // The EFFECTIVE role at issuance, as an upper bound the key carries for
+        // life. Belt and braces beside the refusal above: any future path that
+        // reaches this insert from a lowered request still cannot mint a key
+        // that authenticates above what that request could do.
+        issuedRole: effectiveRoleFor(req),
         scopes: validatedScopes,
         allowedIps: ips,
         rateLimitPerMin: rateLimit,
