@@ -129,6 +129,7 @@ function verifySourceToken(presented: string, stored: string | null | undefined)
 import os from "os";
 import { promises as fsp } from "fs";
 import { unsupportedRuleFieldUses } from "../dataFieldCatalog";
+import { rejectedRegexConditions } from "../realtimePipeline";
 import {
   parseMultipleSigmaYaml,
   convertSigmaToCorrelationRule,
@@ -2501,6 +2502,14 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       const d = validation.data as any;
       const bad = unsupportedRuleFieldUses(
         d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField);
+      const badRe = rejectedRegexConditions(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions);
+      if (badRe.length) {
+        return res.status(400).json({
+          error: "Rejected by the regex safety gate",
+          message: `${badRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")} — a rule with an unusable regex would never match.`,
+          rejectedRegex: badRe,
+        });
+      }
       if (bad.length) {
         return res.status(400).json({
           error: "Unsupported field/operator combination",
@@ -2566,6 +2575,14 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       const d = validation.data as any;
       const bad = unsupportedRuleFieldUses(
         d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy, d.uniqueField);
+      const badRe = rejectedRegexConditions(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions);
+      if (badRe.length) {
+        return res.status(400).json({
+          error: "Rejected by the regex safety gate",
+          message: `${badRe.map((r: { index: number; field: string; operator: string }) => `condition ${r.index} (${r.field} ${r.operator})`).join(", ")} — a rule with an unusable regex would never match.`,
+          rejectedRegex: badRe,
+        });
+      }
       if (bad.length) {
         return res.status(400).json({
           error: "Unsupported field/operator combination",

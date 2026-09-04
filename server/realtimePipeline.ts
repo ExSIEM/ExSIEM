@@ -36,7 +36,7 @@ import { wsManager } from "./websocket";
 import { isOtlpExportActive, exportAlert } from "./otlpExporter";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db, pool } from "./db";
-import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable } from "@shared/schema";
+import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable, securityAuditEvents } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
@@ -444,6 +444,15 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // path that actually runs, so the cap must live here too.
         // On `message` this runs against the message+raw surface (positive op).
         const rx = c.regex;
+        // Symmetrical with not_regex below: an absent compiled regex is an
+        // unusable condition, not a comparison that happened to fail. Made
+        // explicit so the two branches state the same rule rather than one
+        // relying on regexTest's falsiness.
+        if (!rx) {
+          plog.warn(`Correlation rule ${r.id}: regex on field "${field}" was REJECTED by the regex safety gate — the condition can never match`, { ruleId: r.id, field });
+          checks.push(() => false);
+          break;
+        }
         checks.push((log, lc) => {
           const s = isMsg ? (lc[SEARCHABLE_KEY] ?? String((log as any)[field] ?? ""))
                           : String(rawVal(log) ?? "");
@@ -466,6 +475,20 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // The asymmetry also made suppressions UNTESTABLE by reading them: the
         // pattern is right there beside the positive and looks like it applies.
         const rx = c.regex;
+        // A REJECTED pattern must not become a match for everything.
+        //
+        // safeRegex() returns undefined when the shape or execution-budget gate
+        // refuses a pattern. regexTest(undefined, …) is false, and this branch
+        // inverted that — so an enabled exclusion whose regex was refused matched
+        // the ENTIRE scoped stream (V89-003). A positive operator fails false
+        // naturally; a negation has to be told, or the safety gate turns into an
+        // alert storm. "The regex did not match" and "there is no regex" are
+        // different answers, and only the first may be inverted.
+        if (!rx) {
+          plog.warn(`Correlation rule ${r.id}: not_regex on field "${field}" was REJECTED by the regex safety gate — the condition can never match and the rule is effectively disabled until the pattern is fixed`, { ruleId: r.id, field });
+          checks.push(() => false);
+          break;
+        }
         checks.push((log, lc) => {
           const s = isMsg ? (lc[SEARCHABLE_KEY] ?? String((log as any)[field] ?? ""))
                           : negationValue(log, field);
@@ -1218,13 +1241,64 @@ async function refreshCorrelationRules(): Promise<void> {
       if (sc) compiled.sourceDiscriminator = sc.value;
       return compiled;
     });
+    // A rule the regex safety gate refuses can NEVER match — V89-003 makes both
+    // polarities fail closed, so it no longer alerts on everything, but it is now
+    // silently INERT while still listed as ENABLED. That reads to an
+    // administrator as coverage they do not have. Disable it where they can see
+    // it, record which condition is at fault, and drop it from this cycle.
+    //
+    // Read off the regexes the mapping ABOVE already compiled. Calling the
+    // standalone `rejectedRegexConditions` here instead — which is what this did
+    // first — re-runs safeRegex from scratch for every regex condition of every
+    // rule, INCLUDING its adversarial execution-budget probe, on a 120-second
+    // timer. Measured: 809 ms of blocked event loop per cold pass over 1,282
+    // rules, and a CI database seeds 3,846. It stalled the server periodically
+    // and took the 94-route walk from green to 87/94, in a rhythm that matched
+    // RULES_REFRESH_INTERVAL exactly. Same answer, no extra work — and the
+    // disable decision now reads the very object the matcher runs, so the two
+    // cannot disagree.
+    const unusableRules = nextRules.filter((r) => rejectedCompiledRegexConditions(r).length > 0);
+    if (unusableRules.length > 0) {
+      const ids = unusableRules.map((r) => r.id);
+      try {
+        await db.update(correlationRules)
+          .set({ isEnabled: false })
+          .where(inArray(correlationRules.id, ids));
+        for (const rule of unusableRules) {
+          const bad = rejectedCompiledRegexConditions(rule);
+          const where = bad.map((b) => `condition ${b.index} (${b.field} ${b.operator})`).join(", ");
+          plog.error(
+            `Correlation rule "${rule.name}" DISABLED: ${where} was refused by the regex safety gate, so the rule can never match`,
+            { ruleId: rule.id, tenantId: rule.tenantId, rejectedRegex: bad });
+          await db.insert(securityAuditEvents).values({
+            eventType: "correlation_rule_disabled",
+            severity: "high",
+            source: "detection_engine",
+            description: `Rule "${rule.name}" was disabled: ${where} was refused by the regex safety gate, so the rule could never match.`,
+            details: { ruleId: rule.id, ruleName: rule.name, reason: "rejected_regex", rejectedRegex: bad },
+            tenantId: rule.tenantId || null,
+            resourceType: "correlation_rule",
+            resourceId: rule.id,
+            outcome: "success",
+          });
+        }
+      } catch (e: any) {
+        // Best effort: the rules are dropped from this cycle either way, so a
+        // failed write costs visibility, not safety.
+        plog.warn(`Could not persist the disable for ${ids.length} unusable rule(s): ${e?.message ?? e}`);
+      }
+    }
+    const usableRules = unusableRules.length === 0
+      ? nextRules
+      : nextRules.filter((r) => !unusableRules.includes(r));
+
     // Rebuild the inverted index. Done together with compiledRules to keep
     // the two collections in lockstep — readers that capture compiledRules
     // and then read the index see consistent state because we swap both
     // references in adjacent statements (JS doesn't yield mid-statement).
     const nextBySource = new Map<string, CompiledRule[]>();
     const nextWithoutSource: CompiledRule[] = [];
-    for (const r of nextRules) {
+    for (const r of usableRules) {
       if (r.sourceDiscriminator) {
         if (!nextBySource.has(r.sourceDiscriminator)) nextBySource.set(r.sourceDiscriminator, []);
         nextBySource.get(r.sourceDiscriminator)!.push(r);
@@ -1238,7 +1312,7 @@ async function refreshCorrelationRules(): Promise<void> {
     // for the fields the haystack covers — see PREFILTER_COVERED_FIELDS.
     const nextPrefilter = new LiteralPrefilter<CompiledRule>();
     const nextAlways: CompiledRule[] = [];
-    for (const r of nextRules) {
+    for (const r of usableRules) {
       // A rule's required SET is an OR-group of literals of which at least one
       // must be present. Index the rule under each member; it becomes a
       // candidate when any member is found. Rules with no sound set (negation-
@@ -1257,7 +1331,7 @@ async function refreshCorrelationRules(): Promise<void> {
       if (arr) arr.push(r); else nextAlwaysByTenant.set(key, [r]);
     }
 
-    compiledRules = nextRules;
+    compiledRules = usableRules;
     rulesBySource = nextBySource;
     rulesWithoutSource = nextWithoutSource;
     rulePrefilter = nextPrefilter;
@@ -1266,7 +1340,7 @@ async function refreshCorrelationRules(): Promise<void> {
     rulesLastRefreshed = Date.now();
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.
-    if (nextRules.length > 0) rulesReady = true;
+    if (usableRules.length > 0) rulesReady = true;
   } catch (err) {
     const _e = err as any;
     plog.error(` Failed to refresh correlation rules: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });
@@ -1417,6 +1491,53 @@ export function withinExecutionBudget(re: RegExp, source: string): boolean {
  */
 export function _compileRuleRegexForTests(pattern: string): RegExp | undefined {
   return safeRegex(pattern);
+}
+
+/**
+ * Which regex conditions in a rule the safety gate refuses.
+ *
+ * The runtime now fails such a condition closed in both polarities (V89-003),
+ * so a rejected pattern can no longer alert on everything — but the rule still
+ * stores and lists as ENABLED while being unable to match, which is the same
+ * silent-inert state a catalogued-but-unsupported field used to have. Refuse it
+ * at the door instead, and say which condition is at fault.
+ */
+/**
+ * Which of a COMPILED rule's regex conditions the safety gate refused.
+ *
+ * The sibling below answers the same question for a rule being saved, by
+ * compiling its patterns. This one answers it for a rule the engine has already
+ * compiled, by reading the result — because the refresh runs on a 120-second
+ * timer over every enabled rule, and re-compiling there costs a measured 809 ms
+ * of blocked event loop per cold pass over 1,282 rules (a CI database seeds
+ * 3,846). It also cannot disagree with the matcher: this reads the very RegExp
+ * the matcher will run.
+ */
+export function rejectedCompiledRegexConditions(
+  rule: { conditions: ReadonlyArray<{ field: string; operator: string; regex?: RegExp }> },
+): { index: number; field: string; operator: string }[] {
+  const out: { index: number; field: string; operator: string }[] = [];
+  rule.conditions.forEach((c, index) => {
+    if ((c.operator === "regex" || c.operator === "not_regex") && !c.regex) {
+      out.push({ index, field: c.field, operator: c.operator });
+    }
+  });
+  return out;
+}
+
+export function rejectedRegexConditions(conditions: unknown): { index: number; field: string; operator: string }[] {
+  if (!Array.isArray(conditions)) return [];
+  const out: { index: number; field: string; operator: string }[] = [];
+  conditions.forEach((c: any, index: number) => {
+    const op = c?.operator;
+    if (op !== "regex" && op !== "not_regex") return;
+    const value = typeof c?.value === "string" ? c.value : "";
+    // Same gate the compiler uses, so the answer here and at runtime agree.
+    if (!value || safeRegex(value) === undefined) {
+      out.push({ index, field: String(c?.field ?? "message"), operator: String(op) });
+    }
+  });
+  return out;
 }
 
 function safeRegex(pattern: string): RegExp | undefined {
@@ -2397,8 +2518,12 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // which proves the non-match in O(n) and skips the regex — the blowup only ever occurs
     // while the engine exhaustively proves a NON-match. Same results, 10⁴× faster; the
     // regex shape is still left untouched.
-    case "regex":         return regexTest(cond.regex, posValue.length > 4096 ? posValue.slice(0, 4096) : posValue);
-    case "not_regex":     return !regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue);
+    case "regex":         return cond.regex ? regexTest(cond.regex, posValue.length > 4096 ? posValue.slice(0, 4096) : posValue) : false;
+    // An absent compiled regex means the safety gate refused the pattern. It is
+    // NOT "the value did not match", so it must not be inverted into a match —
+    // that turned a rejected exclusion into a hit on every event (V89-003). Both
+    // polarities answer false, and the compiled matcher above does the same.
+    case "not_regex":     return cond.regex ? !regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) : false;
     // Numeric ops read the resolved raw directly (matching compileRule's
     // `Number(rawVal(log))`), NOT the stringified value — an absent field must
     // be NaN (→ no match), not Number("")===0.

@@ -1408,12 +1408,18 @@ jobs:
         run: npx tsx tests/purple-team-coverage.test.ts
       - name: 'Tenant-switch authorization order (V88-001) — requireAdmin ran BEFORE the effective-role clamp on ~250 routes, admitting an MSSP home admin into a view-only customer tenant; the verdict is now order-independent'
         run: npx tsx tests/tenant-switch-authorization-order.test.ts
+      - name: 'Switched-session API key ceiling (V89-002) — a key minted inside a granted customer view stored the customer tenant against the owner id, and authentication rebuilt the owner HOME ADMIN role in that tenant; issuance now refuses and a key authenticates at its issued ceiling'
+        run: npx tsx tests/switched-session-api-key-ceiling.test.ts
       - name: 'Non-scalar field capability (V87-001/002) — 41 array + 8 object catalogue fields matched 0 rule conditions while the editor stored them enabled, and 2 catalogued fields were rejected by the search bar; all 49 still fail closed as entity keys'
         run: npx tsx tests/non-scalar-field-capability.test.ts
       - name: 'Structured negation resolution (V88-003) — an exclusion on a structured field read the flat column only, so not_equals/not_contains/not_regex all matched the very value they excluded; vendor labels still cannot suppress'
         run: npx tsx tests/structured-negation-resolution.test.ts
       - name: 'ExQL shortcut polarity (V88-002) — polarity was one boolean per FIELD, so `user:alice NOT user:bob` compiled to NOT IN (alice,bob) and returned nothing'
         run: npx tsx tests/exql-shortcut-polarity.test.ts
+      - name: 'ExQL shortcut negation coverage (V89-001) — the v88 repair reached 7 alias families; the other 18 emitted a POSITIVE operator under NOT, so `logs NOT app:nginx` returned exactly the nginx rows it excluded. Every alias is now declared and negated centrally, or refuses'
+        run: npx tsx tests/exql-shortcut-negation-coverage.test.ts
+      - name: 'Rejected not_regex fails closed (V89-003) — a pattern the ReDoS gate REFUSED compiled to undefined, and the negation inverted that into a match on every scoped event; both evaluators now answer false and an unusable rule cannot be saved or stay enabled'
+        run: npx tsx tests/rejected-regex-fails-closed.test.ts
       - name: 'Audit-trail tamper-evidence (AU-9 / PCI 10.5) — rewriting, deleting or back-dating a sealed audit event is detected, and recomputing the chain root does not help without the signing key'
         run: npx tsx tests/audit-tamper-evidence.test.ts
       - name: 'Audit sealer live wiring — the singleton really runs and the admin verify/seal routes really work in a booted server (source shape is not behaviour)'

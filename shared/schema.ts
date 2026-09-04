@@ -4387,6 +4387,22 @@ export const apiKeys = pgTable("api_keys", {
   keyHash: text("key_hash").notNull(),
   keyPrefix: text("key_prefix").notNull(),
   scopes: text("scopes").array().default([]),
+  // The role ceiling this key was ISSUED under — never re-derived at use.
+  //
+  // A key authenticates as its owner, and the module's ownership model assumed
+  // that meant "never more than the owner's role". That holds only while the
+  // key's tenant IS the owner's tenant. An MSSP grant breaks it: inside a
+  // switched customer view the caller's effective role is clamped to analyst,
+  // but the key was stored with the CUSTOMER's tenant and the OWNER's id, and
+  // authentication then rebuilt the role from the owner's home record — an
+  // administrator in a tenant the grant only ever allowed them to read
+  // (V89-002). The clamp was per-request; the credential outlived it.
+  //
+  // Recorded at issuance from the request's effective role and treated as an
+  // upper bound at authentication: the request gets min(owner's current role,
+  // this). NULL on keys minted before this column existed — see auth.ts, which
+  // infers the ceiling for those from whether the key's tenant is the owner's.
+  issuedRole: varchar("issued_role"),
   // Per-key source-IP allowlist (CIDR or plain IP). Empty/null = any source.
   allowedIps: text("allowed_ips").array().default([]),
   // Optional per-key request budget (requests/minute). null = tenant default.

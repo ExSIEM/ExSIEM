@@ -364,8 +364,12 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 > pipes including `search`, `where`, `stats`/`eventstats`, `dedup`, `sort`, `eval`,
 > `fields`, `head`/`limit`, `join`, `enrich`, and `ioclookup`, plus match operators
 > such as `contains`, `starts_with`, `ends_with`, `in`, `not_in`, `regex`, and
-> `not_regex`. Query the endpoint for the authoritative, versioned grammar rather
-> than duplicating it here so it never drifts from the engine.
+> `not_regex`. Prefixing any shortcut with `NOT` **excludes** rather than selects
+> (`logs NOT app:nginx last 1h`), including mixed forms such as
+> `app:nginx NOT app:apache`; `NOT tenant:` is refused, because that shortcut
+> picks a data source rather than comparing a value. Query the endpoint for the
+> authoritative, versioned grammar rather than duplicating it here so it never
+> drifts from the engine.
 
 ### Log ingestion & integration
 

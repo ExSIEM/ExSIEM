@@ -203,6 +203,24 @@ Practical guidance:
 If the API rejects your regex with `"unsafe or invalid regex pattern"`, simplify
 the pattern per the guidance above.
 
+### A refused pattern matches nothing — in both directions
+
+A refused pattern used to leave the condition with no compiled regex, and the
+runtime treated that as "did not match". For `regex` that is the safe answer by
+accident; for `not_regex` it was inverted into "matched", so an exclusion whose
+pattern had been refused fired on **every event in scope**. Three rules apply
+now:
+
+* Both evaluators answer **false** for an unusable regex, whatever the
+  operator's polarity. There is no shape in which a refused pattern produces a
+  hit.
+* **Save and update refuse the rule**, with HTTP 400 naming the condition index
+  and its field/operator (`rejectedRegex` in the response body). A rule that
+  could never match is not stored looking like coverage.
+* An **already-enabled** rule carrying one is **disabled when the engine loads
+  rules**, with a `correlation_rule_disabled` audit event naming the rule and
+  the offending condition. Fix the pattern and re-enable it.
+
 ---
 
 ## MITRE ATT&CK mapping

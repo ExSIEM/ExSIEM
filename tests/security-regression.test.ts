@@ -6264,8 +6264,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rp = stripComments(read("server/realtimePipeline.ts"));
   ok(/export function areRulesReady\(\)/.test(rp) && /export async function ensureRulesLoaded\(/.test(rp),
     "realtimePipeline.ts must expose areRulesReady() + ensureRulesLoaded() — F-001 fresh-install detection gate");
-  ok(/if \(nextRules\.length > 0\) rulesReady = true;/.test(rp),
-    "realtimePipeline.ts must latch rulesReady once ≥1 rule is loaded — F-001");
+  // Reads the set that was actually COMPILED, not the raw query result. V89-003
+  // drops rules whose regex the safety gate refused, so a refresh returning only
+  // unusable rules must not latch the node ready on rules it is not running.
+  ok(/if \(usableRules\.length > 0\) rulesReady = true;/.test(rp),
+    "realtimePipeline.ts must latch rulesReady once ≥1 USABLE rule is loaded — F-001");
+  ok(/compiledRules = usableRules;/.test(rp),
+    "…and the compiled set the latch refers to is the one the engine evaluates — F-001 / V89-003");
   const idx = stripComments(read("server/index.ts"));
   ok(/await ensureRulesLoaded\(\)/.test(idx),
     "index.ts must await ensureRulesLoaded() before binding syslog/netflow listeners — F-001");
