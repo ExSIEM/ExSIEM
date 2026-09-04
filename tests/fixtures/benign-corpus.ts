@@ -1892,7 +1892,7 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "npm-install-relative-path", bucket: "clean", why: "npm reporting a patched path under node_modules. The LFI rule now requires the traversal to sit inside a request PARAMETER, which build output does not have.",
     line: `<134>Aug 31 21:0{i}:00 build01 npm: added 41{i} packages, patched ../node_modules/.bin/tsc` },
 
-  // ── 2.1232.0 — mail authentication is a TXT query ─────────────────────
+  // ── 2.1233.0 — mail authentication is a TXT query ─────────────────────
   // `DNS Tunneling Indicator` carried a bare qtype=TXT / IN TXT branch at
   // threshold 1 and HIGH severity. All three of these fired it through the live
   // pipeline. Every mail server makes these lookups continuously, so the rule

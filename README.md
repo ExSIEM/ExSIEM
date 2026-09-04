@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1232.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,359 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1233.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,359 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -170,7 +170,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (v2.1232.0):** An unsigned DLL loaded into `lsass.exe` rendered, in full, as "C:\Windows\System32\lsass.exe" — the loaded module reached neither the message nor a field, and the event was graded `info`. A Sysmon network connection likewise named the process and never where it went.
+> **Latest (2.1233.0):** A TXT lookup is how mail authentication works, not evidence of a tunnel. `DNS Tunneling Indicator` fired at HIGH on every DMARC, SPF and DKIM query; the record type now only counts alongside a long encoded label, in the lane that already required both. Three beaconing rules became two: one advertised interval analysis the engine never performed, another waited for a log line to say the word "beacon". The survivor counts distinct internal hosts per external destination — how far it spread, not just that it happened. `Proxy Tunneling / CONNECT Method` alerted on every proxied request that was not port 443.
+
+> **2.1232.0**: An unsigned DLL loaded into `lsass.exe` rendered, in full, as "C:\Windows\System32\lsass.exe" — the loaded module reached neither the message nor a field, and the event was graded `info`. A Sysmon network connection likewise named the process and never where it went.
 
 > **2.1231.0**: Two canonical columns were holding something else. `fields.outcome` — which answers "did this succeed or fail" — carried lifecycle states across nine parsers, so `outcome=failure` silently skipped every unresolved finding. And 35 sites filed the MACHINE NAME in `source`, the product column 22 shipped rules read, giving every endpoint its own source.
 

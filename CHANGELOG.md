@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1233.0] - 2026-09-04
+
+### Fixed
+
+- **`DNS Tunneling Indicator` fired at HIGH severity on routine mail authentication.** The rule matched a bare `qtype=TXT` or `IN TXT` query at threshold 1. DMARC, SPF and DKIM records all live in TXT, so every mail server tripped it continuously — confirmed against the live pipeline. The record type is only evidence beside a long encoded label, and that conjunction was already a separate rule, so the coverage moved to `DNS Tunneling over TXT/NULL Records - Long Encoded Label`, which now reads BIND's `query: <label>. … IN TXT` format as well as the key-value and JSON ones. Chunked exfiltration still fires; `_dmarc.example.com IN TXT` no longer does. The unambiguous tool evidence (iodine, dnscat2, dns2tcp) stays.
+- **`Beaconing Behavior Detected` reported interval analysis it never ran.** It shipped `ruleLogic.pattern: "periodic"`, which the detection pipeline does not read — so it counted ten events per source and described them to the analyst as periodic. The key is not inert: the rule-preview screen compiles it as a regular expression, so preview and production disagreed about the same rule. Retired into `C2 Beacon - Repeated Connections To Suspicious Host`, which is better built, with its one distinct signal merged in — connections to Metasploit and Cobalt Strike listener ports, now matching the `DPT=` spelling firewalls actually write. Ports 8080 and 8443 were dropped from that list; they are the corporate proxy and alt-HTTPS.
+- **`C2 Beaconing — Periodic Outbound Connections` waited for a log to say "beacon".** No firewall, proxy or netflow record uses that word — only a product that has already decided. Rewritten and renamed `C2 Beaconing — Multiple Internal Hosts To One External Host`, counting distinct internal sources per external destination: the alert now carries the blast radius rather than a restatement of its own title. Existing installations migrate automatically.
+- **`Proxy Tunneling / CONNECT Method` alerted on ordinary proxied traffic.** Every HTTPS request through a proxy is a CONNECT, and the rule excluded only ports 443 and 8443 — so a request to an internal service on 8080 raised a medium every time. The ordinary web and proxy ports are now excluded; SSH, Tor-style and other tunnel ports still fire.
+- **The rule-reachability audit could not see presence conditions.** It skipped every negated condition, so a rule requiring its grouping field to be populated was reported as impossible to satisfy while firing normally on real traffic.
+
+### Notes
+
+- Detection efficacy 1,162 of 1,162 scenarios. False-positive rate 0.00%. Alert multiplicity 1.42, down from 1.43, with coverage up from 1,058 to 1,064 detections. 689 rules proven against real vendor lines, none noisy.
+
 ## [2.1232.0] - 2026-09-04
 
 ### Fixed

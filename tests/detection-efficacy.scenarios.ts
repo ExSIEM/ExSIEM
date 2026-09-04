@@ -1612,7 +1612,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1190", desc: "Traversal to /etc/passwd inside a request parameter", line: "<14>Aug 31 17:00:04 web01 nginx: GET /view.php?file=../../../../etc/passwd HTTP/1.1 200 4120" },
   { technique: "T1190", desc: "php://filter wrapper reading source through an include parameter", line: "<14>Aug 31 17:00:05 web01 nginx: GET /index.php?page=php://filter/convert.base64-encode/resource=config HTTP/1.1 200" },
 
-  // ── 2.1232.0 — DNS tunnelling and C2 beaconing ────────────────────────
+  // ── 2.1233.0 — DNS tunnelling and C2 beaconing ────────────────────────
   // The record type stopped being sufficient on its own, so the long-label
   // conjunction has to carry BIND's spelling as well as the key-value and JSON
   // ones. Each of these is a format a real resolver emits, not an invention.
