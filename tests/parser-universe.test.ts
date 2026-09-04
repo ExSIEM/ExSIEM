@@ -4685,7 +4685,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 408;    // may only grow
+  const FIXED_FLOOR = 413;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10334,6 +10334,84 @@ const covered = new Set<string>();
     ok(hits.length >= 4,
       `3dt: the source scan actually ran (${hits.length} \`source: x ?? "y"\` sites seen)`);
   }
+}
+
+// ── 3du. Two more Sysmon events whose subject was not the actor ─────────────
+// The earlier pass through this parser established the argument — "the object
+// acted upon is the detection, and only the actor was kept" — and fixed the
+// registry, DNS, pipe and file-create events. Two were missed, and both are
+// events where the actor is a signed Microsoft binary doing nothing unusual.
+{
+  const sx = (eid: string, data: string) =>
+    parseLogLine("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>"
+      + `<System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>${eid}</EventID>`
+      + "<Computer>WKS-SYSMON-15</Computer></System><EventData>" + data + "</EventData></Event>");
+
+  // EventID 7 (ImageLoad). The loaded MODULE is the subject: an unsigned
+  // C:\Users\Public\evil.dll inside lsass.exe rendered, in full, as
+  // "C:\Windows\System32\lsass.exe".
+  const load = sx("7",
+    "<Data Name='UtcTime'>2026-06-30 14:45:00.100</Data>"
+    + "<Data Name='Image'>C:\\Windows\\System32\\lsass.exe</Data>"
+    + "<Data Name='ImageLoaded'>C:\\Users\\Public\\evil.dll</Data>"
+    + "<Data Name='Signed'>false</Data>"
+    + "<Data Name='Hashes'>SHA256=c1d2e3f4a5b60718293a4b5c6d7e8f90c1d2e3f4a5b60718293a4b5c6d7e8f90</Data>");
+  ok(/evil\.dll/.test(String(load?.message)),
+    `3du: an image load names the module that was loaded (got ${JSON.stringify(load?.message)})`);
+  ok(/signed=false/.test(String(load?.message)),
+    `3du: …and that it was unsigned (got ${JSON.stringify(load?.message)})`);
+  ok((load as any)?.fields?.targetObject === "C:\\Users\\Public\\evil.dll",
+    `3du: …as a column too (got ${JSON.stringify((load as any)?.fields?.targetObject)})`);
+  ok(load?.level === "warn",
+    `3du: an unsigned module inside a process is not level info (got ${load?.level})`);
+  // …and the ordinary case stays ordinary, or the level says nothing.
+  const signedLoad = sx("7",
+    "<Data Name='Image'>C:\\Windows\\System32\\lsass.exe</Data>"
+    + "<Data Name='ImageLoaded'>C:\\Windows\\System32\\amsi.dll</Data>"
+    + "<Data Name='Signed'>true</Data>");
+  ok(signedLoad?.level === "info",
+    `3du: …while a signed module load stays info (got ${signedLoad?.level})`);
+
+  // EventID 3 (NetworkConnect). The PEER is the subject, and it reached the
+  // typed columns but never the message — which 1412 of the 1440 shipped rule
+  // conditions read.
+  const net = sx("3",
+    "<Data Name='Image'>C:\\Users\\Public\\svchost.exe</Data>"
+    + "<Data Name='DestinationIp'>203.0.113.45</Data>"
+    + "<Data Name='DestinationPort'>443</Data>"
+    + "<Data Name='Protocol'>tcp</Data><Data Name='Initiated'>true</Data>");
+  ok(/203\.0\.113\.45:443/.test(String(net?.message)),
+    `3du: a network connection names where it went (got ${JSON.stringify(net?.message)})`);
+  ok(net?.protocol === "tcp",
+    `3du: …and the transport reaches its column (got ${JSON.stringify(net?.protocol)})`);
+  ok(net?.destinationIp === "203.0.113.45" && net?.sourceIp === undefined,
+    `3du: …with the peer as the destination and no invented source ` +
+    `(got src=${net?.sourceIp} dst=${net?.destinationIp})`);
+
+  // A registry write to an autorun location is persistence; one anywhere else
+  // in the hive usually is not, and the level must still tell them apart.
+  const runKey = sx("13",
+    "<Data Name='Image'>C:\\Windows\\System32\\reg.exe</Data>"
+    + "<Data Name='TargetObject'>HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater</Data>"
+    + "<Data Name='Details'>C:\\ProgramData\\updater.exe</Data>");
+  ok(runKey?.level === "warn",
+    `3du: a write to an autorun key is not level info (got ${runKey?.level})`);
+  const plainKey = sx("13",
+    "<Data Name='Image'>C:\\a.exe</Data>"
+    + "<Data Name='TargetObject'>HKLM\\SOFTWARE\\Acme\\Settings\\Theme</Data>"
+    + "<Data Name='Details'>dark</Data>");
+  ok(plainKey?.level === "info",
+    `3du: …while an ordinary registry write stays info (got ${plainKey?.level})`);
+  // The JSON sibling of this parser graded both of these correctly all along —
+  // same product, same event, two shapes. Pin that they now agree.
+  const jsonLoad = parseLogLine(JSON.stringify({
+    EventID: 13, Channel: "Microsoft-Windows-Sysmon/Operational", Computer: "WKS-SYSMON-15",
+    Image: "C:\\Windows\\System32\\reg.exe",
+    TargetObject: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater",
+    Details: "C:\\ProgramData\\updater.exe", UtcTime: "2026-06-30 14:45:00.100" }));
+  ok(jsonLoad?.level === runKey?.level,
+    `3du: the two Sysmon shapes grade the same event alike ` +
+    `(json=${jsonLoad?.level} xml=${runKey?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
