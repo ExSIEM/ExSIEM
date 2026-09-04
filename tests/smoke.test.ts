@@ -657,8 +657,20 @@ async function testExQL() {
   // User
   assert(hasFilter("user:root last 1h", "user", "=", "root"), "user: shortcut");
   assert(hasFilter("user:admin last 1h", "user", "=", "admin"), "user: shortcut (admin)");
-  // MITRE
-  assert(hasFilter("mitre:T1059 last 1h", "message", "contains", "T1059"), "mitre:T shortcut");
+  // MITRE. `mitre:T1059` used to fire TWO branches — the technique column AND a
+  // message search — for one token, an expansion nobody asked for and one with no
+  // correct negation, so each mitre token now resolves to exactly one predicate:
+  // a technique (T…) against mitreTechnique, a tactic (TA…) against the message.
+  // On the logs source that is the same query it always was — buildCondition maps
+  // mitreTechnique to a message ILIKE, since security_logs has no such column —
+  // which is the property this line was protecting.
+  assert(hasFilter("mitre:T1059 last 1h", "mitreTechnique", "contains", "T1059"), "mitre:T shortcut");
+  assert(parse("mitre:T1059 last 1h").filters.length === 1, "mitre:T emits ONE predicate, not an AND of two");
+  assert(hasFilter("mitre:TA0001 last 1h", "message", "contains", "TA0001"), "mitre:TA shortcut (tactic)");
+  assert(hasFilter("ttp:T1078 last 1h", "mitreTechnique", "contains", "T1078"), "ttp: shortcut");
+  // And the NOT form of each excludes rather than selects (V89-001).
+  assert(hasFilter("NOT mitre:T1059 last 1h", "mitreTechnique", "not_contains", "T1059"), "NOT mitre:T excludes");
+  assert(hasFilter("NOT app:nginx last 1h", "source", "not_contains", "nginx"), "NOT app: excludes");
   // Category
   assert(hasFilter("cat:auth last 1h", "category", "contains", "auth"), "cat: shortcut");
   assert(hasFilter("category:malware last 1h", "category", "contains", "malware"), "category: shortcut");
