@@ -510,7 +510,23 @@ export const RULES_PACK13: SeedRule[] = [
       // directions fit only because the signature check folded into the
       // provenance branch instead of being spelled twice; the shape gate caps a
       // condition at 500 characters.
-      { field: "message", operator: "regex", value: "(?i)((gitlab-ci|Jenkinsfile|workflows|azure-pipelin|buildspec|circleci)[^\\n]{0,60}(modif|chang|updat|commit|push)|(build|pipeline|artifact)[^\\n]{0,30}(tamper|unsigned)|curl[^\\n]{0,50}\\|\\s{0,4}(ba)?sh\\b[^\\n]{0,160}(jenkins|gitlab|circleci|\\brunner|\\bpipeline\\b)|(jenkins|gitlab|circleci|\\brunner|\\bpipeline\\b)[^\\n]{0,60}curl[^\\n]{0,50}\\|\\s{0,4}(ba)?sh\\b|self-?hosted[\\s_-]?runner[^\\n]{0,30}(unregist|unknown|new)|(cosign|in-toto|SLSA|provenance|signature)[^\\n]{0,30}(fail|invalid|missing|mismatch))" },
+      // A BARE `signature` DOES NOT BELONG IN A SUPPLY-CHAIN RULE. The last
+      // branch read `(cosign|in-toto|SLSA|provenance|signature)…(fail|invalid|
+      // missing|mismatch)`, and the four named tools are unambiguous while the
+      // fifth token is not: "signature" appears in a signature-verification
+      // failure from every domain there is. Probed through the live pipeline, a
+      // SAML line — `SAML response signature validation failed for issuer …` —
+      // raised this CRITICAL supply-chain alert, and DKIM, TLS, IPS feed updates
+      // and driver signing all read the same way. A critical alert whose title
+      // says "build pipeline tampering" on an identity-provider event sends the
+      // responder to the wrong system.
+      //
+      // Nothing is lost by removing it. Package, GPG, npm and Authenticode
+      // signature failures belong to 'Package Signature or Integrity
+      // Verification Failed', which reads the specific vocabulary of each
+      // (NO_PUBKEY, EINTEGRITY, Authenticode) instead of the bare word;
+      // sigstore joins the named-tool list in its place.
+      { field: "message", operator: "regex", value: "(?i)((gitlab-ci|Jenkinsfile|workflows|azure-pipelin|buildspec|circleci)[^\\n]{0,60}(modif|chang|updat|commit|push)|(build|pipeline|artifact)[^\\n]{0,30}(tamper|unsigned)|curl[^\\n]{0,50}\\|\\s{0,4}(ba)?sh\\b[^\\n]{0,160}(jenkins|gitlab|circleci|\\brunner|\\bpipeline\\b)|(jenkins|gitlab|circleci|\\brunner|\\bpipeline\\b)[^\\n]{0,60}curl[^\\n]{0,50}\\|\\s{0,4}(ba)?sh\\b|self-?hosted[\\s_-]?runner[^\\n]{0,30}(unregist|unknown|new)|(cosign|in-toto|SLSA|sigstore|provenance)[^\\n]{0,30}(fail|invalid|missing|mismatch))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

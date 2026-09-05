@@ -483,21 +483,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1210"],
   },
   {
-    name: "XML Signature Wrapping Attack",
-    description: "Detects XML signature wrapping attacks targeting SAML or other XML-based authentication.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(XML.*signature.*wrapping.*attack|XSW.*attack.*SAML|signature.*wrap.*XML.*auth|SAML.*XSW.*detect|XML.*signature.*bypass.*wrap)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "XML Signature Wrapping (XSW) Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1606.002"],
-  },
-  {
     name: "Active Directory Object Attribute Tampering",
     description: "Detects unauthorized modification of sensitive AD object attributes (msDS-AllowedToActOnBehalfOfOtherIdentity).",
     ruleType: "pattern_match",

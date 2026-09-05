@@ -695,10 +695,30 @@ export const RULES_PACK03: SeedRule[] = [
   // ── Zero Trust / Identity ─────────────────────────────────────────────────
   {
     name: "Passwordless Authentication Bypass Attempt",
-    description: "Detects attempts to bypass passwordless authentication (FIDO2, WebAuthn) by manipulating challenge-response flows.",
+    description:
+      "What a WebAuthn relying party actually writes when a passkey assertion does not add up: a signature counter that failed to advance (the spec's own cloned-authenticator signal), an rpIdHash that does not match, an origin outside the allowed list, or a challenge presented twice. Absorbed 'Passkey/FIDO2 Bypass Attempt', which covered the same technique with the same shape of prose.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fido2.*replay|webauthn.*bypass|passkey.*manipulation|authenticator.*assertion.*forged|fido.*challenge.*reuse)" },
+      // WHAT THIS REPLACED, AND WHY IT DETECTED NOTHING. The rule shipped as
+      // `fido2.*replay|webauthn.*bypass|passkey.*manipulation|authenticator.*
+      // assertion.*forged|fido.*challenge.*reuse` — five prose chains, each
+      // waiting for an authentication server to name the attack in English and
+      // in that word order. Probed against five real WebAuthn rejection lines,
+      // it matched none of them, and neither did its duplicate.
+      //
+      // What a relying party DOES write is the mechanism. The signature counter
+      // is the strongest of these and is not a heuristic: WebAuthn requires the
+      // authenticator to increment it on every assertion, so a value that fails
+      // to advance is the specification's own evidence that the credential has
+      // been cloned. rpIdHash and origin checks are what fail when an
+      // adversary-in-the-middle proxy relays an assertion from a lookalike
+      // domain, which is the phishing case passkeys exist to defeat.
+      //
+      // `user verification failed` is deliberately NOT here. That line is what a
+      // fingerprint reader writes when a finger is at the wrong angle, dozens of
+      // times a day per office, and it would have made this rule unreadable in
+      // exactly the environments that deploy passkeys.
+      { field: "message", operator: "regex", value: "(?i)((signature[\\s_-]?counter|signCount)[^\\n]{0,60}(not[\\s_-]?greater|did[\\s_-]?not[\\s_-]?increase|regress|decreas|replay|clon)|clon(e|ed|ing)[^\\n]{0,30}(authenticator|passkey|credential)|rpIdHash[^\\n]{0,40}(mismatch|did[\\s_-]?not[\\s_-]?match|invalid|unexpected)|(webauthn|fido2?|passkey|relying[\\s_-]?party)[^\\n]{0,60}(origin[^\\n]{0,60}(mismatch|not[\\s_-]?(among|allowed)|invalid|unexpected)|challenge[^\\n]{0,30}(mismatch|reuse|replay|already[\\s_-]?used)|\\bbypass|downgrade|\\bclon))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

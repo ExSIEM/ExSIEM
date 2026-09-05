@@ -1253,7 +1253,21 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects a software package installing despite a failed signature, checksum or publisher-certificate check — apt/GPG NO_PUBKEY, npm EINTEGRITY, or an Authenticode failure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(signature\\s+verification\\s+fail|The following signatures couldn'?t be verified|NO_PUBKEY|GPG error[^\\n]{0,80}(NO_PUBKEY|\\binvalid|\\bexpired)|integrity check(sum)? fail|\\bEINTEGRITY|sha512 integrity[^\\n]{0,40}fail|package[^\\n]{0,40}(\\bhash|\\bchecksum|\\bdigest)[^\\n]{0,20}mismatch|publisher\\s+certificate\\s+(\\bchanged|\\bmismatch|\\buntrusted)|Authenticode[^\\n]{0,30}(\\bfail|\\binvalid|\\buntrusted))" },
+      // `signature verification failed` IS NOT A PACKAGE EVENT ON ITS OWN. That
+      // phrase was the rule's first branch, unqualified, at HIGH severity — and
+      // it is the sentence emitted by every subsystem that checks a signature.
+      // A DKIM failure raised this rule, which was found while watching a
+      // different gate's output: forwarded mail breaks DKIM constantly, so this
+      // fired on ordinary mail flow, and TLS peer certificates, SAML assertions
+      // and JWTs all read the same way.
+      //
+      // The phrase now needs a package manager, package, installer or repository
+      // beside it — in either direction, because apt writes the tool first and a
+      // mirror error writes the noun after. Every specific branch is untouched:
+      // apt's own wording, NO_PUBKEY, dnf's `GPG check FAILED`, npm's
+      // EINTEGRITY, Authenticode and publisher-certificate changes never needed
+      // qualifying, because none of them is ambiguous about what it is checking.
+      { field: "message", operator: "regex", value: "(?i)((apt|dpkg|\\brpm\\b|yum|dnf|npm|package|installer|repositor)[^\\n]{0,50}signature\\s+verification\\s+fail|signature\\s+verification\\s+fail[^\\n]{0,50}(package|repositor)|following signatures couldn'?t be verified|NO_PUBKEY|GPG (error[^\\n]{0,60}(\\binvalid|\\bexpired)|check FAILED)|integrity check(sum)? fail|\\bEINTEGRITY|package[^\\n]{0,40}(\\bhash|\\bchecksum|\\bdigest)[^\\n]{0,20}mismatch|publisher\\s+certificate\\s+(\\bchanged|\\bmismatch|\\buntrusted)|Authenticode[^\\n]{0,30}(\\bfail|\\binvalid|\\buntrusted))" },
     ],
     ruleLogic: { threshold: 1, groupBy: "hostname" },
     timeWindowMinutes: 15,

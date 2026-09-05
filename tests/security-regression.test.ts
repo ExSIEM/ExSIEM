@@ -18020,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 637;
+  const CEILING = 634;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18499,6 +18499,134 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     const hit = firesOn(line);
     ok(hit.includes("NTDS.dit Active Directory Database Theft"),
       `862: ${why} still fires the theft rule  [${hit.join(", ") || "NOTHING"}]`);
+  }
+}
+
+// ── 863. Identity-attack rules must read the protocol, not the verdict ─────
+{
+  // Three rules covered SAML assertion forgery (T1606.002) and two covered
+  // FIDO2/WebAuthn bypass (T1556). The prose ones detected nothing, and one
+  // well-built rule was firing far outside its own subject.
+  //
+  //   `XML Signature Wrapping Attack` asked for `XML.*signature.*wrapping.*
+  //   attack` — four tokens in order across unbounded bridges — while the rule
+  //   beside it already carried `XML[\s_-]?signature[\s_-]?wrapping` bounded. On
+  //   a real SimpleSAMLphp line reporting two Signature elements in one
+  //   assertion, the survivor fired and this one did not.
+  //
+  //   The two FIDO2 rules matched NOTHING between them across five real
+  //   WebAuthn rejections. Both waited for an authentication server to name the
+  //   attack in English.
+  //
+  //   `Software Build Pipeline Tampering` matched a bare `signature` beside a
+  //   failure word, so `SAML response signature validation failed` raised a
+  //   CRITICAL supply-chain alert — sending a responder to the build system for
+  //   an identity-provider event. DKIM, TLS, IPS feeds and driver signing all
+  //   read the same way.
+  const idFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const lenses: { name: string; pos: RegExp[]; neg: RegExp[] }[] = [];
+  for (const f of idFiles) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = nocomments(read(f));
+    for (const m of src.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = src.lastIndexOf("{", m.index!);
+      if (start < 0) continue;
+      const nextName = src.indexOf('name: "', m.index! + 5);
+      const block = src.slice(start, nextName < 0 ? src.length : nextName);
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of block.matchAll(/field: "message", operator: "(not_)?regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] ? neg : pos).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate owns anything that will not compile */ }
+      }
+      if (pos.length) lenses.push({ name: JSON.parse('"' + m[1] + '"') as string, pos, neg });
+    }
+  }
+  ok(lenses.length > 500, `863: the rule library was actually read  [${lenses.length} rules]`);
+  const firesOn = (line: string) =>
+    lenses.filter((l) => l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line))).map((l) => l.name);
+
+  // WebAuthn: the mechanism a relying party actually writes. All five of these
+  // matched NOTHING before the rewrite. Asserted BY NAME — "something fired"
+  // would pass on a library where an unrelated rule happens to catch the line.
+  const FIDO = "Passwordless Authentication Bypass Attempt";
+  for (const [line, why] of [
+    ["Response signature counter 41 was not greater than stored counter 97 for credential rk-9f2 user bob@corp.com", "a signature counter that failed to advance — the spec's own cloned-authenticator evidence"],
+    ["assertion rejected - rpIdHash did not match expected relying party corp.example", "an rpIdHash mismatch"],
+    ["webauthn: origin https://corp-example.attacker.tld is not among the allowed origins for this relying party", "an origin outside the allowed list, which is the AiTM phishing case passkeys exist to defeat"],
+    ["webauthn: challenge mismatch - presented challenge already used for session s-4412", "a challenge presented twice"],
+    ["fido2: cloned authenticator suspected for credential rk-9f2, signCount regression observed", "an explicit cloned-authenticator finding"],
+  ] as const) {
+    ok(firesOn(line).includes(FIDO),
+      `863: ${why} fires the passwordless-bypass rule  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+  // …and ordinary passkey use does not. The user-verification line is the one
+  // deliberately left out of the pattern: a fingerprint at the wrong angle is
+  // not an attack, and it happens dozens of times a day per office.
+  for (const [line, why] of [
+    ["webauthn: authentication succeeded for bob@corp.com credential rk-771 signCount 98", "a successful passkey sign-in"],
+    ["webauthn: registration completed for new passkey rk-880 user carol@corp.com", "enrolling a new passkey"],
+    ["webauthn: user verification failed, fingerprint not recognised - user retrying", "a fingerprint that did not read"],
+  ] as const) {
+    ok(!firesOn(line).includes(FIDO), `863: …and not on ${why}  [${firesOn(line).join(", ") || "silent"}]`);
+  }
+
+  // SAML: the XSW line the retired rule could not match, caught by the lane
+  // that took it over — so the retirement moved coverage rather than losing it.
+  const XSW = "Assertion contains 2 Signature elements; XML signature wrapping detected in SAMLResponse";
+  ok(firesOn(XSW).includes("SAML Response Manipulation"),
+    `863: XML signature wrapping is caught by the lane that absorbed the retired rule  [${firesOn(XSW).join(", ") || "NOTHING"}]`);
+  // The two SAML lanes must not both fire on one event. They divide by evidence
+  // — attack tooling and certificate theft on one side, what the service
+  // provider sees on the other — not by both matching the words "golden SAML".
+  const GOLDEN = "golden SAML token forged with stolen ADFS signing certificate for user admin@corp.example";
+  const samlHits = firesOn(GOLDEN).filter((n) => n === "Golden SAML Attack Detected" || n === "SAML Response Manipulation");
+  ok(samlHits.length === 1 && samlHits[0] === "Golden SAML Attack Detected",
+    `863: a Golden SAML line raises ONE critical, from the tooling lane  [${samlHits.join(" + ") || "NOTHING"}]`);
+
+  // The build-pipeline rule stays inside its own subject. Each of these is a
+  // signature failure from a different domain; none is supply-chain tampering.
+  const BUILD = "Software Build Pipeline Tampering";
+  for (const [line, why] of [
+    ["SAML response signature validation failed for issuer https://sso.corp.example/idp entityID=sp-payments", "a SAML signature failure — the line that actually raised it"],
+    ["DKIM signature verification failed for message from partner.example", "a DKIM failure"],
+    ["IPS signature update failure: feed unreachable", "an IPS feed that could not update"],
+    ["Driver signature enforcement disabled on WKS-4412", "driver signing on a workstation"],
+  ] as const) {
+    ok(!firesOn(line).includes(BUILD), `863: build-pipeline tampering is not raised by ${why}  [${firesOn(line).join(", ") || "silent"}]`);
+  }
+  // The SAME defect class, one rule over: `Package Signature or Integrity
+  // Verification Failed` matched a bare `signature verification failed` at
+  // HIGH. Found while reading this gate's own output on an unrelated mutation —
+  // the DKIM decoy came back carrying it. Forwarded mail breaks DKIM
+  // constantly, so that rule was firing on ordinary mail flow.
+  const PKG = "Package Signature or Integrity Verification Failed";
+  for (const [line, why] of [
+    ["DKIM signature verification failed for message from partner.example", "a DKIM failure on forwarded mail"],
+    ["TLS handshake: certificate signature verification failed for peer 10.0.0.9", "a TLS peer certificate"],
+    ["SAML response signature validation failed for issuer https://sso.corp.example/idp", "a SAML assertion"],
+    ["JWT signature verification failed for token issued by auth01", "a JWT"],
+  ] as const) {
+    ok(!firesOn(line).includes(PKG), `863: a package-signature alert is not raised by ${why}  [${firesOn(line).join(", ") || "silent"}]`);
+  }
+  for (const [line, why] of [
+    ["apt-get: signature verification failed for repository deb.corp.example stable", "apt naming the tool first"],
+    ["signature verification failed for package mirror mirror.corp.example", "a mirror error naming the noun after"],
+    ["W: The following signatures couldn't be verified: NO_PUBKEY 1234ABCD", "apt's own wording"],
+    ["npm ERR! code EINTEGRITY sha512 integrity check failed", "npm's integrity check"],
+    ["dnf: GPG check FAILED for package httpd-2.4.57", "dnf's GPG check"],
+  ] as const) {
+    ok(firesOn(line).includes(PKG), `863: …and still fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+
+  // …and it still fires on the attestation failures it exists for.
+  for (const [line, why] of [
+    ["cosign verify failed for image registry.corp/app:1.2.3 - signature invalid", "a cosign verification failure"],
+    ["SLSA provenance missing for artifact build-4412", "missing SLSA provenance"],
+  ] as const) {
+    ok(firesOn(line).includes(BUILD), `863: …and still fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
   }
 }
 

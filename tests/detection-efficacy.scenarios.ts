@@ -1642,4 +1642,20 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1003.003", desc: "ntdsutil IFM, the built-in Active Directory extraction path", line: "<134>Sep  4 11:00:01 dc01 sysmon: Process Create CommandLine: ntdsutil \"ac i ntds\" \"ifm\" \"create full C:\\temp\\x\" q q" },
   { technique: "T1003.003", desc: "esentutl copying the live ntds.dit through VSS", line: "<134>Sep  4 11:00:02 dc01 sysmon: Process Create CommandLine: esentutl.exe /y /vss C:\\Windows\\NTDS\\ntds.dit /d C:\\temp\\ntds.dit" },
   { technique: "T1003.003", desc: "ntds.dit copied out of a shadow-copy device path", line: "<134>Sep  4 11:00:03 dc01 sysmon: Process Create CommandLine: copy \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1\\Windows\\NTDS\\ntds.dit C:\\temp\\" },
+
+  // ── 2.1237.0 — identity attacks and two GCP criticals ─────────────────
+  // WebAuthn: five real relying-party rejections. Before this release the two
+  // FIDO2 rules in the library matched NONE of them between them.
+  { technique: "T1556", desc: "WebAuthn signature counter failed to advance — the spec's cloned-authenticator signal", line: "<134>Sep  5 09:00:06 auth01 webauthn: Response signature counter 41 was not greater than stored counter 97 for credential rk-9f2 user bob@corp.com" },
+  { technique: "T1556", desc: "WebAuthn assertion rejected on rpIdHash mismatch", line: "<134>Sep  5 09:00:07 auth01 webauthn: assertion rejected - rpIdHash did not match expected relying party corp.example" },
+  { technique: "T1556", desc: "WebAuthn origin outside the allowed list — the AiTM phishing case", line: "<134>Sep  5 09:00:08 auth01 webauthn: origin https://corp-example.attacker.tld is not among the allowed origins for this relying party" },
+  { technique: "T1556", desc: "WebAuthn challenge presented twice", line: "<134>Sep  5 09:00:09 auth01 webauthn: challenge mismatch - presented challenge already used for session s-4412" },
+  { technique: "T1556", desc: "Cloned FIDO2 authenticator reported with signCount regression", line: "<134>Sep  5 09:00:10 auth01 fido2: cloned authenticator suspected for credential rk-9f2, signCount regression observed" },
+  // SAML: the XSW line the retired rule could not match.
+  { technique: "T1606.002", desc: "Two Signature elements in one assertion — XML signature wrapping", line: "<134>Sep  5 09:00:02 idp01 simplesamlphp: Assertion contains 2 Signature elements; XML signature wrapping detected in SAMLResponse" },
+  { technique: "T1606.002", desc: "SAML response signature validation failure at the service provider", line: "<134>Sep  5 09:00:01 idp01 shibboleth: SAML response signature validation failed for issuer https://sso.corp.example/idp entityID=sp-payments" },
+  // Two GCP criticals that were UNTESTED purely for want of a scenario: probed
+  // against real Cloud Audit JSON, both rules fire correctly today.
+  { technique: "T1485", desc: "GCP KMS crypto key version destroyed — permanent data loss", line: "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"serviceName\": \"cloudkms.googleapis.com\", \"methodName\": \"DestroyCryptoKeyVersion\", \"authenticationInfo\": {\"principalEmail\": \"mallory@corp.com\"}, \"resourceName\": \"projects/p1/locations/us/keyRings/kr/cryptoKeys/k1/cryptoKeyVersions/3\", \"requestMetadata\": {\"callerIp\": \"45.9.148.99\"}}, \"resource\": {\"type\": \"cloudkms_cryptokeyversion\"}, \"severity\": \"NOTICE\"}" },
+  { technique: "T1485", desc: "GCP project deletion initiated, removing every resource in it", line: "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"serviceName\": \"cloudresourcemanager.googleapis.com\", \"methodName\": \"DeleteProject\", \"authenticationInfo\": {\"principalEmail\": \"mallory@corp.com\"}, \"resourceName\": \"projects/prod-payments\", \"requestMetadata\": {\"callerIp\": \"45.9.148.99\"}}, \"resource\": {\"type\": \"project\"}, \"severity\": \"NOTICE\"}" },
 ];

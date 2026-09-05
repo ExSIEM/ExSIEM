@@ -694,21 +694,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1557"],
   },
   {
-    name: "Passkey/FIDO2 Bypass Attempt",
-    description: "Detects attempts to bypass FIDO2 passkey authentication through downgrade attacks or protocol weaknesses.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FIDO2.*bypass.*attempt|passkey.*downgrade.*attack|WebAuthn.*bypass|FIDO2.*token.*clone.*attempt|passkey.*phishing.*AiTM|WebAuthn.*credential.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "FIDO2/Passkey Authentication Bypass Attempt",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1556"],
-  },
-  {
     name: "Browser-in-the-Browser (BitB) Attack",
     description: "Detects Browser-in-the-Browser attacks that create fake browser windows to steal credentials from users.",
     ruleType: "pattern_match",

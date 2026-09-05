@@ -1933,4 +1933,27 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep  4 12:0{i}:04 dc0{i} ntbackup: system state backup includes C:\\Windows\\NTDS\\ntds.dit and SYSVOL` },
   { id: "perfmon-ntds-db-size", bucket: "clean", why: "A health record stating the database size. Naming ntds.dit is not stealing it.",
     line: `<134>Sep  4 12:0{i}:05 dc0{i} perfmon: NTDS database ntds.dit size 41{i}MB free space 18% checkpoint depth ok` },
+
+  // ── 2.1237.0 — passkeys in normal use, and signatures from other domains ──
+  { id: "webauthn-signin-success", bucket: "clean", why: "A passkey sign-in that worked. The signature counter advancing is the normal case; only a counter that FAILS to advance is evidence, and that is what the rule now reads.",
+    line: `<134>Sep  5 13:0{i}:00 auth0{i} webauthn: authentication succeeded for user{i}@corp.com credential rk-77{i} signCount 9{i}` },
+  { id: "webauthn-user-verification-retry", bucket: "clean", why: "A fingerprint at the wrong angle. This line was deliberately left out of the passwordless rule: it happens dozens of times a day per office, and matching it would make the rule unreadable in exactly the places that deploy passkeys.",
+    line: `<134>Sep  5 13:0{i}:01 auth0{i} webauthn: user verification failed, fingerprint not recognised - user{i} retrying` },
+  { id: "passkey-enrollment", bucket: "clean", why: "Enrolling a new passkey. Registration is not authentication, and attestation being verified is the good outcome.",
+    line: `<134>Sep  5 13:0{i}:02 auth0{i} fido2: security key enrolled for user{i}@corp.com, attestation verified` },
+  { id: "saml-validated-ok", bucket: "clean", why: "A SAML response that validated. The manipulation rule reads validation FAILURE, not the word SAML.",
+    line: `<134>Sep  5 13:0{i}:03 idp0{i} shibboleth: SAML response validated successfully for sp-payments issuer https://sso.corp.example/idp` },
+  { id: "dkim-signature-fail-forwarded", bucket: "clean", why: "A DKIM failure on forwarded mail, which happens constantly. It was raising a HIGH package-signature alert and a CRITICAL build-pipeline alert; both rules matched a bare `signature ... fail` from any domain at all.",
+    line: `<134>Sep  5 13:0{i}:04 mail0{i} opendkim: DKIM signature verification failed for message from partner{i}.example` },
+  { id: "tls-peer-cert-signature-fail", bucket: "clean", why: "A TLS peer certificate failing signature validation — a connectivity problem, not a tampered software package.",
+    line: `<134>Sep  5 13:0{i}:05 lb0{i} haproxy: TLS handshake: certificate signature verification failed for peer 10.0.0.{i}` },
+  // POLICY, not clean. The point of this decoy is that "signature" here means a
+  // DETECTION rule, not a cryptographic one — so neither the package-signature
+  // rule nor the build-pipeline rule may claim it. But a sensor whose content
+  // feed has gone stale is a detection-coverage gap, and 'IPS/IDS Signature
+  // Update Failure' exists to say so at medium severity, in a category the
+  // library itself calls Policy Violation. Filing this clean would assert that
+  // nothing may fire, which is not what anyone wants from a blind sensor.
+  { id: "ips-signature-feed-update-fail", bucket: "policy", why: "An IDS/IPS content feed that could not update. 'Signature' here means a detection rule, not a cryptographic one, so the package and build-pipeline rules must stay silent — while the sensor-health rule reporting it is a policy decision.",
+    line: `<134>Sep  5 13:0{i}:06 ids0{i} suricata: IPS signature update failure: feed unreachable, retrying in 30m` },
 ];

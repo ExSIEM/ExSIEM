@@ -1928,6 +1928,24 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // `copy` first — passed it while matching the survivor.
   "NTDS.dit Extraction Attempt": "NTDS.dit Active Directory Database Theft",
 
+  // Its entire subject was already covered, and covered better, by the rule it
+  // maps to: 'SAML Response Manipulation' carries `XML[\s_-]?signature[\s_-]?
+  // wrapping` and `\bXSW\b[^\n]{0,24}attack` as bounded branches, while this
+  // rule asked for `XML.*signature.*wrapping.*attack` — four tokens in that
+  // order across unbounded bridges. Probed with a real SimpleSAMLphp line
+  // reporting two Signature elements in one assertion, the survivor fired and
+  // this rule did not. Same technique (T1606.002), same severity, same category.
+  "XML Signature Wrapping Attack": "SAML Response Manipulation",
+
+  // The FIDO2 pair: two rules, same technique (T1556), both written as prose
+  // chains, both UNTESTED, neither able to match a real WebAuthn rejection.
+  // Probed against a signature-counter regression, an rpIdHash mismatch, an
+  // origin outside the allowed list, a reused challenge and an explicit
+  // cloned-authenticator line, the two of them matched nothing between them.
+  // The survivor is rewritten on those mechanisms; this one's distinct terms
+  // (clone, downgrade) were merged into it rather than retired with it.
+  "Passkey/FIDO2 Bypass Attempt": "Passwordless Authentication Bypass Attempt",
+
   // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
   // survivor is the best-built of them: two ANDed conditions, cloud-agnostic
   // (it catches an Azure NSG "any source" rule the AWS-specific ones miss), and

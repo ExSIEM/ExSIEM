@@ -659,7 +659,20 @@ export const RULES_PACK06: SeedRule[] = [
       // "signature validation failed", "assertion is not signed" -- never the phrase
       // "SAML assertion tamper". Signature-wrapping (XSW) is the named technique and
       // Golden SAML the named attack; both appear verbatim in vendor detections.
-      { field: "message", operator: "regex", value: "(?i)(golden[\\s_-]?SAML|SAMLResponse[^\\n]{0,120}(unsigned|signature[^\\n]{0,30}(invalid|fail|missing|not[\\s_-]?verified))|(assertion|SAMLResponse|Response)[^\\n]{0,60}signature[^\\n]{0,40}(validation[\\s_-]?fail|verification[\\s_-]?fail|invalid|mismatch|missing)|XML[\\s_-]?signature[\\s_-]?wrapping|\\bXSW\\b[^\\n]{0,24}attack|assertion[^\\n]{0,40}(not[\\s_-]?signed|replay(ed)?)|issuer[^\\n]{0,40}(mismatch|untrusted)[^\\n]{0,40}saml)" },
+      // `golden[\\s_-]?SAML` was removed from this lane, because the rule right
+      // beside it in this same pack is named 'Golden SAML Attack Detected' and
+      // matches the same token. Any line saying "golden SAML" raised TWO
+      // criticals on the same technique (T1606.002) — one titled for a forged
+      // ADFS token, one for assertion manipulation — describing a single event
+      // to the responder twice.
+      //
+      // The lanes now divide by evidence rather than by wording: the other rule
+      // reads the ATTACK TOOLING and certificate theft (ADFSDump, AADInternals,
+      // Update-MgDomain, token-signing-cert export), this one reads what the
+      // SERVICE PROVIDER sees when a forged or wrapped assertion arrives —
+      // signature validation failure, an unsigned assertion, XML signature
+      // wrapping, a replayed assertion, an untrusted issuer.
+      { field: "message", operator: "regex", value: "(?i)(SAMLResponse[^\\n]{0,120}(unsigned|signature[^\\n]{0,30}(invalid|fail|missing|not[\\s_-]?verified))|(assertion|SAMLResponse|Response)[^\\n]{0,60}signature[^\\n]{0,40}(validation[\\s_-]?fail|verification[\\s_-]?fail|invalid|mismatch|missing)|XML[\\s_-]?signature[\\s_-]?wrapping|\\bXSW\\b[^\\n]{0,24}attack|assertion[^\\n]{0,40}(not[\\s_-]?signed|replay(ed)?)|issuer[^\\n]{0,40}(mismatch|untrusted)[^\\n]{0,40}saml)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
