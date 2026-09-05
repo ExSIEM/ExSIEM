@@ -290,6 +290,30 @@ if (!cluster.isPrimary) {
       await db.execute(sql`DELETE FROM tenants WHERE id = ${t}`);
     }
 
+    console.log("\n=== EX84-004: one transport policy, obeyed by every GeoIP path ===");
+    {
+      // Behavioural: with no GEOIP_* env set, policy must refuse the call.
+      const policy: any = await import("../server/geoProviderPolicy.ts");
+      ok(policy.publicGeoFallbackEnabled() === false,
+        "the public fallback is OFF by default — no local MaxMind means no geo, not a plaintext lookup");
+      ok(policy.publicGeoUrl("8.8.8.8", "status,country") === null,
+        "…so a caller asking for a URL is told there isn't one, rather than getting an http:// one");
+
+      // No path may reach the provider except through the policy. This is the
+      // assertion that would have caught the original defect: the switch existed
+      // and two of the three call sites simply did not consult it.
+      const callers = ["server/alertEnrichmentPipeline.ts", "server/ipReputationEngine.ts", "server/routes.ts"];
+      for (const f of callers) {
+        const src = decomment(read(f));
+        ok(/publicGeoUrl\(/.test(src), `${f.split("/").pop()} builds its GeoIP URL through the shared policy`);
+        ok(!/fetch\(\s*[`"']https?:\/\/ip-api\.com/.test(src),
+          `…and has no hard-coded ip-api.com fetch of its own`);
+      }
+      const rep = decomment(read("server/ipReputationEngine.ts"));
+      ok(!/process\.env\.GEOIP_PUBLIC_FALLBACK/.test(rep),
+        "the reputation engine no longer re-reads the env var behind the policy's back");
+    }
+
     console.log("\n=== EX84-002: reported as a live CI regression, already fixed ===");
     {
       const vf = read("tests/verdict-fidelity.test.ts");

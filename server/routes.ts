@@ -242,6 +242,7 @@ import { loadAllCollectors, loadCollectorById, createCollector, updateCollector,
 import * as maxmind from './maxmindService';
 import { applySecurityMiddleware } from './securityHardening';
 import { isPublicRoutableIp, nonPublicReason } from './ipScope';
+import { publicGeoUrl } from './geoProviderPolicy';
 import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport, ReportDataUnavailable, clampPromptField } from './reportGenerator';
@@ -23330,13 +23331,14 @@ ${briefCtx}
       const nonPublic = nonPublicReason(ip);
       const isPrivate = nonPublic !== null;
       if (!geo && !isPrivate) try {
-        // http, not https: ip-api.com's free tier serves /json over plain HTTP
-        // only — the https form 403s and this fallback never worked (see
-        // ipReputationEngine / alertEnrichmentPipeline, same deliberate choice).
-        // Plaintext is the second reason an internal address must never reach
-        // it: the query itself is observable on the wire.
-        const gr = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
-        if (gr.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
+        // Transport policy is centralised in geoProviderPolicy and defaults OFF:
+        // ip-api.com's free tier is HTTP-only, and this route used to call it
+        // regardless of the off switch the reputation engine honoured. Plaintext
+        // is also the second reason an internal address must never reach it —
+        // the query itself is observable on the wire.
+        const geoUrl = publicGeoUrl(ip, "status,country,countryCode,region,city,isp,org,as,proxy,hosting");
+        const gr = geoUrl ? await fetch(geoUrl, { signal: AbortSignal.timeout(3000) }) : null;
+        if (gr?.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
       } catch { /* geo unavailable */ }
       const ioc = iocHits.rows[0] as any; const aRow2 = alertHits.rows[0] as any;
       res.json({ ip, isPrivate, geo, iocMatch: ioc ? { severity: ioc.severity, tags: ioc.tags, lastSeen: ioc.last_seen } : null, recentAlerts: { count: parseInt(aRow2?.cnt ?? 0), lastSeen: aRow2?.last_seen }, recentLogs: (recentLogs.rows as any[]).slice(0,5).map((r: any) => ({ timestamp: r.timestamp, level: r.level, category: r.category, source: r.source, messageSnippet: String(r.message ?? "").slice(0,120) })), enrichedAt: new Date() });

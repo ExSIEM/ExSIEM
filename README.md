@@ -152,6 +152,15 @@ Then open `http://localhost:5000`, register the first admin at `/register` (loca
 network only, by design), and follow **[First Steps After Install](#first-steps-after-install)**
 to point a syslog source at port 5514 and watch detections fire.
 
+IP geolocation comes from a locally synced MaxMind database, which never leaves
+your host. The public ip-api.com fallback is **off by default**: its free tier is
+HTTP-only, and the country/ISP fields it returns feed threat scoring — so anyone
+on the network path could both read the lookups and steer analyst prioritisation
+by rewriting the answers. Without it, an IP the local database cannot place simply
+has no geo data. Turn it on with `GEOIP_PUBLIC_FALLBACK=on`, or point
+`GEOIP_PROVIDER_URL` at a TLS provider — see
+**[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
+
 More: **[full Ubuntu / multi-node install](#install-on-ubuntu)** (manager/ingest/DB
 roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 **[Benchmarks](BENCHMARKS.md)** · **[Become a design partner](docs/DESIGN-PARTNERS.md)** ·
