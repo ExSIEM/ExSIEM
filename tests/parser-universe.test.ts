@@ -45,7 +45,7 @@ import { parseLogLine } from "../server/logParsers";
 import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseClarotyDragosSyslog } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall";
-import { normalizeOutcomeFields, _extractDetectionFields } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq } from "../server/parsers/common";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4685,7 +4685,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 425;    // may only grow
+  const FIXED_FLOOR = 426;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10586,6 +10586,108 @@ const covered = new Set<string>();
     uri: "/login.php?id=1' OR '1'='1", status_code: 200, _path: "http" }));
   ok(String((zeek as any)?.fields?.requestUrl ?? "").includes("OR '1'='1"),
     `3dw: the corpus record's payload survives (got ${JSON.stringify((zeek as any)?.fields?.requestUrl)})`);
+}
+
+// ── 3dx. The same cut, in the text parsers' own copies ──────────────────────
+// 3dv and 3dw fixed the SHARED extractor. Sixty-two extraction sites across the
+// text parsers had their own copy of the pattern —
+// `line.match(/\bpolicy=([^\s,]+)/)` — which is correct for a bare value and
+// wrong for every quoted one. A vendor quotes precisely when the value has a
+// space, so it failed exactly on the records that needed it, and it failed in
+// the worst way: the capture kept the OPENING QUOTE and stopped inside the
+// string, giving `"Internet_Access`. Not a shortened value — a different one,
+// matching no policy that exists, and rendering as an unterminated quote.
+//
+// Found by MUTATION rather than by reading the corpus: the corpus simply had no
+// quoted example for most of these parsers, so a sweep over it proved nothing.
+// Each text record's unquoted `key=value` was re-emitted as `key="value with a
+// space"` — the same fact, spelled the way the vendor spells it when the value
+// needs quoting — and the full value must still survive.
+{
+  // The helper itself, so a parser migrated tomorrow inherits the contract.
+  ok(_kvq('a=1 policy="Internet_Access Full" b=2', "policy") === "Internet_Access Full",
+    `3dx: a quoted value is taken whole (got ${JSON.stringify(_kvq('a=1 policy="Internet_Access Full" b=2', "policy"))})`);
+  ok(_kvq("a=1 policy=Internet_Access b=2", "policy") === "Internet_Access",
+    `3dx: …a bare one still ends at whitespace (got ${JSON.stringify(_kvq("a=1 policy=Internet_Access b=2", "policy"))})`);
+  ok(_kvq("a=1 policy='Two Words' b=2", "policy") === "Two Words",
+    `3dx: …single quotes count too (got ${JSON.stringify(_kvq("a=1 policy='Two Words' b=2", "policy"))})`);
+  ok(_kvq('GROUP="CORP SSL"', "group", "GROUP") === "CORP SSL",
+    `3dx: …and a key spelled more than one way is one call`);
+  ok(_kvq("a=1 b=2", "policy") === undefined,
+    `3dx: …an absent key stays absent`);
+  // A bare value must not run past the next pair — that is the failure mode the
+  // no-whitespace class existed to prevent, and it still must not happen.
+  ok(_kvq("policy=Allow_All action=block src=10.0.0.1", "policy") === "Allow_All",
+    `3dx: …and a bare value never swallows the next pair`);
+
+  // End to end, on records the mutation probe demonstrated. Each is a real
+  // corpus line with one value quoted, which is how the vendor writes it when
+  // the value contains a space.
+  const cases: Array<[string, string, string]> = [
+    ["azure firewall collection",
+     'azfw-hub AzureFirewall rule_collection="Coll One" rule="Deny RDP" action=Deny src_ip=10.0.1.5 dst_ip=10.0.2.9 port=3389 protocol=TCP',
+     "Deny RDP"],
+    ["egnyte path",
+     '2026-07-21T10:30:31Z egnyte-cloud egnyte-audit: user=jdoe@example.com action=SHARE_LINK path="/Shared/Finance Reports" file=Q4_Results.xlsx ip=203.0.113.5',
+     "/Shared/Finance Reports"],
+    ["gitleaks rule",
+     'gitleaks: rule="aws access key id" file=deploy/terraform/prod.tfvars commit=9f3c1b2d secret=REDACTED author=jmalik repo=acme/payments-infra',
+     "aws access key id"],
+    ["onelogin app",
+     'Jul 21 12:10:33 sso01 onelogin: event_type=user_locked_out user_name=jdoe ipaddr=203.0.113.40 app_name="Workday Financials" notes=x',
+     "Workday Financials"],
+    ["anyconnect group",
+     'cisco-anyconnect: VPN_session_started user=jsmith GROUP="CORP SSL" src=10.130.140.150 action=connect duration=0',
+     "CORP SSL"],
+    ["avast file",
+     'Jul 22 10:08:22 ep-01 avast: threat=Win32:Malware-gen file="C:\\Users\\jdoe\\My Documents\\down.exe" action=quarantine hostname=WIN-EP-01 user=jdoe',
+     "My Documents"],
+    ["checkpoint message",
+     'cp-vpn checkpoint-vpn product=VPN-1 user=jdoe client_ip=203.0.113.5 method=IKEv2 message="IKE success phase 2" encryption=AES',
+     "IKE success phase 2"],
+    ["harfanglab process",
+     'Jul 21 14:06:00 hlab01 harfanglab-agent: hostname=WS01 alert_id=HFL-2024-00812 type=MaliciousProcess process="Program Files\\x.exe" severity=high',
+     "Program Files"],
+    ["broadcom msg id",
+     '2026-07-21T08:50:44Z ses-cloud broadcom-email: msg_id="SYM 99821" sender=phish@evil-sender.example recipient=cfo@example.com verdict=MALWARE threat=Emotet action=DELETE policy=Inbound_Security',
+     "SYM 99821"],
+  ];
+  for (const [name, line, want] of cases) {
+    const r: any = parseLogLine(line);
+    const blob = String(r?.message ?? "") + " " + JSON.stringify(r?.fields ?? {})
+      + " " + [r?.user, r?.hostname, r?.application, r?.action].join(" ");
+    ok(blob.includes(want),
+      `3dx: ${name} — the quoted value survives (want ${JSON.stringify(want)}, msg=${JSON.stringify(String(r?.message).slice(0, 120))})`);
+    ok(!/=\"[^\"]*$/.test(String(r?.message ?? "")),
+      `3dx: ${name} — …and the message has no unterminated quote (got ${JSON.stringify(String(r?.message).slice(0, 120))})`);
+  }
+
+  // The class, read from source. Only sixteen of the migrated parsers are
+  // reached by a corpus record, so the behavioural cases above cannot see the
+  // rest — reverting one of the migrated files left this gate GREEN, which is
+  // the same hole 3dv hit. The pattern itself is the defect: for a key whose
+  // value routinely contains a space, a capture class that forbids whitespace
+  // is wrong however the surrounding regex is spelled.
+  {
+    const dir = path.join(process.cwd(), "server/parsers");
+    // Keys migrated to _kvq. A numeric-id capture (`rule=(\d+)`) is NOT here:
+    // its value domain is real and a quoted multi-word form is not a vendor
+    // shape for it.
+    const KEYS = "rule_name|policy|task_type|file|rule|policy_name|rule_collection"
+      + "|GROUP|group|url|ruleName|urlPath|messageID|msg_id|path|fileType|app_name"
+      + "|process|alert_rule";
+    const NOWS = "(?:\\\\S\\+|\\[\\^\"?\\\\s,?\\]\\+|\\[\\^\",\\\\s\\]\\+)";
+    const PAT = new RegExp(`/(?:\\\\b)?(?:\\(\\?:)?(?:${KEYS})(?:\\|[\\w.-]+)*\\)?=\"?\\(${NOWS}\\)`);
+    const hits: string[] = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".ts") || f === "common.ts") continue;
+      const src = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
+      src.forEach((l, i) => { if (PAT.test(l)) hits.push(`${f}:${i + 1} ${l.trim().slice(0, 90)}`); });
+    }
+    ok(hits.length === 0,
+      `3dx: no parser re-implements the no-whitespace capture for a space-bearing key ` +
+      `(${hits.slice(0, 4).join(" | ")})`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

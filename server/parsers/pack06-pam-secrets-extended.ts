@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, extractHostname, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser } from "./common";
+import { _kvq, NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, extractHostname, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser } from "./common";
 
 
 // ── Batch 136 — PAM/Secrets Extended (HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA) ──
@@ -302,7 +302,7 @@ export function parseFortiSIEMSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const incidentId = line.match(/incident_id=(\S+)/i)?.[1];
-  const ruleName = line.match(/rule_name=(\S+)/i)?.[1];
+  const ruleName = _kvq(line, "rule_name");
   const level = /error|fail|incident/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
   return {
     timestamp: ts, source: "fortisiem", level, category: "siem",
@@ -412,7 +412,7 @@ export function parseMicrosoftIntuneSyslog(line: string): NormalizedLog | null {
   const host = extractHostname(line);
   const deviceId = line.match(/device_id=(\S+)/i)?.[1];
   const complianceState = line.match(/compliance_state=(\S+)/i)?.[1];
-  const policyName = line.match(/policy_name=(\S+)/i)?.[1];
+  const policyName = _kvq(line, "policy_name");
   const level = /error|fail|noncompliant/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
   return {
     timestamp: ts, source: "microsoft-intune", level, category: "mdm",
@@ -2012,8 +2012,8 @@ export function parseKubeArmorSyslog(line: string): NormalizedLog | null {
   const host = extractHostname(line);
   const ns = line.match(/namespace=(\S+)/i)?.[1];
   const pod = line.match(/pod=(\S+)/i)?.[1];
-  const process = line.match(/process=(\S+)/i)?.[1];
-  const file = line.match(/file=(\S+)/i)?.[1];
+  const process = _kvq(line, "process");
+  const file = _kvq(line, "file");
   const action = line.match(/action=(\w+)/i)?.[1];
   const severity = line.match(/severity=(\d+)/i)?.[1];
   const level = action === "Block" || Number(severity) >= 5 ? "error" : action === "Audit" ? "warn" : "info";
@@ -2126,7 +2126,7 @@ export function parseHarfangLabSyslog(line: string): NormalizedLog | null {
   const hostname = line.match(/hostname=(\S+)/i)?.[1];
   const alertId = line.match(/alert_id=(HFL-\S+)/i)?.[1];
   const type = line.match(/type=(\S+)/i)?.[1];
-  const process = line.match(/process=(\S+)/i)?.[1];
+  const process = _kvq(line, "process");
   const hash = line.match(/hash=([0-9a-f]{8,})/i)?.[1];
   const severity = line.match(/severity=(\w+)/i)?.[1];
   const level = severity === "critical" ? "error" : severity === "high" ? "warn" : "info";
@@ -2188,7 +2188,7 @@ export function parseCiscoSecureEndpointSyslog(line: string): NormalizedLog | nu
   const host = extractHostname(line);
   const hostname = line.match(/hostname=(\S+)/i)?.[1];
   const event = line.match(/event=(\S+)/i)?.[1];
-  const file = line.match(/file=(\S+)/i)?.[1];
+  const file = _kvq(line, "file");
   const sha256 = line.match(/sha256=([0-9a-f]{8,})/i)?.[1];
   const disposition = line.match(/disposition=(\w+)/i)?.[1];
   const level = disposition === "Malicious" ? "error" : disposition === "Unknown" ? "warn" : "info";
@@ -2399,7 +2399,7 @@ export function parseObserviumSyslog(line: string): NormalizedLog | null {
   const device = line.match(/device=(\S+)/i)?.[1];
   const entityType = line.match(/entity_type=(\S+)/i)?.[1];
   const entityDescr = line.match(/entity_descr=(\S+)/i)?.[1];
-  const alertRule = line.match(/alert_rule=(\S+)/i)?.[1];
+  const alertRule = _kvq(line, "alert_rule");
   const state = line.match(/state=(\w+)/i)?.[1];
   const level = state === "FAIL" ? "error" : state === "WARN" ? "warn" : "info";
   return {
@@ -2796,7 +2796,7 @@ export function parseMicrosoftNPSSyslog(line: string): NormalizedLog | null {
   const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const nasIp = line.match(/nas_ip=([\d.]+)/i)?.[1];
-  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const result = line.match(/result=([\w\-]+)/i)?.[1];
   const lvl = result === "Access-Reject" ? "warn" : "info";
   return {
@@ -2861,7 +2861,7 @@ export function parseDockerScoutSyslog(line: string): NormalizedLog | null {
   const cveCount = line.match(/cve_count=(\d+)/i)?.[1];
   const critCount = line.match(/critical_count=(\d+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
-  const policy = line.match(/policy=([\w]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const lvl = (critCount && parseInt(critCount, 10) > 0) ? "error" : (cveCount && parseInt(cveCount, 10) > 0) ? "warn" : "info";
   return {
     timestamp: ts, source: "docker-scout", level: lvl, category: "container-security",
@@ -3192,7 +3192,7 @@ export function parseKumaSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:kuma[.\-]dp|kuma[.\-]cp|kuma[.\-]control[.\-]plane|kuma[.\-]ingress)\b/i.test(line)) return null;
   if (!/\b(?:policy=KUM-|kuma_alert=|mesh=|kuma_version=|action=ALLOW|action=DENY|dataplane=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const mesh = line.match(/mesh=([\w.\-]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
@@ -3260,7 +3260,7 @@ export function parseCiliumSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:cilium[.\-]agent|cilium[.\-]operator|cilium[.\-]node|cilium[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:policy=CIL-|cilium_alert=|endpoint_id=|cilium_version=|action=ALLOW|action=DENY|verdict=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
   const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
   const port = line.match(/port=(\d+)/i)?.[1];
@@ -3325,7 +3325,7 @@ export function parseFalcoSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:falco[.\-]runtime|falco[.\-]agent|falco[.\-]engine|falco[.\-]daemonset)\b/i.test(line)) return null;
   if (!/\b(?:rule=FAL-|falco_alert=|proc_name=|falco_version=|priority=WARNING|priority=CRITICAL|container_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const rule = line.match(/rule=([\w.\-]+)/i)?.[1];
+  const rule = _kvq(line, "rule");
   const priority = line.match(/priority=([\w]+)/i)?.[1];
   const procName = line.match(/proc_name=([\w.\-]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
@@ -3346,7 +3346,7 @@ export function parseSysdigEnterpriseSyslog(line: string): NormalizedLog | null 
   if (!/\b(?:sysdig[.\-]agent|sysdig[.\-]backend|sysdig[.\-]collector|sysdig[.\-]monitor)\b/i.test(line)) return null;
   if (!/\b(?:policy=SDG-|sysdig_alert=|container=|sysdig_version=|syscall=|proc=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const proc = line.match(/proc=([\w.\-]+)/i)?.[1];
   const user = line.match(/user=([\w.\-@]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3410,7 +3410,7 @@ export function parseZeebeSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:zeebe[.\-]broker|zeebe[.\-]gateway|zeebe[.\-]node|camunda[.\-]zeebe)\b/i.test(line)) return null;
   if (!/\b(?:process=ZBE-|zeebe_alert=|instance_key=|zeebe_version=|job_type=|partition=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const process = line.match(/process=([\w.\-]+)/i)?.[1];
+  const process = _kvq(line, "process");
   const jobType = line.match(/job_type=([\w.\-]+)/i)?.[1];
   const instanceKey = line.match(/instance_key=(\d+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
@@ -3430,7 +3430,7 @@ export function parseCamundaBPMSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:camunda[.\-]engine|camunda[.\-]server|camunda[.\-]bpm|camunda[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:process=CBP-|camunda_alert=|task=|camunda_version=|assignee=|duration_ms=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const process = line.match(/process=([\w.\-]+)/i)?.[1];
+  const process = _kvq(line, "process");
   const task = line.match(/task=([\w.\-]+)/i)?.[1];
   const assignee = line.match(/assignee=([\w.\-@]+)/i)?.[1];
   const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];

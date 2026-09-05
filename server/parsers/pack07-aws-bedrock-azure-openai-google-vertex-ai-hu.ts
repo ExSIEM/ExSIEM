@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _isJsonDoc, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, _isJsonDoc, _kvq, safeIp, safePort, safeProto, safeUser } from "./common";
 
 
 // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
@@ -494,7 +494,7 @@ export function parseBetterUptimeSyslog(line: string): NormalizedLog | null {
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
   const monitorId = line.match(/monitor_id=(BUT-\S+)/)?.[1] ?? line.match(/monitor_id=(\S+)/)?.[1];
   const monitorName = line.match(/monitor_name=(\S+)/)?.[1] ?? "unknown";
-  const url = line.match(/url=(\S+)/)?.[1];
+  const url = _kvq(line, "url");
   const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
   const incidentId = line.match(/incident_id=(INC-\S+)/)?.[1];
   const acked = line.match(/acknowledged=(\S+)/)?.[1];
@@ -600,7 +600,7 @@ export function parseAppgateSyslog(line: string): NormalizedLog | null {
   const srcIp = line.match(/src_ip=(\S+)/)?.[1];
   const entitlement = line.match(/entitlement=(\S+)/)?.[1];
   const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
-  const policy = line.match(/policy=(\S+)/)?.[1];
+  const policy = _kvq(line, "policy");
   const deviceId = line.match(/device_id=(AG-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
   const level = /denied/i.test(action) ? "warn" : "info";
   return {
@@ -715,7 +715,7 @@ export function parseFleetDMSyslog(line: string): NormalizedLog | null {
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
   const hostId = line.match(/host_id=(FDM-\S+)/)?.[1] ?? line.match(/host_id=(\S+)/)?.[1];
   const hostname = line.match(/hostname=(\S+)/)?.[1];
-  const policy = line.match(/policy_name=(\S+)/)?.[1] ?? "unknown";
+  const policy = _kvq(line, "policy_name") ?? "unknown";
   const result = line.match(/policy_result=(\S+)/)?.[1] ?? "unknown";
   const platform = line.match(/platform=(\S+)/)?.[1];
   const level = /fail/i.test(result) ? "warn" : "info";
@@ -793,7 +793,7 @@ export function parseMaaS360Syslog(line: string): NormalizedLog | null {
   const deviceName = line.match(/device_name=(\S+)/)?.[1];
   const user = line.match(/user=(\S+)/)?.[1];
   const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
-  const policy = line.match(/policy=(\S+)/)?.[1];
+  const policy = _kvq(line, "policy");
   const severity = line.match(/severity=(\S+)/)?.[1];
   const level = /high|critical|wipe/i.test(line) ? "warn" : "info";
   return {
@@ -922,7 +922,7 @@ export function parseBrakemanSyslog(line: string): NormalizedLog | null {
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
   const app = line.match(/app=(\S+)/)?.[1] ?? "unknown";
   const warningType = line.match(/warning_type=(\S+)/)?.[1];
-  const file = line.match(/file=(\S+)/)?.[1];
+  const file = _kvq(line, "file");
   const lineNum = line.match(/line=(\d+)/)?.[1];
   const confidence = line.match(/confidence=(\S+)/)?.[1];
   const checkName = line.match(/check_name=(\S+)/)?.[1];
@@ -1044,7 +1044,7 @@ export function parseChainguardEnforceSyslog(line: string): NormalizedLog | null
   if (!/\b(?:chainguard_alert=|policy=require|status=VIOLATION|status=PASS|reason=unsigned|reason=unverified|chainguard_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
   const cluster = line.match(/cluster=(\S+)/)?.[1] ?? "unknown";
-  const policy = line.match(/policy=(\S+)/)?.[1] ?? "unknown";
+  const policy = _kvq(line, "policy") ?? "unknown";
   const image = line.match(/image=(\S+)/)?.[1];
   const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
   const reason = line.match(/reason=(\S+)/)?.[1];
@@ -1454,7 +1454,7 @@ export function parseStyraDASSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:styra[.\-]das|styra[.\-]opa|open[.\-]policy[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:decision_id=SDA-|result=deny|result=allow|styra_alert=|opa_policy=|opa_decision=|reason=missing_role)\b/i.test(line)) return null;
   const decisionId = line.match(/\bdecision_id=([^\s,]+)/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const system = line.match(/\bsystem=([^\s,]+)/i)?.[1];
   const user = line.match(/\binput_user=([^\s,]+)/i)?.[1];
   const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
@@ -1479,7 +1479,7 @@ export function parseCloudCustodianSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:cloud[.\-]custodian|c7n[.\-]policy|custodian[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:violation=|c7n_action=|policy=s3|policy=ec2|policy=iam|policy=vpc|resource=arn:|custodian_alert=)\b/i.test(line)) return null;
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
   const violation = line.match(/\bviolation=([^\s,]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
@@ -1792,7 +1792,7 @@ export function parseBroadcomEmailSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:broadcom[.\-]email|symantec[.\-]email|symantec[.\-]messaging)\b/i.test(line)) return null;
   if (!/\b(?:msg_id=SYM-|verdict=MALWARE|verdict=SPAM|action=DELETE|action=QUARANTINE|broadcom_email=|symantec_email=)\b/i.test(line)) return null;
-  const msgId = line.match(/\bmsg_id=([^\s,]+)/i)?.[1];
+  const msgId = _kvq(line, "msg_id");
   const sender = line.match(/\bsender=([^\s,]+)/i)?.[1];
   const recipient = line.match(/\brecipient=([^\s,]+)/i)?.[1];
   const verdict = line.match(/\bverdict=([^\s,]+)/i)?.[1];
@@ -1928,7 +1928,7 @@ export function parseObserveITSyslog(line: string): NormalizedLog | null {
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const riskScore = line.match(/\brisk_score=(\d+)/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const sessionId = line.match(/\bsession_id=([^\s,]+)/i)?.[1];
   const level = parseInt(riskScore || "0") >= 70 ? "warn" : "info";
   return {
@@ -2005,7 +2005,7 @@ export function parseDataSunriseSyslog(line: string): NormalizedLog | null {
   const dbHost = line.match(/\bdb_host=([^\s,]+)/i)?.[1];
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const queryType = line.match(/\bquery_type=([^\s,]+)/i)?.[1];
-  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
+  const rule = _kvq(line, "rule");
   const blocked = /blocked=true/i.test(line);
   const dbType = line.match(/\bdb_type=([^\s,]+)/i)?.[1];
   const level = blocked ? "warn" : "info";
@@ -2032,7 +2032,7 @@ export function parseImpervaSecureSphereSyslog(line: string): NormalizedLog | nu
   const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const dbUser = line.match(/\bdb_user=([^\s,]+)/i)?.[1];
   const sqlVerb = line.match(/\bsql_verb=([^\s,]+)/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
   const level = /BLOCK|High|Critical/i.test(action || severity || "") ? "warn" : "info";
@@ -2059,7 +2059,7 @@ export function parseOracleAVDFSyslog(line: string): NormalizedLog | null {
   const alertName = line.match(/\balert_name=([^\s,]+)/i)?.[1];
   const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const dbUser = line.match(/\bdb_user=([^\s,]+)/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const level = alertName ? "warn" : "info";
   return {
     timestamp: new Date().toISOString(),
@@ -2113,7 +2113,7 @@ export function parseSolarWindsDAMSyslog(line: string): NormalizedLog | null {
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const event = line.match(/\bevent=([^\s,]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const level = /Warning|Critical|Error/i.test(severity || "") ? "warn" : "info";
   return {
     timestamp: new Date().toISOString(),
@@ -2191,7 +2191,7 @@ export function parseMuleSoftGatewaySyslog(line: string): NormalizedLog | null {
   const app = line.match(/\bapp=([^\s,]+)/i)?.[1];
   const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const status = line.match(/\bstatus=(\d{3})/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const apiVersion = line.match(/\bapi_version=([^\s,]+)/i)?.[1];
   const level = parseInt(status || "200") >= 400 ? "warn" : "info";
   return {
@@ -2271,7 +2271,7 @@ export function parseImpervaCloudWAFSyslog(line: string): NormalizedLog | null {
   const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const ruleId = line.match(/\brule_id=(\d+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
-  const url = line.match(/\burl=([^\s,]+)/i)?.[1];
+  const url = _kvq(line, "url");
   const level = /REQ_BLOCKED|BLOCK|HIGH/i.test(action || "") ? "warn" : "info";
   return {
     timestamp: new Date().toISOString(),
@@ -2346,7 +2346,7 @@ export function parseRadwareAppWallSyslog(line: string): NormalizedLog | null {
   const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
   const level = /Block|Critical|High/i.test(action || severity || "") ? "warn" : "info";
   return {
     timestamp: new Date().toISOString(),
@@ -2579,7 +2579,7 @@ export function parseSymantecDLPSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:symantec[.\-]dlp|symantec[.\-]data[.\-]loss|broadcom[.\-]dlp)\b/i.test(line)) return null;
   if (!/\b(?:policy_name=|incident_id=\d|dlp_severity=|action=BLOCKED|action=DETECTED|endpoint_dlp=)\b/i.test(line)) return null;
-  const policy = line.match(/\bpolicy_name=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy_name");
   const severity = line.match(/\b(?:severity|dlp_severity)=([^\s,]+)/i)?.[1];
   const incId = line.match(/\bincident_id=(\d+)/i)?.[1];
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -2609,7 +2609,7 @@ export function parseDigitalGuardianSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:digital[.\-]guardian|dg[.\-]agent|fortra[.\-]dg)\b/i.test(line)) return null;
   if (!/\b(?:rule_name=|operation=COPY|operation=PRINT|operation=EMAIL|classification=|dg_alert=)\b/i.test(line)) return null;
-  const rule = line.match(/\brule_name=([^\s,]+)/i)?.[1];
+  const rule = _kvq(line, "rule_name");
   const operation = line.match(/\boperation=([^\s,]+)/i)?.[1];
   const classification = line.match(/\bclassification=([^\s,]+)/i)?.[1];
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -2668,7 +2668,7 @@ export function parseQNAPSyslog(line: string): NormalizedLog | null {
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
   const app = line.match(/\bapp=([^\s,]+)/i)?.[1];
-  const path = line.match(/\bpath=([^\s,]+)/i)?.[1];
+  const path = _kvq(line, "path");
   const isFailure = /failure|fail/i.test(result || "");
   return {
     timestamp: new Date(),
@@ -2695,7 +2695,7 @@ export function parseSynologySyslog(line: string): NormalizedLog | null {
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
   const app = line.match(/\bapp=([^\s,]+)/i)?.[1];
-  const path = line.match(/\bpath=([^\s,]+)/i)?.[1];
+  const path = _kvq(line, "path");
   const isFailure = /fail/i.test(result || "");
   return {
     timestamp: new Date(),
@@ -2820,8 +2820,8 @@ export function parseEgnyteSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:action=PERMISSION_|action=DOWNLOAD|action=DELETE|action=SHARE_LINK|egnyte_action=|path=\/)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
-  const path = line.match(/\bpath=([^\s,]+)/i)?.[1];
-  const file = line.match(/\bfile=([^\s,]+)/i)?.[1];
+  const path = _kvq(line, "path");
+  const file = _kvq(line, "file");
   const srcIp = line.match(/\bip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const isRisky = /external|permission|delete|share/i.test(action || "");
   return {
@@ -2847,7 +2847,7 @@ export function parseCiscoAnyConnectSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:cisco[.\-]anyconnect|anyconnect[.\-]vpn|asa.*anyconnect|asdm.*anyconnect)\b/i.test(line)) return null;
   if (!/\b(?:VPN_session_started|VPN_session_ended|anyconnect_login|anyconnect_logout|GROUP=|DAP_select)\b/i.test(line)) return null;
   const user = line.match(/\buser(?:name)?=([^\s,]+)/i)?.[1];
-  const group = line.match(/\b(?:group|GROUP)=([^\s,]+)/i)?.[1];
+  const group = _kvq(line, "group", "GROUP");
   const srcIp = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1] || line.match(/\bClientAddress=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const duration = line.match(/\bduration=(\d+)/i)?.[1];
@@ -2877,7 +2877,7 @@ export function parseFortiClientVPNSyslog(line: string): NormalizedLog | null {
   const srcIp = line.match(/\bsrcip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const tunnelType = line.match(/\b(?:tunnel_type|vpntype)=([^\s,]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
-  const group = line.match(/\bgroup=([^\s,]+)/i)?.[1];
+  const group = _kvq(line, "group");
   const isConnected = /up|login|connected/i.test(action || "");
   return {
     timestamp: new Date(),
@@ -2903,7 +2903,7 @@ export function parseCheckPointVPNSyslog(line: string): NormalizedLog | null {
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const clientIp = line.match(/\b(?:client_ip|src)=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const method = line.match(/\bmethod=([^\s,]+)/i)?.[1];
-  const message = line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const message = _kvq(line, "message");
   const encryption = line.match(/\bencryption=([^\s,]+)/i)?.[1];
   const isFailure = /fail|error|denied/i.test(message || "");
   return {
@@ -2982,8 +2982,8 @@ export function parseKyvernoSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:kyverno[.\-]io|kyverno[.\-]policy|kyverno[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:kind=ClusterPolicy|kind=Policy|action=Blocked|action=Allowed|resource=pod|policy=)\b/i.test(line)) return null;
-  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
-  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
+  const policy = _kvq(line, "policy");
+  const rule = _kvq(line, "rule");
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
   const ns = line.match(/\b(?:ns|namespace)=([^\s,]+)/i)?.[1];
@@ -3110,7 +3110,7 @@ export function parseFluentdSyslog(line: string): NormalizedLog | null {
   const pluginId = line.match(/\bplugin_id=([^\s,]+)/i)?.[1];
   const pluginType = line.match(/\btype=([^\s,]+)/i)?.[1];
   const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
-  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || _kvq(line, "message");
   const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
   const workerId = line.match(/\bworker_id=(\d+)/i)?.[1];
   const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
@@ -3134,7 +3134,7 @@ export function parseFluentBitSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:name=output_|name=input_|name=filter_|fluent_bit_version=|attempts=\d)\b/i.test(line)) return null;
   const name = line.match(/\bname=([^\s,]+)/i)?.[1];
   const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
-  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || _kvq(line, "message");
   const attempts = line.match(/\battempts=(\d+)/i)?.[1];
   const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
   return {
@@ -3158,7 +3158,7 @@ export function parseLogstashSyslog(line: string): NormalizedLog | null {
   const pluginId = line.match(/\bplugin\.id=([^\s,]+)/i)?.[1];
   const pluginType = line.match(/\bplugin\.type=([^\s,]+)/i)?.[1];
   const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
-  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || _kvq(line, "message");
   const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
   return {
     timestamp: new Date(),
@@ -3180,7 +3180,7 @@ export function parseTelegrafSyslog(line: string): NormalizedLog | null {
   const input = line.match(/\binput=([^\s,]+)/i)?.[1];
   const measurement = line.match(/\bmeasurement=([^\s,]+)/i)?.[1];
   const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
-  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || _kvq(line, "message");
   const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
   const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
   return {
@@ -3204,7 +3204,7 @@ export function parseApacheNiFiSyslog(line: string): NormalizedLog | null {
   const compId = line.match(/\bcomponent\.id=([^\s,]+)/i)?.[1];
   const compType = line.match(/\bcomponent\.type=([^\s,]+)/i)?.[1];
   const level = line.match(/\b(?:level|bulletinLevel)=([^\s,]+)/i)?.[1];
-  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || _kvq(line, "message");
   const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
   return {
     timestamp: new Date(),
@@ -3515,7 +3515,7 @@ export function parseVectorPipelineSyslog(line: string): NormalizedLog | null {
   const componentId = line.match(/\bcomponent_id=([^\s,]+)/i)?.[1];
   const compType = line.match(/\bcomponent_type=([^\s,]+)/i)?.[1];
   const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
-  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || _kvq(line, "message");
   const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
   const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
   return {

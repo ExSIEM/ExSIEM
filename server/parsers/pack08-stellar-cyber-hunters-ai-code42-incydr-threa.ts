@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import {
+import { _kvq,
   NormalizedLog, _flexibleEventTime, _isJsonDoc, _msgOrSummary, _parseJsonMemo, _traceeFields, extractTimestamp, mapSeverity,
   safeIp, safePort, safeProto, safeUser,
 } from "./common";
@@ -26,7 +26,7 @@ export function parseHuntersSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:hunters[.\-]ai|hunters\.soc|hnt[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:lead_id=HNT-|hunter_rule=|entity_type=|soc_lead=)\b/i.test(line)) return null;
   const leadId = line.match(/\blead_id=(HNT-\S+)/i)?.[1];
-  const rule = line.match(/\b(?:rule|hunter_rule)=([^\s,]+)/i)?.[1];
+  const rule = _kvq(line, "rule", "hunter_rule");
   const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
   const src = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const entity = line.match(/\bentity=([^\s,]+)/i)?.[1];
@@ -382,7 +382,7 @@ export function parseLogRhythmSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:alarm_id=LR-|rule_name=|risk_priority=|ai_engine=|entity=|LogRhythm)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const alarmId = /\balarm_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
-  const ruleName = /\brule_name=([\w_.\-]+)/i.exec(line)?.[1] ?? "LRRule";
+  const ruleName = _kvq(line, "rule_name") ?? "LRRule";
   const priority = /\brisk_priority=(\w+)/i.exec(line)?.[1] ?? "";
   const srcIp = /\bsource_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
   const entity = /\bentity=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
@@ -413,7 +413,7 @@ export function parseSecuronixSyslog(line: string): NormalizedLog | null {
   const riskScore = /\brisk_score=(\d+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const ip = /\bviolator_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
-  const policy = /\bpolicy=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const score = parseInt(riskScore);
   const level = score >= 80 ? "error" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
   return {
@@ -550,7 +550,7 @@ export function parseCyberArkEPMSyslog(line: string): NormalizedLog | null {
   const event = /\bevent=([\w]+)/i.exec(line)?.[1] ?? "EPMEvent";
   const app = /\bapp=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
-  const policy = /\bpolicy=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const machine = /\bmachine=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const justification = /\bjustification=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const isDenied = /\b(Denied|Blocked|Rejected)\b/i.test(event);
@@ -885,7 +885,7 @@ export function parseVeritasNetBackupSyslog(line: string): NormalizedLog | null 
   const ts = extractTimestamp(line);
   const jobId = /\bjob_id=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const client = /\bclient=([\w.\-]+)/i.exec(line)?.[1] ?? "";
-  const policy = /\bpolicy=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const schedule = /\bschedule=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const status = /\bstatus=(\w+)/i.exec(line)?.[1] ?? "";
   const exitCode = /\bexit_code=(\d+)/i.exec(line)?.[1] ?? "";
