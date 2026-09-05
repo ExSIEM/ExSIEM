@@ -412,21 +412,6 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── CI/CD Pipeline Attacks ─────────────────────────────────────────────────
   {
-    name: "GitHub Actions Self-Hosted Runner Compromise",
-    description: "Detects commands in GitHub Actions workflows that suggest self-hosted runner compromise or environment secret exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GITHUB_TOKEN.*exfil|actions.*secret.*env.*print|workflow.*secret.*curl.*external|self.*hosted.*runner.*backdoor|env.*GITHUB.*TOKEN.*POST)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "GitHub Actions Runner Compromise Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.001"],
-  },
-  {
     name: "Dependency Confusion Attack",
     description: "Detects installation of private package names from public registries, indicating a dependency confusion attack.",
     ruleType: "pattern_match",

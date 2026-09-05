@@ -992,12 +992,40 @@ export const RULES_PACK06: SeedRule[] = [
   },
   {
     name: "Phishing Link Clicked by Multiple Users",
-    description: "Detects when multiple users click the same suspicious URL indicating active phishing campaign.",
+    description:
+      "Three or more DISTINCT users following a flagged phishing link inside half an hour — a campaign that got past the mail filter and is being clicked, rather than one person having a bad morning. Counts blocked clicks as well as allowed ones on purpose: three people reaching for the same bait is a response decision even when the product caught each of them. The single-event lane, 'Phishing Link / Malicious URL Clicked', reports an ALLOWED click on its own at high severity.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(phishing.*URL.*clicked|Safe.*Links.*block.*detonation|ATP.*phish.*click.*user|email.*security.*phish.*click|URL.*phishing.*multiple.*users)" },
+      // The pattern was five prose chains — `phishing.*URL.*clicked`,
+      // `ATP.*phish.*click.*user` — none of which any mail-security product
+      // writes. It now needs a click EVENT from a real product (Defender's
+      // UrlClickEvents, Safe Links, Proofpoint URL Defense) and a phishing
+      // VERDICT beside it, as two conditions that must both hold.
+      { field: "message", operator: "regex", value: "(?i)(UrlClickEvents|safe[\\s_-]?links|urldefense\\.proofpoint|URL[\\s_-]?Defense|Click(?:Allowed|Blocked|Permitted)|click[\\s_-]?(?:allowed|permitted|blocked))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bphish|ThreatTypes[=: ]{1,3}[^\\n]{0,20}Phish|malicious[^\\n]{0,10}(?:url|link)|credential[\\s_-]?harvest)" },
+      // The count has to be REAL. uniqueField counts distinct resolved values
+      // and drops empties, so without this guard a stream of events carrying no
+      // user contributes nothing while still looking like traffic. Requiring the
+      // field makes the threshold mean what the rule's name says.
+      { field: "user", operator: "not_equals", value: "" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "url", uniqueField: "user" },
+    // `groupBy: "url"` WAS REMOVED BECAUSE IT NEVER RESOLVED. No parser in the
+    // tree populates a `url` field for these events — resolveGroupKey returned
+    // "" for every mail-security line probed — so every phishing click in the
+    // estate shared one bucket, and three users clicking three UNRELATED
+    // phishing URLs would have been reported as one campaign against one link.
+    // A pivot that always resolves to the same value is not a pivot.
+    //
+    // Counting distinct users over the window without that grouping is what the
+    // engine can actually do, and it is what the rule's NAME claims. The
+    // description no longer promises same-URL correlation.
+    //
+    // KNOWN GAP, stated rather than hidden: Microsoft's UrlClickEvents format
+    // writes the user as `AccountUpn=`, which no parser currently maps to
+    // `user`, so on that vendor format the distinct count stays at zero and this
+    // rule will not fire. The Safe Links and Proofpoint text formats do populate
+    // `user` and do work. Closing that needs a parser, not a rule.
+    ruleLogic: { threshold: 3, uniqueField: "user" },
     timeWindowMinutes: 30,
     outputSeverity: "critical",
     outputCategory: "Initial Access",
