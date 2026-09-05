@@ -334,6 +334,40 @@ export async function detectNetworkAnomalies(ip: string, tenantId: string, basel
 }
 
 // Get top active IPs for a tenant (for baseline overview)
+/**
+ * Estate-wide IP activity totals for the last 7 days.
+ *
+ * The baseline page's summary tiles were folded over getTopActiveIps(), which is
+ * a TOP-N list — so "Monitored IPs" always read exactly the page size (20) no
+ * matter how many distinct source IPs the tenant had, and "Avg Events / IP" was
+ * the average across only the 20 busiest, inflating it by orders of magnitude.
+ */
+export async function getIpActivitySummary(tenantId: string): Promise<{ uniqueIps: number; totalEvents: number; avgEventsPerIp: number }> {
+  try {
+    const since7d = new Date(Date.now() - 7 * 86_400_000);
+    const rows = await db.execute(sql`
+      SELECT
+        COUNT(DISTINCT source_ip)::int AS unique_ips,
+        COUNT(*)::bigint               AS total_events
+      FROM security_logs
+      WHERE tenant_id = ${tenantId}
+        AND source_ip IS NOT NULL
+        AND source_ip != ''
+        AND timestamp >= ${since7d}
+    `).then((r: any) => r.rows ?? r).catch(() => []);
+    const r = (rows as any[])[0] ?? {};
+    const uniqueIps = Number(r.unique_ips) || 0;
+    const totalEvents = Number(r.total_events) || 0;
+    return {
+      uniqueIps,
+      totalEvents,
+      avgEventsPerIp: uniqueIps > 0 ? Math.round(totalEvents / uniqueIps) : 0,
+    };
+  } catch {
+    return { uniqueIps: 0, totalEvents: 0, avgEventsPerIp: 0 };
+  }
+}
+
 export async function getTopActiveIps(tenantId: string, limit = 20): Promise<Array<{ ip: string; events: number; lastSeen: string }>> {
   try {
     const since7d = new Date(Date.now() - 7 * 86_400_000);

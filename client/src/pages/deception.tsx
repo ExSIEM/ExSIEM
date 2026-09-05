@@ -271,6 +271,14 @@ export default function DeceptionPage() {
   });
   const safeIntel = Array.isArray(attackerIntel) ? attackerIntel : [];
 
+  // /attacker-intel is a TOP-50 list, so summary cards must not be folded over it
+  // — "Total Unique IPs" capped at 50 and "Total Hits ... across all traps" summed
+  // only the 50 busiest IPs. Counted over every event in the window instead.
+  const { data: intelSummary } = useQuery<{ uniqueIps: number; totalHits: number; trapsTriggered: number }>({
+    queryKey: ["/api/deception/attacker-intel/summary"],
+    refetchInterval: 60_000,
+  });
+
   // ── Real-time WebSocket ──────────────────────────────────────────────────────
 
   // Coalesced: honeypots are precisely what automated scanners hammer — a bot
@@ -1288,7 +1296,7 @@ export default function DeceptionPage() {
                         <CardContent className="pt-4 pb-4">
                           <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">Total Unique IPs</p>
                           <p className="text-lg font-bold text-orange-700 dark:text-orange-300 mt-1">
-                            {safeIntel.length}
+                            {intelSummary?.uniqueIps ?? "—"}
                           </p>
                           <p className="text-xs text-muted-foreground">attacking IPs this week</p>
                         </CardContent>
@@ -1297,7 +1305,7 @@ export default function DeceptionPage() {
                         <CardContent className="pt-4 pb-4">
                           <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">Total Hits This Week</p>
                           <p className="text-lg font-bold text-red-700 dark:text-red-300 mt-1">
-                            {safeIntel.reduce((s, i) => s + (i.hitCount || 0), 0)}
+                            {intelSummary?.totalHits ?? "—"}
                           </p>
                           <p className="text-xs text-muted-foreground">across all traps</p>
                         </CardContent>

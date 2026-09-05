@@ -251,10 +251,16 @@ export default function NetworkBaselinePage() {
 
   const ips = topIpsData?.ips ?? [];
 
-  // Aggregate stats
-  const totalIps = ips.length;
-  const totalEvents = ips.reduce((sum, ip) => sum + ip.events, 0);
-  const avgEventsPerIp = totalIps > 0 ? Math.round(totalEvents / totalIps) : 0;
+  // Aggregate stats — counted server-side over every source IP in the window.
+  // `ips` above is a TOP-20 list, so folding these over it made "Monitored IPs"
+  // always read exactly 20 and averaged events across only the busiest talkers.
+  const { data: ipSummary } = useQuery<{ uniqueIps: number; totalEvents: number; avgEventsPerIp: number }>({
+    queryKey: ["/api/network/ip-activity-summary"],
+    staleTime: 60_000,
+  });
+  const totalIps = ipSummary?.uniqueIps;
+  const totalEvents = ipSummary?.totalEvents;
+  const avgEventsPerIp = ipSummary?.avgEventsPerIp;
 
   function handleRefresh() {
     queryClient.invalidateQueries({ queryKey: ["/api/network/top-ips"] });
@@ -300,7 +306,7 @@ export default function NetworkBaselinePage() {
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Monitored IPs</div>
-                  <div className="text-2xl font-bold text-foreground">{totalIps}</div>
+                  <div className="text-2xl font-bold text-foreground">{totalIps ?? "—"}</div>
                 </div>
               </CardContent>
             </Card>
@@ -324,7 +330,7 @@ export default function NetworkBaselinePage() {
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Avg Events / IP (7d)</div>
-                  <div className="text-2xl font-bold text-foreground">{avgEventsPerIp.toLocaleString()}</div>
+                  <div className="text-2xl font-bold text-foreground">{avgEventsPerIp === undefined ? "—" : avgEventsPerIp.toLocaleString()}</div>
                 </div>
               </CardContent>
             </Card>

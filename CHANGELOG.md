@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1240.0] - 2026-09-05
+
+### Fixed
+
+- **Sixteen dashboards reported a capped page size as an estate-wide total.** Headline cards were computed in the browser with `.length`, `.filter(...).length` and `.reduce(...)` over list responses that end in a SQL `LIMIT`, so each number topped out at the cap and every sum or average covered an arbitrary, usually most-recent, slice. Attack Path Analysis read `500 / 499 / 17890 / 500`; measured on a tenant with 645 attack paths the cards answered `500 / 250 / 125 / 1500` where the truth was `645 / 325 / 165 / 1925`. Affected pages and their caps: attack-path (500), ueba (500 profiles / 200 anomalies), tenants (500), attack-chains (200), deception attacker-intel (**50**, under a label reading "across all traps"), soar-playbooks (200), network-hierarchy (500 segments / 1000 assets), log-sources (500), dark-web-monitoring (1000), threat-hunting (200), billing-dashboard (500), network-baseline (**top-20**, so "Monitored IPs" always read exactly 20), threat-intel (500 feeds), users (1000), integrations (1000), data-fields (2000), roles sessions (1000). All now read totals counted in SQL over the full table, with the predicates carried over verbatim from the JS they replace. Lists still page; only the totals changed.
+- The UEBA page never consumed `/api/ueba/stats`, which had already been written to fix this exact skew and carries a comment describing it. Because the capped 500 profiles are the *highest-risk* ones, "High Risk Users" was biased upward as well as truncated.
+
+### Added
+
+- Counting endpoints: `/api/attack-paths/stats`, `/api/tenants/health/summary`, `/api/deception/attacker-intel/summary`, `/api/soar/playbooks/stats`, `/api/network-hierarchy/summary`, `/api/siem/log-sources/stats`, `/api/dark-web/summary`, `/api/threat-hunts/stats`, `/api/billing/tenant-count`, `/api/network/ip-activity-summary`, `/api/threat-intel/feeds/stats`, `/api/users/stats`, `/api/siem/integrations/stats`, `/api/siem/data-fields/stats`, `/api/security/sessions/tenant/count`; plus `watchedProfiles`, `newAnomalies` and `highRiskProfiles` on the existing `/api/ueba/stats`, and a `stats` object on `/api/attack-chains` whose `total` is now a real count rather than the capped page length.
+- `tests/capped-list-not-reported-as-total.test.ts` — 72 checks. Seeds 640 rows past a 500 cap and proves the cap is real, the counts are exact, and the old capped fold gives a measurably different answer; then pins all sixteen pages, asserts each counting endpoint is registered, and asserts no `/:id` route is declared before its `/stats` sibling. Red-proved four ways.
+
+### Changed
+
+- Attack Path Analysis discloses "Showing N most recent of M" when the list is truncated, instead of presenting a slice as the whole set. Cards render a dash rather than a plausible-looking zero when a count is genuinely unavailable.
+
 ## [2.1239.0] - 2026-09-05
 
 ### Fixed

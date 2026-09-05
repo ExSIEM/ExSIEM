@@ -66,6 +66,19 @@ interface UserProfile {
   anomalies?: Anomaly[];
 }
 
+/** Estate-wide UEBA totals from GET /api/ueba/stats, counted in SQL.
+ *  `watchedProfiles` / `newAnomalies` are -1 when the count could not be taken
+ *  exactly — the UI renders a dash for that rather than a plausible-looking
+ *  wrong number. */
+interface UebaStats {
+  totalProfiles: number;
+  openAnomalies: number;
+  byRiskLevel: { critical: number; high: number; medium: number; low: number; none: number };
+  watchedProfiles: number;
+  newAnomalies: number;
+  highRiskProfiles: number;
+}
+
 interface Anomaly {
   id: string;
   userProfileId: string;
@@ -556,6 +569,11 @@ export default function UebaPage() {
   });
   const anomalies = Array.isArray(anomaliesData) ? anomaliesData : [];
 
+  const { data: uebaStats } = useQuery<UebaStats>({
+    queryKey: ["/api/ueba/stats"],
+    refetchInterval: 30000,
+  });
+
   // The API can return up to 500 anomalies — rendering them all at once locks up
   // the tab. Window the list and reveal more on demand.
   const ANOMALIES_PAGE = 50;
@@ -668,9 +686,17 @@ export default function UebaPage() {
     setUsersShown(USERS_PAGE);
   }, [userProfilesData, searchQuery]);
 
-  const highRiskUsers = userProfiles.filter(u => u.riskLevel === "high" || u.riskLevel === "critical").length;
-  const newAnomalies = anomalies.filter(a => a.status === "new").length;
-  const watchedUsers = userProfiles.filter(u => u.isWatched).length;
+  // These four headline cards are estate-wide totals and must NOT be folded over
+  // `userProfiles` / `anomalies` — those lists are capped (500 profiles ordered
+  // riskScore DESC, 200 anomalies). Folding them made "Monitored Users" top out
+  // at 500 and, worse, biased "High Risk Users" upward: the loaded page IS the
+  // highest-risk profiles, so on a >500-user tenant nearly all of them counted
+  // as high risk. /api/ueba/stats has counted these in SQL since that skew was
+  // first found; this page simply never consumed it. A dash is shown rather than
+  // a wrong number if the count is unavailable.
+  const highRiskUsers = uebaStats?.highRiskProfiles;
+  const newAnomalies = uebaStats && uebaStats.newAnomalies >= 0 ? uebaStats.newAnomalies : undefined;
+  const watchedUsers = uebaStats && uebaStats.watchedProfiles >= 0 ? uebaStats.watchedProfiles : undefined;
   const activeRules = riskRules.filter(r => r.isEnabled).length;
 
   return (
@@ -695,7 +721,7 @@ export default function UebaPage() {
               <div className="flex items-center gap-2">
                 <User className="h-5 w-5 text-blue-600" />
                 <div>
-                  <p className="text-2xl font-bold">{userProfiles.length}</p>
+                  <p className="text-2xl font-bold">{uebaStats?.totalProfiles ?? "—"}</p>
                   <p className="text-sm text-muted-foreground">Monitored Users</p>
                 </div>
               </div>
@@ -706,7 +732,7 @@ export default function UebaPage() {
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-5 w-5 text-red-600" />
                 <div>
-                  <p className="text-2xl font-bold">{highRiskUsers}</p>
+                  <p className="text-2xl font-bold">{highRiskUsers ?? "—"}</p>
                   <p className="text-sm text-muted-foreground">High Risk Users</p>
                 </div>
               </div>
@@ -717,7 +743,7 @@ export default function UebaPage() {
               <div className="flex items-center gap-2">
                 <Activity className="h-5 w-5 text-orange-600" />
                 <div>
-                  <p className="text-2xl font-bold">{newAnomalies}</p>
+                  <p className="text-2xl font-bold">{newAnomalies ?? "—"}</p>
                   <p className="text-sm text-muted-foreground">New Anomalies</p>
                 </div>
               </div>
@@ -728,7 +754,7 @@ export default function UebaPage() {
               <div className="flex items-center gap-2">
                 <Eye className="h-5 w-5 text-purple-600" />
                 <div>
-                  <p className="text-2xl font-bold">{watchedUsers}</p>
+                  <p className="text-2xl font-bold">{watchedUsers ?? "—"}</p>
                   <p className="text-sm text-muted-foreground">Watched Users</p>
                 </div>
               </div>

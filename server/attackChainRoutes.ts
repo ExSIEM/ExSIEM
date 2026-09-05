@@ -16,6 +16,7 @@ import {
   getActiveChains,
   getChainById,
   getAllChainsForTenant,
+  getChainStatsForTenant,
   analyzeAttackChains,
   predictNextMoves,
   attackChains,
@@ -40,7 +41,21 @@ export function registerAttackChainRoutes(
       if (status !== "all") {
         chains = chains.filter((c) => c.status === status);
       }
-      res.json({ chains, total: chains.length });
+      // `chains` is capped at 200 (lastActivityAt DESC), so chains.length is a
+      // page size, not a total — the console's headline cards were folded over
+      // it. `stats` is counted in SQL over every chain the tenant has; `total`
+      // now reports the true count and `returned` the size of this page.
+      const stats = await getChainStatsForTenant(tenantId);
+      res.json({
+        chains,
+        total: status === "all" ? stats.total
+          : status === "active" ? stats.active
+          : status === "monitoring" ? stats.monitoring
+          : status === "resolved" ? stats.resolved
+          : chains.length,
+        returned: chains.length,
+        stats,
+      });
     } catch (err: any) {
       log.error(`GET /api/attack-chains failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Failed to retrieve attack chains" });

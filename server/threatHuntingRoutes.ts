@@ -298,6 +298,40 @@ export function registerThreatHuntingRoutes(app: any) {
   }
 
   // GET /api/threat-hunts
+  // Estate-wide hunt figures. The list below caps at 200 (updatedAt DESC), and
+  // the console folded its three tiles over that array: "Total" topped out at
+  // 200, and the true-positive rate and average duration were computed from
+  // only the 200 most recently touched hunts — a programme with more history
+  // than that measured its own effectiveness against a moving window.
+  app.get("/api/threat-hunts/stats", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.tenantId;
+      const result: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (
+            WHERE is_true_positive = true
+              AND concluded_at IS NOT NULL
+              AND concluded_at > NOW() - interval '30 days'
+          )::int AS true_positives_30d,
+          COALESCE(ROUND(AVG(
+            EXTRACT(EPOCH FROM (concluded_at - started_at)) / 3600.0
+          ) FILTER (WHERE started_at IS NOT NULL AND concluded_at IS NOT NULL)), 0)::int AS avg_duration_hours
+        FROM threat_hunts
+        WHERE tenant_id = ${tenantId}
+      `);
+      const r = ((result as any).rows ?? result)[0] ?? {};
+      return res.json({
+        total: Number(r.total) || 0,
+        truePositives30d: Number(r.true_positives_30d) || 0,
+        avgDurationHours: Number(r.avg_duration_hours) || 0,
+      });
+    } catch (err) {
+      log.error(`GET /api/threat-hunts/stats failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
+      return res.status(500).json({ error: "Failed to fetch threat hunt stats" });
+    }
+  });
+
   app.get("/api/threat-hunts", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
