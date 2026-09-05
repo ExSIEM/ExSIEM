@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1246.0] - 2026-09-05
+
+
+### Fixed
+
+- **A revoked MSSP tenant grant stayed valid on every other worker for up to 30 seconds (EX84-005).** `tenantGrants` caches per worker the set of tenants an analyst may switch into, and `invalidateGrantCache()` cleared only the worker that served the revoke — so the revoked analyst kept reading the customer's tenant on any other worker, which with N workers is the common case rather than the unlucky one. The invalidation is now fanned out through the cluster primary to every worker, the fifth use of the pattern this codebase already applies to the license cache, honeypot routes, WebSocket broadcast and the live log bus. The 30-second TTL remains only as a backstop for a worker that missed the message.
+- **A compliance control could read `compliant` while mandatory evidence was never evaluated (EX84-006).** The tri-state work correctly kept `error` and `not_applicable` out of the pass *rate*, but a 100% rate over the decided subset was then labelled compliant regardless of `hostsUnevaluated` — a number reported directly beside it. A clean sweep with checks outstanding is now `partial`; a genuinely complete sweep still reads `compliant`.
+- **Endpoint posture could truncate at 20,000 rows without saying so (EX84-007).** The cap was applied to raw SCA rows *before* most-recent-per-(host, check) de-duplication, so evidence needed to complete the matrix could fall outside it with no flag — biasing host count, check coverage, pass rate and control status together. The reduction now happens in SQL via `DISTINCT ON`, so the bound applies to the de-duplicated evidence set; exceeding it sets `truncated` and puts an explicit note in the caveat that reaches the exported artifact. Measured: one noisy host previously erased five other host/check pairs; it no longer does.
+- **Three production paths sent GeoIP lookups over plaintext, and only one honoured the off switch (EX84-004).** Alert enrichment, reputation enrichment and the legacy IP-context route each carried their own copy of the same fallback to `http://ip-api.com`, and two of them ignored `GEOIP_PUBLIC_FALLBACK` entirely. Transport policy now lives in one module every caller asks, and **the default is off**: the query is observable on the wire, and the country/ISP/hosting fields it returns feed threat scoring, so a network-path adversary could steer triage rather than merely watch it. Without a local MaxMind database an address now has no geo data — which degrades a badge, where the alternative degrades a decision. `GEOIP_PROVIDER_URL` points at a TLS provider instead.
+- **Syslog accepted unmatched senders from anywhere and auto-registered them (EX84-003).** A sender with no Log Sources row is unauthenticated — UDP source addresses are trivially spoofed — yet its events were filed into the default tenant and the sender registered as a real source, on a port `docker-compose` publishes on all interfaces and `install.sh` opens in UFW. Unmatched senders are now accepted only from trusted networks (loopback, RFC1918/ULA, CGNAT, link-local by default; `SYSLOG_TRUSTED_NETWORKS` adds ranges for collectors on public addresses) and refused elsewhere. Refusals are counted, surfaced in the `[Syslog diag]` line and logged per sender — never silent, because silently losing security telemetry is its own incident. `SYSLOG_REQUIRE_SOURCE_MATCH=1` remains the strictest posture.
+
+### Verification
+
+- New gate `tests/b84-audit-findings.test.ts` — **47 checks**, wired into `ci.yml`, red-proved for every finding. EX84-005 runs over real forked workers and real cluster IPC, because a single-process test passes against the broken code.
+- EX84-002, which the audit reports as a live CI regression, **does not reproduce**: the FortiWeb verdict-fidelity expectation was corrected in the releases since Build 84 and passes 22/22. It is asserted as fixed rather than remediated.
+
 ## [2.1245.0] - 2026-09-05
 
 
