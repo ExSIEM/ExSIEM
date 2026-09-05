@@ -1965,6 +1965,26 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // administration.
   "GitHub Actions Self-Hosted Runner Compromise": "GitHub Actions Secrets Exfiltration",
 
+  // WITHDRAWN WITH NO SURVIVOR, and the `null` is the honest answer rather than
+  // a shrug. Both rules declared `ruleType: "sequence"` and expressed a
+  // multi-stage attack as ANDed conditions. Conditions are evaluated against ONE
+  // log entry — evaluateRule ands them over a single event — so the first rule
+  // needed a single line saying lateral movement had succeeded AND that
+  // privileges were escalated on the destination host, and the second needed one
+  // line narrating phishing delivery, payload execution and persistence
+  // installation together. No product writes those sentences, and the
+  // `ruleType: "sequence"` label did not help: realtimePipeline never reads
+  // ruleType, so it is display metadata with no engine behind it.
+  //
+  // Mapping them to a survivor would be dishonest, because the survivor would be
+  // a single stage and the rule promised the correlation between stages. The
+  // stages themselves are covered: a Type 10 logon raises 'RDP Lateral Movement
+  // - New Host' (confirmed by probe), and phishing, execution and persistence
+  // each have dedicated rules. What is gone is a promise the engine could not
+  // keep, not a detection anybody had.
+  "Lateral Movement Followed by Privilege Escalation": null,
+  "Spear Phishing → Execution → Persistence Chain": null,
+
   // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
   // survivor is the best-built of them: two ANDed conditions, cloud-agnostic
   // (it catches an Azure NSG "any source" rule the AWS-specific ones miss), and

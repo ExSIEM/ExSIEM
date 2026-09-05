@@ -1308,22 +1308,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTechniqueIds: ["T1218"],
   },
   {
-    name: "Lateral Movement Followed by Privilege Escalation",
-    description: "Detects lateral movement immediately followed by privilege escalation on destination host.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lateral.*move.*success|RDP.*new.*host.*access|SMB.*exec.*lateral|remote.*login.*new.*host)" },
-      { field: "message", operator: "regex", value: "(?i)(privilege.*escalation.*same.*host|privesc.*after.*lateral|admin.*shell.*after.*lateral)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Lateral Movement Followed by Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1068"],
-  },
-  {
     name: "Data Staging Before Exfiltration",
     description: "Detects data collection and staging patterns preceding exfiltration.",
     ruleType: "sequence",

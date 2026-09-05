@@ -18020,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 631;
+  const CEILING = 624;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18746,6 +18746,114 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(/field: "user", operator: "not_equals"/.test(blk),
       "864: …and requires the user field to exist, so the distinct count is real rather than an empty set");
   }
+}
+
+// ── 865. A chain cannot be ANDed onto one event ────────────────────────────
+{
+  // Twenty-eight rules declared `ruleType: "sequence"`. realtimePipeline never
+  // reads ruleType — it is display metadata, surfaced in coverage reporting —
+  // so those rules are evaluated exactly like any other: every condition ANDed
+  // against ONE log entry.
+  //
+  // For most of them that was only a mislabel. For three it was fatal, because
+  // their conditions described successive STAGES:
+  //
+  //   'Lateral Movement Followed by Privilege Escalation' needed one line
+  //   saying lateral movement had succeeded AND that privileges were escalated
+  //   on the destination host.
+  //
+  //   'Spear Phishing → Execution → Persistence Chain' needed one line
+  //   narrating phishing delivery, payload execution AND persistence.
+  //
+  //   'Exfiltration via Email Attachment Chain' needed one line saying a file
+  //   was READ and, in the same line, later EMAILED.
+  //
+  // No product writes those sentences. The first two are withdrawn with no
+  // survivor — mapping them to a single-stage rule would inherit a promise
+  // about the correlation BETWEEN stages that nothing kept. The third was
+  // rewritten, because the event it should have been reading all along does
+  // exist and nothing in the library matched it.
+  //
+  // WHY THIS IS NOT A BAN ON MULTI-CONDITION RULES. Three enabled rules pair
+  // two conditions and are PROVEN: 'Data Staging Before Exfiltration',
+  // 'Account Takeover Fraudulent Profile Change', 'Data Exfiltration via
+  // Removable Media Encryption'. Their conditions describe ONE event from two
+  // angles — the act and its qualifier — which is satisfiable and is how the
+  // rewritten rule above is built too. The broken ones described two moments in
+  // time. Condition count is not the defect; conditions that cannot co-occur is.
+  const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const lenses: { name: string; pos: RegExp[]; neg: RegExp[] }[] = [];
+  let seqMulti: string[] = [];
+  for (const f of files) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = nocomments(read(f));
+    for (const m of src.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const name = JSON.parse('"' + m[1] + '"') as string;
+      const start = src.lastIndexOf("{", m.index!);
+      if (start < 0) continue;
+      const nextName = src.indexOf('name: "', m.index! + 5);
+      const blk = src.slice(start, nextName < 0 ? src.length : nextName);
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of blk.matchAll(/field: "message", operator: "(not_)?regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] ? neg : pos).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate owns anything that will not compile */ }
+      }
+      if (pos.length) lenses.push({ name, pos, neg });
+      // POSITIVE conditions only. A not_regex is an exclusion applied to the
+      // same event, not a second stage, and counting it would flag every rule
+      // that carries a sensible suppression.
+      if (/ruleType: "sequence"/.test(blk) && !/isEnabled:\s*false/.test(blk) && pos.length > 1) seqMulti.push(name);
+    }
+  }
+  ok(lenses.length > 500, `865: the rule library was actually read  [${lenses.length} rules]`);
+  const firesOn = (line: string) =>
+    lenses.filter((l) => l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line))).map((l) => l.name);
+
+  // A ratchet, not a ban: the three that remain are the satisfiable kind. A
+  // fourth needs someone to show its conditions can hold on one real event.
+  const SEQ_CEILING = 3;
+  ok(seqMulti.length <= SEQ_CEILING,
+    `865: no NEW enabled rule ANDs several conditions under a sequence label the engine does not implement  [${seqMulti.length}: ${seqMulti.join("; ")}]`);
+  ok(seqMulti.length >= SEQ_CEILING - 1,
+    `865: …and the ceiling still tracks the real number — lower it to ${seqMulti.length}  [ceiling ${SEQ_CEILING}]`);
+
+  // The two withdrawn rules are declared withdrawn, with null rather than a
+  // survivor: there is no single rule that means what they claimed.
+  const oob = read("server/outOfBoxRules.ts");
+  for (const n of ["Lateral Movement Followed by Privilege Escalation", "Spear Phishing → Execution → Persistence Chain"]) {
+    ok(new RegExp(`"${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}":\\s*null`).test(oob),
+      `865: '${n}' is withdrawn with no survivor, because no single rule means what it claimed`);
+  }
+
+  // The rewritten rule reads the event that actually exists. Before this
+  // release, both of these matched NOTHING in the whole library.
+  const MAIL = "Exfiltration via Email Attachment Chain";
+  for (const [line, why] of [
+    ["symantec: DLP incident: email with attachment Q4-financials.xlsx sent to external recipient rival@other.tld, policy Confidential Data severity High", "a DLP incident naming an external recipient"],
+    ["Send message with attachment payroll-2026.xlsx to external recipient outside organization by carol@corp.com", "a mail gateway recording an attachment leaving the organisation"],
+    ["policy=PII-Outbound action=blocked user=bob@corp.com attachment=customer-list.xlsx recipient=personal@gmail.com classification=Confidential", "a classified attachment addressed to personal webmail"],
+  ] as const) {
+    ok(firesOn(line).includes(MAIL), `865: sensitive-attachment exfiltration fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+  for (const [line, why] of [
+    ["Send message with attachment agenda.pdf to internal recipient team@corp.com by carol@corp.com", "an internal attachment"],
+    ["Send message with attachment invoice.pdf to external recipient supplier@vendor.example by ap@corp.com", "an ordinary invoice to a supplier — most outbound attachments look like this"],
+  ] as const) {
+    ok(!firesOn(line).includes(MAIL), `865: …and not on ${why}  [${firesOn(line).join(", ") || "silent"}]`);
+  }
+
+  // A THREAT BRIEFING IS A DOCUMENT THAT LISTS TACTIC IDS. The chain rule's last
+  // branch reads three MITRE tactic ids in one line, which is what an EDR
+  // detection summary looks like — and also what a quarterly threat report looks
+  // like. It was raising CRITICAL on the report.
+  const CHAIN = "Initial Access → Discovery → Lateral Movement Chain";
+  ok(!firesOn("threatintel report: Q3 threat briefing covering TA0001 initial access, TA0007 discovery and TA0008 lateral movement across the sector").includes(CHAIN),
+    "865: the post-compromise chain rule is not raised by a threat briefing that lists tactic ids");
+  ok(firesOn("crowdstrike: detection summary tactics TA0001 TA0007 TA0008 host wks12 severity critical").includes(CHAIN),
+    "865: …but an EDR detection summary naming three tactics on one host still raises it");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
