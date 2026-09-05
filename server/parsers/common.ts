@@ -1935,7 +1935,19 @@ export function _extractDetectionFields(raw: string, msg: string): Record<string
   if (method) out.httpMethod = method.toUpperCase();
   // Request URL / URI. Accept fully-qualified or absolute path; Apache form
   // is the path inside the request-line quoted token.
-  const url = _kvMatch(text, ["request_url", "requestedUrl", "cs-uri-stem", "ClientRequestPath", "URL", "url", "uri", "URI"], "https?:\\/\\/[^\\s\"]{1,500}|\\/[^\\s\"?]{0,500}(?:\\?[^\\s\"]{0,200})?")
+  // The QUERY STRING may not exclude whitespace. An injection payload is mostly
+  // spaces — `/search?q=1' OR '1'='1` was stored as `/search?q=1'` and
+  // `/item?id=1 UNION SELECT password FROM users` as `/item?id=1` — so the
+  // canonical URL column was cut at exactly the character where the attack
+  // begins, and the half that made the request interesting never reached it.
+  // (Percent-encoded payloads were unaffected, which is what hid this: the
+  // encoded form of the same attack stored fine.) The path half still excludes
+  // whitespace, and the query half stops before a ` HTTP/` version token so an
+  // unquoted request line does not weld the protocol on.
+  const url = _kvMatch(text, ["request_url", "requestedUrl", "cs-uri-stem", "cs-uri-query", "cs_uri_query",
+                             "ClientRequestPath", "ClientRequestURI", "URL", "url", "uri", "URI"],
+                             "https?:\\/\\/[^\\s\"?]{1,500}(?:\\?(?:(?! HTTP\\/)[^\"]){0,200})?"
+                             + "|\\/[^\\s\"?]{0,500}(?:\\?(?:(?! HTTP\\/)[^\"]){0,200})?")
            ?? text.match(/"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) (\/[^\s"?]{0,500}(?:\?[^\s"]{0,200})?) HTTP\//)?.[1];
   if (url) out.requestUrl = url.slice(0, 500);
   // User agent — IIS `cs(User-Agent)` / Apache combined-log (final quoted
@@ -1960,13 +1972,22 @@ export function _extractDetectionFields(raw: string, msg: string): Record<string
           ?? text.match(/"((?:Mozilla|curl|Wget|python-requests|python-urllib|Go-http-client|okhttp|axios|PostmanRuntime|Java|Apache-HttpClient)\/[^"]{0,250})"\s*$/i)?.[1];
   if (ua) out.userAgent = ua.trim().slice(0, 300);
   // File name / path.
-  const fn = _kvMatch(text, ["FileName", "file_name", "filename"], "[^\",;\\s]{1,300}");
+  // Not `[^",;\\s]` — see processName above. A file name with a space is the
+  // ordinary case, not an exotic one ("Q3 Financial Report.xlsx"), and cutting
+  // at the space stored "Q3". fileName is the DLP and exfiltration pivot, so
+  // the truncated value both fails to match the real name and collides with
+  // every other document whose title starts the same way.
+  const fn = _kvMatch(text, ["FileName", "file_name", "filename"], "[^\",;]{1,300}");
   if (fn) out.fileName = fn;
   const fp = _kvMatch(text, ["FilePath", "file_path", "TargetFilename", "target_filename", "fullPath"], "[^\"]{1,400}")
           ?? _kvMatch(text, ["FilePath", "file_path", "TargetFilename", "target_filename"], "[^,;]{1,400}");
   if (fp) out.filePath = fp.trim().slice(0, 400);
   // Target user (impersonation / privilege use).
-  const tu = _kvMatch(text, ["TargetUserName", "target_user", "target_username", "targetUser", "impersonatedUser"], "[^\",;\\s]{1,128}");
+  // Same cut, on a principal: a display-name account ("John Smith") became
+  // "John", which does not identify anyone and collides across every John in
+  // the directory — worse than an empty field, because a wrong identity gets
+  // counted.
+  const tu = _kvMatch(text, ["TargetUserName", "target_user", "target_username", "targetUser", "impersonatedUser"], "[^\",;]{1,128}");
   if (tu) out.targetUser = tu;
   // MITRE technique ID (T#### or T####.###).
   const mitre = text.match(/\b(T\d{4}(?:\.\d{3})?)\b/);
