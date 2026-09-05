@@ -1206,6 +1206,8 @@ jobs:
         run: npx tsx tests/deception-agent-decoy-bridge.test.ts
       - name: Endpoint hardening posture (agent SCA results reach the compliance matrix; an unevaluated check is excluded from pass rates and never counted as passed)
         run: npx tsx tests/endpoint-hardening-posture.test.ts
+      - name: 'Build 84 audit findings (grant revocation reaches every worker; compliance never says compliant on incomplete evidence and never truncates silently)'
+        run: npx tsx tests/b84-audit-findings.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

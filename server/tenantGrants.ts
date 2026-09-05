@@ -10,10 +10,11 @@
  *
  * Fail-closed by construction: no row, an unknown user, or a lookup ERROR all
  * return false, and the middleware answers 403. A short TTL cache bounds the
- * per-request cost while an analyst works in a switched view; the price is
- * that a revocation can take up to GRANT_CACHE_TTL_MS to bite on an active
- * session — the grant-management endpoint invalidates the cache on write, so
- * that window only applies across cluster workers.
+ * per-request cost while an analyst works in a switched view; the grant-
+ * management endpoint invalidates it on write, and that invalidation is fanned
+ * out to every cluster worker (see invalidateGrantCache), so a revocation bites
+ * fleet-wide at once. GRANT_CACHE_TTL_MS remains only as the backstop for a
+ * worker that missed the message.
  */
 import { eq } from "drizzle-orm";
 import { db } from "./db";
@@ -52,8 +53,43 @@ export async function userMayViewTenant(userId: string | undefined, tenantId: st
   }
 }
 
-/** Drop this worker's cached grants after a grant-management write. */
+/**
+ * Drop the cached grants after a grant-management write, on EVERY worker.
+ *
+ * The local delete alone was the whole implementation, and the header above
+ * recorded the consequence as an accepted cost: a revocation took up to
+ * GRANT_CACHE_TTL_MS to bite on other workers. It is not an acceptable cost.
+ * The cache decides `userMayViewTenant()`, so for up to 30 seconds after an
+ * admin revokes cross-tenant access the revoked analyst kept reading the
+ * customer's tenant on any worker that had cached the grant — and with N
+ * workers the request that lands on a stale one is the common case, not the
+ * unlucky one. Revocation is the operation whose entire purpose is to take
+ * effect now.
+ *
+ * Fixed the way this codebase already fixes this class — the fifth instance,
+ * after the license cache, the honeypot route registry, WebSocket broadcast
+ * and the live log bus: tell the primary, which fans the invalidation out to
+ * every other worker (cluster.ts). The TTL stays as a backstop for a worker
+ * that missed the message; it is no longer the mechanism.
+ */
 export function invalidateGrantCache(userId?: string) {
+  dropLocalGrantCache(userId);
+  // A no-op outside cluster mode, where the local drop is already the whole story.
+  try { process.send?.({ type: "TENANT_GRANTS_INVALIDATE", userId }); } catch { /* not in cluster */ }
+}
+
+/** The local half, shared by the origin worker and the workers the primary fans out to. */
+function dropLocalGrantCache(userId?: string) {
   if (userId) grantCache.delete(userId);
   else grantCache.clear();
+}
+
+// Worker side: the primary fans the invalidation out here. Applied locally and
+// NOT re-relayed, matching the deception/live-log listeners.
+if (typeof process !== "undefined" && process.on) {
+  process.on("message", (msg: any) => {
+    if (msg?.type === "TENANT_GRANTS_INVALIDATE") {
+      dropLocalGrantCache(typeof msg.userId === "string" ? msg.userId : undefined);
+    }
+  });
 }

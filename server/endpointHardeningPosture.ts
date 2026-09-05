@@ -29,10 +29,18 @@
 
 import { db } from "./db";
 import { securityLogs } from "@shared/schema";
-import { and, eq, gte, desc } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 /** How far back a check result stays usable as evidence. */
 export const EVIDENCE_WINDOW_DAYS = 30;
+
+/**
+ * Safety bound on the DE-DUPLICATED evidence set — one row per (host, check),
+ * not per raw report. Exceeding it sets `truncated` and withholds an
+ * unqualified compliance status, because a bound that is crossed silently is
+ * how a partial fleet came to read as a complete one.
+ */
+export const EVIDENCE_ROW_CAP = 20000;
 
 export type CheckOutcome = "passed" | "failed" | "error" | "not_applicable";
 
@@ -65,6 +73,11 @@ export interface EndpointHardeningPosture {
   reportingHosts: number;
   totalResults: number;
   outcomeTally: Record<CheckOutcome, number>;
+  /**
+   * The de-duplicated evidence set hit EVIDENCE_ROW_CAP, so these figures cover
+   * only part of the fleet. Consumers must not present an unqualified posture.
+   */
+  truncated: boolean;
   controls: ControlHardeningResult[];
   caveat: string;
 }
@@ -108,25 +121,44 @@ export async function computeEndpointHardening(
 ): Promise<EndpointHardeningPosture> {
   const cutoff = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
 
-  const rows = await db.select({
-    agentId: securityLogs.sourceAgentId,
-    payload: securityLogs.rawPayload,
-    timestamp: securityLogs.timestamp,
-  }).from(securityLogs)
-    .where(and(
-      eq(securityLogs.tenantId, tenantId),
-      eq(securityLogs.category, "compliance-sca"),
-      gte(securityLogs.timestamp, cutoff),
-    ))
-    .orderBy(desc(securityLogs.timestamp))
-    .limit(20000);
+  // Most recent result per (host, check), chosen IN SQL.
+  //
+  // This used to take the newest 20,000 raw rows and only then de-duplicate in
+  // JS. The cap therefore fell on the wrong side of the reduction: rows needed
+  // to complete the (host, check) matrix could sit outside it, and the report
+  // said nothing about the ones it never saw. A nine-check baseline crosses
+  // 20,000 raw rows at roughly 2,223 hosts on a single cycle, and far fewer
+  // once a fleet assesses repeatedly inside the 30-day window — so the silent
+  // truncation arrived at ordinary fleet sizes, biasing host count, check
+  // coverage, pass rate and control status all at once.
+  //
+  // DISTINCT ON does the reduction first, so the bound below applies to the
+  // de-duplicated evidence set — one row per host and check — which is the set
+  // the aggregate is actually about. A fleet large enough to exceed it is
+  // reported as truncated rather than quietly cut (see `truncated` below).
+  const deduped: any = await db.execute(sql`
+    SELECT DISTINCT ON (source_agent_id, raw_payload->>'checkId')
+           source_agent_id AS "agentId",
+           raw_payload     AS "payload"
+      FROM security_logs
+     WHERE tenant_id = ${tenantId}
+       AND category = 'compliance-sca'
+       AND timestamp >= ${cutoff}
+       AND raw_payload->>'checkId' IS NOT NULL
+     ORDER BY source_agent_id, raw_payload->>'checkId', timestamp DESC
+     LIMIT ${EVIDENCE_ROW_CAP + 1}
+  `);
+  const dedupedRows: Array<{ agentId: string | null; payload: any }> =
+    (Array.isArray(deduped) ? deduped : deduped?.rows) ?? [];
 
-  // Most recent result per (host, check). Rows arrive newest-first, so the
-  // first sighting of a pair wins and later (older) ones are ignored — a host
-  // that FIXED a failing check must not keep counting as failing.
+  // Strictly more rows than the cap means the evidence set is incomplete. Report
+  // it; never issue an unqualified status over data we know was cut.
+  const truncated = dedupedRows.length > EVIDENCE_ROW_CAP;
+  const usable = truncated ? dedupedRows.slice(0, EVIDENCE_ROW_CAP) : dedupedRows;
+
   const latest = new Map<string, ScaRow>();
   const hosts = new Set<string>();
-  for (const r of rows) {
+  for (const r of usable) {
     const row = normalizeRow(r.payload, r.agentId ?? null);
     if (!row) continue;
     const key = `${row.agentId ?? "unknown"}::${row.checkId}`;
@@ -179,7 +211,15 @@ export async function computeEndpointHardening(
       const passRate = decided === 0 ? null : Math.round((acc.passed / decided) * 100);
       let status: ControlHardeningResult["status"];
       if (decided === 0) status = acc.unevaluated > 0 ? "unevaluated" : "no-evidence";
-      else if (passRate === 100) status = "compliant";
+      // `compliant` requires a clean sweep AND complete evidence. The tri-state
+      // work already kept error/not_applicable out of the pass RATE; what it did
+      // not do was stop a 100% rate over the decided subset from being labelled
+      // compliant while other mandatory checks on other hosts produced no verdict
+      // at all. A control that passed on the hosts we could read and was never
+      // evaluated on the rest is `partial` — the evidence supports "so far, so
+      // good", not "compliant". hostsUnevaluated has always been reported beside
+      // it; the label just disagreed with it.
+      else if (passRate === 100) status = acc.unevaluated > 0 ? "partial" : "compliant";
       else if (passRate === 0) status = "failing";
       else status = "partial";
       return {
@@ -205,12 +245,19 @@ export async function computeEndpointHardening(
     reportingHosts: hosts.size,
     totalResults: latest.size,
     outcomeTally,
+    truncated,
     controls,
     caveat:
       "Endpoint hardening evidence comes from agent configuration-assessment policies, one result per host per check, " +
       "de-duplicated to the most recent in the window. A check the agent could not evaluate is counted as UNEVALUATED and " +
       "excluded from the pass rate — it is never treated as a pass. A control with no rows here has no shipped check or no " +
-      "reporting host, which is an absence of evidence rather than a finding either way.",
+      "reporting host, which is an absence of evidence rather than a finding either way. A control is only " +
+      "COMPLIANT when every mandatory result was evaluated — a clean sweep with unevaluated checks outstanding is " +
+      "PARTIAL, because the evidence supports 'so far, so good' rather than 'compliant'." +
+      (truncated
+        ? ` EVIDENCE TRUNCATED: more than ${EVIDENCE_ROW_CAP} host/check results are in the window, so these figures ` +
+          "cover only part of the fleet and no unqualified compliance statement can be made from them."
+        : ""),
   };
 }
 

@@ -42,6 +42,7 @@ import Piscina from "piscina";
 import type { WorkerEntry } from "./syslogWorker";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { RESOLVED_WORKER_COUNT } from "./cluster";
+import { syslogSenderTrusted, noteUntrustedSyslogSender } from "./syslogSourceTrust";
 
 // Master enable switch. This module is imported at top level by index.ts, so
 // without the guard SYSLOG_ENABLED=false still built the full Piscina parser
@@ -197,6 +198,7 @@ export const syslogDropStats = {
   ipRateLimited:         0,
   ipConnectionLimited:   0,
   queueOverflowDropped:  0,
+  untrustedSourceDropped: 0,
 };
 
 // ── Per-source queue fairness + poison-line quarantine ──────────────────────
@@ -578,6 +580,7 @@ setInterval(() => {
       ` enqueued=${_dbgEnqueued}` +
       ` pending=${_dbgPending}` +
       ` tenantFail=${syslogDropStats.tenantLookupFailed}` +
+      ` untrustedDropped=${syslogDropStats.untrustedSourceDropped}` +
       ` bwDropped=${syslogDropStats.batchWriterDropped}` +
       // Read this as a SIGNAL, not an exact count, for two reasons the operator
       // should know about:
@@ -682,6 +685,17 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
   // off = current behavior (ungated ingestion into the default tenant).
   if (!srcCfg && process.env.SYSLOG_REQUIRE_SOURCE_MATCH === "1") {
     syslogDropStats.tenantLookupFailed += rawLines.length;
+    return;
+  }
+  // EX84-003. Short of full strict mode, an unmatched sender is accepted only
+  // from a trusted network — private/reserved space by default, plus anything
+  // in SYSLOG_TRUSTED_NETWORKS. Everything else is refused, counted and logged;
+  // see syslogSourceTrust.ts for why this is the default rather than either
+  // extreme. A sender WITH a Log Sources row is authenticated by that row and
+  // never reaches this check.
+  if (!srcCfg && !syslogSenderTrusted(sourceIp)) {
+    syslogDropStats.untrustedSourceDropped += rawLines.length;
+    noteUntrustedSyslogSender(sourceIp, rawLines.length);
     return;
   }
   _dbgPending++;
