@@ -11295,25 +11295,34 @@ Be specific, actionable, and concise. Use security terminology.`;
         FROM network_assets WHERE tenant_id = ${tenantId}`);
       const b = ((base as any).rows ?? base)[0] ?? {};
 
-      let highRisk: number | null = null;
+      // Deliberately NOT "count the high-risk ones": that would put a second
+      // definition of the high-risk BANDING here, in SQL, alongside the client's
+      // isHighRiskAsset() — two copies of the same rule, free to drift, which is
+      // the defect tests/asset-risk-scoring.test.ts exists to prevent. Return a
+      // plain per-category tally and let the ONE predicate decide which
+      // categories are high risk.
+      let riskCategoryCounts: Record<string, number> | null = null;
       try {
         const hr: any = await db.execute(sql`
-          SELECT COUNT(*)::int AS n
+          SELECT ars.risk_category AS risk_category, COUNT(*)::int AS n
           FROM network_assets na
           JOIN asset_risk_scores ars
             ON ars.asset_id = na.id AND ars.tenant_id = na.tenant_id
           WHERE na.tenant_id = ${tenantId}
-            AND ars.risk_category IN ('critical','high')`);
-        highRisk = Number(((hr as any).rows ?? hr)[0]?.n) || 0;
+          GROUP BY ars.risk_category`);
+        riskCategoryCounts = {};
+        for (const r of (((hr as any).rows ?? hr) as any[])) {
+          if (r?.risk_category) riskCategoryCounts[String(r.risk_category)] = Number(r.n) || 0;
+        }
       } catch {
-        highRisk = null; // scoring engine has not created the table yet
+        riskCategoryCounts = null; // scoring engine has not created the table yet
       }
 
       res.json({
         segments,
         totalAssets: Number(b.total) || 0,
         onlineAssets: Number(b.online) || 0,
-        highRiskAssets: highRisk,
+        riskCategoryCounts,
       });
     } catch (error: any) {
       routeLog.error(`Error fetching network hierarchy summary: ${error?.message ?? String(error)}`, { stack: error?.stack });

@@ -117,11 +117,25 @@ export default function NetworkHierarchy() {
   // most recently created assets. Counted in SQL instead. highRiskAssets is
   // null until the risk-scoring engine has run at least once.
   const { data: netSummary } = useQuery<{
-    segments: number; totalAssets: number; onlineAssets: number; highRiskAssets: number | null;
+    segments: number; totalAssets: number; onlineAssets: number;
+    riskCategoryCounts: Record<string, number> | null;
   }>({
     queryKey: ["/api/network-hierarchy/summary"],
     retry: false,
   });
+
+  // The server returns a plain per-category tally and makes NO judgement about
+  // which categories count as high risk — that decision stays here, in the one
+  // shared predicate the badges and the filter also use, so there is a single
+  // definition of the banding rather than a copy of it in SQL. The predicate
+  // takes an asset, so it is applied to a minimal object carrying the only field
+  // it reads. Undefined (not 0) until the scoring engine has produced a tally,
+  // so the tile shows a dash rather than claiming "no risky assets".
+  const highRiskAssets = netSummary?.riskCategoryCounts
+    ? Object.entries(netSummary.riskCategoryCounts)
+        .filter(([category]) => isHighRiskAsset({ riskCategory: category } as NetworkAsset))
+        .reduce((n, [, count]) => n + count, 0)
+    : undefined;
 
   const createSegmentMutation = useMutation({
     mutationFn: async (segmentData: any) => {
@@ -624,7 +638,7 @@ export default function NetworkHierarchy() {
                 <div>
                   <p className="text-sm font-medium text-muted-foreground dark:text-foreground/80">High Risk Assets</p>
                   <p className="text-lg font-bold text-orange-600">
-                    {netSummary?.highRiskAssets ?? "—"}
+                    {highRiskAssets ?? "—"}
                   </p>
                 </div>
               </div>
