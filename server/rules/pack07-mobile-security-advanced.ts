@@ -1469,11 +1469,32 @@ export const RULES_PACK07: SeedRule[] = [
   // ── Data Exfiltration Techniques ──────────────────────────────────────────
   {
     name: "Exfiltration via Email Attachment Chain",
-    description: "Detects pattern of sensitive file access followed by email attachment of same file.",
-    ruleType: "sequence",
+    description:
+      "A classified or policy-covered attachment leaving for an address outside the organisation, read from the one event that records it: a DLP incident, or a mail gateway naming an external recipient. This is a single event and is now typed as one — the ordinary business attachment to a supplier stays quiet, because the sensitivity marker has to be there too.",
+    ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sensitive.*file.*access.*read|confidential.*document.*open)" },
-      { field: "message", operator: "regex", value: "(?i)(email.*attachment.*send.*external|file.*attach.*email.*outbound)" },
+      // WHY THIS COULD NEVER FIRE, and it was not the patterns. The rule ANDed
+      // "sensitive file access" with "email attachment sent external" as two
+      // conditions — and conditions are evaluated against ONE log entry
+      // (evaluateRule ands them over a single event). So it required a single
+      // line to say a file was READ and, in the same line, that it was later
+      // EMAILED. Nothing writes that sentence. `ruleType: "sequence"` did not
+      // change it: realtimePipeline never reads ruleType, so the declaration was
+      // a label with no engine behind it.
+      //
+      // Two conditions are kept, and that is not the same mistake. These
+      // describe ONE event from two angles — the act and the sensitivity — which
+      // is how the three PROVEN multi-condition rules in this library are built.
+      // The broken ones described two moments in time.
+      //
+      // Probed first: two realistic lines, a Symantec DLP incident and an
+      // Exchange external-recipient record, matched nothing in the entire
+      // library. This is a gap being filled, not a rule being tidied.
+      { field: "message", operator: "regex", value: "(?i)(attach\\w{0,4}[^\\n]{0,80}(external[\\s_-]?recipient|outside[\\s_-]?(?:the[\\s_-]?)?organi[sz]ation|recipient[=: ][^\\n]{0,40}@(?:gmail|yahoo|hotmail|outlook|protonmail|proton|icloud|aol)\\.)|(external[\\s_-]?recipient|outside[\\s_-]?(?:the[\\s_-]?)?organi[sz]ation)[^\\n]{0,80}attach\\w{0,4})" },
+      // The sensitivity half. Without it this fires on every invoice a finance
+      // team mails to a supplier, which is most outbound attachments in most
+      // companies.
+      { field: "message", operator: "regex", value: "(?i)(\\bDLP\\b|classification[=: ]|\\bconfidential\\b|\\bPII\\b|\\brestricted\\b|\\bpayroll\\b|\\bfinancial|policy[=: ][^\\n]{0,30}(outbound|confidential|pii|sensitive)|\\bsensitive\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,

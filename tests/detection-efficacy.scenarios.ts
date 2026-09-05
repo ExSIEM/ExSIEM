@@ -1667,4 +1667,13 @@ export const SCENARIOS: Scenario[] = [
   // Phishing clicks that were ALLOWED — the ones that are actually initial access.
   { technique: "T1566.002", desc: "Defender UrlClickEvents recording an allowed click on a phishing URL", line: "<134>Sep  5 14:00:21 mail01 mdo: UrlClickEvents ActionType=ClickAllowed ThreatTypes=Phish Url=https://login-corp.attacker.tld/auth AccountUpn=bob@corp.com" },
   { technique: "T1566.002", desc: "Safe Links permitting a click, in Microsoft's own spelling with a space", line: "<134>Sep  5 14:00:22 mail01 mdo: Safe Links click allowed for url https://login-corp.attacker.tld/auth user carol@corp.com verdict Phish" },
+
+  // ── 2.1243.0 — the event a "chain" rule should have been reading ──────
+  // Three rules expressed a multi-stage attack as ANDed conditions on one
+  // event, which cannot hold. Two are withdrawn; this one had a real single
+  // event behind it, and nothing in the library matched these lines before.
+  { technique: "T1048", desc: "DLP incident: classified attachment sent to an external recipient", line: "<134>Sep  5 16:00:04 dlp01 symantec: DLP incident: email with attachment Q4-financials.xlsx sent to external recipient rival@other.tld, policy Confidential Data severity High" },
+  { technique: "T1048", desc: "Mail gateway recording a payroll attachment leaving the organisation", line: "<134>Sep  5 16:00:05 mail01 exchange: Send message with attachment payroll-2026.xlsx to external recipient outside organization by carol@corp.com" },
+  { technique: "T1048", desc: "Classified attachment addressed to personal webmail", line: "<134>Sep  5 16:00:03 dlp01 forcepoint: policy=PII-Outbound action=blocked user=bob@corp.com attachment=customer-list.xlsx recipient=personal@gmail.com classification=Confidential" },
+  { technique: "T1021", desc: "EDR detection summary naming three ATT&CK tactics on one host", line: "<134>Sep  5 16:00:06 edr01 crowdstrike: detection summary tactics TA0001 TA0007 TA0008 host wks12 severity critical" },
 ];

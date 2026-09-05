@@ -1966,4 +1966,12 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep  5 15:0{i}:02 wks0{i} wuauclt: Windows Update successfully installed KB503444{i} from wsus.corp.example` },
   { id: "gh-actions-checkout-ok", bucket: "clean", why: "An ordinary workflow step. The CI secret-exfiltration rule reads a secret leaving the runner, not a job running.",
     line: `<134>Sep  5 15:0{i}:03 runner0{i} Runner.Worker: Run actions/checkout@v4 completed successfully in {i}s` },
+
+  // ── 2.1243.0 — ordinary attachments, and a document about attacks ─────
+  { id: "mail-attachment-internal", bucket: "clean", why: "An attachment to a colleague. The exfiltration rule needs the recipient to be outside the organisation, not merely an attachment to exist.",
+    line: `<134>Sep  5 17:0{i}:00 mail0{i} exchange: Send message with attachment agenda-{i}.pdf to internal recipient team@corp.com by carol@corp.com` },
+  { id: "mail-attachment-supplier-invoice", bucket: "clean", why: "An invoice to a supplier — external, with an attachment, and completely routine. This is what most outbound attachments look like, which is why the rule also requires a sensitivity marker: a DLP policy, a classification, or a document type like payroll.",
+    line: `<134>Sep  5 17:0{i}:01 mail0{i} exchange: Send message with attachment invoice-90{i}.pdf to external recipient supplier@vendor.example by ap@corp.com` },
+  { id: "threat-briefing-lists-tactics", bucket: "clean", why: "A quarterly threat report naming three ATT&CK tactic ids. The post-compromise chain rule reads three tactics in one line because that is what an EDR detection summary looks like — and it is also what a document ABOUT attacks looks like.",
+    line: `<134>Sep  5 17:0{i}:02 intel0{i} threatintel report: Q{i} threat briefing covering TA0001 initial access, TA0007 discovery and TA0008 lateral movement across the sector` },
 ];

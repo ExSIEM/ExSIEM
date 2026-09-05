@@ -340,23 +340,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Advanced Persistent Threat - Full Kill Chain ─────────────────────────
   {
-    name: "Spear Phishing → Execution → Persistence Chain",
-    description: "Detects full attack chain: spear phishing delivery through execution to persistence.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(spear.*phish.*deliver|targeted.*phish.*exec|phish.*email.*click.*open)" },
-      { field: "message", operator: "regex", value: "(?i)(malware.*exec.*post.*phish|payload.*execute.*phish.*click|code.*run.*after.*phish)" },
-      { field: "message", operator: "regex", value: "(?i)(registry.*persist.*new|scheduled.*task.*add.*malware|service.*persist.*install)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 120,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Full Attack Chain: Spear Phishing → Execution → Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
-  {
     name: "Initial Access → Discovery → Lateral Movement Chain",
     description: "Detects post-exploitation pattern from initial access through discovery to lateral movement.",
     ruleType: "sequence",
@@ -366,6 +349,13 @@ export const RULES_PACK10: SeedRule[] = [
       // one line. It now reads what a correlation engine actually emits: ordered
       // stage wording, or three ATT&CK tactic ids in one summary.
       { field: "message", operator: "regex", value: "(?i)((initial[\\s_-]?access|first[\\s_-]?access)[^\\n]{0,40}(\\bdiscovery|\\benumerat|\\brecon)[^\\n]{0,60}(\\blateral|\\bpivot|remote[\\s_-]?exec)|(\\bdiscovery|\\benumerat)[^\\n]{0,40}(lateral[\\s_-]?move|\\bpivot)[^\\n]{0,60}(new[\\s_-]?host|second[\\s_-]?host)|attack[\\s_-]?chain[^\\n]{0,30}(\\bstage|\\bstep)[\\s_-]?[2-9]|kill[\\s_-]?chain[^\\n]{0,20}(\\bprogress|\\badvanc)|(TA000[1-9])[^\\n]{0,60}(TA000[1-9])[^\\n]{0,60}(TA000[1-9]))" },
+      // ITS LAST BRANCH READS THREE MITRE TACTIC IDS IN ONE LINE, and a threat
+      // briefing is a document that lists tactic IDs. Probed: "Q3 threat
+      // briefing covering TA0001 initial access, TA0007 discovery and TA0008
+      // lateral movement" raised this CRITICAL. The rule is meant to read an
+      // EDR's own multi-tactic detection summary — which the same probe showed
+      // it does — so the fix is to exclude the documents, not the branch.
+      { field: "message", operator: "not_regex", value: "(?i)(threat[\\s_-]?(briefing|bulletin|advisory|report|intel\\w{0,7}[\\s_-]?(report|brief))|\\bnewsletter\\b|\\bwebinar\\b|\\bdigest\\b|training\\s+(?:module|course|material|campaign)|security\\s+awareness|\\bwhitepaper\\b|\\bblog\\s+post\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 180,

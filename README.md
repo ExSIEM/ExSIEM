@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1243.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,353 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1243.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,351 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,353 detection rules mapped to MITRE ATT&CK
-(1,282 out-of-box · 47 cloud · 31 AI/MCP), of which **1,332 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,351 detection rules mapped to MITRE ATT&CK
+(1,282 out-of-box · 47 cloud · 31 AI/MCP), of which **1,330 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -170,7 +170,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1243.0)** — **an exclusion, a tenant grant and a detection rule that each accepted the request and then did something else.** Three v91 audit findings, one shape: the system said yes, returned success, and quietly answered a different question. **V91-EXQL.** The free-text keyword pass stripped bare boolean connectors — `NOT` among them — *before* any filter was built, so `logs NOT nginx last 1h` compiled to `message contains "nginx"`: byte-identical to `logs nginx last 1h`, the exact rows the analyst asked to exclude. The audit measured **0 results against 1** for the explicit `not_contains` equivalent, which is this same defect seen from a corpus whose one record happened not to contain the term. This is V89-001's harm in the one place that repair did not reach — field shortcuts negate through the declarative registry, while bare free text, the most ordinary form an analyst types, kept dropping the operator. Polarity is now read from the residue: positives and negatives compose (`timeout NOT nginx` → both), repeated exclusions all apply, quoted terms survive an unbalanced quote strip, and a `NOT` whose operand was a shortcut adds no spurious second filter. **V91-SESSION.** `POST /sessions/:sessionId/revoke` re-fetched the caller with `storage.getUser()` and authorized against their **stored** role while scoping by `req.tenantId` — the *customer's* tenant in a switched MSSP view. A grant clamped to analyst therefore authorized as its owner's home admin and **revoked sessions inside a tenant it may only read**, answering `200 success:true`. V88-001 fixed precisely this on the two read routes beside it; the mutation was missed, and the gate shows why — its assertion window runs from the read route *up to* this one, ending exactly where the bug begins. Reading a session audit is a disclosure; terminating one is an action taken inside someone else's tenant. **V91-CORRELATION.** `correlationRuleSchema` declared neither `groupBy` nor `uniqueField`, at the top level or inside `ruleLogic` (a *closed* object), and zod strips what it does not declare — so every authoring shape was accepted with a 201 and silently emptied. "5 failed logins **per user** in 10 minutes" stored as "5 failed logins in 10 minutes" and fired on five different users' single failures. The engine had supported grouping all along (`ruleLogic.groupBy` / `ruleLogic.uniqueField`), so the capability existed and was simply unreachable. Both are now declared, destructured out of the column spread — `correlation_rules` has no column for either, and Drizzle silently ignores a key with no column — and folded into the `ruleLogic` the engine reads. That also makes the **V87-001 guard reachable for the first time**: it is handed `d.groupBy` / `d.uniqueField`, and both were structurally always `undefined`, so half of a shipped safety check could never fire; it now rejects a `groupBy` on an array field, verified live. **The audit's suite summary exposed two more.** Five of its seven "failed or timed out" files were cap artifacts rather than failures — `audit-seal-live-wiring` passes 13/0 in **211s** and `ingest-node-live-acceptance` 14/0 in 84s, both past the 90-second per-file cap, and three more pass in seconds and were cut off by the outer timeout. The other two were real, pre-existing on main, and **neither was wired into CI**: `b43-audit-findings` asserted an intent V88-003 had deliberately superseded (the trust split is by **tier**, not polarity — the parser chooses which normalized path a value lands at, so the catalogued tree serves both, while `rawPayload` and `labels` are a residual sweep of whatever the *line* contained and serve positives only), so it was stale rather than a live defect; the security property was verified still to hold exactly where it matters and the test strengthened to say so — line-supplied content still cannot **suppress** an alert — going 47/1 → 51/0. And `blade-offense-find-or-create-race` passed every assertion then threw in teardown on a foreign key, because the BLADE path also writes cases, activities and playbooks; naming child tables by hand is what failed, so cleanup now discovers them from `pg_constraint` and loops until stable. All three files are now in `ci.yml`. New gate `tests/v91-audit-findings.test.ts` (**31 checks**), red-proved three ways — restoring the `NOT` strip fails 7, printing `neg: message contains nginx` beside `pos: message contains nginx`; restoring the stored-role check fails 4; undeclaring the schema fields fails 2 — and it caught itself matching its own explanatory comment rather than code before that was corrected. All 25 `exql-*` suites green, `tenant-switch-authorization-order` 26/0, `structured-negation-resolution` 21/0, `security-regression` and `smoke` clean, and a local run of the **full 352-file** `typecheck-and-tests` list returned 0 failures.
+> **Latest (2.1243.0):** A chain cannot be checked against a single event. Three rules described a multi-stage attack — lateral movement then privilege escalation, phishing then execution then persistence, a file read then emailed — by requiring all of those things in one log line at once. No product writes that line, so none of the three could ever fire. Two are withdrawn; the third had a real event behind it and now reads it: a classified attachment leaving for an address outside the organisation, which nothing in the library matched before. Separately, the post-compromise chain rule was raising a critical alert on quarterly threat reports, because a document about attacks lists the same tactic IDs an EDR detection does.
 
 > **2.1242.0**: Sixty-two extraction sites across the text parsers cut a quoted value mid-string, keeping the opening quote: `policy="Internet_Access Full"` became `"Internet_Access`. A vendor quotes precisely when the value has a space, so the pattern failed on exactly the records that needed it.
 
@@ -6812,7 +6812,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,275 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,273 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6940,7 +6940,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,275 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,273 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7117,7 +7117,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,275 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,273 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **47 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
