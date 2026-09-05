@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1239.0] - 2026-09-05
+
+### Fixed
+
+- **A signature failure from any system was reported as build-pipeline tampering.** `Software Build Pipeline Tampering` matched a bare `signature` beside a failure word, so `SAML response signature validation failed` raised a CRITICAL supply-chain alert — sending a responder to the build system for an identity-provider event. DKIM, TLS peer certificates, IDS feed updates and driver signing all read the same way. The named attestation tools (cosign, in-toto, SLSA, sigstore, provenance) are unambiguous and unchanged; the bare word is gone.
+- **A DKIM failure raised a package-tampering alert.** `Package Signature or Integrity Verification Failed` matched a bare `signature verification failed` at HIGH severity. Forwarded mail breaks DKIM constantly, so this fired on ordinary mail flow, along with TLS handshakes and JWT validation. The phrase now needs a package manager, package, installer or repository beside it, in either direction. Every specific branch — apt's own wording, NO_PUBKEY, dnf's GPG check, npm's EINTEGRITY, Authenticode, publisher-certificate changes — is untouched, because none of those is ambiguous about what it is checking.
+- **Neither FIDO2 rule could detect a FIDO2 attack.** `Passwordless Authentication Bypass Attempt` and `Passkey/FIDO2 Bypass Attempt` were both written as prose waiting for an authentication server to narrate the attack in English. Against five real WebAuthn relying-party rejections they matched nothing between them. The survivor now reads what a relying party actually writes: a signature counter that failed to advance — which is the WebAuthn specification's own evidence that a credential has been cloned — an rpIdHash mismatch, an origin outside the allowed list, and a challenge presented twice. A failed fingerprint read is deliberately not matched; that is a finger at the wrong angle, not an attack.
+- **`XML Signature Wrapping Attack` retired** into `SAML Response Manipulation`, which already carried the same tokens in bounded form. On a real assertion containing two Signature elements, the survivor fired and the retired rule did not.
+- **A Golden SAML event raised two criticals.** Both SAML rules matched the phrase, describing one event to the responder twice. They now divide by evidence: one reads the attack tooling and certificate theft, the other reads what the service provider sees when a forged assertion arrives.
+
+### Notes
+
+- `GCP KMS CryptoKey Destroyed` and `GCP Project Deletion Initiated` were untested; checked against real Cloud Audit JSON, both fire correctly, so they gained test coverage rather than edits.
+- Detection efficacy 1,182 of 1,182 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 with coverage up from 1,075 to 1,084 detections. 693 rules proven against real vendor lines, none noisy. Untested rules down to 639, critical untested down from 48 to 44.
+
 ## [2.1238.0] - 2026-09-05
 
 ### Fixed

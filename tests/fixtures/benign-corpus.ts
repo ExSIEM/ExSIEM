@@ -1934,7 +1934,7 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "perfmon-ntds-db-size", bucket: "clean", why: "A health record stating the database size. Naming ntds.dit is not stealing it.",
     line: `<134>Sep  4 12:0{i}:05 dc0{i} perfmon: NTDS database ntds.dit size 41{i}MB free space 18% checkpoint depth ok` },
 
-  // ── 2.1237.0 — passkeys in normal use, and signatures from other domains ──
+  // ── 2.1239.0 — passkeys in normal use, and signatures from other domains ──
   { id: "webauthn-signin-success", bucket: "clean", why: "A passkey sign-in that worked. The signature counter advancing is the normal case; only a counter that FAILS to advance is evidence, and that is what the rule now reads.",
     line: `<134>Sep  5 13:0{i}:00 auth0{i} webauthn: authentication succeeded for user{i}@corp.com credential rk-77{i} signCount 9{i}` },
   { id: "webauthn-user-verification-retry", bucket: "clean", why: "A fingerprint at the wrong angle. This line was deliberately left out of the passwordless rule: it happens dozens of times a day per office, and matching it would make the rule unreadable in exactly the places that deploy passkeys.",

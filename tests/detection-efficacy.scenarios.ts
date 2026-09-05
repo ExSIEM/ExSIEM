@@ -1643,7 +1643,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1003.003", desc: "esentutl copying the live ntds.dit through VSS", line: "<134>Sep  4 11:00:02 dc01 sysmon: Process Create CommandLine: esentutl.exe /y /vss C:\\Windows\\NTDS\\ntds.dit /d C:\\temp\\ntds.dit" },
   { technique: "T1003.003", desc: "ntds.dit copied out of a shadow-copy device path", line: "<134>Sep  4 11:00:03 dc01 sysmon: Process Create CommandLine: copy \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1\\Windows\\NTDS\\ntds.dit C:\\temp\\" },
 
-  // ── 2.1237.0 — identity attacks and two GCP criticals ─────────────────
+  // ── 2.1239.0 — identity attacks and two GCP criticals ─────────────────
   // WebAuthn: five real relying-party rejections. Before this release the two
   // FIDO2 rules in the library matched NONE of them between them.
   { technique: "T1556", desc: "WebAuthn signature counter failed to advance — the spec's cloned-authenticator signal", line: "<134>Sep  5 09:00:06 auth01 webauthn: Response signature counter 41 was not greater than stored counter 97 for credential rk-9f2 user bob@corp.com" },
