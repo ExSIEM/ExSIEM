@@ -64,7 +64,9 @@ async function main() {
   const { storage, ATTACK_PATH_LIST_LIMIT, ATTACK_PATH_LIST_LIMIT_BY_OFFENSE } = await import("../server/storage");
 
   const cleanup = async () => {
+    // Order matters: attack_paths references both offenses and tenants.
     await db.execute(sql`DELETE FROM attack_paths WHERE tenant_id = ${TENANT}`);
+    await db.execute(sql`DELETE FROM offenses WHERE id = ${OFFENSE_TAGGED}`);
     await db.execute(sql`DELETE FROM tenants WHERE id = ${TENANT}`);
   };
 
@@ -72,6 +74,19 @@ async function main() {
     await cleanup();
     await db.execute(sql`
       INSERT INTO tenants (id, name, contact_email) VALUES (${TENANT}, 'capped total gate', 'gate@example.test')
+      ON CONFLICT (id) DO NOTHING`);
+
+    // attack_paths.offense_id carries a FOREIGN KEY to offenses.id on a freshly
+    // pushed schema, so section 4 needs a REAL offense to point at, not a bare
+    // string. This gate first shipped without one: it passed locally — against a
+    // long-lived sandbox database that had drifted and carried only the tenant FK
+    // — and failed in CI, where the schema is pushed fresh from the model and has
+    // both. The same fresh-versus-existing divergence this repo keeps rediscovering,
+    // this time inside a gate written about a different instance of it.
+    await db.execute(sql`
+      INSERT INTO offenses (id, title, description, severity, category, source, tenant_id)
+      VALUES (${OFFENSE_TAGGED}, 'capped total gate offense', 'fixture for the offense-scoped count',
+              'high', 'gate', 'gate', ${TENANT})
       ON CONFLICT (id) DO NOTHING`);
 
     // generate_series keeps the seed to one statement. Row i gets a deterministic
