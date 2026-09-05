@@ -751,6 +751,22 @@ function setupPrimaryMetrics(): void {
       }
       return;
     }
+    // Same class again, and the one where the stale cache is an AUTHORIZATION
+    // answer rather than a missing notification. tenantGrants caches, per worker,
+    // the set of tenants an MSSP analyst may switch into. Revoking a grant used to
+    // clear only the worker that served the revoke, so for up to the 30s TTL the
+    // revoked analyst still read the customer's tenant on every other worker —
+    // and with N workers, landing on a stale one is the common case. Fan it out so
+    // "revoked" means revoked fleet-wide, not eventually.
+    if (msg?.type === "TENANT_GRANTS_INVALIDATE") {
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (w && w.process.pid !== worker.process.pid) {
+          try { w.send(msg); } catch { /* worker dying */ }
+        }
+      }
+      return;
+    }
     // Third instance of the same class, on the product's primary real-time
     // surface. Each worker runs its OWN WebSocketServer with a process-local
     // client map, but both the browser sockets and the work that produces events
