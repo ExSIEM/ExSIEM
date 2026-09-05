@@ -1015,7 +1015,7 @@ export function parseCloudflareWAF(line: string): NormalizedLog | null {
   const rule = line.match(/\brule(?:ID)?=([^\s,]+)/i)?.[1];
   const src = line.match(/\bsrc=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bip=([0-9a-fA-F.:]+)/)?.[1];
   const action = line.match(/\baction=(\S+)/i)?.[1];
-  const uri = line.match(/\buri=([^\s,]+)/)?.[1];
+  const uri = _kvq(line, "uri");
   const isBlock = /block|challenge|jschallenge/i.test(action || "");
   return {
     timestamp: new Date(),

@@ -545,7 +545,7 @@ export function parseMenloSecuritySyslog(line: string): NormalizedLog | null {
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
   const user = line.match(/user=(\S+)/)?.[1];
   const srcIp = line.match(/src_ip=(\S+)/)?.[1];
-  const dstUrl = line.match(/dst_url=(\S+)/)?.[1];
+  const dstUrl = _kvq(line, "dst_url");
   const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
   const threat = line.match(/threat=(\S+)/)?.[1];
   const isolationMode = line.match(/isolation_mode=(\S+)/)?.[1];
@@ -741,7 +741,7 @@ export function parseMobileIronSyslog(line: string): NormalizedLog | null {
   const deviceId = line.match(/device_id=(MI-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
   const deviceName = line.match(/device_name=(\S+)/)?.[1];
   const user = line.match(/user=(\S+)/)?.[1];
-  const violation = line.match(/policy_violation=(\S+)/)?.[1];
+  const violation = _kvq(line, "policy_violation");
   const action = line.match(/action=(\S+)/)?.[1];
   const level = /quarantine|wipe|non_compliant/i.test(line) ? "warn" : "info";
   return {
@@ -874,7 +874,7 @@ export function parseHorusecSyslog(line: string): NormalizedLog | null {
   const language = line.match(/language=(\S+)/)?.[1];
   const severity = line.match(/severity=(\S+)/)?.[1];
   const ruleId = line.match(/rule_id=(\S+)/)?.[1];
-  const filePath = line.match(/file_path=(\S+)/)?.[1];
+  const filePath = _kvq(line, "file_path");
   const lineNum = line.match(/line=(\d+)/)?.[1];
   const level = /CRITICAL|HIGH/i.test(severity ?? "") ? "error" : "warn";
   return {
@@ -1122,7 +1122,7 @@ export function parseOpenShiftSyslog(line: string): NormalizedLog | null {
   const user = line.match(/user=(\S+)/)?.[1] ?? line.match(/openshift_user=(\S+)/)?.[1];
   const namespace = line.match(/namespace=(\S+)/)?.[1];
   const verb = line.match(/verb=(\S+)/)?.[1];
-  const resource = line.match(/resource=(\S+)/)?.[1];
+  const resource = _kvq(line, "resource");
   const status = line.match(/status=(\d+)/)?.[1];
   const reason = line.match(/reason=(\S+)/)?.[1];
   const level = /403|401|Forbidden|Unauthorized/i.test(line) ? "warn" : "info";
@@ -1301,7 +1301,7 @@ export function parsePuppetEnterpriseSyslog(line: string): NormalizedLog | null 
   if (!/\b(?:catalog_type=|puppet_version=|status=failed|status=changed|resource=File|resource=Exec|puppet_alert=)\b/i.test(line)) return null;
   const node = line.match(/\bnode=([^\s,]+)/i)?.[1];
   const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
-  const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const error = line.match(/\berror=([^\s,]+)/i)?.[1];
   const environment = line.match(/\benvironment=([^\s,]+)/i)?.[1];
   const level = /failed|error/i.test(status || error || "") ? "warn" : "info";
@@ -1480,7 +1480,7 @@ export function parseCloudCustodianSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:cloud[.\-]custodian|c7n[.\-]policy|custodian[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:violation=|c7n_action=|policy=s3|policy=ec2|policy=iam|policy=vpc|resource=arn:|custodian_alert=)\b/i.test(line)) return null;
   const policy = _kvq(line, "policy");
-  const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const violation = line.match(/\bviolation=([^\s,]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const account = line.match(/\baccount=([^\s,]+)/i)?.[1];
@@ -2321,7 +2321,7 @@ export function parseDenyAllWAFSyslog(line: string): NormalizedLog | null {
   const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const decision = line.match(/\bdecision=([^\s,]+)/i)?.[1];
   const score = line.match(/\bscore=(\d+)/i)?.[1];
-  const uri = line.match(/\buri=([^\s,]+)/i)?.[1];
+  const uri = _kvq(line, "uri");
   const level = /BLOCKED|HIGH/i.test(decision || "") ? "warn" : "info";
   return {
     timestamp: new Date().toISOString(),
@@ -2466,7 +2466,7 @@ export function parseAkamaiKonaSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:akamai[.\-]kona|akamai[.\-]waf|kona[.\-]site[.\-]defender)\b/i.test(line)) return null;
   if (!/\b(?:ruleId=\d|ruleGroup=|action=deny|kona_rule=|akamai_waf=|alert=true)\b/i.test(line)) return null;
   const ruleId = line.match(/\bruleId=(\d+)/i)?.[1];
-  const ruleGroup = line.match(/\bruleGroup=([^\s,]+)/i)?.[1];
+  const ruleGroup = _kvq(line, "ruleGroup");
   const clientIp = line.match(/\bclientIp=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
@@ -2985,7 +2985,7 @@ export function parseKyvernoSyslog(line: string): NormalizedLog | null {
   const policy = _kvq(line, "policy");
   const rule = _kvq(line, "rule");
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
-  const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const ns = line.match(/\b(?:ns|namespace)=([^\s,]+)/i)?.[1];
   const isBlocked = /blocked|deny|fail/i.test(action || "");
   return {

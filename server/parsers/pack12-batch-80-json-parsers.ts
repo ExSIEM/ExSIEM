@@ -1926,7 +1926,7 @@ export function parseKubeAuditSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:verb=|resource=|namespace=|code=\d{3}|user=system:)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const verb = /verb=(\S+)/i.exec(line)?.[1] ?? "";
-  const resource = /resource=(\S+)/i.exec(line)?.[1] ?? "";
+  const resource = _kvq(line, "resource") ?? "";
   const namespace = /namespace=(\S+)/i.exec(line)?.[1] ?? "";
   const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const code = /code=(\d{3})/i.exec(line)?.[1] ?? "";
@@ -3249,7 +3249,7 @@ export function parseCarbonBlackAppControlSyslog(line: string): NormalizedLog | 
   const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
   const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
   const file = /file="([^"]+)"/i.exec(line)?.[1] ?? _kvq(line, "file") ?? "";
-  const rule = /rule="([^"]+)"/i.exec(line)?.[1] ?? _kvq(line, "rule") ?? "";
+  const rule = _kvq(line, "rule") ?? _kvq(line, "rule") ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const hash = /hash=(\S+)/i.exec(line)?.[1] ?? "";
   const policy = _kvq(line, "policy") ?? "";
@@ -3305,7 +3305,7 @@ export function parseJamfSyslog(line: string): NormalizedLog | null {
   const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
   const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
   const serial = /serial=(\S+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy="([^"]+)"/i.exec(line)?.[1] ?? _kvq(line, "policy") ?? "";
+  const policy = _kvq(line, "policy") ?? _kvq(line, "policy") ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
   const lvl: "error" | "warn" | "info" = /fail|error|denied/i.test(status) ? "warn" : "info";

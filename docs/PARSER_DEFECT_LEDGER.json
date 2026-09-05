@@ -2698,6 +2698,18 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "loose-separator-text-parsers-cut-a-quoted-value-mid-string",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "two-inline-kv-maps-cut-a-quoted-value-mid-string",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

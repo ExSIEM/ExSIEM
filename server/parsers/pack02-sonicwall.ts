@@ -4122,9 +4122,14 @@ export function parseForcepoint(line: string): NormalizedLog | null {
   if (!/forcepoint|stonesoft|\bSMC\b|NodeId=|situation=/i.test(line)) return null;
   if (!/src_ip=|dst_ip=/i.test(line)) return null;
   const kv: Record<string, string> = {};
-  const re = /(\w+)=([^\s]+)/g;
+  // The value class forbade whitespace, so a quoted value — which is how this
+  // vendor writes one that contains a space, `policy="Internet Access Full"` —
+  // came back as `"Internet` with the opening quote attached. Honour the quote
+  // first; a bare value still ends at whitespace, so nothing that parsed
+  // before parses differently.
+  const re = /(\w+)=(?:"([^"]*)"|'([^']*)'|([^\s]+))/g;
   let m;
-  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2] ?? m[3] ?? m[4];
   return {
     timestamp: kv.date || kv.time ? new Date(`${kv.date} ${kv.time}`) : new Date(),
     source: "forcepoint-ngfw",

@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _hashIocs, _isJsonDoc, _lokiEmbeddedPeers, extractHashIocs, safeIp, safePort, safeProto, safeUser } from "./common";
+import { _kvqLoose, NormalizedLog, _hashIocs, _isJsonDoc, _lokiEmbeddedPeers, extractHashIocs, safeIp, safePort, safeProto, safeUser } from "./common";
 
 
 // ── Batch 27 — More Endpoint & Email Security (Harfanglab, Cynet, Blackpoint, CP Harmony, Sublime, Cofense, Ironscales, Sekoia) ──
@@ -13,7 +13,7 @@ export function parseHarfanglab(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/harfanglab|HarfangLab|harfang/i.test(line)) return null;
   if (!/agent_id=|rule_name=|threat_score=|process_name=/i.test(line)) return null;
-  const ruleName = line.match(/\brule_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const ruleName = _kvqLoose(line, "rule_name");
   const hostname = line.match(/\bhostname[=:\s]+([^\s,;]+)/i)?.[1];
   const processName = line.match(/\bprocess_name[=:\s]+([^\s,;]+)/i)?.[1];
   const score = line.match(/\bthreat_score[=:\s]+([\d.]+)/i)?.[1];
@@ -127,12 +127,12 @@ export function parseSublimeSecurity(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/sublime.*security|Sublime.*Security|sublimesecurity/i.test(line)) return null;
   if (!/message_id=|rule=|from_address=|sublime_score=/i.test(line)) return null;
-  const rule = line.match(/\brule[=:\s]+([^\s,;"]+)/i)?.[1];
+  const rule = _kvqLoose(line, "rule");
   const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
   const from = line.match(/\b(?:from_address|from|sender)[=:\s]+([^\s,;]+)/i)?.[1];
   const to = line.match(/\b(?:to_address|to|recipient)[=:\s]+([^\s,;]+)/i)?.[1];
   const score = line.match(/\bsublime_score[=:\s]+([\d.]+)/i)?.[1];
-  const msgId = line.match(/\bmessage_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const msgId = _kvqLoose(line, "message_id");
   const level = /block|quarantine/i.test(action ?? "") ? "warn" : "info";
   return {
     timestamp: new Date(),
@@ -214,7 +214,7 @@ export function parseSekoiaIO(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/sekoia|Sekoia/i.test(line)) return null;
   if (!/rule_uuid=|intake_key=|sekoiaio|sekoia\.io/i.test(line)) return null;
-  const ruleName = line.match(/\b(?:rule_name|name)[=:\s]+([^\s,;"]+)/i)?.[1];
+  const ruleName = _kvqLoose(line, "rule_name", "name");
   const severity = line.match(/\bseverity[=:\s]+([^\s,;]+)/i)?.[1];
   const srcIp = line.match(/\b(?:source_ip|src_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
   const dstIp = line.match(/\b(?:destination_ip|dst_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
@@ -244,7 +244,7 @@ export function parseGCPCloudArmor(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/cloud.*armor|CloudArmor|securityPolicy.*DENY|securityPolicy.*ALLOW/i.test(line)) return null;
   if (!/securityPolicy=|outcomeReason=|previewAction=|enforcedEdgeSecurityPolicy/i.test(line)) return null;
-  const policy = line.match(/\bsecurityPolicy[=:\s]+([^\s,;]+)/i)?.[1];
+  const policy = _kvqLoose(line, "securityPolicy");
   const reason = line.match(/\boutcomeReason[=:\s]+([^\s,;]+)/i)?.[1];
   const srcIp = line.match(/\bcallerIp[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bsrcIp[=:\s]+([\d.]+)/i)?.[1];
   const isDeny = /DENY|block/i.test(reason || line);
@@ -270,7 +270,7 @@ export function parseGCPLoadBalancer(line: string): NormalizedLog | null {
   const status = line.match(/\bstatusCode[=:\s]+(\d+)/i)?.[1];
   const method = line.match(/\bmethod[=:\s]+([A-Z]+)/i)?.[1];
   const srcIp = line.match(/\bremoteIp[=:\s]+([\d.]+)/i)?.[1];
-  const url = line.match(/\burlPath[=:\s]+([^\s,;]+)/i)?.[1];
+  const url = _kvqLoose(line, "urlPath");
   const statusNum = parseInt(status || "0");
   const isError = statusNum >= 400;
   return {
@@ -670,7 +670,7 @@ export function parseAzureFrontDoor(line: string): NormalizedLog | null {
   if (!/action=(Block|Detect|Allow)|clientIP=|ruleName=|trackingReference=/i.test(line)) return null;
   const srcIp = line.match(/\bclientIP[=:\s]+([\d.]+)/i)?.[1];
   const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
-  const rule = line.match(/\bruleName[=:\s]+([^\s,;]+)/i)?.[1];
+  const rule = _kvqLoose(line, "ruleName");
   const uri = line.match(/\brequestUri[=:\s]+([^\s,;]+)/i)?.[1];
   const isBlocked = /block/i.test(action || "");
   return {
@@ -809,7 +809,7 @@ export function parseTufin(line: string): NormalizedLog | null {
   const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
   const device = line.match(/\bdevice[=:\s]+([^\s,;]+)/i)?.[1];
   const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
-  const policy = line.match(/\bpolicy_?name[=:\s]+([^\s,;]+)/i)?.[1];
+  const policy = _kvqLoose(line, "policy_name", "policyname");
   const ticket = line.match(/\bticket[=:\s]+([^\s,;]+)/i)?.[1];
   const isDenied = /deny|reject|block/i.test(action || "");
   return {
@@ -929,7 +929,7 @@ export function parseCohesity(line: string): NormalizedLog | null {
   const cluster = line.match(/\bcluster[=:\s]+([^\s,;]+)/i)?.[1];
   const job = line.match(/\bjob_?name[=:\s]+([^\s,;]+)/i)?.[1];
   const status = line.match(/\bstatus[=:\s]+(\w+)/i)?.[1];
-  const policy = line.match(/\bpolicy[=:\s]+([^\s,;]+)/i)?.[1];
+  const policy = _kvqLoose(line, "policy");
   const bytes = line.match(/\bbytes_?transferred[=:\s]+(\d+)/i)?.[1];
   const isFailure = /fail|error|cancel/i.test(status || "");
   return {
@@ -1128,7 +1128,7 @@ export function parseHexnode(line: string): NormalizedLog | null {
   const device = line.match(/\bdevice[=:\s]+([^\s,;]+)/i)?.[1];
   const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
   const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
-  const policy = line.match(/\bpolicy[=:\s]+([^\s,;]+)/i)?.[1];
+  const policy = _kvqLoose(line, "policy");
   const status = line.match(/\bstatus[=:\s]+(\w+)/i)?.[1];
   const isAlert = /wipe|lock|quarantine|blocked|fail/i.test(action || status || "");
   return {
@@ -1151,7 +1151,7 @@ export function parseFortiSIEMAlert(line: string): NormalizedLog | null {
   if (!/fortisiem|FortiSIEM|FSM\d+/i.test(line)) return null;
   if (!/incidentId=|ruleName=|correlation|incident|alert/i.test(line)) return null;
   const incId = line.match(/\bincidentId[=:\s]+([^\s,;]+)/i)?.[1];
-  const rule = line.match(/\bruleName[=:\s]+([^\s,;]+)/i)?.[1];
+  const rule = _kvqLoose(line, "ruleName");
   const sev = line.match(/\bseverity[=:\s]+(\d+)/i)?.[1];
   const srcIp = line.match(/\bsrcIp[=:\s]+([\d.]+)/i)?.[1];
   const dstIp = line.match(/\bdstIp[=:\s]+([\d.]+)/i)?.[1];
@@ -1261,7 +1261,7 @@ export function parseFortiEDR(line: string): NormalizedLog | null {
   if (!/Classification=|RuleName=|EventType=|Action=/i.test(line)) return null;
   const host = line.match(/\bDeviceName[=:\s]+([^\s,;]+)/i)?.[1];
   const classification = line.match(/\bClassification[=:\s]+([^\s,;]+)/i)?.[1];
-  const rule = line.match(/\bRuleName[=:\s]+([^\s,;]+)/i)?.[1];
+  const rule = _kvqLoose(line, "RuleName");
   const action = line.match(/\bAction[=:\s]+(\w+)/i)?.[1];
   const process = line.match(/\bProcess[=:\s]+([^\s,;]+)/i)?.[1];
   const isThreat = /ransomware|malware|exploit|suspicious/i.test(classification || "");
@@ -1389,7 +1389,7 @@ export function parseIboss(line: string): NormalizedLog | null {
   if (!/action=(Allow|Block|Bypass|Monitor)|category=|policy=/i.test(line)) return null;
   const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1];
   const dstIp = line.match(/\bdst[=:\s]+([\d.]+)/i)?.[1];
-  const url = line.match(/\burl[=:\s]+([^\s,;]+)/i)?.[1];
+  const url = _kvqLoose(line, "url");
   const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
   const category = line.match(/\bcategory[=:\s]+([^\s,;]+)/i)?.[1];
   const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
