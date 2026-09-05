@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1242.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,351 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1243.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,351 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -170,7 +170,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (v2.1242.0):** Sixty-two extraction sites across the text parsers cut a quoted value mid-string, keeping the opening quote: `policy="Internet_Access Full"` became `"Internet_Access`. A vendor quotes precisely when the value has a space, so the pattern failed on exactly the records that needed it.
+> **Latest (2.1243.0):** A chain cannot be checked against a single event. Three rules described a multi-stage attack — lateral movement then privilege escalation, phishing then execution then persistence, a file read then emailed — by requiring all of those things in one log line at once. No product writes that line, so none of the three could ever fire. Two are withdrawn; the third had a real event behind it and now reads it: a classified attachment leaving for an address outside the organisation, which nothing in the library matched before. Separately, the post-compromise chain rule was raising a critical alert on quarterly threat reports, because a document about attacks lists the same tactic IDs an EDR detection does.
+
+> **2.1242.0**: Sixty-two extraction sites across the text parsers cut a quoted value mid-string, keeping the opening quote: `policy="Internet_Access Full"` became `"Internet_Access`. A vendor quotes precisely when the value has a space, so the pattern failed on exactly the records that needed it.
 
 > **2.1241.0**: A rule the safety gate switched off could never come back. When a shipped pattern is refused as unsafe the engine disables that rule — correctly, since it can never match — but the upgrade path rewrote the rule's logic and left it switched off, so fixing the pattern in a later release did nothing and the rule stayed dead on every installation that had received the bad version. Found by tripping it. Also: a phishing click the product BLOCKED was raising a high-severity initial-access alert, and the campaign rule grouped by a field that never resolves, so three users clicking three unrelated links read as one campaign against one link.
 

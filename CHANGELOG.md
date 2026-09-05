@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1243.0] - 2026-09-05
+
+### Fixed
+
+- **Three "chain" rules could never fire, because a chain was being checked against one event.** Rule conditions are evaluated together against a single log entry, so a rule that pairs "lateral movement succeeded" with "privileges escalated on the destination host" needs both sentences in the same line. `Lateral Movement Followed by Privilege Escalation` and `Spear Phishing → Execution → Persistence Chain` are withdrawn rather than remapped: any survivor would cover a single stage, and what these promised was the correlation between stages. The individual stages are already covered — a Type 10 logon raises `RDP Lateral Movement - New Host`, and phishing, execution and persistence each have their own rules.
+- **`Exfiltration via Email Attachment Chain` rewritten, filling a real gap.** It had required one line saying a file was read and, in that same line, later emailed. A Symantec DLP incident and an Exchange external-recipient record were checked against the whole library and matched nothing at all. It now reads the event that actually exists: a classified or policy-covered attachment addressed outside the organisation, including personal webmail. The sensitivity marker is required as well as the external recipient, so the invoice a finance team mails to a supplier stays quiet.
+- **`Initial Access → Discovery → Lateral Movement Chain` alerted on threat reports.** One of its branches reads three ATT&CK tactic identifiers in a single line — which is what an EDR detection summary looks like, and equally what a quarterly threat briefing looks like. Briefings, bulletins, newsletters and awareness material are now excluded; the detection summary still raises the alert.
+
+### Notes
+
+- Twenty-eight rules declare a "sequence" type that the detection engine does not implement — it is display metadata, and those rules are evaluated like any other. Most were only mislabelled; the three above were the ones where it mattered. Multi-condition rules are not the problem in themselves: the three enabled ones that work pair two views of the *same* event rather than two moments in time.
+- Detection efficacy 1,190 of 1,190 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 with coverage up from 1,088 to 1,092 detections. 698 rules proven against real vendor lines, none noisy. Untested rules down to 631, critical untested down from 41 to 38.
+
 ## [2.1242.0] - 2026-09-05
 
 ### Fixed

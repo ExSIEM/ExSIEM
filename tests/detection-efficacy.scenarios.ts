@@ -1668,7 +1668,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1566.002", desc: "Defender UrlClickEvents recording an allowed click on a phishing URL", line: "<134>Sep  5 14:00:21 mail01 mdo: UrlClickEvents ActionType=ClickAllowed ThreatTypes=Phish Url=https://login-corp.attacker.tld/auth AccountUpn=bob@corp.com" },
   { technique: "T1566.002", desc: "Safe Links permitting a click, in Microsoft's own spelling with a space", line: "<134>Sep  5 14:00:22 mail01 mdo: Safe Links click allowed for url https://login-corp.attacker.tld/auth user carol@corp.com verdict Phish" },
 
-  // ── 2.1242.0 — the event a "chain" rule should have been reading ──────
+  // ── 2.1243.0 — the event a "chain" rule should have been reading ──────
   // Three rules expressed a multi-stage attack as ANDed conditions on one
   // event, which cannot hold. Two are withdrawn; this one had a real single
   // event behind it, and nothing in the library matched these lines before.
