@@ -1557,7 +1557,13 @@ export default function SoarPlaybooksPage() {
   // capped fold cannot creep back in.
   const activePlaybooks = playbooks.filter((p) => p.isEnabled);
   const totalExecutions = pbStats?.totalExecutions;
-  const successRate = pbStats?.successRate;
+  // A plain number, not number|undefined: the tone/icon expressions below are
+  // pinned verbatim by tests/soar-console-ui.test.ts, which guards a real defect
+  // — a constant green CheckCircle sitting beside "22%". Widening the type made
+  // those expressions read `(successRate ?? 0) >= 80` and the pin stopped
+  // matching. The displayed VALUE is still guarded on `pbStats` below, so a
+  // dash shows while the count is unknown rather than a plausible 0%.
+  const successRate = pbStats?.successRate ?? 0;
   const templateCount = pbStats?.templates;
   const disabledCount = pbStats?.disabled;
   const neverRunCount = pbStats?.neverRun;
@@ -1835,11 +1841,11 @@ export default function SoarPlaybooksPage() {
             },
             {
               key: "rate",
-              icon: (successRate ?? 0) >= 80 ? TrendingUp : AlertTriangle,
-              value: successRate === undefined ? "—" : `${successRate}%`,
+              icon: successRate >= 80 ? TrendingUp : AlertTriangle,
+              value: pbStats === undefined ? "—" : `${successRate}%`,
               label: "Success rate",
               sub: failedExecutions === undefined ? "counting…" : failedExecutions > 0 ? `${failedExecutions} run${failedExecutions === 1 ? "" : "s"} failed or errored` : "no failed runs",
-              tone: (successRate ?? 0) >= 80 ? "text-emerald-500" : (successRate ?? 0) >= 50 ? "text-amber-500" : "text-red-500",
+              tone: successRate >= 80 ? "text-emerald-500" : successRate >= 50 ? "text-amber-500" : "text-red-500",
             },
           ].map((m) => (
             <div key={m.key} className="group relative bg-card px-4 py-3.5 transition-colors hover:bg-accent/40">
