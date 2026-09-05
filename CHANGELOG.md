@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1244.0] - 2026-09-05
+
+### Fixed
+
+- **The loose-separator half of the quoted-value cut.** A second group of text parsers reads records as `key[=:\s]+value`, where `key=v`, `key: v` and `key v` all count; they had the same quoting defect but could not use the helper added last round, which requires an `=`. Forty-four more sites migrated onto a loose-separator variant. It stays a separate function because a bare space is a real separator here — making the strict helper loose would let `policy value` match at the sixty-two sites already migrated.
+- **Two parsers built their own key/value map** with `/(\w+)=([^\s]+)/g`, so every quoted value in a Forcepoint NGFW or ADFS record came back with the opening quote attached and cut at the first space. Both maps are now quote-aware.
+
+Identifier keys (`rule_id`, `policy_id` and siblings) are deliberately excluded: an identifier has a real value domain and a quoted multi-word form is not a vendor shape for it. Of the seven sites the mutation probe still flags, three have enumerated or numeric value domains where the mutation is not a realistic vendor shape.
+
 ## [2.1243.0] - 2026-09-05
 
 ### Fixed
