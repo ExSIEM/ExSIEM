@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1242.0] - 2026-09-05
+
+### Fixed
+
+- **A quoted value was cut at its first space, opening quote and all.** Sixty-two extraction sites across seven parser files spelled the lookup as `line.match(/\bpolicy=([^\s,]+)/)`, which is correct for a bare value and wrong for every quoted one. `policy="Internet_Access Full"` became `"Internet_Access` — not a shortened value but a different one, matching no policy that exists and rendering as an unterminated quote. `rule="Deny RDP"`, `path="/Shared/Finance Reports"`, `GROUP="CORP SSL"` and `process="Program Files\x.exe"` all did the same.
+- All sixty-two now share one helper: a quoted value is taken whole, single quotes count, a key spelled several ways is one lookup, and a bare value still ends at whitespace — so nothing that parsed before parses differently.
+
+Found by mutation rather than by reading the corpus, which had no quoted example for most of these parsers. Thirteen sites remain in a different separator family (`key[=:\s]+value`) and are left for their own pass rather than migrated blindly.
+
 ## [2.1241.0] - 2026-09-05
 
 ### Fixed

@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, extractIPs, extractTimestamp, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, safeIp, safePort, safeProto, safeUser } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
 
 
@@ -20,7 +20,7 @@ export function parseJuniperSRXSyslog(line: string): NormalizedLog | null {
   const dstPort = /dst_port=(\d+)/i.exec(line)?.[1] ?? "";
   const proto = /proto=(\w+)/i.exec(line)?.[1] ?? "";
   const zone = /zone=(\S+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const action = /FIREWALL_(\w+)/i.exec(line)?.[1] ?? /action=(\w+)/i.exec(line)?.[1] ?? "";
   const lvl = /DENY|DROP|REJECT/i.test(action) ? "warn" : "info";
   return {
@@ -50,7 +50,7 @@ export function parseFortiNACSyslog(line: string): NormalizedLog | null {
   const mac = /mac=([\da-f:]+)/i.exec(line)?.[1] ?? "";
   const ip = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
   const vlan = /vlan=(\d+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
   const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
   const lvl = /DENY|QUARANTINE|ISOLATE/i.test(action) ? "warn" : "info";
@@ -143,7 +143,7 @@ export function parseSailPointIIQSyslog(line: string): NormalizedLog | null {
   const entitlement = /entitlement=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const approver = /approver=(\S+)/i.exec(line)?.[1] ?? "";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const lvl = /rejected|revoke|violation/i.test(action + task) ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
@@ -254,7 +254,7 @@ export function parseHashiCorpVaultSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:vault|hashicorp.*vault)\b/i.test(line)) return null;
   if (!/\b(?:path=|op=|client_token=|auth_type=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
-  const path = /path=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const path = _kvq(line, "path") ?? "";
   const op = /op=(\w+)/i.exec(line)?.[1] ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const srcIp = /remote_addr=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
@@ -282,7 +282,7 @@ export function parsePrismaCloudSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:prisma.*cloud|palo.*prisma|twistlock)\b/i.test(line)) return null;
   if (!/\b(?:policy_name=|resource_id=|account_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
-  const policy = /policy_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy_name") ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
   const resourceId = /resource_id=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const accountId = /account_id=(\S+)/i.exec(line)?.[1] ?? "";
@@ -365,7 +365,7 @@ export function parseLaceworkSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const alertId = /alert_id=(\S+)/i.exec(line)?.[1] ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const resource = /resource=(\S+)/i.exec(line)?.[1] ?? "";
   const account = /account=(\S+)/i.exec(line)?.[1] ?? "";
   const category = /category=([^\s,]+)/i.exec(line)?.[1] ?? "";
@@ -391,7 +391,7 @@ export function parseElasticSecuritySyslog(line: string): NormalizedLog | null {
   if (!/\b(?:elastic.*security|elastic.*siem|kibana.*alert|elasticsearch.*alert)\b/i.test(line)) return null;
   if (!/\b(?:rule_name=|alert_id=|mitre=|host=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
-  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ruleName = _kvq(line, "rule_name") ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
   const host = /host=(\S+)/i.exec(line)?.[1] ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
@@ -453,7 +453,7 @@ export function parseImpervaSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const attackType = /attack_type=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const srcIp = /src_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
-  const url = /url=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const url = _kvq(line, "url") ?? "";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
   const country = /country=(\w{2})/i.exec(line)?.[1] ?? "";
@@ -481,7 +481,7 @@ export function parseArubaClearPassSyslog(line: string): NormalizedLog | null {
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const mac = /mac=([\da-f:]+)/i.exec(line)?.[1] ?? "";
   const role = /role=(\S+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const authMethod = /auth_method=(\S+)/i.exec(line)?.[1] ?? "";
   const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
   const srcIp = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
@@ -509,7 +509,7 @@ export function parseMSSentinelSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:microsoft.*sentinel|azure.*sentinel|sentinel.*alert)\b/i.test(line)) return null;
   if (!/\b(?:rule_name=|alert_id=|workspace=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
-  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ruleName = _kvq(line, "rule_name") ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
   const alertId = /alert_id=(\S+)/i.exec(line)?.[1] ?? "";
   const tactics = /tactics=([^\s,]+)/i.exec(line)?.[1] ?? "";
@@ -534,8 +534,8 @@ export function parseAzureFirewallSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:azure.*firewall|azfw|AzureFirewall)\b/i.test(line)) return null;
   if (!/\b(?:rule_collection=|rule=|action=Deny|action=Allow)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
-  const rule = /rule=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const ruleCollection = /rule_collection=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const rule = _kvq(line, "rule") ?? "";
+  const ruleCollection = _kvq(line, "rule_collection") ?? "";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
   const srcIp = /src_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
   const dstIp = /dst_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
@@ -635,7 +635,7 @@ export function parseMSIntuneSyslog(line: string): NormalizedLog | null {
   const deviceId = /device_id=(\S+)/i.exec(line)?.[1] ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const compliance = /compliance=(\S+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
   const hostname = /hostname=(\S+)/i.exec(line)?.[1] ?? deviceId;
   const isNonCompliant = /NonCompliant|Blocked|Failed|Unenrolled/i.test(compliance + action);
@@ -720,7 +720,7 @@ export function parseTaniumThreatSyslog(line: string): NormalizedLog | null {
   const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
   const threat = /threat_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
-  const process = /process=(\S+)/i.exec(line)?.[1] ?? "";
+  const process = _kvq(line, "process") ?? "";
   const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
   const intelId = /intel_id=(\S+)/i.exec(line)?.[1] ?? "";
   const lvl = /critical|high/i.test(severity) ? "error" : "warn";
@@ -752,7 +752,7 @@ export function parseSophosInterceptXSyslog(line: string): NormalizedLog | null 
   const device = /device=(\S+)/i.exec(line)?.[1] ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const threatType = /type=(\S+)/i.exec(line)?.[1] ?? "";
-  const file = /file=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const file = _kvq(line, "file") ?? "";
   const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
   const sha256 = /sha256=([0-9a-f]+)/i.exec(line)?.[1] ?? "";
   const lvl = /ransomware|exploit/i.test(threatType) ? "error" : "warn";
@@ -2085,7 +2085,7 @@ export function parseInvictiNetsparker(line: string): NormalizedLog | null {
   if (!/\b(?:invicti|netsparker)\b/i.test(line)) return null;
   const vulnType = line.match(/\bvulnerability_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
-  const url = line.match(/\burl=([^\s,;]+)/i)?.[1];
+  const url = _kvq(line, "url");
   const cvss = line.match(/\bcvss(?:_score)?=([^\s,;]+)/i)?.[1];
   if (!vulnType && !url) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
@@ -2313,7 +2313,7 @@ export function parseSemgrepSyslog(line: string): NormalizedLog | null {
   if (!/\bsemgrep\b/i.test(line)) return null;
   const ruleId = line.match(/\brule_id=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
-  const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
+  const file = _kvq(line, "file");
   const message = line.match(/\bmessage=([^;]+?)(?:;|$)/i)?.[1]?.trim();
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     error: "error", warning: "warn", info: "info",
@@ -2415,7 +2415,7 @@ export function parseAvastAVG(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:avast|avg)\b/i.test(line)) return null;
   const threat = line.match(/\bthreat=([^\s,;]+)/i)?.[1];
-  const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
+  const file = _kvq(line, "file");
   const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
   const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
   const hostname = line.match(/\bhostname=([^\s,;]+)/i)?.[1];
@@ -2646,8 +2646,8 @@ export function parseCheckmarxSyslog(line: string): NormalizedLog | null {
 export function parseGitLeaks(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\bgitleaks\b/i.test(line)) return null;
-  const rule = line.match(/\brule=([^\s,;]+)/i)?.[1];
-  const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
+  const rule = _kvq(line, "rule");
+  const file = _kvq(line, "file");
   const commit = line.match(/\bcommit=([^\s,;]+)/i)?.[1];
   const author = line.match(/\bauthor=([^\s,;]+)/i)?.[1];
   const repo = line.match(/\brepo=([^\s,;]+)/i)?.[1];
@@ -2921,7 +2921,7 @@ export function parseOneLoginSyslog(line: string): NormalizedLog | null {
   const eventType = line.match(/\bevent_type=([^\s,;]+)/i)?.[1];
   const userName = line.match(/\buser_name=([^\s,;]+)/i)?.[1];
   const ipAddr = line.match(/\bipaddr=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
-  const appName = line.match(/\bapp_name=([^\s,;]+)/i)?.[1];
+  const appName = _kvq(line, "app_name");
   const result = line.match(/\bresult=([^\s,;]+)/i)?.[1];
   const isFail = /fail|error|mfa.denied|throttled/i.test(eventType ?? "");
   return {

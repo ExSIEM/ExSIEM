@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel } from "./common";
+import { _kvq, NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel } from "./common";
 
 
 // ── Batch 80 JSON parsers ─────────────────────────────────────────────────────────────────────────
@@ -1984,7 +1984,7 @@ export function parseIstioSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const code = /response_code=(\d{3})/i.exec(line)?.[1] ?? "";
   const method = /method=(\S+)/i.exec(line)?.[1] ?? "";
-  const path = /path=(\S+)/i.exec(line)?.[1] ?? "";
+  const path = _kvq(line, "path") ?? "";
   const srcWorkload = /src_workload=(\S+)/i.exec(line)?.[1] ?? "";
   const dstWorkload = /dst_workload=(\S+)/i.exec(line)?.[1] ?? "";
   const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
@@ -2768,7 +2768,7 @@ export function parseAzureNSGFlowSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:resourceGroup=|nsg=|action=[DA]|direction=[IO])\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const nsg = /nsg=(\S+)/i.exec(line)?.[1] ?? "";
-  const rule = /rule=(\S+)/i.exec(line)?.[1] ?? "";
+  const rule = _kvq(line, "rule") ?? "";
   const actionCode = /\baction=([DA])/i.exec(line)?.[1] ?? "";
   const action = actionCode === "D" ? "deny" : actionCode === "A" ? "allow" : actionCode;
   const direction = /direction=([IO])/i.exec(line)?.[1] === "I" ? "inbound" : "outbound";
@@ -3222,7 +3222,7 @@ export function parseRapid7InsightIDRSyslog(line: string): NormalizedLog | null 
   const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const hostname = /hostname=(\S+)/i.exec(line)?.[1] ?? "";
   const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
-  const rule = /rule=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const rule = _kvq(line, "rule") ?? "";
   const lvl: "error" | "warn" | "info" = /fail|deny|block|alert/i.test(result || rule) ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
@@ -3248,11 +3248,11 @@ export function parseCarbonBlackAppControlSyslog(line: string): NormalizedLog | 
   const ts = extractTimestamp(line);
   const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
   const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
-  const file = /file="([^"]+)"/i.exec(line)?.[1] ?? /file=(\S+)/i.exec(line)?.[1] ?? "";
-  const rule = /rule="([^"]+)"/i.exec(line)?.[1] ?? /rule=(\S+)/i.exec(line)?.[1] ?? "";
+  const file = /file="([^"]+)"/i.exec(line)?.[1] ?? _kvq(line, "file") ?? "";
+  const rule = /rule="([^"]+)"/i.exec(line)?.[1] ?? _kvq(line, "rule") ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const hash = /hash=(\S+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const lvl: "error" | "warn" | "info" = /Blocked|Denied/i.test(event) ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
@@ -3305,7 +3305,7 @@ export function parseJamfSyslog(line: string): NormalizedLog | null {
   const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
   const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
   const serial = /serial=(\S+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy="([^"]+)"/i.exec(line)?.[1] ?? /policy=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy="([^"]+)"/i.exec(line)?.[1] ?? _kvq(line, "policy") ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
   const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
   const lvl: "error" | "warn" | "info" = /fail|error|denied/i.test(status) ? "warn" : "info";
@@ -3452,7 +3452,7 @@ export function parseSailPointINowSyslog(line: string): NormalizedLog | null {
   const entitlement = /entitlement=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const approver = /approver=(\S+)/i.exec(line)?.[1] ?? "";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const lvl = /revoke|reject|violation/i.test(action + event) ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
@@ -3479,7 +3479,7 @@ export function parseBeyondTrustSyslog(line: string): NormalizedLog | null {
   const target = /target=(\S+)/i.exec(line)?.[1] ?? "";
   const protocol = /protocol=(\w+)/i.exec(line)?.[1] ?? "";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const lvl = /denied|blocked|failed/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
@@ -3595,7 +3595,7 @@ export function parsePaloAltoPanoramaSyslog(line: string): NormalizedLog | null 
   const serial = /serial=(\S+)/i.exec(line)?.[1] ?? "";
   const srcIp = /src=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
   const dstIp = /dst=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
-  const rule = /rule=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const rule = _kvq(line, "rule") ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "informational";
   const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
   const lvl = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
@@ -3624,9 +3624,9 @@ export function parseCheckPointInfinitySyslog(line: string): NormalizedLog | nul
   const srcIp = /src=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
   const dstIp = /dst=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
   const dport = /dport=(\d+)/i.exec(line)?.[1] ?? "";
-  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ruleName = _kvq(line, "rule_name") ?? "";
   const blade = /blade=(\S+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const lvl = /Drop|Reject|Block/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
@@ -3679,7 +3679,7 @@ export function parseNewRelicSecuritySyslog(line: string): NormalizedLog | null 
   if (!/\b(?:alert_name=|condition=|threshold=|account_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const alertName = /alert_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = _kvq(line, "policy") ?? "";
   const condition = /condition=([^\s,]+)/i.exec(line)?.[1] ?? "";
   const threshold = /threshold=(\S+)/i.exec(line)?.[1] ?? "";
   const actual = /actual=(\S+)/i.exec(line)?.[1] ?? "";
@@ -3709,7 +3709,7 @@ export function parseFalcoRuntimeSyslog(line: string): NormalizedLog | null {
   if (!/\bfalco\b/i.test(line)) return null;
   if (!/\b(?:rule=|priority=|proc\.name=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
-  const rule = /rule=([^\s,]+)/i.exec(line)?.[1]?.replace(/\+/g, " ") ?? "";
+  const rule = _kvq(line, "rule")?.replace(/\+/g, " ") ?? "";
   const priority = /priority=(\w+)/i.exec(line)?.[1] ?? "warning";
   const procName = /proc\.name=(\S+)/i.exec(line)?.[1] ?? "";
   const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
@@ -3764,7 +3764,7 @@ export function parseOWASPZAPSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const alert = /alert=([^\s,]+)/i.exec(line)?.[1]?.replace(/\+/g, " ") ?? "";
   const risk = /risk=(\w+)/i.exec(line)?.[1] ?? "medium";
-  const url = /url=(\S+)/i.exec(line)?.[1] ?? "";
+  const url = _kvq(line, "url") ?? "";
   const param = /param=(\S+)/i.exec(line)?.[1] ?? "";
   const cweId = /cweid=(\d+)/i.exec(line)?.[1] ?? "";
   const evidence = /evidence=([^\s,]+)/i.exec(line)?.[1] ?? "";
@@ -3788,7 +3788,7 @@ export function parseDatadogSecuritySyslog(line: string): NormalizedLog | null {
   if (!/\bdatadog\b/i.test(line)) return null;
   if (!/\b(?:signal_id=|rule_name=|service=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
-  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ruleName = _kvq(line, "rule_name") ?? "";
   const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
   const signalId = /signal_id=(\S+)/i.exec(line)?.[1] ?? "";
   const service = /service=(\S+)/i.exec(line)?.[1] ?? "";

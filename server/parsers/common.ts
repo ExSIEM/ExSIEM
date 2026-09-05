@@ -1358,6 +1358,39 @@ export function _unescapeJsonString(v: string): string {
   });
 }
 
+/**
+ * `key=value` out of a TEXT record, honouring the vendor's own quotes.
+ *
+ * Twenty-six extraction sites across twenty-two parsers spelled this as
+ * `line.match(/\bkey=([^\s,]+)/)`, which is correct for a bare value and wrong
+ * for every quoted one. A vendor quotes precisely when the value contains a
+ * space — `policy="Internet_Access Full"`, `rule_name="Suspicious LSASS
+ * Access"`, `path="/Shared/Finance Reports"`, `GROUP="CORP SSL"` — so the
+ * pattern failed exactly on the records that needed it, and it failed in the
+ * worst way: the capture kept the OPENING QUOTE and stopped inside the string,
+ * yielding `"Internet_Access`. That is not a shortened value, it is a
+ * different one — it matches no policy that exists, and it renders in the
+ * message as an unterminated quote.
+ *
+ * The shared _kvMatch already gets this right for the JSON/KV extractor path;
+ * the text parsers each had their own copy of the pattern and none of them did.
+ * One helper, so the twenty-third parser inherits the fix instead of repeating
+ * the defect.
+ *
+ * A bare value still ends at whitespace or a delimiter, which is what makes it
+ * safe to swap in: nothing that parsed before parses differently.
+ */
+export function _kvq(text: string, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`(?:\\b|_)${esc}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s,;|]+))`, "i").exec(text);
+    if (!m) continue;
+    const v = m[1] ?? m[2] ?? m[3];
+    if (v !== undefined && v !== "") return v;
+  }
+  return undefined;
+}
+
 export function _kvMatch(text: string, keys: string[], valuePattern: string): string | undefined {
   const keyAlt = keys.join("|");
   // Form 1: KV — `key="val"` or `key=val` or `key: val`.
