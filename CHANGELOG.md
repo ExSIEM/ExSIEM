@@ -5,19 +5,12 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.1244.0] - 2026-09-05
 
-
 ### Fixed
 
-- **A bare free-text `NOT` searched for exactly what it excluded (V91-EXQL).** The keyword pass stripped `AND|OR|NOT` before building any filter, so `logs NOT nginx last 1h` compiled to `message contains "nginx"` — identical to the un-negated query. Field shortcuts already negated correctly (V89-001); bare free text did not. `NOT` is now read as polarity and emitted as `message not_contains`, which is NULL-inclusive downstream. Mixed polarity, repeated exclusions, quoted terms and shortcut-plus-free-text combinations all behave.
-- **A view-only tenant grant could revoke customer sessions (V91-SESSION).** `POST /sessions/:sessionId/revoke` re-fetched the caller and tested their stored role while scoping by `req.tenantId`, so a grant clamped to analyst authorized as its owner's home admin inside the customer's tenant and returned `200 success:true`. It now authorizes on `effectiveRoleFor(req)`, matching the two sibling read routes V88-001 already fixed; the `storage.getUser()` call is removed rather than left unused.
-- **Correlation `groupBy` / `uniqueField` were accepted and stored nowhere (V91-CORRELATION).** Neither was declared in `correlationRuleSchema`, at the top level or inside the closed `ruleLogic` object, so zod stripped every authoring shape and a "per user" threshold rule silently became a global one. Both are now declared, kept out of the column spread, and folded into the `ruleLogic` the engine actually reads. This also makes the V87-001 non-groupable-field guard reachable — it had always received `undefined` for both arguments.
-- `tests/b43-audit-findings.test.ts` asserted "negations keep the narrow read", an intent V88-003 deliberately replaced with a split by trust **tier** rather than polarity. The assertion was stale, not a live defect: `rawPayload` and `labels` still cannot satisfy a negation, so line-supplied content still cannot suppress an alert. Updated to the current policy and extended to assert that property at the untrusted tiers. 47/1 → 51/0.
-- `tests/blade-offense-find-or-create-race.test.ts` passed every assertion and then failed in teardown on `case_activities_tenant_id_fkey`, because creating an offense through the BLADE path also writes cases, case activities and SOAR playbooks. Cleanup now discovers referencing tables from `pg_constraint` and loops until stable, so a new child table cannot break it again.
+- **The loose-separator half of the quoted-value cut.** A second group of text parsers reads records as `key[=:\s]+value`, where `key=v`, `key: v` and `key v` all count; they had the same quoting defect but could not use the helper added last round, which requires an `=`. Forty-four more sites migrated onto a loose-separator variant. It stays a separate function because a bare space is a real separator here — making the strict helper loose would let `policy value` match at the sixty-two sites already migrated.
+- **Two parsers built their own key/value map** with `/(\w+)=([^\s]+)/g`, so every quoted value in a Forcepoint NGFW or ADFS record came back with the opening quote attached and cut at the first space. Both maps are now quote-aware.
 
-### Added
-
-- `tests/v91-audit-findings.test.ts` — 31 checks across all three findings, red-proved three ways (restore the `NOT` strip → 7 failures; restore the stored-role check → 4; undeclare the schema fields → 2).
-- `b43-audit-findings`, `blade-offense-find-or-create-race` and the new v91 gate are wired into `.github/workflows/ci.yml`. None of the first two had ever been in CI, which is why both had been failing on `main` unnoticed.
+Identifier keys (`rule_id`, `policy_id` and siblings) are deliberately excluded: an identifier has a real value domain and a quoted multi-word form is not a vendor shape for it. Of the seven sites the mutation probe still flags, three have enumerated or numeric value domains where the mutation is not a realistic vendor shape.
 
 ## [2.1243.0] - 2026-09-05
 

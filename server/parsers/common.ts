@@ -1391,6 +1391,34 @@ export function _kvq(text: string, ...keys: string[]): string | undefined {
   return undefined;
 }
 
+/**
+ * `_kvq` for the LOOSE separator family: `key=value`, `key: value` and
+ * `key value` all count, which is how a second group of text parsers reads its
+ * records (`/\bpolicy[=:\s]+([^\s,;]+)/`). Those sites had the same quoting
+ * defect as the ones `_kvq` now serves, but they cannot use `_kvq` — it
+ * requires an `=`, and a bare space is a real separator here.
+ *
+ * Kept as a separate function rather than a flag on `_kvq` precisely because a
+ * bare space IS a separator: making `_kvq` loose by default would let
+ * `policy value` match at the sixty-two sites already migrated, which expect an
+ * explicit `=`. Two behaviours, two names.
+ *
+ * A bare value still ends at whitespace or a delimiter; only the quoted case
+ * changes, so nothing that parsed before parses differently. The `"` no longer
+ * needs excluding from the bare class — a leading quote now takes the quoted
+ * branch instead of being captured as content.
+ */
+export function _kvqLoose(text: string, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`(?:\\b|_)${esc}[=:\\s]+(?:"([^"]*)"|'([^']*)'|([^\\s,;<>|]+))`, "i").exec(text);
+    if (!m) continue;
+    const v = m[1] ?? m[2] ?? m[3];
+    if (v !== undefined && v !== "") return v;
+  }
+  return undefined;
+}
+
 export function _kvMatch(text: string, keys: string[], valuePattern: string): string | undefined {
   const keyAlt = keys.join("|");
   // Form 1: KV — `key="val"` or `key=val` or `key: val`.
