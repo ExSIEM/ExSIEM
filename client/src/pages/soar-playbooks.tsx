@@ -97,6 +97,19 @@ interface Playbook {
   createdAt: string;
 }
 
+/** SQL-counted, estate-wide playbook totals from GET /api/soar/playbooks/stats. */
+interface PlaybookStats {
+  total: number;
+  enabled: number;
+  disabled: number;
+  templates: number;
+  neverRun: number;
+  totalExecutions: number;
+  totalSuccesses: number;
+  totalFailures: number;
+  successRate: number;
+}
+
 interface PlaybookStep {
   id: string;
   stepOrder: number;
@@ -1287,6 +1300,14 @@ export default function SoarPlaybooksPage() {
   });
   const playbooks = Array.isArray(playbooksData) ? playbooksData : [];
 
+  // The health strip is estate-wide and must NOT be folded over `playbooks` —
+  // that list caps at 200 per tenant (createdAt DESC), so the counts topped out
+  // there and the lifetime execution totals silently excluded every playbook
+  // older than the 200 newest. Counted in SQL instead.
+  const { data: pbStats } = useQuery<PlaybookStats>({
+    queryKey: ["/api/soar/playbooks/stats"],
+  });
+
   const { data: executionsData = [], isError: executionsError } = useQuery<Execution[]>({
     queryKey: ["/api/soar/executions"],
     // Poll: waiting_approval runs expire on the playbook's approval timeout,
@@ -1530,21 +1551,17 @@ export default function SoarPlaybooksPage() {
   useEffect(() => {
     try { localStorage.setItem("soar-density", density); } catch { /* storage unavailable */ }
   }, [density]);
+  // activePlaybooks stays a local filter — it drives the visible LIST, where
+  // showing the loaded page is correct. Every number in the health strip comes
+  // from the SQL-counted stats above; deliberately not recomputed here so the
+  // capped fold cannot creep back in.
   const activePlaybooks = playbooks.filter((p) => p.isEnabled);
-  const totalExecutions = playbooks.reduce((sum, p) => sum + (p.executionCount || 0), 0);
-  const successRate =
-    totalExecutions > 0
-      ? Math.round(
-          (playbooks.reduce((sum, p) => sum + (p.successCount || 0), 0) / totalExecutions) * 100,
-        )
-      : 0;
-  // Context for the health strip: a bare count says nothing about whether the
-  // automation estate is in good shape. These are all derived from data already
-  // on the page — no extra request.
-  const templateCount = playbooks.filter((p) => p.isTemplate).length;
-  const disabledCount = playbooks.length - activePlaybooks.length;
-  const neverRunCount = playbooks.filter((p) => !(p.executionCount || 0)).length;
-  const failedExecutions = playbooks.reduce((sum, p) => sum + (p.failureCount || 0), 0);
+  const totalExecutions = pbStats?.totalExecutions;
+  const successRate = pbStats?.successRate;
+  const templateCount = pbStats?.templates;
+  const disabledCount = pbStats?.disabled;
+  const neverRunCount = pbStats?.neverRun;
+  const failedExecutions = pbStats?.totalFailures;
 
   // Every playbook the SOAR engine can execute must be listed here. The engine
   // does not consult isTemplate before running a playbook, so hiding template-
@@ -1795,34 +1812,34 @@ export default function SoarPlaybooksPage() {
             {
               key: "total",
               icon: Zap,
-              value: playbooks.length,
+              value: pbStats?.total ?? "—",
               label: "Playbooks",
-              sub: `${templateCount} from the out-of-box library`,
+              sub: templateCount === undefined ? "counting…" : `${templateCount} from the out-of-box library`,
               tone: "text-primary",
             },
             {
               key: "enabled",
               icon: CheckCircle,
-              value: activePlaybooks.length,
+              value: pbStats?.enabled ?? "—",
               label: "Enabled",
-              sub: disabledCount === 0 ? "all available to trigger" : `${disabledCount} disabled`,
+              sub: disabledCount === undefined ? "counting…" : disabledCount === 0 ? "all available to trigger" : `${disabledCount} disabled`,
               tone: "text-emerald-500",
             },
             {
               key: "runs",
               icon: Play,
-              value: totalExecutions,
+              value: totalExecutions ?? "—",
               label: "Executions",
-              sub: neverRunCount > 0 ? `${neverRunCount} playbooks never run` : "every playbook has run",
+              sub: neverRunCount === undefined ? "counting…" : neverRunCount > 0 ? `${neverRunCount} playbooks never run` : "every playbook has run",
               tone: "text-violet-400",
             },
             {
               key: "rate",
-              icon: successRate >= 80 ? TrendingUp : AlertTriangle,
-              value: `${successRate}%`,
+              icon: (successRate ?? 0) >= 80 ? TrendingUp : AlertTriangle,
+              value: successRate === undefined ? "—" : `${successRate}%`,
               label: "Success rate",
-              sub: failedExecutions > 0 ? `${failedExecutions} run${failedExecutions === 1 ? "" : "s"} failed or errored` : "no failed runs",
-              tone: successRate >= 80 ? "text-emerald-500" : successRate >= 50 ? "text-amber-500" : "text-red-500",
+              sub: failedExecutions === undefined ? "counting…" : failedExecutions > 0 ? `${failedExecutions} run${failedExecutions === 1 ? "" : "s"} failed or errored` : "no failed runs",
+              tone: (successRate ?? 0) >= 80 ? "text-emerald-500" : (successRate ?? 0) >= 50 ? "text-amber-500" : "text-red-500",
             },
           ].map((m) => (
             <div key={m.key} className="group relative bg-card px-4 py-3.5 transition-colors hover:bg-accent/40">

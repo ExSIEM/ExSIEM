@@ -276,6 +276,22 @@ router.get('/sessions/active', isAuthenticated, async (req: any, res) => {
   }
 });
 
+// Count of live sessions. /sessions/tenant caps at 1000 (lastSeenAt DESC) and
+// the roles console folded its "Active Sessions" tile over that array, so a
+// large estate's session count silently stopped at the cap. Same predicate as
+// the list: not revoked, this tenant.
+router.get('/sessions/tenant/count', isAuthenticated, async (req: any, res) => {
+  try {
+    if (!roleAtLeast(effectiveRoleFor(req), 'admin')) {
+      return res.status(403).json({ error: 'Admin access required' });
+    }
+    res.json({ activeSessions: await storage.countActiveSessionsByTenant(req.tenantId) });
+  } catch (error: any) {
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: 'Failed to count sessions' });
+  }
+});
+
 router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;

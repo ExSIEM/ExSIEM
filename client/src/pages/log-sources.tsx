@@ -619,6 +619,13 @@ export default function LogSources() {
     queryKey: ['/api/siem/log-sources'],
   });
 
+  // These tiles are estate-wide and must NOT be folded over `sources` — that
+  // list caps at 500 (createdAt DESC), so "Total Sources" topped out at 500 and
+  // "Total Events" summed only the 500 newest sources' lifetime counters.
+  const { data: sourceStats } = useQuery<{ total: number; active: number; totalEvents: number }>({
+    queryKey: ['/api/siem/log-sources/stats'],
+  });
+
   const createMutation = useMutation({
     mutationFn: async (data: any) => {
       return apiJson('/api/siem/log-sources', 'POST', data);
@@ -935,13 +942,10 @@ export default function LogSources() {
            source.description?.toLowerCase().includes(searchQuery.toLowerCase());
   }), [sources, searchQuery]);
 
-  const { activeSources, totalEvents } = useMemo(() => {
-    const safeSources = Array.isArray(sources) ? sources : [];
-    return {
-      activeSources: safeSources.filter((s: LogSource) => s?.status === 'active').length,
-      totalEvents: safeSources.reduce((sum: number, s: LogSource) => sum + (s?.eventsReceived || 0), 0),
-    };
-  }, [sources]);
+  // Counted server-side (see sourceStats above); deliberately not recomputed
+  // from the capped `sources` array.
+  const activeSources = sourceStats?.active;
+  const totalEvents = sourceStats?.totalEvents;
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
@@ -1011,7 +1015,7 @@ export default function LogSources() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-muted-foreground">Total Sources</p>
-                    <p className="text-3xl font-bold text-blue-600">{sources.length}</p>
+                    <p className="text-3xl font-bold text-blue-600">{sourceStats?.total ?? "—"}</p>
                   </div>
                   <Server className="h-8 w-8 text-blue-500" />
                 </div>
@@ -1022,7 +1026,7 @@ export default function LogSources() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-muted-foreground">Active Sources</p>
-                    <p className="text-3xl font-bold text-green-600">{activeSources}</p>
+                    <p className="text-3xl font-bold text-green-600">{activeSources ?? "—"}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
                 </div>
@@ -1033,7 +1037,7 @@ export default function LogSources() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-muted-foreground">Total Events</p>
-                    <p className="text-3xl font-bold text-purple-600">{totalEvents.toLocaleString()}</p>
+                    <p className="text-3xl font-bold text-purple-600">{totalEvents === undefined ? "—" : totalEvents.toLocaleString()}</p>
                   </div>
                   <Wifi className="h-8 w-8 text-purple-500" />
                 </div>

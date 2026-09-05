@@ -106,6 +106,11 @@ export default function Integrations() {
     queryKey: ['/api/siem/integrations'],
   });
 
+  // Counted server-side — the list caps at 1000, so these tiles topped out there.
+  const { data: integrationStats } = useQuery<{ total: number; active: number }>({
+    queryKey: ['/api/siem/integrations/stats'],
+  });
+
   const { data: providers = [], isError: providersError } = useQuery<Provider[]>({
     queryKey: ['/api/siem/integration-providers'],
   });
@@ -251,7 +256,7 @@ export default function Integrations() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-muted-foreground">Total Integrations</p>
-                    <p className="text-3xl font-bold text-blue-600">{integrations.length}</p>
+                    <p className="text-3xl font-bold text-blue-600">{integrationStats?.total ?? "—"}</p>
                   </div>
                   <Plug className="h-8 w-8 text-blue-500" />
                 </div>
@@ -262,7 +267,7 @@ export default function Integrations() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-muted-foreground">Active</p>
-                    <p className="text-3xl font-bold text-green-600">{activeIntegrations}</p>
+                    <p className="text-3xl font-bold text-green-600">{integrationStats?.active ?? "—"}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
                 </div>

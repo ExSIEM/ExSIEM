@@ -224,6 +224,12 @@ export default function DataFields() {
     queryKey: ["/api/siem/data-fields"]
   });
 
+  // Counted server-side — the field list caps at 2000, so these tiles topped
+  // out there and the built-in / AI-detected split described only that page.
+  const { data: fieldStats } = useQuery<{ total: number; builtIn: number; aiDetected: number }>({
+    queryKey: ["/api/siem/data-fields/stats"],
+  });
+
   const createMutation = useMutation({
     mutationFn: async (data: any) => {
       return apiJson("/api/siem/data-fields", "POST", data);
@@ -490,7 +496,7 @@ export default function DataFields() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-muted-foreground text-sm">Total Fields</p>
-                  <p className="text-2xl font-bold text-foreground">{fields.length}</p>
+                  <p className="text-2xl font-bold text-foreground">{fieldStats?.total ?? "—"}</p>
                 </div>
                 <Database className="h-8 w-8 text-blue-400" />
               </div>
@@ -513,7 +519,7 @@ export default function DataFields() {
                 <div>
                   <p className="text-muted-foreground text-sm">Built-in Fields</p>
                   <p className="text-2xl font-bold text-foreground">
-                    {fields.filter(f => f.isBuiltIn).length}
+                    {fieldStats?.builtIn ?? "—"}
                   </p>
                 </div>
                 <Shield className="h-8 w-8 text-purple-400" />
@@ -526,7 +532,7 @@ export default function DataFields() {
                 <div>
                   <p className="text-muted-foreground text-sm">Auto-Detected</p>
                   <p className="text-2xl font-bold text-foreground">
-                    {fields.filter(f => f.detectedBy === 'ai' || f.detectedBy === 'discovered').length}
+                    {fieldStats?.aiDetected ?? "—"}
                   </p>
                 </div>
                 <Cpu className="h-8 w-8 text-orange-400" />

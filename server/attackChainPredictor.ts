@@ -690,6 +690,65 @@ export async function getChainById(tenantId: string, chainId: string): Promise<A
   }
 }
 
+/**
+ * Estate-wide chain counters, counted in SQL.
+ *
+ * The Attack Chains page folded its four headline cards over the response of
+ * getAllChainsForTenant(), which caps at 200 ordered by lastActivityAt DESC.
+ * "Active Chains" therefore counted only the active chains among the 200 most
+ * recently touched — a tenant past that cap silently lost the rest — and
+ * "Avg Kill Chain Progress" / "Predicted Next Actions" averaged and summed over
+ * that same arbitrary window. Counting here keeps the labels honest.
+ *
+ * predicted_next_tactics is jsonb; jsonb_array_length is only defined for
+ * arrays, so guard on the type rather than letting a malformed row abort the
+ * whole aggregate.
+ */
+export interface AttackChainStats {
+  total: number;
+  active: number;
+  monitoring: number;
+  resolved: number;
+  critical: number;
+  avgProgress: number;
+  totalPredictions: number;
+}
+
+export async function getChainStatsForTenant(tenantId: string): Promise<AttackChainStats> {
+  const empty: AttackChainStats = {
+    total: 0, active: 0, monitoring: 0, resolved: 0, critical: 0, avgProgress: 0, totalPredictions: 0,
+  };
+  try {
+    const result: any = await db.execute(sql`
+      SELECT
+        COUNT(*)::int                                                              AS total,
+        COUNT(*) FILTER (WHERE status = 'active')::int                             AS active,
+        COUNT(*) FILTER (WHERE status = 'monitoring')::int                         AS monitoring,
+        COUNT(*) FILTER (WHERE status = 'resolved')::int                           AS resolved,
+        COUNT(*) FILTER (WHERE status = 'active' AND kill_chain_progress >= 50)::int AS critical,
+        COALESCE(ROUND(AVG(kill_chain_progress) FILTER (WHERE status = 'active')), 0)::int AS avg_progress,
+        COALESCE(SUM(
+          CASE WHEN status = 'active' AND jsonb_typeof(predicted_next_tactics) = 'array'
+               THEN jsonb_array_length(predicted_next_tactics) ELSE 0 END
+        ), 0)::int                                                                 AS total_predictions
+      FROM attack_chains
+      WHERE tenant_id = ${tenantId}
+    `);
+    const r = ((result as any).rows ?? result)[0] ?? {};
+    return {
+      total: Number(r.total) || 0,
+      active: Number(r.active) || 0,
+      monitoring: Number(r.monitoring) || 0,
+      resolved: Number(r.resolved) || 0,
+      critical: Number(r.critical) || 0,
+      avgProgress: Number(r.avg_progress) || 0,
+      totalPredictions: Number(r.total_predictions) || 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export async function getAllChainsForTenant(tenantId: string): Promise<AttackChain[]> {
   try {
     return await db

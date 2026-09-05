@@ -384,6 +384,22 @@ router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, asy
   }
 });
 
+// "Active Tenants" on the billing dashboard was tenantUsage.length, and that
+// list is built from a tenant scan capped at 500 — so an MSSP past 500 tenants
+// was billed against, and shown, a number that had stopped moving.
+router.get("/billing/tenant-count", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    const callerTenantId = (req as any).tenantId;
+    if (!isSuperAdmin) return res.json({ totalTenants: 1 });
+    const [row] = await db.select({ n: sql<number>`COUNT(*)::int` }).from(tenants);
+    res.json({ totalTenants: Number(row?.n) || 0 });
+  } catch (error: any) {
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ message: "Failed to count tenants" });
+  }
+});
+
 router.get("/billing/invoices", isAuthenticated, async (req: Request, res: Response) => {
   // ExSIEM is free — return empty invoices
   res.json([]);

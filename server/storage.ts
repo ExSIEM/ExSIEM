@@ -787,6 +787,7 @@ export interface IStorage {
   // Attack Path operations
   createAttackPath(path: InsertAttackPath): Promise<AttackPath>;
   getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]>;
+  getAttackPathStats(offenseId?: string, tenantId?: string): Promise<AttackPathStats>;
   getAttackPath(id: string): Promise<AttackPath | undefined>;
   updateAttackPath(id: string, path: Partial<AttackPath>): Promise<AttackPath>;
   deleteAttackPath(id: string, tenantId?: string): Promise<void>;
@@ -865,6 +866,7 @@ export interface IStorage {
   createSessionAudit(session: InsertSessionAudit): Promise<SessionAuditRecord>;
   getActiveSessions(userId: string): Promise<SessionAuditRecord[]>;
   getSessionAuditByTenant(tenantId: string): Promise<SessionAuditRecord[]>;
+  countActiveSessionsByTenant(tenantId: string): Promise<number>;
   updateSessionLastSeen(sessionId: string): Promise<void>;
   revokeSession(sessionId: string, revokedBy: string, reason?: string): Promise<void>;
   revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number>;
@@ -908,6 +910,69 @@ export interface IStorage {
   createEntityProfilingConfig(config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig>;
   updateEntityProfilingConfig(id: string, data: Partial<EntityProfilingConfig>): Promise<EntityProfilingConfig>;
   deleteEntityProfilingConfig(id: string): Promise<void>;
+}
+
+/**
+ * Estate-wide attack-path totals, counted in the database.
+ *
+ * The Attack Path Analysis page used to compute its four headline numbers in the
+ * browser by folding over whatever `getAttackPaths()` returned — and that call
+ * ends in `.limit(500)`. So the cards did not report the estate, they reported
+ * the page: "500 Attack Paths" on a tenant with any number above 500, and
+ * "Affected Nodes" as a SUM over an arbitrary most-recent-500 slice. Worse, the
+ * list is ordered by `created_at DESC`, so the visible slice is biased toward
+ * whatever was generated last rather than being a fair sample.
+ *
+ * The same defect was found and fixed for UEBA (`/api/ueba/stats`), whose own
+ * comment records the identical 500-cap skew. A headline that silently means
+ * "of the ones we happened to load" is the shape to look for.
+ *
+ * Counted with COUNT/SUM over the full table so the number means what the label
+ * says. The predicates mirror what the UI used to compute in JS, exactly:
+ *   highSeverity  severity IN ('critical','high')
+ *   activeThreats is_active true  (NULL is not true — matched the JS truthiness)
+ *   affectedNodes SUM(total_nodes), NULLs treated as 0 (matched `|| 0`)
+ */
+export interface AttackPathStats {
+  total: number;
+  highSeverity: number;
+  affectedNodes: number;
+  activeThreats: number;
+  /** How many rows the list endpoint will actually return, so the UI can say so. */
+  returnedByList: number;
+}
+
+/** Rows the list endpoint returns, by call shape. Kept beside the stats query so
+ *  the "showing N of M" disclosure cannot drift away from the real cap. */
+export const ATTACK_PATH_LIST_LIMIT = 500;
+export const ATTACK_PATH_LIST_LIMIT_BY_OFFENSE = 200;
+
+async function queryAttackPathStats(offenseId?: string, tenantId?: string): Promise<AttackPathStats> {
+  const where = offenseId
+    ? (tenantId
+        ? sql`WHERE offense_id = ${offenseId} AND tenant_id = ${tenantId}`
+        : sql`WHERE offense_id = ${offenseId}`)
+    : (tenantId ? sql`WHERE tenant_id = ${tenantId}` : sql``);
+
+  const rows: any = await db.execute(sql`
+    SELECT
+      COUNT(*)::int                                                    AS total,
+      COUNT(*) FILTER (WHERE severity IN ('critical','high'))::int     AS high_severity,
+      COALESCE(SUM(total_nodes), 0)::int                               AS affected_nodes,
+      COUNT(*) FILTER (WHERE is_active)::int                           AS active_threats
+    FROM attack_paths
+    ${where}
+  `);
+  const r = ((rows as any).rows ?? rows)[0] ?? {};
+  const total = Number(r.total) || 0;
+  const cap = offenseId ? ATTACK_PATH_LIST_LIMIT_BY_OFFENSE : ATTACK_PATH_LIST_LIMIT;
+  return {
+    total,
+    highSeverity: Number(r.high_severity) || 0,
+    affectedNodes: Number(r.affected_nodes) || 0,
+    activeThreats: Number(r.active_threats) || 0,
+    returnedByList: Math.min(total, cap),
+  };
 }
 
 export class DatabaseStorage implements IStorage {
@@ -4292,6 +4357,15 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt)).limit(1000);
   }
 
+  /** Live session count. The list above caps at 1000, so its length is a page
+   *  size — the roles console's "Active Sessions" tile folded over it and
+   *  stopped counting there. Same predicate, counted in the database. */
+  async countActiveSessionsByTenant(tenantId: string): Promise<number> {
+    const [row] = await db.select({ n: sql<number>`COUNT(*)::int` }).from(sessionAudit)
+      .where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt)));
+    return Number(row?.n) || 0;
+  }
+
   async updateSessionLastSeen(sessionId: string): Promise<void> {
     await db.update(sessionAudit).set({ lastSeenAt: new Date() }).where(eq(sessionAudit.sessionId, sessionId));
   }
@@ -5055,6 +5129,10 @@ export class DatabaseStorage implements IStorage {
       return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt)).limit(500);
     }
     return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt)).limit(500);
+  }
+
+  async getAttackPathStats(offenseId?: string, tenantId?: string): Promise<AttackPathStats> {
+    return queryAttackPathStats(offenseId, tenantId);
   }
 
 
@@ -7474,6 +7552,10 @@ export class MemStorage implements IStorage {
     return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt)).limit(500);
   }
 
+  async getAttackPathStats(offenseId?: string, tenantId?: string): Promise<AttackPathStats> {
+    return queryAttackPathStats(offenseId, tenantId);
+  }
+
   async getAttackPath(id: string): Promise<AttackPath | undefined> {
     const [result] = await db.select().from(attackPaths).where(eq(attackPaths.id, id));
     return result;
@@ -7879,6 +7961,15 @@ export class MemStorage implements IStorage {
 
   async getSessionAuditByTenant(tenantId: string): Promise<SessionAuditRecord[]> {
     return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt)).limit(1000);
+  }
+
+  /** Live session count. The list above caps at 1000, so its length is a page
+   *  size — the roles console's "Active Sessions" tile folded over it and
+   *  stopped counting there. Same predicate, counted in the database. */
+  async countActiveSessionsByTenant(tenantId: string): Promise<number> {
+    const [row] = await db.select({ n: sql<number>`COUNT(*)::int` }).from(sessionAudit)
+      .where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt)));
+    return Number(row?.n) || 0;
   }
 
   async updateSessionLastSeen(sessionId: string): Promise<void> {

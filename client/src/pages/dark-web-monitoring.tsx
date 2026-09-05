@@ -99,6 +99,15 @@ export default function DarkWebMonitoringPage() {
   });
   const mentions = Array.isArray(mentionsData) ? mentionsData : [];
 
+  // Counted server-side. Both lists cap at 1,000 rows by discovery date, so
+  // folding these headline counts over them silently dropped older unresolved
+  // breaches and mentions — the very rows that matter most.
+  const { data: dwSummary } = useQuery<{
+    totalBreaches: number; newBreaches: number; totalMentions: number; criticalMentions: number;
+  }>({
+    queryKey: ["/api/dark-web/summary"],
+  });
+
   // Both endpoints return up to 1,000 rows; a card per row (with nested badge
   // maps) for two tabs at once is 2,000 heavy DOM subtrees. Cap the render.
   const MAX_RENDERED = 100;
@@ -162,8 +171,8 @@ export default function DarkWebMonitoringPage() {
 
   const totalExposedCredentials = domains.reduce((sum, d) => sum + (d.totalCredentialsExposed || 0), 0);
   const totalBreaches = domains.reduce((sum, d) => sum + (d.totalBreachesFound || 0), 0);
-  const newBreaches = breaches.filter(b => b.status === "new").length;
-  const criticalMentions = mentions.filter(m => m.threatLevel === "critical" || m.threatLevel === "high").length;
+  const newBreaches = dwSummary?.newBreaches;
+  const criticalMentions = dwSummary?.criticalMentions;
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
@@ -244,7 +253,7 @@ export default function DarkWebMonitoringPage() {
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="h-5 w-5 text-orange-600" />
                   <div>
-                    <p className="text-2xl font-bold">{newBreaches}</p>
+                    <p className="text-2xl font-bold">{newBreaches ?? "—"}</p>
                     <p className="text-sm text-muted-foreground">New Breaches</p>
                   </div>
                 </div>
@@ -255,7 +264,7 @@ export default function DarkWebMonitoringPage() {
                 <div className="flex items-center gap-2">
                   <Eye className="h-5 w-5 text-purple-600" />
                   <div>
-                    <p className="text-2xl font-bold">{criticalMentions}</p>
+                    <p className="text-2xl font-bold">{criticalMentions ?? "—"}</p>
                     <p className="text-sm text-muted-foreground">Critical Mentions</p>
                   </div>
                 </div>

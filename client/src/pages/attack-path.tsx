@@ -77,6 +77,18 @@ interface Offense {
   severity: string;
 }
 
+/** Estate-wide totals from GET /api/attack-paths/stats, counted in SQL.
+ *  Mirrors the server's AttackPathStats. `returnedByList` is how many rows the
+ *  list endpoint will actually hand back, so the panel can say "showing N of M"
+ *  instead of quietly presenting a capped slice as everything. */
+interface AttackPathStats {
+  total: number;
+  highSeverity: number;
+  affectedNodes: number;
+  activeThreats: number;
+  returnedByList: number;
+}
+
 const attackTypes = [
   { value: "lateral_movement", label: "Lateral Movement" },
   { value: "privilege_escalation", label: "Privilege Escalation" },
@@ -142,6 +154,22 @@ export default function AttackPathPage() {
     refetchInterval: 60000,  // Check for new attack chains every 60s
   });
   const attackPaths = Array.isArray(attackPathsData) ? attackPathsData : [];
+
+  // The four cards below are estate-wide totals and must NOT be folded over
+  // `attackPaths` — that array is capped at 500 (200 when filtered by offense),
+  // so every card would top out at the cap and "Affected Nodes" would be a sum
+  // over an arbitrary most-recent slice. Counted in SQL server-side instead.
+  const { data: stats } = useQuery<AttackPathStats>({
+    queryKey: ["/api/attack-paths/stats", selectedOffense],
+    queryFn: async () => {
+      const url = selectedOffense && selectedOffense !== "all"
+        ? `/api/attack-paths/stats?offenseId=${selectedOffense}`
+        : "/api/attack-paths/stats";
+      const res = await apiRequest(url, "GET");
+      return res.json();
+    },
+    refetchInterval: 60000,
+  });
 
   // Causality engine — discover attack chains
   const analyzeMutation = useMutation({
@@ -294,7 +322,7 @@ export default function AttackPathPage() {
                 <div className="flex items-center gap-2">
                   <GitBranch className="h-5 w-5 text-blue-600" />
                   <div>
-                    <p className="text-2xl font-bold">{attackPaths.length}</p>
+                    <p className="text-2xl font-bold">{stats?.total ?? "—"}</p>
                     <p className="text-sm text-muted-foreground">Attack Paths</p>
                   </div>
                 </div>
@@ -306,7 +334,7 @@ export default function AttackPathPage() {
                   <AlertTriangle className="h-5 w-5 text-red-600" />
                   <div>
                     <p className="text-2xl font-bold">
-                      {attackPaths.filter(p => p.severity === "critical" || p.severity === "high").length}
+                      {stats?.highSeverity ?? "—"}
                     </p>
                     <p className="text-sm text-muted-foreground">High Severity</p>
                   </div>
@@ -319,7 +347,7 @@ export default function AttackPathPage() {
                   <Server className="h-5 w-5 text-orange-600" />
                   <div>
                     <p className="text-2xl font-bold">
-                      {attackPaths.reduce((sum, p) => sum + (p.totalNodes || 0), 0)}
+                      {stats?.affectedNodes ?? "—"}
                     </p>
                     <p className="text-sm text-muted-foreground">Affected Nodes</p>
                   </div>
@@ -332,7 +360,7 @@ export default function AttackPathPage() {
                   <Shield className="h-5 w-5 text-green-600" />
                   <div>
                     <p className="text-2xl font-bold">
-                      {attackPaths.filter(p => p.isActive).length}
+                      {stats?.activeThreats ?? "—"}
                     </p>
                     <p className="text-sm text-muted-foreground">Active Threats</p>
                   </div>
@@ -348,7 +376,13 @@ export default function AttackPathPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <CardTitle>Attack Paths</CardTitle>
-                      <CardDescription>Select a path to visualize</CardDescription>
+                      <CardDescription>
+                        {/* The list is capped server-side. Saying so beats showing a
+                            slice as if it were the whole set. */}
+                        {stats && stats.total > attackPaths.length
+                          ? `Showing ${attackPaths.length} most recent of ${stats.total}`
+                          : "Select a path to visualize"}
+                      </CardDescription>
                     </div>
                     <Button
                       size="sm"

@@ -341,6 +341,46 @@ async function verifyAlertTenantOwnership(alertId: string, tenantId: string): Pr
 
 // ===== LOG INGESTION SOURCES =====
 
+// Estate-wide log-source figures. /log-sources caps at 500 (createdAt DESC) and
+// the console folded its three tiles over that array — so "Total Sources" topped
+// out at 500 and "Total Events", an ingest-volume headline, summed eventsReceived
+// over only the 500 newest sources, silently dropping every older one.
+//
+// Scoping mirrors the list handler exactly (including the superadmin
+// viewAllTenants rule), so the tiles describe the same set the table lists.
+router.get("/log-sources/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    const tenantId = requestTenantId(req);
+    if (!isSuperAdmin && !tenantId) {
+      return res.status(400).json({ error: "Tenant context required" });
+    }
+    const viewAllTenants = (req as any).viewAllTenants === true || (req as any).tenantId == null;
+    const conditions: any[] = [];
+    if (!(isSuperAdmin && viewAllTenants)) {
+      conditions.push(eq(logIngestionSources.tenantId, tenantId!));
+    }
+    const base = db
+      .select({
+        total: sql<number>`COUNT(*)::int`,
+        active: sql<number>`COUNT(*) FILTER (WHERE ${logIngestionSources.status} = 'active')::int`,
+        totalEvents: sql<number>`COALESCE(SUM(${logIngestionSources.eventsReceived}), 0)::bigint`,
+      })
+      .from(logIngestionSources);
+    const [row] = await (conditions.length > 0 ? base.where(and(...conditions)) : base);
+    res.set("Cache-Control", "no-store");
+    res.json({
+      total: Number(row?.total) || 0,
+      active: Number(row?.active) || 0,
+      // bigint comes back as a string from pg; Number() is safe well past any
+      // realistic lifetime event count.
+      totalEvents: Number(row?.totalEvents) || 0,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch log source stats" });
+  }
+});
+
 router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
@@ -3859,6 +3899,28 @@ function maskConnectorSecrets<T extends { config?: any; provider?: string; apiEn
   return out;
 }
 
+// The integrations list caps at 1000 and the console folded "Total Integrations"
+// / "Active" over it. Counted here so the tiles describe the estate.
+router.get("/integrations/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = configTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const [row] = await db
+      .select({
+        total: sql<number>`COUNT(*)::int`,
+        // The console's "Active" tile filtered on status === 'active', so match
+        // that exactly rather than isEnabled — they are not the same thing (an
+        // enabled connector in an error state is not active).
+        active: sql<number>`COUNT(*) FILTER (WHERE ${integrationConnectors.status} = 'active')::int`,
+      })
+      .from(integrationConnectors)
+      .where(eq(integrationConnectors.tenantId, tenantId));
+    res.json({ total: Number(row?.total) || 0, active: Number(row?.active) || 0 });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch integration stats" });
+  }
+});
+
 router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = configTenantId(req);
@@ -5391,6 +5453,31 @@ router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: 
   } catch (error: any) {
     siemLog.error(`Error fetching data fields: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch data fields" });
+  }
+});
+
+// Registered BEFORE /data-fields/:id so "stats" is not read as a field id.
+// The list caps at 2000 and the catalogue page folded its three tiles over it.
+router.get("/data-fields/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    // Same scope as the list: tenant-specific fields plus the global catalogue.
+    const [row] = await db
+      .select({
+        total: sql<number>`COUNT(*)::int`,
+        builtIn: sql<number>`COUNT(*) FILTER (WHERE ${dataFields.isBuiltIn})::int`,
+        aiDetected: sql<number>`COUNT(*) FILTER (WHERE ${dataFields.detectedBy} IN ('ai','discovered'))::int`,
+      })
+      .from(dataFields)
+      .where(or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId)));
+    res.json({
+      total: Number(row?.total) || 0,
+      builtIn: Number(row?.builtIn) || 0,
+      aiDetected: Number(row?.aiDetected) || 0,
+    });
+  } catch (error: any) {
+    siemLog.error(`Error fetching data field stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to fetch data field stats" });
   }
 });
 
