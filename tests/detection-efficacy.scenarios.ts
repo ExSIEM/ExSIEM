@@ -1659,7 +1659,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1485", desc: "GCP KMS crypto key version destroyed — permanent data loss", line: "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"serviceName\": \"cloudkms.googleapis.com\", \"methodName\": \"DestroyCryptoKeyVersion\", \"authenticationInfo\": {\"principalEmail\": \"mallory@corp.com\"}, \"resourceName\": \"projects/p1/locations/us/keyRings/kr/cryptoKeys/k1/cryptoKeyVersions/3\", \"requestMetadata\": {\"callerIp\": \"45.9.148.99\"}}, \"resource\": {\"type\": \"cloudkms_cryptokeyversion\"}, \"severity\": \"NOTICE\"}" },
   { technique: "T1485", desc: "GCP project deletion initiated, removing every resource in it", line: "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"serviceName\": \"cloudresourcemanager.googleapis.com\", \"methodName\": \"DeleteProject\", \"authenticationInfo\": {\"principalEmail\": \"mallory@corp.com\"}, \"resourceName\": \"projects/prod-payments\", \"requestMetadata\": {\"callerIp\": \"45.9.148.99\"}}, \"resource\": {\"type\": \"project\"}, \"severity\": \"NOTICE\"}" },
 
-  // ── 2.1240.0 — the update path and the click path ─────────────────────
+  // ── 2.1241.0 — the update path and the click path ─────────────────────
   // WSUS client-side hijack: the two settings that ARE the attack. The retired
   // prose could not match either, because a registry monitor does not editorialise.
   { technique: "T1195.002", desc: "SetProxyBehaviorForUpdateDetection enabled, permitting non-TLS WSUS", line: "<134>Sep  5 14:00:12 wks04 sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\SetProxyBehaviorForUpdateDetection Details: DWORD (0x00000001)" },

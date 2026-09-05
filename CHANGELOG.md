@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1241.0] - 2026-09-05
+
+### Fixed
+
+- **A rule disabled by the regex safety gate could never be re-enabled.** When a shipped pattern is refused as unsafe, the detection engine switches that rule off and records why — the right call, because such a rule is inert while still listed as enabled, which reads as coverage you do not have. But the upgrade path only ever rewrote a rule's logic; it never restored the switch. Fixing the pattern in a later release updated the conditions and left the rule off, permanently and silently, on every installation that had received the bad version. Upgrades now restore the shipped enabled state, while leaving rules you have tuned yourself alone and keeping deliberately-parked rules parked.
+- **A phishing click that was blocked raised a high-severity alert.** `Phishing Link / Malicious URL Clicked` matched Microsoft Defender's `ClickBlocked` events — the ones written when Safe Links stopped the user reaching the page. Blocking is the normal outcome, so the rule was asserting a compromise that had not happened, once per blocked click. Blocked clicks are still counted by the campaign rule, because several people reaching for the same bait is worth a response even when each was caught. Microsoft's own spelling, "Safe Links" with a space, was also being missed.
+- **The phishing campaign rule grouped by a field that is never populated.** It counted distinct users per URL, but no parser fills in a URL field for mail-security events, so every phishing click in the estate shared one bucket — three users clicking three unrelated links would have been reported as one campaign against one link. It now counts distinct users over the window, which is what its name says, and requires the user to actually be present so the count is real.
+- **`Software Update Mechanism Hijacked` could not match an update hijack.** Five patterns waited for a registry monitor to describe the attack in English. It now reads the two settings that are the attack: the policy value that permits WSUS over plain HTTP, and an update server configured with an `http://` address. The setting that merely points a machine at your own WSUS server is deliberately not matched — that is how every organisation running WSUS configures its clients.
+- **`GitHub Actions Self-Hosted Runner Compromise` retired.** Its name said runner compromise; all five of its patterns were secret exfiltration, and every one is already matched, more precisely, by `GitHub Actions Secrets Exfiltration`.
+
+### Notes
+
+- Detection efficacy 1,186 of 1,186 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 with coverage up from 1,084 to 1,088 detections. 696 rules proven against real vendor lines, none noisy. Untested rules down to 635, critical untested down from 44 to 41.
+
 ## [2.1240.0] - 2026-09-05
 
 ### Fixed
