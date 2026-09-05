@@ -152,6 +152,15 @@ Then open `http://localhost:5000`, register the first admin at `/register` (loca
 network only, by design), and follow **[First Steps After Install](#first-steps-after-install)**
 to point a syslog source at port 5514 and watch detections fire.
 
+A syslog sender with no Log Sources row is unauthenticated — UDP source
+addresses are trivially spoofed — so ExSIEM accepts unmatched senders only from
+private and reserved networks, where a collector normally lives. That closes
+forged-telemetry injection on an internet-facing 5514 without breaking a LAN
+deployment. If your devices send from public addresses, list their ranges in
+`SYSLOG_TRUSTED_NETWORKS`, or add a Log Source for each; `SYSLOG_REQUIRE_SOURCE_MATCH=1`
+refuses every unmatched sender everywhere. Refusals are counted and logged, never
+silent — see **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
+
 IP geolocation comes from a locally synced MaxMind database, which never leaves
 your host. The public ip-api.com fallback is **off by default**: its free tier is
 HTTP-only, and the country/ISP fields it returns feed threat scoring — so anyone

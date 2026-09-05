@@ -290,6 +290,39 @@ if (!cluster.isPrimary) {
       await db.execute(sql`DELETE FROM tenants WHERE id = ${t}`);
     }
 
+    console.log("\n=== EX84-003: an unmatched syslog sender is trusted by network, not by default ===");
+    {
+      const trust: any = await import("../server/syslogSourceTrust.ts");
+      // Accepted: the private/reserved space a collector actually lives in.
+      for (const ip of ["10.1.2.3", "192.168.4.5", "172.16.9.9", "127.0.0.1", "fd00::1", "169.254.1.1"]) {
+        ok(trust.syslogSenderTrusted(ip) === true, `a collector at ${ip} still ingests without a Log Sources row`);
+      }
+      // Refused: the case an attacker can actually reach.
+      for (const ip of ["8.8.8.8", "203.0.113.9", "2001:db8::1"]) {
+        ok(trust.syslogSenderTrusted(ip) === false, `an unmatched sender at ${ip} is refused`);
+      }
+      ok(trust.syslogSenderTrusted("not-an-ip") === false,
+        "an unparseable sender address is refused rather than trusted by accident");
+
+      const src = decomment(read("server/syslogServer.ts"));
+      ok(/syslogSenderTrusted\(sourceIp\)/.test(src),
+        "the syslog path consults the trust policy for unmatched senders");
+      // Loud, not silent — the property that makes this default safe to ship.
+      ok(/untrustedSourceDropped/.test(src) && /noteUntrustedSyslogSender\(/.test(src),
+        "…and a refusal is both counted and reported, never a silent drop");
+      ok(/untrustedDropped=\$\{syslogDropStats\.untrustedSourceDropped\}/.test(src),
+        "…with the counter surfaced in the periodic [Syslog diag] line an operator reads");
+      // A configured source must never be subject to the network check.
+      const check = src.slice(src.indexOf("syslogSenderTrusted(sourceIp)") - 200,
+                              src.indexOf("syslogSenderTrusted(sourceIp)") + 60);
+      ok(/!srcCfg\s*&&\s*!syslogSenderTrusted/.test(check),
+        "a sender WITH a Log Sources row is authenticated by that row and skips the check");
+
+      const inst = read("install.sh");
+      ok(/SYSLOG_TRUSTED_NETWORKS/.test(inst) && /5514 is open/.test(inst),
+        "install.sh warns that opening 5514 exposes it, and names the two ways to admit a sender");
+    }
+
     console.log("\n=== EX84-004: one transport policy, obeyed by every GeoIP path ===");
     {
       // Behavioural: with no GEOIP_* env set, policy must refuse the call.
