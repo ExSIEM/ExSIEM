@@ -29,7 +29,8 @@
 import cluster from "cluster";
 import { readFileSync } from "fs";
 
-const GRANT_TENANT = "b84-grant-tenant";
+const GRANT_TENANT = "b84-grant-tenant";   // the CUSTOMER tenant the grant points at
+const GRANT_HOME_TENANT = "b84-home-tenant"; // the analyst's OWN tenant
 const GRANT_USER = "b84-grant-user";
 
 // ── Worker role ──────────────────────────────────────────────────────────────
@@ -104,16 +105,26 @@ if (!cluster.isPrimary) {
     const { sql } = await import("drizzle-orm");
 
     // FK order: tenants and users before the grant, and the reverse on cleanup.
+    //
+    // Both tenants are seeded here rather than assuming one exists. The first
+    // version gave the user tenant_id 'default', which passes locally — the
+    // sandbox boots the server once, and that seeds 'default' — and fails in CI
+    // against a schema-only database with
+    //   users_tenant_id_tenants_id_fk / Key (tenant_id)=(default) is not present.
+    // A gate must carry its own fixtures; borrowing a row some other process
+    // happens to create is how a test passes on one machine and not the next.
     const cleanup = async () => {
       await db.execute(sql`DELETE FROM user_tenant_grants WHERE user_id = ${GRANT_USER}`);
       await db.execute(sql`DELETE FROM users WHERE id = ${GRANT_USER}`);
-      await db.execute(sql`DELETE FROM tenants WHERE id = ${GRANT_TENANT}`);
+      await db.execute(sql`DELETE FROM tenants WHERE id IN (${GRANT_TENANT}, ${GRANT_HOME_TENANT})`);
     };
     await cleanup();
     await db.execute(sql`INSERT INTO tenants (id, name, contact_email)
       VALUES (${GRANT_TENANT}, 'B84 grant probe', 'b84-tenant@example.test')`);
+    await db.execute(sql`INSERT INTO tenants (id, name, contact_email)
+      VALUES (${GRANT_HOME_TENANT}, 'B84 grant home', 'b84-home@example.test')`);
     await db.execute(sql`INSERT INTO users (id, email, role, tenant_id)
-      VALUES (${GRANT_USER}, 'b84-grant@example.test', 'analyst', 'default')`);
+      VALUES (${GRANT_USER}, 'b84-grant@example.test', 'analyst', ${GRANT_HOME_TENANT})`);
     await db.execute(sql`INSERT INTO user_tenant_grants (user_id, tenant_id)
       VALUES (${GRANT_USER}, ${GRANT_TENANT})`);
 
