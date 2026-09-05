@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1238.0] - 2026-09-05
+
+### Fixed
+
+- **The URL field was cut at the first space, truncating injection payloads.** `/search?q=1' OR '1'='1` was stored as `/search?q=1'` and `/item?id=1 UNION SELECT password FROM users` as `/item?id=1` — cut at exactly the character where the attack begins. Percent-encoded payloads were unaffected, which is what hid it. The absolute-URL form had the same cut.
+- **IIS `cs-uri-query` and Cloudflare `ClientRequestURI` were not read at all**, so on those logs the half of the request that carries the payload — or the URL entirely — reached nothing.
+- **File names were cut at their first space**: "Q3 Financial Report.xlsx" stored as "Q3". `fileName` is the DLP and exfiltration pivot, and the truncated value both misses the real name and collides with every document whose title starts the same way.
+- **Display-name principals were cut to a first name** in `targetUser` — "John" identifies nobody and collides across every John in the directory.
+
+Each widening is bounded and pinned: the URL path half still excludes whitespace, the query half stops before a ` HTTP/` version token, and an unquoted value still ends at the next key. Swept for the opposite failure across 278 field values: none welded or overlong.
+
 ## [2.1237.0] - 2026-09-04
 
 ### Fixed
