@@ -179,6 +179,12 @@ export default function BillingDashboard() {
     queryKey: ["/api/billing/tenant-usage"],
   });
 
+  // tenantUsage is built from a tenant scan capped at 500, so its length is a
+  // page size rather than the tenant count the "Active Tenants" tile claims.
+  const { data: tenantCount } = useQuery<{ totalTenants: number }>({
+    queryKey: ["/api/billing/tenant-count"],
+  });
+
   // Totals were recomputed per row (the share column re-reduced the whole array
   // inside .map(), i.e. O(n^2)) and again five times in the footer. One pass.
   const usageTotals = useMemo(() => tenantUsage.reduce(
@@ -368,7 +374,7 @@ export default function BillingDashboard() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-muted-foreground">Active Tenants</p>
-                      <p className="text-3xl font-bold text-foreground">{tenantUsage.length}</p>
+                      <p className="text-3xl font-bold text-foreground">{tenantCount?.totalTenants ?? "—"}</p>
                       <p className="text-sm text-muted-foreground mt-1">{usageMetrics?.activeUsers || 0} total users</p>
                     </div>
                     <div className="p-3 bg-green-500/20 rounded-lg">

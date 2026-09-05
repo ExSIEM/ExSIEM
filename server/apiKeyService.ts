@@ -514,7 +514,13 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   { prefixes: ["/api/ueba"], scopes: ["read:ueba", "manage:ueba"] },
   { prefixes: ["/api/analytics", "/api/dashboards", "/api/dashboard", "/api/soc-metrics", "/api/soc-gamification", "/api/attack-paths", "/api/statistics"], scopes: ["read:analytics"] },
   { prefixes: ["/api/reports", "/api/report-templates"], scopes: ["read:analytics", "manage:reports"] },
-  { prefixes: ["/api/assets", "/api/network-assets", "/api/network", "/api/network-segments"], scopes: ["read:assets"] },
+  // /api/network-hierarchy is the counted summary of the two inventories beside
+  // it — segment count, asset count, online and high-risk — so it discloses the
+  // same estate shape and takes the same scope. Left unclassified it would fall
+  // to the lenient default, and any explicitly-scoped key would inherit its
+  // owner's view of the asset inventory: the confused-deputy this table exists
+  // to close.
+  { prefixes: ["/api/assets", "/api/network-assets", "/api/network", "/api/network-segments", "/api/network-hierarchy"], scopes: ["read:assets"] },
   // Endpoint-agent fleet. UNMAPPED until now, so it took the lenient default and
   // any explicitly-scoped key inherited its owner's fleet-discovery capability:
   // hostnames, IPs, OS and agent versions, log-source paths, cloud metadata

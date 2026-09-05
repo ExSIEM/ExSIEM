@@ -168,6 +168,13 @@ export default function Users() {
     queryKey: ["/api/users"],
   });
 
+  // The directory list defaults to 1000 rows, so these tiles must be counted
+  // server-side — folded over `users` they stopped growing at the cap and the
+  // admin/non-admin split described only the loaded page.
+  const { data: userStats } = useQuery<{ total: number; admins: number; nonAdmins: number; active: number }>({
+    queryKey: ["/api/users/stats"],
+  });
+
   // AI access audit matrix → mark which users have a model/task restriction.
   const { data: accessMatrix } = useQuery<any>({ queryKey: ["/api/ai/access-matrix"] });
   const accessByUser = new Map<string, any>((accessMatrix?.matrix ?? []).map((m: any) => [m.userId, m]));
@@ -558,7 +565,7 @@ export default function Users() {
                 <UsersIcon className="h-5 w-5 text-blue-600" />
                 <div>
                   <p className="text-sm font-medium text-foreground/80">Total Users</p>
-                  <p className="text-2xl font-bold text-foreground">{users.length}</p>
+                  <p className="text-2xl font-bold text-foreground">{userStats?.total ?? "—"}</p>
                 </div>
               </div>
             </CardContent>
@@ -571,7 +578,7 @@ export default function Users() {
                 <div>
                   <p className="text-sm font-medium text-foreground/80">Administrators</p>
                   <p className="text-2xl font-bold text-foreground">
-                    {(users as UserWithRole[]).filter((u) => u.role === 'admin' || u.role === 'superadmin').length}
+                    {userStats?.admins ?? "—"}
                   </p>
                 </div>
               </div>
@@ -585,7 +592,7 @@ export default function Users() {
                 <div>
                   <p className="text-sm font-medium text-foreground/80">Non-Admin Users</p>
                   <p className="text-2xl font-bold text-foreground">
-                    {(users as UserWithRole[]).filter((u) => u.role !== 'admin' && u.role !== 'superadmin').length}
+                    {userStats?.nonAdmins ?? "—"}
                   </p>
                 </div>
               </div>

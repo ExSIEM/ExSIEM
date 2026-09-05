@@ -523,6 +523,12 @@ function ChainDetailDialog({ chain, open, onClose }: {
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
+/** SQL-counted chain totals from GET /api/attack-chains (`stats`). */
+interface ChainStats {
+  total: number; active: number; monitoring: number; resolved: number;
+  critical: number; avgProgress: number; totalPredictions: number;
+}
+
 export default function AttackChains() {
   const [selectedChain, setSelectedChain] = useState<AttackChain | null>(null);
   const [showResolved, setShowResolved] = useState(false);
@@ -536,6 +542,19 @@ export default function AttackChains() {
     queryKey: ["/api/attack-chains", "all"],
     queryFn: () => apiJson("/api/attack-chains?status=all"),
     select: (data: any) => Array.isArray(data) ? data : (data?.chains ?? []),
+    refetchInterval: 60_000,
+  });
+
+  // Same queryKey as above, so React Query serves both from one cached response
+  // — no second network request. The headline cards read these SQL-counted
+  // totals rather than folding over `chains`, which the server caps at 200
+  // (lastActivityAt DESC): past that cap "Active Chains" counted only the
+  // active chains among the 200 most recently touched, and the average and the
+  // prediction sum covered that same arbitrary window.
+  const { data: chainStats } = useQuery<any, Error, ChainStats | undefined>({
+    queryKey: ["/api/attack-chains", "all"],
+    queryFn: () => apiJson("/api/attack-chains?status=all"),
+    select: (data: any) => data?.stats,
     refetchInterval: 60_000,
   });
 
@@ -553,11 +572,11 @@ export default function AttackChains() {
   const activeChains   = chains.filter((c) => c.status === "active");
   const monitoringChains = chains.filter((c) => c.status === "monitoring");
   const resolvedChains = chains.filter((c) => c.status === "resolved");
-  const criticalChains = activeChains.filter((c) => c.killChainProgress >= 50);
-  const avgProgress = activeChains.length > 0
-    ? Math.round(activeChains.reduce((s, c) => s + c.killChainProgress, 0) / activeChains.length)
-    : 0;
-  const totalPredictions = activeChains.reduce((s, c) => s + (c.predictedNextTactics?.length ?? 0), 0);
+  // criticalChains / avgProgress / totalPredictions used to live here, folded over
+  // the capped `chains` array. They are counted in SQL now and arrive as
+  // `chainStats`; deliberately not recreated locally so the capped fold cannot
+  // creep back in. activeChains/monitoringChains/resolvedChains below remain —
+  // they drive the visible LISTS, where showing a page is correct.
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
@@ -608,7 +627,7 @@ export default function AttackChains() {
               <CardContent className="pt-4 pb-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-2xl font-bold text-red-600">{activeChains.length}</div>
+                    <div className="text-2xl font-bold text-red-600">{chainStats?.active ?? "—"}</div>
                     <div className="text-xs text-muted-foreground">Active Chains</div>
                   </div>
                   <Activity className="h-8 w-8 text-red-400 opacity-60" />
@@ -620,7 +639,7 @@ export default function AttackChains() {
               <CardContent className="pt-4 pb-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-2xl font-bold text-orange-600">{criticalChains.length}</div>
+                    <div className="text-2xl font-bold text-orange-600">{chainStats?.critical ?? "—"}</div>
                     <div className="text-xs text-muted-foreground">Critical Chains (&ge;50%)</div>
                   </div>
                   <AlertTriangle className="h-8 w-8 text-orange-400 opacity-60" />
@@ -632,7 +651,7 @@ export default function AttackChains() {
               <CardContent className="pt-4 pb-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-2xl font-bold">{avgProgress}%</div>
+                    <div className="text-2xl font-bold">{chainStats ? `${chainStats.avgProgress}%` : "—"}</div>
                     <div className="text-xs text-muted-foreground">Avg Kill Chain Progress</div>
                   </div>
                   <TrendingUp className="h-8 w-8 text-blue-400 opacity-60" />
@@ -644,7 +663,7 @@ export default function AttackChains() {
               <CardContent className="pt-4 pb-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-2xl font-bold text-yellow-600">{totalPredictions}</div>
+                    <div className="text-2xl font-bold text-yellow-600">{chainStats?.totalPredictions ?? "—"}</div>
                     <div className="text-xs text-muted-foreground">Predicted Next Actions</div>
                   </div>
                   <Zap className="h-8 w-8 text-yellow-400 opacity-60" />

@@ -1081,17 +1081,18 @@ export default function ThreatHunting() {
     },
   });
 
-  // Stats
-  const totalHunts = hunts.length;
-  const truePositivesThisMonth = hunts.filter((h) => {
-    const concluded = h.concludedAt && new Date(h.concludedAt) > new Date(Date.now() - 30 * 86400000);
-    return h.isTruePositive === true && concluded;
-  }).length;
-
-  const avgDurationHours = hunts
-    .filter((h) => h.startedAt && h.concludedAt)
-    .map((h) => (new Date(h.concludedAt as string).getTime() - new Date(h.startedAt as string).getTime()) / 3600000)
-    .reduce((sum, d, _, arr) => sum + d / arr.length, 0);
+  // Stats — counted server-side. The hunt list caps at 200 (updatedAt DESC), so
+  // folding these over `hunts` made "Total" top out at 200 and measured the
+  // true-positive rate and average duration against a moving 200-hunt window
+  // rather than the programme's actual history.
+  const { data: huntStats } = useQuery<{ total: number; truePositives30d: number; avgDurationHours: number }>({
+    queryKey: ["/api/threat-hunts/stats"],
+    queryFn: () => apiJson(`/api/threat-hunts/stats`),
+    refetchInterval: 30_000,
+  });
+  const totalHunts = huntStats?.total;
+  const truePositivesThisMonth = huntStats?.truePositives30d;
+  const avgDurationHours = huntStats?.avgDurationHours ?? 0;
 
   const filteredHunts = statusFilter === "all"
     ? hunts
@@ -1127,11 +1128,11 @@ export default function ThreatHunting() {
               {/* Stats */}
               <div className="grid grid-cols-3 gap-1 text-center">
                 <div className="bg-muted rounded p-1.5">
-                  <div className="text-lg font-bold">{totalHunts}</div>
+                  <div className="text-lg font-bold">{totalHunts ?? "—"}</div>
                   <div className="text-[10px] text-muted-foreground">Total</div>
                 </div>
                 <div className="bg-muted rounded p-1.5">
-                  <div className="text-lg font-bold text-red-600">{truePositivesThisMonth}</div>
+                  <div className="text-lg font-bold text-red-600">{truePositivesThisMonth ?? "—"}</div>
                   <div className="text-[10px] text-muted-foreground">TP/month</div>
                 </div>
                 <div className="bg-muted rounded p-1.5">

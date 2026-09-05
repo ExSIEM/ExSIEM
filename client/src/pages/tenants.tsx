@@ -226,6 +226,16 @@ export default function TenantsPage() {
     refetchInterval: 60000,
   });
 
+  // The banner numbers are estate-wide and must NOT be folded over tenantHealth —
+  // that list caps at 500 tenants, so "Total Tenants" topped out at 500 and the
+  // offense sums covered an arbitrary 500-tenant subset. Counted in SQL instead.
+  const { data: healthSummary } = useQuery<{
+    totalTenants: number; openOffenses: number; criticalOffenses: number; healthyTenants: number;
+  }>({
+    queryKey: ["/api/tenants/health/summary"],
+    refetchInterval: 60000,
+  });
+
   // One request for every visible tenant's effective policy, keyed by tenant id.
   // The server resolves precedence with the same helpers the single-tenant
   // reader and the retention engines use, so the card cannot disagree with what
@@ -591,14 +601,14 @@ export default function TenantsPage() {
             <Card className="border-l-4 border-blue-500">
               <CardContent className="pt-4 pb-3">
                 <p className="text-xs text-muted-foreground uppercase tracking-wide">Total Tenants</p>
-                <p className="text-3xl font-bold text-foreground">{tenantHealth.length}</p>
+                <p className="text-3xl font-bold text-foreground">{healthSummary?.totalTenants ?? "—"}</p>
               </CardContent>
             </Card>
             <Card className={`border-l-4 ${tenantHealth.some((h: any) => h.status === 'critical') ? 'border-red-500' : 'border-green-500'}`}>
               <CardContent className="pt-4 pb-3">
                 <p className="text-xs text-muted-foreground uppercase tracking-wide">Critical Offenses</p>
                 <p className="text-3xl font-bold text-red-600 dark:text-red-400">
-                  {tenantHealth.reduce((s: number, h: any) => s + h.criticalOffenses, 0)}
+                  {healthSummary?.criticalOffenses ?? "—"}
                 </p>
               </CardContent>
             </Card>
@@ -606,7 +616,7 @@ export default function TenantsPage() {
               <CardContent className="pt-4 pb-3">
                 <p className="text-xs text-muted-foreground uppercase tracking-wide">Open Offenses</p>
                 <p className="text-3xl font-bold text-orange-600 dark:text-orange-400">
-                  {tenantHealth.reduce((s: number, h: any) => s + h.openOffenses, 0)}
+                  {healthSummary?.openOffenses ?? "—"}
                 </p>
               </CardContent>
             </Card>
@@ -614,7 +624,7 @@ export default function TenantsPage() {
               <CardContent className="pt-4 pb-3">
                 <p className="text-xs text-muted-foreground uppercase tracking-wide">Healthy Tenants</p>
                 <p className="text-3xl font-bold text-green-600 dark:text-green-400">
-                  {tenantHealth.filter((h: any) => h.status === 'healthy').length}
+                  {healthSummary?.healthyTenants ?? "—"}
                 </p>
               </CardContent>
             </Card>

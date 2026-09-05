@@ -152,6 +152,13 @@ export default function RolesPage() {
     queryKey: ["/api/security/sessions/tenant"],
     retry: false,
   });
+
+  // The session list caps at 1000 (lastSeenAt DESC), so the tile is counted
+  // server-side; the list below still shows a page, which is correct for a list.
+  const { data: sessionCount } = useQuery<{ activeSessions: number }>({
+    queryKey: ["/api/security/sessions/tenant/count"],
+    retry: false,
+  });
   const revokeSessionMutation = useMutation({
     mutationFn: async (sessionId: string) => apiJson(`/api/security/sessions/${sessionId}/revoke`, "POST", { reason: "Terminated from Session Management" }),
     onSuccess: () => {
@@ -975,7 +982,7 @@ export default function RolesPage() {
                   <CardTitle className="text-sm font-medium text-muted-foreground">Active Sessions</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-bold">{(activeSessions as any[]).length}</div>
+                  <div className="text-3xl font-bold">{sessionCount?.activeSessions ?? "—"}</div>
                 </CardContent>
               </Card>
               <Card>

@@ -1410,6 +1410,8 @@ jobs:
         run: npx tsx tests/tenant-switch-authorization-order.test.ts
       - name: 'API-key schema upgrade path — 2.1234.0 added issued_role to the model and the migration file but NOT to the boot-time ADD COLUMN block, which is the path an EXISTING install takes; Drizzle then selected a column the upgraded table lacked and GET /api/api-keys answered 500. Every column the model names must survive a drop-and-boot'
         run: npx tsx tests/api-key-schema-upgrade-path.test.ts
+      - name: 'Capped list reported as an estate total — dashboards folded their headline cards over list responses that stop at a LIMIT, so Attack Path Analysis read "500 / 499" on a tenant with 645 paths and 15 other pages did the same; totals are counted in SQL and every page in the sweep is pinned'
+        run: npx tsx tests/capped-list-not-reported-as-total.test.ts
       - name: 'Switched-session API key ceiling (V89-002) — a key minted inside a granted customer view stored the customer tenant against the owner id, and authentication rebuilt the owner HOME ADMIN role in that tenant; issuance now refuses and a key authenticates at its issued ceiling'
         run: npx tsx tests/switched-session-api-key-ceiling.test.ts
       - name: 'Non-scalar field capability (V87-001/002) — 41 array + 8 object catalogue fields matched 0 rule conditions while the editor stored them enabled, and 2 catalogued fields were rejected by the search bar; all 49 still fail closed as entity keys'

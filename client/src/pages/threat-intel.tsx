@@ -79,8 +79,12 @@ export default function ThreatIntelHub() {
     onError: (err: any) => toast({ title: "Error", description: err.message || "Failed to remove feed", variant: "destructive" }),
   });
 
-  const activeFeeds = feeds.filter(f => f.isEnabled);
-  const totalIOCs = feeds.reduce((s, f) => s + f.iocCount, 0);
+  // errorFeeds stays local — it drives a visible list. The two headline cards
+  // are counted server-side: the feed list caps at 500 (createdAt DESC), so
+  // "Total IOCs" folded over it summed only the 500 most recently added feeds.
+  const { data: feedStats } = useQuery<{ total: number; active: number; error: number; totalIocs: number }>({
+    queryKey: ["/api/threat-intel/feeds/stats"],
+  });
   const errorFeeds = feeds.filter(f => f.status === "error");
 
   const typeColors: Record<string, string> = {
@@ -114,7 +118,7 @@ export default function ThreatIntelHub() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">Active Feeds</p>
-                  <p className="text-3xl font-bold text-blue-600">{activeFeeds.length}</p>
+                  <p className="text-3xl font-bold text-blue-600">{feedStats?.active ?? "—"}</p>
                 </div>
                 <Rss className="h-8 w-8 text-blue-500" />
               </div>
@@ -125,7 +129,7 @@ export default function ThreatIntelHub() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">Total IOCs</p>
-                  <p className="text-3xl font-bold text-emerald-600">{totalIOCs.toLocaleString()}</p>
+                  <p className="text-3xl font-bold text-emerald-600">{feedStats === undefined ? "—" : feedStats.totalIocs.toLocaleString()}</p>
                 </div>
                 <Database className="h-8 w-8 text-emerald-500" />
               </div>

@@ -226,11 +226,11 @@ import { recommendModels } from './aiModelRecommender';
 import { MODEL_CATALOG } from './aiModelCatalog';
 import { startModelInstall, getInstallJob, listInstallJobs } from './aiModelInstaller';
 import { autoDiscoverAndRegisterOllama as _autoDiscoverOllamaForInstall } from './ollamaDiscovery';
-import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
+import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle, getFeedStats } from './threatIntelHub';
 import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, coerceAlertMinResults } from './savedSearches';
 import { getIpReputation, batchIpReputation, lookupGeo } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
-import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
+import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps, getIpActivitySummary } from './networkBaseline';
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
@@ -3755,6 +3755,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/auth/eula/accept', authLimiter, isAuthenticated, acceptEulaHandler);
 
   // User management routes (admin only)
+  // Registered BEFORE any /api/users/:id so "stats" is not read as a user id.
+  //
+  // The user list defaults to 1000 rows (5000 ceiling), and the admin console
+  // folded "Total Users" / "Administrators" / "Non-Admin Users" over it — so a
+  // directory past the default silently stopped growing on screen, and the
+  // admin/non-admin split described only the loaded page.
+  app.get("/api/users/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+      // Scope mirrors the list handler exactly, so the tiles and the table agree.
+      const isSuper = currentUser?.role === 'superadmin';
+      const requestedTenant = req.query.tenantId ? String(req.query.tenantId) : null;
+      const listTenantId = isSuper ? (requestedTenant ?? undefined) : (req as any).tenantId;
+      const scope = listTenantId ? sql`WHERE tenant_id = ${listTenantId}` : sql``;
+      const result: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int                                                        AS total,
+          COUNT(*) FILTER (WHERE role IN ('admin','superadmin'))::int          AS admins,
+          COUNT(*) FILTER (WHERE is_active)::int                               AS active
+        FROM users
+        ${scope}
+      `);
+      const r = ((result as any).rows ?? result)[0] ?? {};
+      const total = Number(r.total) || 0;
+      const admins = Number(r.admins) || 0;
+      res.json({ total, admins, nonAdmins: total - admins, active: Number(r.active) || 0 });
+    } catch (error: any) {
+      routeLog.error(`Error fetching user stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch user stats" });
+    }
+  });
+
   app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
@@ -4900,6 +4935,56 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const _hc = error?.cause?.message ?? '';
       routeLog.error(`Error fetching tenant health: ${error?.message ?? String(error)}${_hc ? ` | cause: ${_hc}` : ''}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch tenant health" });
+    }
+  });
+
+  // Estate-wide MSSP totals. /api/tenants/health caps its tenant list at 500 for
+  // a superadmin, and the console folded its four banner numbers over that array:
+  // "Total Tenants" topped out at 500, and "Critical Offenses" / "Open Offenses"
+  // were sums over an arbitrary, unordered 500-tenant subset — an MSSP with more
+  // tenants than that under-reported its own book and had no way to tell.
+  //
+  // Counted here over every tenant the caller may see. The healthy/warning/
+  // critical thresholds are the same ones the per-tenant rows use above; keep
+  // them in step if that rule changes.
+  app.get("/api/tenants/health/summary", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const callerUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+      const scope = callerUser?.role === 'superadmin'
+        ? sql``
+        : sql`WHERE t.id = ${req.tenantId}`;
+      const result: any = await db.execute(sql`
+        WITH per_tenant AS (
+          SELECT
+            t.id,
+            COUNT(o.id) FILTER (WHERE o.status IN ('open','investigating'))                             AS open_offenses,
+            COUNT(o.id) FILTER (WHERE o.status IN ('open','investigating') AND o.severity = 'critical') AS crit_offenses
+          FROM tenants t
+          LEFT JOIN offenses o ON o.tenant_id = t.id
+          ${scope}
+          GROUP BY t.id
+        )
+        SELECT
+          COUNT(*)::int                                                                  AS total_tenants,
+          COALESCE(SUM(open_offenses), 0)::int                                           AS open_offenses,
+          COALESCE(SUM(crit_offenses), 0)::int                                           AS critical_offenses,
+          COUNT(*) FILTER (WHERE crit_offenses = 0 AND open_offenses <= 5)::int          AS healthy_tenants
+        FROM per_tenant
+      `);
+      const r = ((result as any).rows ?? result)[0] ?? {};
+      res.set("Cache-Control", "no-store, private");
+      res.json({
+        totalTenants: Number(r.total_tenants) || 0,
+        openOffenses: Number(r.open_offenses) || 0,
+        criticalOffenses: Number(r.critical_offenses) || 0,
+        healthyTenants: Number(r.healthy_tenants) || 0,
+      });
+    } catch (error: any) {
+      routeLog.error(`Error fetching tenant health summary: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch tenant health summary" });
     }
   });
 
@@ -11183,6 +11268,68 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Estate-wide network inventory figures.
+  //
+  // getNetworkSegments() caps at 500 and getNetworkAssets() at 1000, and the
+  // hierarchy page folded its four tiles over those arrays: "Network Segments"
+  // topped out at 500, "Total Assets" at 1000, and "Online" / "High Risk" were
+  // filters over only the 1000 most recently created assets — counts of a
+  // window presented as counts of the estate.
+  //
+  // High risk comes from asset_risk_scores, the same join the list handler does,
+  // so the tile and the badges agree. That table is written by assetRiskEngine
+  // on a 15-minute cycle and may not exist on a brand-new install; when it is
+  // missing highRisk comes back null and the UI shows a dash rather than a zero
+  // that would read as "no risky assets".
+  app.get("/api/network-hierarchy/summary", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const seg: any = await db.execute(sql`
+        SELECT COUNT(*)::int AS n FROM network_segments WHERE tenant_id = ${tenantId}`);
+      const segments = Number(((seg as any).rows ?? seg)[0]?.n) || 0;
+
+      const base: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int                                    AS total,
+          COUNT(*) FILTER (WHERE status = 'active')::int   AS online
+        FROM network_assets WHERE tenant_id = ${tenantId}`);
+      const b = ((base as any).rows ?? base)[0] ?? {};
+
+      // Deliberately NOT "count the high-risk ones": that would put a second
+      // definition of the high-risk BANDING here, in SQL, alongside the client's
+      // isHighRiskAsset() — two copies of the same rule, free to drift, which is
+      // the defect tests/asset-risk-scoring.test.ts exists to prevent. Return a
+      // plain per-category tally and let the ONE predicate decide which
+      // categories are high risk.
+      let riskCategoryCounts: Record<string, number> | null = null;
+      try {
+        const hr: any = await db.execute(sql`
+          SELECT ars.risk_category AS risk_category, COUNT(*)::int AS n
+          FROM network_assets na
+          JOIN asset_risk_scores ars
+            ON ars.asset_id = na.id AND ars.tenant_id = na.tenant_id
+          WHERE na.tenant_id = ${tenantId}
+          GROUP BY ars.risk_category`);
+        riskCategoryCounts = {};
+        for (const r of (((hr as any).rows ?? hr) as any[])) {
+          if (r?.risk_category) riskCategoryCounts[String(r.risk_category)] = Number(r.n) || 0;
+        }
+      } catch {
+        riskCategoryCounts = null; // scoring engine has not created the table yet
+      }
+
+      res.json({
+        segments,
+        totalAssets: Number(b.total) || 0,
+        onlineAssets: Number(b.online) || 0,
+        riskCategoryCounts,
+      });
+    } catch (error: any) {
+      routeLog.error(`Error fetching network hierarchy summary: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch network hierarchy summary" });
+    }
+  });
+
   // Network Assets API
   async function handleGetNetworkAssets(req: any, res: any) {
     try {
@@ -15192,6 +15339,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Feed registry lives in threatIntelHub (in-memory, global) — adequate for
   // pilot deployments; a persistent per-tenant feed table is a follow-up.
 
+  // Estate-wide feed totals — the list below caps at 500 (createdAt DESC), so
+  // "Total IOCs" folded over it summed only the 500 newest feeds.
+  app.get("/api/threat-intel/feeds/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      res.json(await getFeedStats((req as any).tenantId));
+    } catch (error: any) {
+      routeLog.error(`Error fetching threat feed stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch threat feed stats" });
+    }
+  });
+
   app.get("/api/threat-intel/feeds", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const feeds = await tiGetFeeds((req as any).tenantId);
@@ -19109,6 +19267,50 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Registered BEFORE /:id so "stats" is not matched as a playbook id.
+  //
+  // getSoarPlaybooks() caps at 200 per tenant (createdAt DESC) and the console
+  // folded its whole health strip over that array: "Playbooks" topped out at
+  // 200, and "Executions" / "Success rate" were lifetime figures computed from
+  // only the 200 most recently CREATED playbooks — so a mature estate silently
+  // dropped the run history of everything older.
+  app.get("/api/soar/playbooks/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const result: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int                                              AS total,
+          COUNT(*) FILTER (WHERE is_enabled)::int                    AS enabled,
+          COUNT(*) FILTER (WHERE is_template)::int                   AS templates,
+          COUNT(*) FILTER (WHERE COALESCE(execution_count,0) = 0)::int AS never_run,
+          COALESCE(SUM(execution_count), 0)::int                     AS total_executions,
+          COALESCE(SUM(success_count), 0)::int                       AS total_successes,
+          COALESCE(SUM(failure_count), 0)::int                       AS total_failures
+        FROM soar_playbooks
+        WHERE tenant_id = ${tenantId}
+      `);
+      const r = ((result as any).rows ?? result)[0] ?? {};
+      const total = Number(r.total) || 0;
+      const enabled = Number(r.enabled) || 0;
+      const totalExecutions = Number(r.total_executions) || 0;
+      const totalSuccesses = Number(r.total_successes) || 0;
+      res.json({
+        total,
+        enabled,
+        disabled: total - enabled,
+        templates: Number(r.templates) || 0,
+        neverRun: Number(r.never_run) || 0,
+        totalExecutions,
+        totalSuccesses,
+        totalFailures: Number(r.total_failures) || 0,
+        successRate: totalExecutions > 0 ? Math.round((totalSuccesses / totalExecutions) * 100) : 0,
+      });
+    } catch (error: any) {
+      routeLog.error(`Error fetching playbook stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch playbook stats" });
+    }
+  });
+
   app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -20439,6 +20641,25 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Registered BEFORE /:id — Express matches in order, so a "/stats" route
+  // declared after it would be captured as an attack-path id and 404.
+  //
+  // The page's four headline cards used to be folded in the browser over the
+  // list response, which getAttackPaths() caps at 500. They therefore reported
+  // the loaded page, not the estate: "500 Attack Paths" for any tenant above
+  // 500, and "Affected Nodes" summed over an arbitrary created_at DESC slice.
+  // Counted in SQL here so the labels are true.
+  app.get("/api/attack-paths/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const offenseId = req.query.offenseId as string | undefined;
+      res.json(await storage.getAttackPathStats(offenseId, tenantId));
+    } catch (error: any) {
+      routeLog.error(`Error fetching attack path stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch attack path stats" });
+    }
+  });
+
   app.get("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -20951,6 +21172,38 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Estate-wide dark-web figures. Both list endpoints cap at 1000 rows ordered
+  // by discovery date, and the console folded "New Breaches" and "Critical
+  // Mentions" over those arrays — so an old unresolved breach silently dropped
+  // out of the count once 1000 newer rows existed, which is precisely the row
+  // an operator most needs counted.
+  app.get("/api/dark-web/summary", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const b: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int                                  AS total,
+          COUNT(*) FILTER (WHERE status = 'new')::int    AS new_breaches
+        FROM credential_breaches WHERE tenant_id = ${tenantId}`);
+      const br = ((b as any).rows ?? b)[0] ?? {};
+      const m: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int                                                          AS total,
+          COUNT(*) FILTER (WHERE threat_level IN ('critical','high'))::int       AS critical_mentions
+        FROM dark_web_mentions WHERE tenant_id = ${tenantId}`);
+      const mr = ((m as any).rows ?? m)[0] ?? {};
+      res.json({
+        totalBreaches: Number(br.total) || 0,
+        newBreaches: Number(br.new_breaches) || 0,
+        totalMentions: Number(mr.total) || 0,
+        criticalMentions: Number(mr.critical_mentions) || 0,
+      });
+    } catch (error: any) {
+      routeLog.error(`Error fetching dark web summary: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch dark web summary" });
+    }
+  });
+
   app.get("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -21109,10 +21362,36 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (r in byRisk) byRisk[r]++;
         }
       }
+      // The UEBA page's own four cards need two more counts than the dashboard
+      // tile did, and it was computing all four in the browser over the capped
+      // profile/anomaly lists — the very skew the comment above documents. Count
+      // them here so the page has something true to render.
+      let watchedProfiles = 0;
+      let newAnomalies = 0;
+      try {
+        const w: any = await db.execute(sql`
+          SELECT COUNT(*) FILTER (WHERE is_watched)::int AS n
+          FROM ueba_user_profiles WHERE tenant_id = ${tenantId}`);
+        watchedProfiles = Number(((w as any).rows ?? w)[0]?.n) || 0;
+        const a: any = await db.execute(sql`
+          SELECT COUNT(*)::int AS n
+          FROM ueba_anomalies WHERE tenant_id = ${tenantId} AND status = 'new'`);
+        newAnomalies = Number(((a as any).rows ?? a)[0]?.n) || 0;
+      } catch {
+        // Fall back to the capped lists rather than failing the tile outright.
+        // Marked below so a caller can tell an exact count from a floor.
+        watchedProfiles = -1;
+        newAnomalies = -1;
+      }
+
       res.json({
         totalProfiles,
         openAnomalies: anomalies.length,
         byRiskLevel: byRisk,
+        // -1 means "could not count exactly"; the UI shows a dash rather than a lie.
+        watchedProfiles,
+        newAnomalies,
+        highRiskProfiles: byRisk.critical + byRisk.high,
       });
     } catch (error: any) {
       routeLog.error(`Error fetching UEBA stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -23461,6 +23740,19 @@ ${briefCtx}
       res.json({ baseline, anomalies });
     } catch (err: any) {
       routeLog.error(`GET /api/network/baseline/:ip failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/network/ip-activity-summary — estate-wide, for the summary tiles.
+  // /top-ips is a TOP-N list, so folding tiles over it made "Monitored IPs"
+  // always read exactly the requested limit (20) and inflated the per-IP
+  // average to the average across only the busiest talkers.
+  app.get("/api/network/ip-activity-summary", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      res.json(await getIpActivitySummary(req.tenantId as string));
+    } catch (err: any) {
+      routeLog.error(`GET /api/network/ip-activity-summary failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });

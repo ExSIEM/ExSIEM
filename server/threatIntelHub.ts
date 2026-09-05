@@ -878,6 +878,34 @@ async function migratePlaintextKeys(rows: Array<{ id: string; apiKey: string | n
   }
 }
 
+/** Estate-wide feed totals. getFeeds() caps at 500 (createdAt DESC), and the
+ *  console folded "Active Feeds" / "Total IOCs" over that array — so the IOC
+ *  headline summed only the 500 most recently added feeds. */
+export async function getFeedStats(tenantId: string): Promise<{ total: number; active: number; error: number; totalIocs: number }> {
+  const empty = { total: 0, active: 0, error: 0, totalIocs: 0 };
+  try {
+    await ensureTable();
+    const rows: any = await db.execute(sql`
+      SELECT
+        COUNT(*)::int                                  AS total,
+        COUNT(*) FILTER (WHERE is_enabled)::int        AS active,
+        COUNT(*) FILTER (WHERE status = 'error')::int  AS error,
+        COALESCE(SUM(ioc_count), 0)::bigint            AS total_iocs
+      FROM threat_intel_feeds
+      WHERE tenant_id = ${tenantId}
+    `);
+    const r = ((rows as any).rows ?? rows)[0] ?? {};
+    return {
+      total: Number(r.total) || 0,
+      active: Number(r.active) || 0,
+      error: Number(r.error) || 0,
+      totalIocs: Number(r.total_iocs) || 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export async function getFeeds(tenantId: string): Promise<ThreatFeed[]> {
   await ensureTable(); // table lives here, not shared/schema.ts — self-heal if the staggered hub hasn't started yet
   await seedDefaultsIfEmpty(tenantId);

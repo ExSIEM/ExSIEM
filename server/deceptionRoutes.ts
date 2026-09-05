@@ -547,5 +547,42 @@ export function registerDeceptionRoutes(app: Express): void {
     }
   });
 
+  // GET /api/deception/attacker-intel/summary — the two headline numbers.
+  //
+  // /attacker-intel returns only the TOP 50 source IPs by hit count. The console
+  // folded its summary cards over that list, so "Total Unique IPs" hard-capped
+  // at 50 and "Total Hits This Week", labelled "across all traps", was a sum over
+  // just those 50 busiest IPs. A label that says "total" over a top-N list is the
+  // most misleading form of this defect: the number looks plausible at every
+  // scale and is wrong at all of them.
+  app.get("/api/deception/attacker-intel/summary", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+    try {
+      const tenantId = (req as any).tenantId as string;
+      const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      const [row] = await db
+        .select({
+          uniqueIps: sql<number>`COUNT(DISTINCT ${deceptionEvents.sourceIp})::int`,
+          totalHits: sql<number>`COUNT(*)::int`,
+          trapsTriggered: sql<number>`COUNT(DISTINCT ${deceptionEvents.honeypotId})::int`,
+        })
+        .from(deceptionEvents)
+        .where(
+          and(
+            eq(deceptionEvents.tenantId, tenantId),
+            gte(deceptionEvents.createdAt, weekAgo),
+            eq(deceptionEvents.isTest, false),
+          ),
+        );
+      res.json({
+        uniqueIps: Number(row?.uniqueIps) || 0,
+        totalHits: Number(row?.totalHits) || 0,
+        trapsTriggered: Number(row?.trapsTriggered) || 0,
+      });
+    } catch (err: any) {
+      log.error(`GET /attacker-intel/summary error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
   log.info("Deception routes registered");
 }
