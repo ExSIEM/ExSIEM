@@ -1408,6 +1408,8 @@ jobs:
         run: npx tsx tests/purple-team-coverage.test.ts
       - name: 'Tenant-switch authorization order (V88-001) — requireAdmin ran BEFORE the effective-role clamp on ~250 routes, admitting an MSSP home admin into a view-only customer tenant; the verdict is now order-independent'
         run: npx tsx tests/tenant-switch-authorization-order.test.ts
+      - name: 'API-key schema upgrade path — 2.1234.0 added issued_role to the model and the migration file but NOT to the boot-time ADD COLUMN block, which is the path an EXISTING install takes; Drizzle then selected a column the upgraded table lacked and GET /api/api-keys answered 500. Every column the model names must survive a drop-and-boot'
+        run: npx tsx tests/api-key-schema-upgrade-path.test.ts
       - name: 'Switched-session API key ceiling (V89-002) — a key minted inside a granted customer view stored the customer tenant against the owner id, and authentication rebuilt the owner HOME ADMIN role in that tenant; issuance now refuses and a key authenticates at its issued ceiling'
         run: npx tsx tests/switched-session-api-key-ceiling.test.ts
       - name: 'Non-scalar field capability (V87-001/002) — 41 array + 8 object catalogue fields matched 0 rule conditions while the editor stored them enabled, and 2 catalogued fields were rejected by the search bar; all 49 still fail closed as entity keys'
@@ -1443,7 +1445,23 @@ jobs:
       - name: 'First-run journey in a real browser (virgin install → INITIAL SETUP → first admin → dashboard; asserts exactly ONE document load, because two reload loops once made this a blank page with zero JS errors)'
         run: |
           set -e
-          npx playwright install --with-deps chromium >/dev/null 2>&1 || true
+          # Pin the installer to the SAME version as the playwright-core this
+          # repo actually launches with, and let it fail loudly.
+          #
+          # The repo declares only `playwright-core` (^1.62.1). The `playwright`
+          # CLI is not installed, so a bare `npx playwright install` fetches
+          # whatever the registry calls latest AT JOB TIME and downloads the
+          # browser revision THAT version expects — while the launcher, running
+          # on the pinned playwright-core, looks for a different one. The moment
+          # npm publishes a playwright newer than the pinned core they disagree,
+          # and the job dies ninety seconds later inside first-run-journey with
+          # `browserType.launch: Executable doesn't exist at
+          # .../chromium_headless_shell-<rev>/...` — which names the launcher,
+          # not the install that actually went wrong. `|| true` and the redirect
+          # to /dev/null are what let it get that far silently.
+          PW_VER="$(node -p "require('playwright-core/package.json').version")"
+          echo "installing browsers with playwright@$PW_VER (matching playwright-core)"
+          npx --yes "playwright@$PW_VER" install --with-deps chromium
           # Production mode, or the bundled server mounts vite dev middleware and
           # serves nothing (ERR_EMPTY_RESPONSE — proven on the first real run);
           # COOKIE_SECURE=false so the login cookie survives plain-HTTP loopback.

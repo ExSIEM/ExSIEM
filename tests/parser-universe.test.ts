@@ -4685,7 +4685,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 420;    // may only grow
+  const FIXED_FLOOR = 425;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10528,6 +10528,64 @@ const covered = new Set<string>();
     ok(bad.size === 0,
       `3dv: no path field ends at a cut directory (${[...bad].slice(0, 6).join(", ")})`);
   }
+}
+
+// ── 3dw. The rest of the same cut ───────────────────────────────────────────
+// 3dv fixed the process/parent value patterns. Auditing every _kvMatch caller
+// afterwards found three more passing the same whitespace-excluding pattern,
+// and the URL one is the worst of the four: an injection payload is mostly
+// spaces, so the canonical URL column was cut at exactly the character where
+// the attack begins. Percent-encoded payloads were unaffected, which is what
+// hid it — the encoded form of the same attack stored fine.
+{
+  const ex = (o: any) => _extractDetectionFields(JSON.stringify(o), "") ?? {};
+
+  ok(ex({ url: "/search?q=1' OR '1'='1" }).requestUrl === "/search?q=1' OR '1'='1",
+    `3dw: a query string keeps the half that made it interesting ` +
+    `(got ${JSON.stringify(ex({ url: "/search?q=1' OR '1'='1" }).requestUrl)})`);
+  ok(ex({ request_url: "/item?id=1 UNION SELECT password FROM users" }).requestUrl
+      === "/item?id=1 UNION SELECT password FROM users",
+    `3dw: …including a UNION SELECT (got ${JSON.stringify(ex({ request_url: "/item?id=1 UNION SELECT password FROM users" }).requestUrl)})`);
+  ok(ex({ url: "https://acme.example/a?b=c d" }).requestUrl === "https://acme.example/a?b=c d",
+    `3dw: …on the absolute form too (got ${JSON.stringify(ex({ url: "https://acme.example/a?b=c d" }).requestUrl)})`);
+  // IIS names the query string separately, and it was not in the key list at
+  // all — so on a W3C log the half that carries the payload was never read.
+  ok(String(ex({ "cs-uri-query": "/ping?host=127.0.0.1; cat /etc/passwd" }).requestUrl ?? "")
+      .includes("/etc/passwd"),
+    `3dw: the IIS query-string field is read (got ${JSON.stringify(ex({ "cs-uri-query": "/ping?host=127.0.0.1; cat /etc/passwd" }).requestUrl)})`);
+  // …and the widening must not weld a request line's protocol version on, nor
+  // run past the next key in an unquoted record.
+  const bareHttp = _extractDetectionFields(
+    "src=10.1.1.5 url=/a?b=1 OR 2=2 HTTP/1.1 status=200 method=GET", "") ?? {};
+  ok(bareHttp.requestUrl === "/a?b=1 OR 2=2",
+    `3dw: a bare request line stops before the HTTP version (got ${JSON.stringify(bareHttp.requestUrl)})`);
+  const bareNext = _extractDetectionFields("src=10.1.1.5 url=/search?q=1 UNION SELECT x status=403", "") ?? {};
+  ok(bareNext.requestUrl === "/search?q=1 UNION SELECT x",
+    `3dw: …and before the next key (got ${JSON.stringify(bareNext.requestUrl)})`);
+
+  // A file name with a space is the ordinary case, not an exotic one, and
+  // fileName is the DLP and exfiltration pivot.
+  ok(ex({ FileName: "Q3 Financial Report.xlsx" }).fileName === "Q3 Financial Report.xlsx",
+    `3dw: a file name keeps its spaces (got ${JSON.stringify(ex({ FileName: "Q3 Financial Report.xlsx" }).fileName)})`);
+  const bareFn = _extractDetectionFields("act=quarantine FileName=Q3 Report.xlsx sha256=abc user=bob", "") ?? {};
+  ok(bareFn.fileName === "Q3 Report.xlsx",
+    `3dw: …and an unquoted one still stops at the next key (got ${JSON.stringify(bareFn.fileName)})`);
+
+  // The same cut on a principal. "John" identifies nobody and collides across
+  // every John in the directory — worse than empty, because it gets counted.
+  ok(ex({ TargetUserName: "John Smith", EventID: 4720 }).targetUser === "John Smith",
+    `3dw: a display-name principal is not cut to a first name ` +
+    `(got ${JSON.stringify(ex({ TargetUserName: "John Smith", EventID: 4720 }).targetUser)})`);
+  ok(ex({ TargetUserName: "jsmith", EventID: 4720 }).targetUser === "jsmith",
+    `3dw: …and an ordinary sAMAccountName is unchanged`);
+
+  // The corpus demonstrates it: a Zeek HTTP record carrying a real SQLi probe.
+  const zeek = parseLogLine(JSON.stringify({
+    ts: 1751465000.5, uid: "CxT1", "id.orig_h": "203.0.113.5", "id.resp_h": "10.0.0.7",
+    "id.orig_p": 51222, "id.resp_p": 80, method: "GET", host: "shop.acme.example",
+    uri: "/login.php?id=1' OR '1'='1", status_code: 200, _path: "http" }));
+  ok(String((zeek as any)?.fields?.requestUrl ?? "").includes("OR '1'='1"),
+    `3dw: the corpus record's payload survives (got ${JSON.stringify((zeek as any)?.fields?.requestUrl)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

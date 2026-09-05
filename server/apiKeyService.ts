@@ -859,7 +859,15 @@ export async function ensureApiKeyColumns(): Promise<void> {
         ADD COLUMN IF NOT EXISTS last_used_user_agent text,
         ADD COLUMN IF NOT EXISTS usage_count integer NOT NULL DEFAULT 0,
         ADD COLUMN IF NOT EXISTS rotated_at timestamp,
-        ADD COLUMN IF NOT EXISTS rotated_from_id varchar
+        ADD COLUMN IF NOT EXISTS rotated_from_id varchar,
+        -- The role ceiling a key was ISSUED under (V89-002). Shipped in 2.1234.0
+        -- with a migration file and a schema entry but NOT this line, which is
+        -- the path an EXISTING install actually takes: Drizzle then selected
+        -- issued_role from a table that did not have it and GET /api/api-keys
+        -- answered 500, so the API Keys page was dead after upgrading. A fresh
+        -- install was fine, which is why every gate stayed green — the page walk
+        -- against an older database is what caught it.
+        ADD COLUMN IF NOT EXISTS issued_role varchar
     `);
   } catch (e: any) {
     log.warn(`ensureApiKeyColumns failed (non-fatal): ${e?.message ?? String(e)}`);

@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1238.0] - 2026-09-05
+
+### Fixed
+
+- **The URL field was cut at the first space, truncating injection payloads.** `/search?q=1' OR '1'='1` was stored as `/search?q=1'` and `/item?id=1 UNION SELECT password FROM users` as `/item?id=1` — cut at exactly the character where the attack begins. Percent-encoded payloads were unaffected, which is what hid it. The absolute-URL form had the same cut.
+- **IIS `cs-uri-query` and Cloudflare `ClientRequestURI` were not read at all**, so on those logs the half of the request that carries the payload — or the URL entirely — reached nothing.
+- **File names were cut at their first space**: "Q3 Financial Report.xlsx" stored as "Q3". `fileName` is the DLP and exfiltration pivot, and the truncated value both misses the real name and collides with every document whose title starts the same way.
+- **Display-name principals were cut to a first name** in `targetUser` — "John" identifies nobody and collides across every John in the directory.
+
+Each widening is bounded and pinned: the URL path half still excludes whitespace, the query half stops before a ` HTTP/` version token, and an unquoted value still ends at the next key. Swept for the opposite failure across 278 field values: none welded or overlong.
+
+## [2.1237.0] - 2026-09-04
+
+### Fixed
+
+- **`GET /api/api-keys` answered 500 on every upgraded install.** 2.1234.0 added `issued_role` to the `api_keys` Drizzle model, to `shared/schema.ts` and to `migrations/0023_api_key_issued_role_ceiling.sql`, but not to `ensureApiKeyColumns()` — the boot-time `ALTER TABLE … ADD COLUMN IF NOT EXISTS` block that every other column added to this table over the years is listed in, and whose docstring states the contract: "so existing installs work without a manual migration (drizzle push adds them on fresh installs)". A fresh install pushes the schema from the model and is fine; an install that upgrades keeps its old table, and Drizzle then selected a column that did not exist. The API Keys page was dead. Fixed by adding the column to that block, which is what an upgrade actually runs.
+- CI installed Chromium through whatever `npx playwright` resolved to at job time, while the test launcher used the repo's pinned `playwright-core`. When those drifted the browser was installed to a path the launcher did not look in, and a trailing `|| true` kept the failed install silent. The installer is now pinned to the version `playwright-core` itself reports.
+
+### Added
+
+- `tests/api-key-schema-upgrade-path.test.ts` — 13 checks. Written for the class, not the column: it drops each of the nine `api_keys` columns that depend on the boot upgrade path, runs `ensureApiKeyColumns()`, and requires the full model SELECT — the query the route issues — to succeed. Red-proved by restoring exactly what 2.1234.0 shipped, which reproduces the same `Failed query` the server logged.
+
+### Changed
+
+- `tests/page-walk.mjs` now measures instead of only judging. Every route records nav / content / eval wall-clock, printed per route and summarised as an end-of-walk profile (total, median, slowest eight). When a route stalls it additionally asks the **browser process** what Node cannot answer: a fixed arithmetic loop (is the renderer CPU-starved?) and a `fetch()` over the browser's own HTTP stack (does it differ from Node's?). The first CI run carrying it answered both: on a wedged route the renderer computes in 8-14 ms while its own `fetch('/api/health')` returns ERR in 4-7 ms, and Node's request to the same server answers 200 in 3-10 ms. Median route time on the runner is 1.3 s against 1.1 s locally, and every slow entry sits exactly on a watchdog budget with `nav 0 ms` — the watchdog firing, not a duration. No budget was widened and no classification relaxed.
+
 ## [2.1236.0] - 2026-09-04
 
 ### Fixed
