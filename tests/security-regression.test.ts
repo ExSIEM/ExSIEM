@@ -18020,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 634;
+  const CEILING = 631;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18627,6 +18627,124 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ["SLSA provenance missing for artifact build-4412", "missing SLSA provenance"],
   ] as const) {
     ok(firesOn(line).includes(BUILD), `863: …and still fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+}
+
+// ── 864. A rule the safety gate switched off must be able to come back ─────
+{
+  // THE MOST EXPENSIVE BUG IN THIS BATCH, and it was found by tripping it.
+  //
+  // realtimePipeline disables any correlation rule whose regex the shape gate
+  // refuses. That is right: such a rule is inert while still listed as enabled,
+  // which reads to an administrator as coverage they do not have. But nothing
+  // ever switched it back on. The refresh in seedOutOfBoxRules rewrote nine
+  // fields and left is_enabled alone, so fixing the pattern in a later release
+  // updated the conditions and the rule STAYED DEAD — on every installation
+  // that had ever received the bad version, silently, for good.
+  //
+  // Observed here rather than reasoned about: an over-long pattern was shipped
+  // to 'Phishing Link / Malicious URL Clicked', the gate disabled it, the
+  // pattern was trimmed to fit, the seeder reported "Refreshed 1 rule" — and
+  // the rule still did not fire. The database still said is_enabled = false.
+  const oob = read("server/outOfBoxRules.ts");
+  const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  // Anchored on the refresh UPDATE specifically, between two literals that
+  // bracket it, so this cannot be satisfied by an `isEnabled` somewhere else in
+  // a 2,700-line file — the INSERT path further down sets it too, and reading
+  // that one would make this gate pass on the broken code.
+  const src = nocomments(oob);
+  const from = src.indexOf("const sameDefinition");
+  const to = src.indexOf("Refreshed ${refreshed} built-in rule", from);
+  ok(from > 0 && to > from, "864: the refresh block was located in source");
+  const block = src.slice(from, to);
+  ok(/\.set\(\{[\s\S]*isEnabled: builtin\.isEnabled/.test(block),
+    "864: the refresh UPDATE writes isEnabled, so a gate-disabled rule is restored when its definition is fixed");
+  ok(/isEnabled: correlationRules\.isEnabled/.test(src),
+    "864: …and the SELECT reads it, so the comparison can see a disabled row differs");
+  ok(/\(row\.isEnabled \?\? true\) === \(b\.isEnabled \?\? true\)/.test(block),
+    "864: …and the currency test compares it — invariant 854's rule, that every written field is also compared");
+  // `builtin.isEnabled`, not a literal `true`: the library ships thirteen rules
+  // disabled on purpose (analysis the engine cannot perform yet), and a repair
+  // that switched everything on would enable those too.
+  ok(!/isEnabled: true,/.test(block),
+    "864: …and restores the BUILT-IN's value, not an unconditional true, so deliberately parked rules stay parked");
+  // The pairing only means something while the pipeline still disables. If that
+  // half is ever removed, this repair is solving a problem nobody has and the
+  // comment above becomes misleading.
+  const pipe = read("server/realtimePipeline.ts");
+  ok(/isEnabled: false/.test(pipe) && /rejected_regex/.test(pipe),
+    "864: …and the pipeline still disables a rule whose regex the shape gate refuses, which is the other half of the pair");
+
+  // ── The batch's rule fixes, by behaviour ────────────────────────────────
+  const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const lenses: { name: string; pos: RegExp[]; neg: RegExp[] }[] = [];
+  for (const f of files) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const fsrc = nocomments(read(f));
+    for (const m of fsrc.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = fsrc.lastIndexOf("{", m.index!);
+      if (start < 0) continue;
+      const nextName = fsrc.indexOf('name: "', m.index! + 5);
+      const blk = fsrc.slice(start, nextName < 0 ? fsrc.length : nextName);
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of blk.matchAll(/field: "message", operator: "(not_)?regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] ? neg : pos).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate owns anything that will not compile */ }
+      }
+      if (pos.length) lenses.push({ name: JSON.parse('"' + m[1] + '"') as string, pos, neg });
+    }
+  }
+  ok(lenses.length > 500, `864: the rule library was actually read  [${lenses.length} rules]`);
+  const firesOn = (line: string) =>
+    lenses.filter((l) => l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line))).map((l) => l.name);
+
+  // A BLOCKED CLICK IS THE CONTROL WORKING. This rule is HIGH and mapped to
+  // Initial Access; there is no initial access in an event that says the click
+  // was stopped.
+  const CLICK = "Phishing Link / Malicious URL Clicked";
+  ok(!firesOn("mdo: UrlClickEvents ActionType=ClickBlocked ThreatTypes=Phish Url=https://bad.tld AccountUpn=eve@corp.com").includes(CLICK),
+    "864: a click the product BLOCKED is not a high-severity initial-access alert");
+  ok(firesOn("mdo: UrlClickEvents ActionType=ClickAllowed ThreatTypes=Phish Url=https://login-corp.attacker.tld/auth AccountUpn=bob@corp.com").includes(CLICK),
+    "864: …but a click it ALLOWED still is");
+  ok(firesOn("Safe Links click allowed for url https://login-corp.attacker.tld/auth user carol@corp.com verdict Phish").includes(CLICK),
+    "864: …including Microsoft's own spelling, 'Safe Links' with a space, which the closed-up pattern missed");
+
+  // WSUS: the two settings that ARE the attack, and the one that is ordinary
+  // enterprise policy and must never be treated as one.
+  const WSUS = "Software Update Mechanism Hijacked";
+  for (const [line, why] of [
+    ["target=HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\SetProxyBehaviorForUpdateDetection details=DWORD (0x00000001)", "the registry value that permits non-TLS WSUS, which is what makes interception possible"],
+    ["target=HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\WUServer details=http://10.0.9.9:8530", "an update server on plain HTTP"],
+  ] as const) {
+    ok(firesOn(line).includes(WSUS), `864: update-path hijack fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+  for (const [line, why] of [
+    ["target=HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU\\UseWUServer details=DWORD (0x00000001)", "UseWUServer=1, which is how every organisation running WSUS configures its clients"],
+    ["target=HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\WUServer details=https://wsus.corp.example:8531", "an update server on https, which is the correct configuration"],
+    ["wuauclt: Windows Update successfully installed KB5034441 from wsus.corp.example", "an update installing normally"],
+  ] as const) {
+    ok(!firesOn(line).includes(WSUS), `864: …and not on ${why}  [${firesOn(line).join(", ") || "silent"}]`);
+  }
+
+  // The campaign rule's pivot. `groupBy: "url"` resolved to "" for every
+  // mail-security line probed, so every phishing click in the estate shared one
+  // bucket and three users clicking three UNRELATED links read as one campaign.
+  {
+    const CAMPAIGN = "Phishing Link Clicked by Multiple Users";
+    const p6 = nocomments(read("server/rules/pack06-supply-chain-third-party-risk.ts"));
+    const at = p6.indexOf(`name: "${CAMPAIGN}"`);
+    ok(at > 0, `864: the campaign rule is still shipped  [${CAMPAIGN}]`);
+    const nx = p6.indexOf('name: "', at + 8);
+    const blk = p6.slice(at, nx < 0 ? p6.length : nx);
+    const logic = /ruleLogic: \{([^}]*)\}/.exec(blk)?.[1] ?? "";
+    ok(!/groupBy:/.test(logic),
+      `864: the campaign rule no longer groups by a field that never resolves  [${logic.trim()}]`);
+    ok(/uniqueField:\s*"user"/.test(logic),
+      `864: …and still counts DISTINCT users, which is what its name claims  [${logic.trim()}]`);
+    ok(/field: "user", operator: "not_equals"/.test(blk),
+      "864: …and requires the user field to exist, so the distinct count is real rather than an empty set");
   }
 }
 

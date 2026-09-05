@@ -2692,6 +2692,12 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "sixty-two-text-parser-sites-cut-a-quoted-value-mid-string",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

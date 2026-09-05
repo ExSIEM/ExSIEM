@@ -1082,8 +1082,33 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // together, in either order, because gateways write both orders. The
       // report guard is the second condition: a rule that reads a NAME reads it
       // in the report ABOUT the name, which is how this one was caught.
-      { field: "message", operator: "regex", value: "(?i)((?:\\bphish\\w{0,4}|\\bmalicious|\\bmalware|\\bcredential[\\s_-]?harvest)[^\\n]{0,70}(?:\\burl\\b|\\blink\\b|\\bsite\\b|\\bdomain\\b)[^\\n]{0,70}(?:\\bclick|\\bvisit|\\bopened|\\bfollowed|\\bnavigat|detonat|\\bbrowsed)|(?:\\bclick|\\bvisit|\\bopened|\\bfollowed|\\bnavigat|\\bbrowsed)\\w{0,4}[^\\n]{0,70}(?:\\bphish\\w{0,4}|\\bmalicious[^\\n]{0,14}(?:\\burl|\\blink)|blocked[^\\n]{0,14}\\burl)|safelinks[^\\n]{0,40}(?:detonat|\\bblock|\\bclick)|\\burl\\b[^\\n]{0,24}reputation[^\\n]{0,24}malicious[^\\n]{0,50}(?:\\bclick|\\bvisit|\\ballow))" },
-      { field: "message", operator: "not_regex", value: "(?i)(threat[\\s_-]?(briefing|bulletin|advisory|report|intel\\w{0,7}[\\s_-]?(report|brief))|\\bnewsletter\\b|\\bwebinar\\b|\\bdigest\\b|\\b(?:0|no)\\s+(?:detections?|matches|findings|results|hits)\\b|remain\\w{0,3}\\s+the\\s+top\\b|training\\s+(?:module|course|material|campaign)|security\\s+awareness|simulat\\w{0,3}[\\s_-]?phish)" },
+      { field: "message", operator: "regex", value: "(?i)((?:\\bphish\\w{0,4}|\\bmalicious|\\bmalware|\\bcredential[\\s_-]?harvest)[^\\n]{0,70}(?:\\burl\\b|\\blink\\b|\\bsite\\b|\\bdomain\\b)[^\\n]{0,70}(?:\\bclick|\\bvisit|\\bopened|\\bfollowed|\\bnavigat|detonat|\\bbrowsed)|(?:\\bclick|\\bvisit|\\bopened|\\bfollowed|\\bnavigat|\\bbrowsed)\\w{0,4}[^\\n]{0,70}(?:\\bphish\\w{0,4}|\\bmalicious[^\\n]{0,14}(?:\\burl|\\blink)|blocked[^\\n]{0,14}\\burl)|safe[\\s_-]?links[^\\n]{0,40}(?:detonat|\\bblock|\\bclick)|\\burl\\b[^\\n]{0,24}reputation[^\\n]{0,24}malicious[^\\n]{0,50}(?:\\bclick|\\bvisit|\\ballow))" },
+      // A BLOCKED CLICK IS THE CONTROL WORKING. This rule is HIGH and mapped to
+      // Initial Access, and it was firing on `ActionType=ClickBlocked` — the
+      // line Microsoft Defender writes when Safe Links STOPPED the user reaching
+      // the page. There is no initial access in that event; the severity asserts
+      // a compromise risk that did not occur, once per blocked click, in an
+      // estate where blocking is the normal outcome.
+      //
+      // Blocked clicks are not thrown away: 'Phishing Link Clicked by Multiple
+      // Users' still counts them, because three people clicking a phish that was
+      // blocked is a campaign that reached three inboxes and is worth a
+      // response. What changes is that a single blocked click no longer raises a
+      // high-severity incident on its own.
+      //
+      // `safe[\s_-]?links` replaces `safelinks`: Microsoft writes "Safe Links"
+      // with a space in its own log text, so the closed-up spelling missed the
+      // product's dominant format.
+      //
+      // Nothing else was ADDED here, and that is deliberate. A first attempt
+      // appended `UrlClickEvents` and `ClickAllowed` as extra branches and the
+      // seeder disabled the whole rule: the pattern crossed the 500-character
+      // shape limit, and a refused condition means a rule that can never match.
+      // The branches were also unnecessary — probing showed the existing
+      // click-then-verdict branch already matched Defender's UrlClickEvents
+      // lines, because "ClickAllowed" and "ThreatTypes=Phish" sit within its
+      // window of each other.
+      { field: "message", operator: "not_regex", value: "(?i)(threat[\\s_-]?(briefing|bulletin|advisory|report|intel\\w{0,7}[\\s_-]?(report|brief))|\\bnewsletter\\b|\\bwebinar\\b|\\bdigest\\b|\\b(?:0|no)\\s+(?:detections?|matches|findings|results|hits)\\b|remain\\w{0,3}\\s+the\\s+top\\b|training\\s+(?:module|course|material|campaign)|security\\s+awareness|simulat\\w{0,3}[\\s_-]?phish|ClickBlocked|click[\\s_-]?(?:blocked|denied|prevented)|\\bblocked\\b[^\\n]{0,20}(?:the[\\s_-]?)?click)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

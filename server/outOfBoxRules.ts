@@ -1946,6 +1946,25 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // (clone, downgrade) were merged into it rather than retired with it.
   "Passkey/FIDO2 Bypass Attempt": "Passwordless Authentication Bypass Attempt",
 
+  // Its NAME said runner compromise; its five patterns were all about secret
+  // exfiltration — `GITHUB_TOKEN.*exfil`, `actions.*secret.*env.*print`,
+  // `env.*GITHUB.*TOKEN.*POST` — and every one of them is something the rule it
+  // maps to already matches, bounded and PROVEN, including the two shapes
+  // probed here: a curl POST carrying $GITHUB_TOKEN, and `printenv | base64 |
+  // curl`. The survivor also reads toJSON(secrets), ACTIONS_RUNTIME_TOKEN and
+  // the common exfil sinks (webhook.site, requestbin, ngrok), so this rule
+  // could not fire on anything the survivor missed.
+  //
+  // A REPLACEMENT RUNNER-LIFECYCLE LANE WAS CONSIDERED AND REJECTED. GitHub's
+  // audit log does carry real action names for this — repo.self_hosted_runner_
+  // registered, _online — and nothing in the library reads them. But registering
+  // a runner is also exactly what an administrator does on a normal Tuesday, and
+  // the audit event looks identical either way. A CRITICAL on every runner
+  // registration would be worse than the gap it closed, so the gap is left open
+  // and named rather than filled with something that fires on legitimate
+  // administration.
+  "GitHub Actions Self-Hosted Runner Compromise": "GitHub Actions Secrets Exfiltration",
+
   // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
   // survivor is the best-built of them: two ANDed conditions, cloud-agnostic
   // (it catches an Azure NSG "any source" rule the AWS-specific ones miss), and
@@ -2469,6 +2488,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
           description: correlationRules.description,
           mitreTactics: correlationRules.mitreTactics,
           mitreTechniqueIds: correlationRules.mitreTechniqueIds,
+          isEnabled: correlationRules.isEnabled,
           createdAt: correlationRules.createdAt,
           updatedAt: correlationRules.updatedAt,
         })
@@ -2480,6 +2500,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         ruleLogic: any; timeWindowMinutes: number | null; outputSeverity: string | null;
         outputCategory: string | null; alertTitle: string | null; description: string | null;
         mitreTactics: string[] | null; mitreTechniqueIds: string[] | null;
+        isEnabled: boolean | null;
         createdAt: Date | null; updatedAt: Date | null;
       };
       const existingRows = existing as ExistingRow[];
@@ -2545,7 +2566,12 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         && (row.outputSeverity ?? null) === (b.outputSeverity ?? null)
         && (row.outputCategory ?? null) === (b.outputCategory ?? null)
         && (row.alertTitle ?? null) === (b.alertTitle ?? null)
-        && (row.description ?? null) === (b.description ?? null);
+        && (row.description ?? null) === (b.description ?? null)
+        // isEnabled joins the comparison because the UPDATE now writes it, and
+        // invariant 854 requires those two sets to match. It also carries the
+        // fix below: a rule the safety gate switched off differs from its
+        // built-in here, so it is seen as out of date and rewritten.
+        && (row.isEnabled ?? true) === (b.isEnabled ?? true);
       let refreshed = 0, skippedUserEdited = 0;
       for (const row of existingRows) {
         const builtin = BUILTIN_BY_NAME.get(row.name);
@@ -2566,6 +2592,37 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
               mitreTactics: builtin.mitreTactics,
               mitreTechniqueIds: builtin.mitreTechniqueIds,
               description: builtin.description,
+              // A RULE THE SAFETY GATE DISABLED MUST BE ABLE TO COME BACK.
+              // realtimePipeline switches off any rule whose regex the shape
+              // gate refuses — correctly, because such a rule is inert while
+              // still listed as enabled, which reads as coverage nobody has.
+              // But nothing ever switched it back on. Fixing the pattern in a
+              // later release rewrote the nine fields below and left
+              // is_enabled false, so the rule stayed dead on every installation
+              // that had ever received the bad version, silently and for good.
+              // Observed here: an over-long pattern was shipped, the gate
+              // disabled the rule, the pattern was trimmed to fit, the seeder
+              // reported "Refreshed 1 rule" — and the rule still did not fire.
+              //
+              // Restoring the built-in's own value is safe because a rule a
+              // HUMAN edited never reaches this line: the updatedAt/createdAt
+              // guard above skips customer-modified rows, and the gate's
+              // disable writes only is_enabled, so it does not look like an
+              // edit. Built-ins that ship disabled on purpose keep that state,
+              // because the value written is the built-in's, not `true`.
+              //
+              // RESIDUAL, stated rather than papered over: this repair rides on
+              // the content fingerprint above. A boot where the library is
+              // byte-identical takes the fast path and never reaches this loop,
+              // so a gate-disabled rule is repaired on the next release that
+              // changes ANY rule — which is the path that matters, because the
+              // release that fixes the bad pattern is by definition such a
+              // release. Making a disabled built-in itself mark the tenant stale
+              // was considered and rejected: an administrator who deliberately
+              // switches one rule off would then force a full pass on every
+              // boot forever, which is the cost the fingerprint exists to
+              // avoid.
+              isEnabled: builtin.isEnabled ?? true,
               updatedAt: row.createdAt ?? new Date(), // keep it "untouched" for the next upgrade
             })
             .where(eq(correlationRules.id, row.id));

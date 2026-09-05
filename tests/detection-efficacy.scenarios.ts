@@ -1658,4 +1658,13 @@ export const SCENARIOS: Scenario[] = [
   // against real Cloud Audit JSON, both rules fire correctly today.
   { technique: "T1485", desc: "GCP KMS crypto key version destroyed — permanent data loss", line: "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"serviceName\": \"cloudkms.googleapis.com\", \"methodName\": \"DestroyCryptoKeyVersion\", \"authenticationInfo\": {\"principalEmail\": \"mallory@corp.com\"}, \"resourceName\": \"projects/p1/locations/us/keyRings/kr/cryptoKeys/k1/cryptoKeyVersions/3\", \"requestMetadata\": {\"callerIp\": \"45.9.148.99\"}}, \"resource\": {\"type\": \"cloudkms_cryptokeyversion\"}, \"severity\": \"NOTICE\"}" },
   { technique: "T1485", desc: "GCP project deletion initiated, removing every resource in it", line: "{\"protoPayload\": {\"@type\": \"type.googleapis.com/google.cloud.audit.AuditLog\", \"serviceName\": \"cloudresourcemanager.googleapis.com\", \"methodName\": \"DeleteProject\", \"authenticationInfo\": {\"principalEmail\": \"mallory@corp.com\"}, \"resourceName\": \"projects/prod-payments\", \"requestMetadata\": {\"callerIp\": \"45.9.148.99\"}}, \"resource\": {\"type\": \"project\"}, \"severity\": \"NOTICE\"}" },
+
+  // ── 2.1241.0 — the update path and the click path ─────────────────────
+  // WSUS client-side hijack: the two settings that ARE the attack. The retired
+  // prose could not match either, because a registry monitor does not editorialise.
+  { technique: "T1195.002", desc: "SetProxyBehaviorForUpdateDetection enabled, permitting non-TLS WSUS", line: "<134>Sep  5 14:00:12 wks04 sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\SetProxyBehaviorForUpdateDetection Details: DWORD (0x00000001)" },
+  { technique: "T1195.002", desc: "WUServer pointed at an attacker host over plain HTTP", line: "<134>Sep  5 14:00:11 wks04 sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\WUServer Details: http://10.0.9.9:8530" },
+  // Phishing clicks that were ALLOWED — the ones that are actually initial access.
+  { technique: "T1566.002", desc: "Defender UrlClickEvents recording an allowed click on a phishing URL", line: "<134>Sep  5 14:00:21 mail01 mdo: UrlClickEvents ActionType=ClickAllowed ThreatTypes=Phish Url=https://login-corp.attacker.tld/auth AccountUpn=bob@corp.com" },
+  { technique: "T1566.002", desc: "Safe Links permitting a click, in Microsoft's own spelling with a space", line: "<134>Sep  5 14:00:22 mail01 mdo: Safe Links click allowed for url https://login-corp.attacker.tld/auth user carol@corp.com verdict Phish" },
 ];

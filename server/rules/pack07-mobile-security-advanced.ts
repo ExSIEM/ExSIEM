@@ -540,10 +540,28 @@ export const RULES_PACK07: SeedRule[] = [
   },
   {
     name: "Software Update Mechanism Hijacked",
-    description: "Detects tampering with software update mechanisms to deliver malicious updates.",
+    description:
+      "The CLIENT-SIDE update path: a machine pointed at an attacker's WSUS server, or told to accept update metadata over plain HTTP. `SetProxyBehaviorForUpdateDetection` is the registry value that permits non-TLS WSUS, and it is what makes the WSUSpect/PyWSUS interception attack possible — Microsoft ships it off by default, so a machine turning it on is the attack, not a configuration preference. Its sibling 'Signed Software Update with Malicious Payload' covers the other end of the same problem, where the update SERVER is compromised and the payload is the evidence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(update.*mechanism.*hijack|software.*update.*server.*spoof|WSUS.*server.*tamper|auto.*update.*binary.*replace|patch.*distribution.*intercept)" },
+      // WHAT THIS REPLACED. Five prose chains — `update.*mechanism.*hijack`,
+      // `WSUS.*server.*tamper`, `patch.*distribution.*intercept` — each waiting
+      // for Windows Update or a registry monitor to editorialise about being
+      // hijacked. Neither does. Probed against the three registry writes that
+      // actually perform this attack, the rule matched none of them.
+      //
+      // The replacement reads the two values whose settings ARE the attack:
+      // SetProxyBehaviorForUpdateDetection (permits HTTP WSUS, default off), and
+      // a WUServer pointing at an `http://` URL rather than https. Both are
+      // specific, and neither has an innocent reading on a managed estate.
+      //
+      // `UseWUServer` is deliberately NOT matched, though it sits in the same
+      // registry key and the retired rule's vocabulary invites it. Setting it to
+      // 1 is how every organisation that runs WSUS at all configures its
+      // clients; matching it would fire on correct enterprise policy across the
+      // entire estate. Likewise a WUServer on https is normal — it is the plain
+      // HTTP that makes the channel interceptable.
+      { field: "message", operator: "regex", value: "(?i)(SetProxyBehaviorForUpdateDetection|WindowsUpdate[\\\\/]W[US]{1,2}(Server|StatusServer)[^\\n]{0,40}http:\\/\\/|\\bWUServer\\b[^\\n]{0,60}http:\\/\\/|(WSUS|update[\\s_-]?server)[^\\n]{0,40}(spoof|hijack|redirect\\w{0,3}[^\\n]{0,20}(attacker|untrusted|rogue))|(auto[\\s_-]?update|patch[\\s_-]?distribution)[^\\n]{0,40}(intercept|tamper|poison))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

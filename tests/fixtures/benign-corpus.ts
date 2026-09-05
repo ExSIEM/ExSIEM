@@ -1956,4 +1956,14 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // nothing may fire, which is not what anyone wants from a blind sensor.
   { id: "ips-signature-feed-update-fail", bucket: "policy", why: "An IDS/IPS content feed that could not update. 'Signature' here means a detection rule, not a cryptographic one, so the package and build-pipeline rules must stay silent — while the sensor-health rule reporting it is a policy decision.",
     line: `<134>Sep  5 13:0{i}:06 ids0{i} suricata: IPS signature update failure: feed unreachable, retrying in 30m` },
+
+  // ── 2.1241.0 — correct WSUS policy, and the control working ───────────
+  { id: "wsus-usewuserver-enabled", bucket: "clean", why: "UseWUServer=1 is how every organisation that runs WSUS at all configures its clients. It sits in the same registry key as the two values that ARE the attack, which is exactly why the update-hijack rule reads those two and not this one.",
+    line: `<134>Sep  5 15:0{i}:00 wks0{i} sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU\\UseWUServer Details: DWORD (0x00000001)` },
+  { id: "wsus-server-https", bucket: "clean", why: "An update server on https — the correct configuration. It is the plain-HTTP form that makes the channel interceptable, so the rule reads the scheme rather than the value being set.",
+    line: `<134>Sep  5 15:0{i}:01 wks0{i} sysmon: RegistryEvent (Value Set) TargetObject: HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\WUServer Details: https://wsus.corp.example:853{i}` },
+  { id: "windows-update-installed-ok", bucket: "clean", why: "An update installing normally from the sanctioned WSUS host.",
+    line: `<134>Sep  5 15:0{i}:02 wks0{i} wuauclt: Windows Update successfully installed KB503444{i} from wsus.corp.example` },
+  { id: "gh-actions-checkout-ok", bucket: "clean", why: "An ordinary workflow step. The CI secret-exfiltration rule reads a secret leaving the runner, not a job running.",
+    line: `<134>Sep  5 15:0{i}:03 runner0{i} Runner.Worker: Run actions/checkout@v4 completed successfully in {i}s` },
 ];

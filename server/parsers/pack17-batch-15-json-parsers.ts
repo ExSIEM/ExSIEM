@@ -3,6 +3,7 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
+  _kvq,
   NormalizedLog, _flexibleEventTime, _isJsonDoc, _mispIndicators, _twistlockAudit, _twistlockCommand, _twistlockPeerIp, extractHashIocs,
   extractIPs, normalizeLevel, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel,
 } from "./common";
@@ -504,7 +505,7 @@ export function parseCarbonBlackResponse(line: string): NormalizedLog | null {
 export function parseElasticEndpoint(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/elastic.endpoint|Elastic Endpoint|endgame|Endgame/i.test(line)) return null;
-  const rule = line.match(/\brule="?([^"\s,]+)"?/i)?.[1] || line.match(/\brule_name="?([^"\s,]+)"?/i)?.[1];
+  const rule = _kvq(line, "rule") || _kvq(line, "rule_name");
   const host = line.match(/\bhost(?:\.name)?=([^\s,]+)/i)?.[1];
   const sev = line.match(/\bseverity=(\d+)/i)?.[1];
   const action = line.match(/\baction=(\S+)/i)?.[1];
@@ -631,7 +632,7 @@ export function parseInsightAppSec(line: string): NormalizedLog | null {
   if (!/appsider|AppSpider|insightappsec|InsightAppSec/i.test(line)) return null;
   const vuln = line.match(/\bvulnerability=([^\s,]+)/i)?.[1] || line.match(/\bvuln=([^\s,]+)/i)?.[1];
   const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1];
-  const url = line.match(/\burl=([^\s,]+)/i)?.[1];
+  const url = _kvq(line, "url");
   return {
     timestamp: new Date(),
     source: "insightappsec",
@@ -655,7 +656,7 @@ export function parseBurpSuite(line: string): NormalizedLog | null {
   if (!/burpsuite|BurpSuite|Burp Suite|burp\.enterprise/i.test(line)) return null;
   const issue = line.match(/\bissue_type=([^\s,]+)/i)?.[1] || line.match(/\bissue=([^\s,]+)/i)?.[1];
   const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1];
-  const url = line.match(/\burl=([^\s,]+)/i)?.[1];
+  const url = _kvq(line, "url");
   return {
     timestamp: new Date(),
     source: "burpsuite",
@@ -1118,7 +1119,7 @@ export function parseGuardDutySyslog(line: string): NormalizedLog | null {
 export function parseAWSConfig(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/aws.config|AWS Config|configurationItem/i.test(line)) return null;
-  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
+  const rule = _kvq(line, "rule");
   const compliance = line.match(/\bcomplianceType=([^\s,]+)/i)?.[1] || line.match(/\bcompliance[=:]\s*([^\s,]+)/i)?.[1];
   const resource = line.match(/\bresource(?:Id)?=([^\s,]+)/i)?.[1];
   const isNonCompliant = /NON_COMPLIANT|noncompliant/i.test(compliance || "");
@@ -1232,7 +1233,7 @@ export function parseForcepointWeb(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/forcepoint|Forcepoint|websense|WEBSENSE/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
-  const url = line.match(/\burl=([^\s,]+)/i)?.[1] || line.match(/\bURI=([^\s,]+)/)?.[1];
+  const url = _kvq(line, "url") || line.match(/\bURI=([^\s,]+)/)?.[1];
   const cat = line.match(/\bcategory="?([^"\s,]+)"?/i)?.[1];
   const action = line.match(/\baction=(\S+)/i)?.[1];
   const isDeny = /denied|blocked|quarantine/i.test(action || "");
@@ -1686,7 +1687,7 @@ export function parseF5ASM(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/unit_hostname=.*policy_name=|ASM:|f5.*asm|bigip.*asm/i.test(line)) return null;
   const host = line.match(/\bunit_hostname=([^\s,]+)/)?.[1];
-  const policy = line.match(/\bpolicy_name="?([^",\s]+)"?/i)?.[1];
+  const policy = _kvq(line, "policy_name");
   const src = line.match(/\bclient_ip=([0-9a-fA-F.:]+)/)?.[1];
   const violations = line.match(/\bviolations="?([^",]+)"?/i)?.[1];
   const requestStatus = line.match(/\brequest_status="?([^",\s]+)"?/i)?.[1];
