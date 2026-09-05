@@ -326,10 +326,21 @@ router.post('/sessions/:sessionId/revoke', securityMutationLimiter, isAuthentica
 
     // Verify the session belongs to the requesting user (or admin can revoke within their tenant)
     const userSessions = await storage.getActiveSessions(userId);
-    const currentUser = await storage.getUser(userId);
     let isOwned = userSessions.some(s => s.sessionId === sessionId);
 
-    if (!isOwned && roleAtLeast(currentUser?.role, 'admin')) {
+    // The EFFECTIVE role, not the account's stored one — the same rule the two
+    // sibling read routes above already follow, and for the same reason. This
+    // handler scopes by `req.tenantId`, which in a switched MSSP view is the
+    // CUSTOMER's tenant. Re-fetching the user with storage.getUser() and testing
+    // their stored role reached past the clamp enforceTenantIsolation had already
+    // applied to req.user.role, so a view-and-triage grant — clamped to analyst —
+    // authorized as its owner's home admin and REVOKED sessions in the customer's
+    // tenant, answering 200 success:true (V91). V88-001 fixed the reads here and
+    // left the mutation, which is the worse half: reading a session audit is a
+    // disclosure, terminating one is an action taken inside someone else's tenant.
+    // The getUser() call is deliberately gone rather than merely unused — it is
+    // the shape of the bug, and leaving it invites the same mistake back.
+    if (!isOwned && roleAtLeast(effectiveRoleFor(req), 'admin')) {
       // Admins can revoke sessions within their own tenant
       const tenantSessions = await storage.getSessionAuditByTenant(tenantId);
       isOwned = tenantSessions.some(s => s.sessionId === sessionId);
