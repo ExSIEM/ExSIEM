@@ -988,7 +988,7 @@ export const RULES_PACK12: SeedRule[] = [
       // real coverage was a fraction of its name. Rewritten on what the system
       // records; the verdict branches stay, because a product that genuinely
       // does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)((repo|repository)[\\s_.-]?(clone|download_zip|archive|export)[^\\n]{0,60}(\\d{2,}|bulk|mass)|(git[\\s_-]?clone|git[\\s_-]?fetch)[^\\n]{0,40}(\\d{2,}\\s*(repos|repositories)|bulk)|(GitHub|GitLab|Bitbucket)[^\\n]{0,40}audit[^\\n]{0,40}(repo\\.(clone|download)|project_export)|(\\d{2,})\\s*(repos|repositories)[^\\n]{0,30}(clon|download|export)[^\\n]{0,30}(one|single|same)[^\\n]{0,20}(user|actor|token))" },
+      { field: "message", operator: "regex", value: "(?i)((repo|repository)[\\s_.-]?(clone|download_zip|archive|export)[^\\n]{0,60}(\\d{2,10}|bulk|mass)|(git[\\s_-]?clone|git[\\s_-]?fetch)[^\\n]{0,40}(\\d{2,10}\\s*(repos|repositories)|bulk)|(GitHub|GitLab|Bitbucket)[^\\n]{0,40}audit[^\\n]{0,40}(repo\\.(clone|download)|project_export)|(\\d{2,10})\\s*(repos|repositories)[^\\n]{0,30}(clon|download|export)[^\\n]{0,30}(one|single|same)[^\\n]{0,20}(user|actor|token))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 30,

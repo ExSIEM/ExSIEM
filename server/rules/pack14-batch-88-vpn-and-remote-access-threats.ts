@@ -2277,7 +2277,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "An endpoint threw security events away and cannot get them back. The agent counted every drop already, but on three of its four drop paths the number only ever reached the agent's own stdout — the server, and therefore the ingest accounting, never learned those events existed. That matters more than an ordinary health warning: server-side accounting reconciles what ARRIVED, so a loss that happens before the POST is invisible to it, and a soak can report a clean run while endpoints quietly discard events. Fires on all four causes — a spool that could not be written, a full in-memory queue with no spool behind it, the spool cap being reached, and the cap being lowered at runtime — plus the delivery-restored summary, which is the one report guaranteed to arrive because it is sent the moment the link is healthy again.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)\\d+ events? (were |was )?discarded and unrecoverable" },
+      { field: "message", operator: "regex", value: "(?i)\\d{1,12} events? (were |was )?discarded and unrecoverable" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
