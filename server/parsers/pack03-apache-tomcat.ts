@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import {
+import { _kvq, _kvqLoose,
   NormalizedLog, _envoyPeers, _extSyslogBody, _isJsonDoc, _nagiosCheckEndpoint, _parseRfc3164Utc, extractIPs, extractTimestamp,
   normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser,
 } from "./common";
@@ -599,9 +599,12 @@ export function parseADFS(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/ADFS|AD\s*FS|federation|adfs/i.test(line)) return null;
   const kv: Record<string, string> = {};
-  const re = /(\w+)=([^\s,;]+)/g;
+  // Quote-aware for the same reason as the Forcepoint map: a value with a
+  // space is quoted by the vendor, and a whitespace-forbidding class captured
+  // the opening quote and stopped inside the string.
+  const re = /(\w+)=(?:"([^"]*)"|'([^']*)'|([^\s,;]+))/g;
   let m;
-  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2] ?? m[3] ?? m[4];
   const isFailure = /fail|error|deny|reject|invalid|block/i.test(line);
   return {
     timestamp: new Date(),
@@ -3254,11 +3257,11 @@ export function parseForescout(line: string): NormalizedLog | null {
   // no vocabulary recognises. Read the quoted form whole.
   const action = line.match(/\baction\s*[=:]\s*"([^"]{1,64})"/i)?.[1]
     ?? line.match(/\baction\s*[=:]\s*([^"',\s]+)/i)?.[1];
-  const policy = line.match(/\bpolicy\s*[=:]\s*"([^"]{1,200})"/i)?.[1]
-    ?? line.match(/\bpolicy\s*[=:]\s*([^"',\n]{1,200})/i)?.[1]?.trim();
+  const policy = _kvq(line, "policy")
+    ?? _kvq(line, "policy")?.trim();
   // The RULE is why the policy matched — "Antivirus Not Running" — and it was
   // dropped, so every match under one policy read identically.
-  const rule = line.match(/\brule\s*[=:]\s*"([^"]{1,200})"/i)?.[1];
+  const rule = _kvq(line, "rule");
   const fsUser = line.match(/\buser\s*[=:]\s*"?([^"',\s]{1,128})/i)?.[1];
   const segment = line.match(/\bsegment\s*[=:]\s*"([^"]{1,128})"/i)?.[1];
   // Reassigning a non-compliant endpoint to a remediation VLAN IS an
@@ -3892,7 +3895,7 @@ export function parseAcunetix(line: string): NormalizedLog | null {
   if (!/vulnerabilit|severity|scan|alert|finding/i.test(line)) return null;
   const host = line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
   const sev = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
-  const uri = line.match(/\buri[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\burl[=:\s]+([^\s,;]+)/i)?.[1];
+  const uri = _kvqLoose(line, "uri") || _kvqLoose(line, "url");
   const vuln = line.match(/\bvulnerabilit[^\s=]*[=:\s]+([^,;]+)/i)?.[1];
   return {
     timestamp: new Date(),
@@ -3989,7 +3992,7 @@ export function parseSonatypeNexus(line: string): NormalizedLog | null {
   if (!/applicationId=|policyName=|threatLevel=|repository=|action=|componentId=/i.test(line)) return null;
   const user = line.match(/\buser[=:\s]+([^\s,]+)/i)?.[1];
   const action = line.match(/\baction[=:\s]+([^\s,]+)/i)?.[1];
-  const policy = line.match(/\bpolicyName[=:\s]+([^\s,]+)/i)?.[1];
+  const policy = _kvqLoose(line, "policyName");
   const threat = line.match(/\bthreatLevel[=:\s]+(\d+)/i)?.[1];
   const result = line.match(/\bresult[=:\s]+(\w+)/i)?.[1];
   const isHigh = threat ? parseInt(threat) >= 7 : /fail|block|violat/i.test(result || "");
@@ -4063,7 +4066,7 @@ export function parseTrustwave(line: string): NormalizedLog | null {
   if (!/trustwave|Trustwave|SpiderLabs|TWIMS/i.test(line)) return null;
   const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1];
   const dstIp = line.match(/\bdst[=:\s]+([\d.]+)/i)?.[1];
-  const rule = line.match(/\brule[=:\s]+([^\s,;]+)/i)?.[1];
+  const rule = _kvqLoose(line, "rule");
   const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
   const isDeny = /block|deny|drop/i.test(action || "");
   return {

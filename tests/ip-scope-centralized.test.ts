@@ -122,11 +122,23 @@ console.log("\n3. The guard runs BEFORE the external call, not after it");
   ok(at > 0, "located the legacy enrichment route");
   const handler = routes.slice(at, routes.indexOf('app.get("/api/reputation/ip/:ip"', at));
   const guardIdx = handler.search(/nonPublicReason\(ip\)|isPublicRoutableIp\(ip\)/);
-  const fetchIdx = handler.indexOf("ip-api.com");
+  // The fallback used to be a literal `fetch("http://ip-api.com/...")` right
+  // here, and this gate anchored on that string. EX84-004 moved transport policy
+  // into server/geoProviderPolicy.ts because three routes each kept their own
+  // copy and only one honoured the off switch — so the provider name is no
+  // longer in this handler, by design. The ORDERING property this section exists
+  // for is unchanged and is what is re-anchored below: the address must be
+  // classified before anything leaves the host.
+  const fetchIdx = handler.indexOf("publicGeoUrl(");
   ok(guardIdx >= 0, "…it classifies the address");
-  ok(fetchIdx >= 0, "…it still has the external fallback");
+  ok(fetchIdx >= 0, "…it still has the external fallback, now built through the shared GeoIP policy");
   ok(guardIdx >= 0 && fetchIdx > guardIdx,
     "…and the classification precedes the fetch (it followed it, which is the whole defect)");
+  // Strengthened rather than merely re-pointed: a route that hard-codes the
+  // provider again has stepped back outside the policy, which is the EX84-004
+  // defect returning even if the ordering above still reads correctly.
+  ok(!/ip-api\.com/.test(handler),
+    "…and the route no longer names the provider itself — one module decides transport for every path");
   ok(/!geo && !isPrivate/.test(handler),
     "…and gates the fetch on it, rather than only reporting it in the response");
 }

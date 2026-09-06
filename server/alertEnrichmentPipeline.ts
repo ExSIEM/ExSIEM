@@ -18,6 +18,7 @@ import { alerts, iocEntries, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import * as maxmind from "./maxmindService";
 import { isPrivateOrReservedIp } from "./ipScope";
+import { publicGeoUrl } from "./geoProviderPolicy";
 
 const log = createChildLogger("alert-enrichment");
 
@@ -55,16 +56,15 @@ async function geoLookup(ip: string): Promise<any | null> {
       return data;
     }
   }
+  // Transport policy lives in ONE place now (geoProviderPolicy). This path used
+  // to call ip-api.com over plaintext unconditionally, ignoring the off switch
+  // the reputation engine already honoured — the divergence the Build 84 audit
+  // found. Policy default is OFF: without a local MaxMind DB, geo is absent
+  // rather than fetched in the clear.
+  const geoUrl = publicGeoUrl(ip, "status,country,countryCode,city,isp,org,lat,lon");
+  if (!geoUrl) { geoCache.set(ip, { data: null, ts: Date.now() }); return null; }
   try {
-    // http, not https: ip-api.com's free tier does not serve /json over TLS
-    // (SSL is paid-plan-only), so the https form failed on every call, landed
-    // in the catch, and negative-cached each IP for an hour — geolocation and
-    // the highRiskCountries threat-score boost were silently dead whenever the
-    // MaxMind DB wasn't synced. Same deliberate choice as ipReputationEngine.
-    const resp = await fetch(
-      `http://ip-api.com/json/${ip}?fields=status,country,countryCode,city,isp,org,lat,lon`,
-      { signal: AbortSignal.timeout(3000) }
-    );
+    const resp = await fetch(geoUrl, { signal: AbortSignal.timeout(3000) });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const d = await resp.json() as any;
     const data = d.status === "success" ? {

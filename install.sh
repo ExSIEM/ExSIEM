@@ -1601,6 +1601,18 @@ install_nginx() {
         ufw allow 5514/udp     >/dev/null
         ufw allow 5514/tcp     >/dev/null
         print_status "Firewall: ports 80, 443, 5514 opened"
+        # 5514 is now reachable from anywhere this host is. A syslog sender with
+        # no Log Sources row is unauthenticated — UDP source addresses are
+        # spoofable — so ExSIEM accepts unmatched senders only from private and
+        # reserved space by default. Say so here: an operator whose collectors
+        # sit on public addresses needs to know why their events stop, and an
+        # operator whose host is internet-facing needs to know the port is open.
+        print_warning "Syslog 5514 is open to every network this host reaches."
+        echo "     Unmatched senders (no Log Sources row) are accepted only from private/reserved"
+        echo "     ranges. To admit a collector on a public address, add a Log Source for it or set"
+        echo "     SYSLOG_TRUSTED_NETWORKS=<cidr,...>. To refuse every unmatched sender everywhere,"
+        echo "     set SYSLOG_REQUIRE_SOURCE_MATCH=1. If this host faces the internet, restrict 5514"
+        echo "     to your collectors: ufw delete allow 5514/udp && ufw allow from <cidr> to any port 5514"
     fi
 
     # Honestly report whether nginx is actually listening — svc_start's exit code

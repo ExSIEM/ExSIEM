@@ -55,8 +55,43 @@ async function seedTenant(): Promise<string> {
   return tenantId;
 }
 
+/**
+ * Delete a test tenant and everything hanging off it.
+ *
+ * This used to delete `offenses` then `tenants`, which throws: creating an
+ * offense through the BLADE path also writes a CASE, its ACTIVITY rows and SOAR
+ * PLAYBOOKS, each carrying a tenant_id foreign key. Teardown failed on
+ * `case_activities_tenant_id_fkey` and took the whole file down AFTER every
+ * assertion had already passed — so the file read as a failure while the
+ * behaviour it guards was fine, and it is not wired into CI, so nothing said so.
+ *
+ * Naming the child tables by hand is what failed; the list grows. Referencing
+ * tables are discovered live from pg_constraint instead — the same approach
+ * tools/cleanup-test-tenants.cjs documents and for the same reason. Looping
+ * until stable handles FK chains BETWEEN those children (case_activities → cases).
+ *
+ * A leaked tenant is not inert: seedOutOfBoxRules() tops every tenant in the
+ * table up to the full out-of-box pack on each boot, so leaks multiply
+ * correlation_rules and slow the engine.
+ */
 async function cleanup(tenantId: string) {
-  await db.delete(offenses).where(eq(offenses.tenantId, tenantId));
+  const rows: any = await db.execute(sql`
+    SELECT DISTINCT c.conrelid::regclass::text AS child
+    FROM pg_constraint c
+    WHERE c.contype = 'f' AND c.confrelid = 'tenants'::regclass`);
+  const children: string[] = ((rows as any).rows ?? rows).map((r: any) => r.child);
+
+  // Children can reference each other, so a single pass can still hit an FK.
+  // Repeat until a full pass deletes cleanly, then remove the tenant itself.
+  for (let pass = 0; pass < 5; pass++) {
+    let blocked = false;
+    for (const child of children) {
+      try {
+        await db.execute(sql.raw(`DELETE FROM ${child} WHERE tenant_id = '${tenantId.replace(/'/g, "''")}'`));
+      } catch { blocked = true; }
+    }
+    if (!blocked) break;
+  }
   await db.delete(tenants).where(eq(tenants.id, tenantId));
 }
 

@@ -727,7 +727,7 @@ export function parseAgariEmailSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:agari_version=|policy_action=|auth_results=|dmarc_result=|policy_evaluated=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const policyAction = line.match(/policy_action=(\S+)/i)?.[1];
+  const policyAction = _kvq(line, "policy_action");
   const dmarcResult = line.match(/dmarc_result=(\S+)/i)?.[1];
   const sender = line.match(/sender=([\w@.\-]+)/i)?.[1];
   const fromDomain = line.match(/from_domain=(\S+)/i)?.[1];
@@ -1412,7 +1412,7 @@ export function parseTwilioSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const account = line.match(/account=(AC\S+)/i)?.[1];
-  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const status = line.match(/status=(\d+)/i)?.[1];
   const errorCode = line.match(/error_code=(\d+)/i)?.[1];
   const ip = line.match(/ip=([\d.]+)/i)?.[1];
@@ -1433,7 +1433,7 @@ export function parseVonageSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const account = line.match(/account=(\S+)/i)?.[1];
-  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const status = line.match(/status=(\w+)/i)?.[1];
   const from = line.match(/from=(\S+)/i)?.[1];
   const error = line.match(/error=(\S+)/i)?.[1];
@@ -1584,7 +1584,7 @@ export function parseAzureMonitorSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const alert = line.match(/alert=(\S+)/i)?.[1];
-  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const condition = line.match(/condition="([^"]+)"/i)?.[1] ?? line.match(/condition=(\S+)/i)?.[1];
   const severity = line.match(/severity=(\d+)/i)?.[1];
   const level = Number(severity) <= 2 ? "error" : Number(severity) <= 3 ? "warn" : "info";
@@ -1606,7 +1606,7 @@ export function parseGCPPubSubSyslog(line: string): NormalizedLog | null {
   const project = line.match(/project=(\S+)/i)?.[1];
   const topic = line.match(/topic=(\S+)/i)?.[1];
   const sub = line.match(/subscription=(\S+)/i)?.[1];
-  const msgId = line.match(/message_id=(\S+)/i)?.[1];
+  const msgId = _kvq(line, "message_id");
   const status = line.match(/status=(\w+)/i)?.[1];
   const level = status === "nack" ? "warn" : "info";
   return {
@@ -1709,7 +1709,7 @@ export function parseAWSSNSSyslog(line: string): NormalizedLog | null {
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const topic = line.match(/topic=(\S+)/i)?.[1];
-  const msgId = line.match(/message_id=(\S+)/i)?.[1];
+  const msgId = _kvq(line, "message_id");
   const status = line.match(/status=(\w+)/i)?.[1];
   const proto = line.match(/protocol=(\S+)/i)?.[1];
   const level = status === "Failed" ? "error" : "info";
@@ -1814,7 +1814,7 @@ export function parseAWSEKSSyslog(line: string): NormalizedLog | null {
   const cluster = line.match(/cluster=(\S+)/i)?.[1];
   const user = line.match(/user=(\S+)/i)?.[1];
   const verb = line.match(/verb=(\w+)/i)?.[1];
-  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const ns = line.match(/namespace=(\S+)/i)?.[1];
   const level = resource === "secrets" || verb === "delete" ? "warn" : "info";
   return {
@@ -1944,7 +1944,7 @@ export function parseGCPIAMSyslog(line: string): NormalizedLog | null {
   const project = line.match(/project=(\S+)/i)?.[1];
   const principal = line.match(/principal=(\S+)/i)?.[1];
   const method = line.match(/method=(\S+)/i)?.[1];
-  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const resource = _kvq(line, "resource");
   const status = line.match(/status=(\w+)/i)?.[1];
   const level = method === "SetIamPolicy" || method === "DeleteServiceAccount" ? "warn" : "info";
   return {
@@ -1991,7 +1991,7 @@ export function parsePrismaAccessSyslog(line: string): NormalizedLog | null {
   const dport = line.match(/dport=(\d+)/i)?.[1];
   const action = line.match(/action=(\w+)/i)?.[1];
   const app = line.match(/app=(\S+)/i)?.[1];
-  const urlCat = line.match(/url_cat=(\S+)/i)?.[1];
+  const urlCat = _kvq(line, "url_cat");
   const tenant = line.match(/tenant=(\S+)/i)?.[1];
   const level = action === "deny" || action === "block" ? "warn" : "info";
   return {

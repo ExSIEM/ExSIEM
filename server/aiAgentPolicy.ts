@@ -324,7 +324,7 @@ function compilePolicyRegex(pattern: unknown): RegExp | null {
 // like `fe80::1%eth0`); the arithmetic below converts to a BigInt so v4 and v6
 // share one containment test.
 
-interface ParsedIp { version: 4 | 6; value: bigint }
+export interface ParsedIp { version: 4 | 6; value: bigint }
 
 function ipv4ToBigInt(s: string): bigint | null {
   const parts = s.split(".");
@@ -411,7 +411,7 @@ export function parseCidr(raw: unknown): ParsedCidr | null {
  * deny list quietly match more than it says, and an allow list quietly match less;
  * a rule set that must cover both writes both.
  */
-function cidrContains(cidr: ParsedCidr, ip: ParsedIp): boolean {
+export function cidrContains(cidr: ParsedCidr, ip: ParsedIp): boolean {
   if (cidr.version !== ip.version) return false;
   const shift = BigInt((ip.version === 4 ? 32 : 128) - cidr.bits);
   return (ip.value >> shift) === (cidr.base >> shift);

@@ -11,6 +11,7 @@ import { iocEntries, securityLogs, alerts } from '@shared/schema';
 import { createChildLogger } from './logger';
 import * as maxmind from './maxmindService';
 import { isPrivateOrReservedIp } from "./ipScope";
+import { publicGeoFallbackEnabled, publicGeoUrl } from "./geoProviderPolicy";
 
 const log = createChildLogger('ip-reputation');
 
@@ -125,7 +126,10 @@ function isValidIpForGeo(ip: string): boolean {
 //   bounded concurrency        — at most GEOIP_MAX_CONCURRENCY outbound at once.
 //   circuit breaker            — after repeated failures, stop calling for a
 //                                cooldown instead of paying the timeout per IP.
-const GEO_PUBLIC_FALLBACK_ENABLED = !/^(0|off|false|no)$/i.test(process.env.GEOIP_PUBLIC_FALLBACK ?? "on");
+// Was a local re-read of GEOIP_PUBLIC_FALLBACK defaulting to "on". The switch
+// now lives in geoProviderPolicy, defaults OFF, and is obeyed by all three
+// production paths rather than only this one.
+const GEO_PUBLIC_FALLBACK_ENABLED = publicGeoFallbackEnabled();
 const GEO_FALLBACK_TIMEOUT_MS = Math.max(250, parseInt(process.env.GEOIP_FALLBACK_TIMEOUT_MS ?? "1500", 10) || 1500);
 const GEO_MAX_CONCURRENCY = Math.max(1, parseInt(process.env.GEOIP_MAX_CONCURRENCY ?? "4", 10) || 4);
 const GEO_BREAKER_THRESHOLD = 5;      // consecutive failures before opening
@@ -182,9 +186,9 @@ async function geoFromLocalTiers(ip: string): Promise<{ hit: true; data: GeoData
 
 async function fetchGeoFromProvider(ip: string): Promise<GeoData | null> {
   try {
-    const resp = await fetch(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,regionName,city,isp,org,lat,lon,timezone`, {
-      signal: AbortSignal.timeout(GEO_FALLBACK_TIMEOUT_MS),
-    });
+    const url = publicGeoUrl(ip, "status,country,countryCode,regionName,city,isp,org,lat,lon,timezone");
+    if (!url) { cacheGeo(ip, null); return null; }
+    const resp = await fetch(url, { signal: AbortSignal.timeout(GEO_FALLBACK_TIMEOUT_MS) });
     if (!resp.ok) { noteGeoFailure(); cacheGeo(ip, null); return null; }
     const d = await resp.json() as Record<string, unknown>;
     // A well-formed "this IP has no data" answer is a SUCCESS for breaker

@@ -255,11 +255,31 @@ const correlationRuleSchema = z.object({
   threshold: z.number().int().min(1).optional().default(1),
   mitreTechniqueIds: z.array(z.string()).optional(),
   mitreAttackIds: z.array(z.string()).optional(),
+  // Grouping. The engine has always supported both — realtimePipeline reads
+  // `ruleLogic.groupBy` and `ruleLogic.uniqueField` — but neither was declared
+  // here, at the top level or inside ruleLogic, and zod strips what it does not
+  // declare. So every authoring shape was accepted with a 201 and silently
+  // stripped, and a rule meaning "5 failed logins PER USER" stored as "5 failed
+  // logins" and fired on five different users' single failures.
+  //
+  // Two knock-on effects this closes. The handlers below pass `d.groupBy` and
+  // `d.uniqueField` to unsupportedRuleFieldUses() — the V87-001 guard against a
+  // field the engine cannot group by — and both arguments were structurally
+  // always undefined, so that half of the guard could never fire. And the
+  // authoring UI had no way to express grouping at all through this API.
+  //
+  // Declared in BOTH positions because both are in use: the handlers validate
+  // the top-level form, the engine reads the ruleLogic form, and an explicit
+  // top-level value wins when a payload carries both.
+  groupBy: z.string().max(100).optional(),
+  uniqueField: z.string().max(100).optional(),
   // Support for custom expression logic
   ruleLogic: z.object({
     conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
     timeWindow: z.number().optional().default(300),
     threshold: z.number().optional().default(1),
+    groupBy: z.string().max(100).optional(),
+    uniqueField: z.string().max(100).optional(),
     customExpression: z.string().max(10000).optional().default("")
   }).optional()
 });
@@ -2520,6 +2540,37 @@ router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, 
   }
 });
 
+/**
+ * Fold a rule's authoring `groupBy` / `uniqueField` into the ruleLogic the engine reads.
+ *
+ * Both are validated at the TOP LEVEL of a correlation-rule payload — the create
+ * and update handlers pass them to unsupportedRuleFieldUses() to refuse a use the
+ * engine cannot evaluate — but `correlation_rules` has no column for either. They
+ * rode through `...rest` into db.insert()/update(), where Drizzle silently ignores
+ * a key with no column, so they were validated and then discarded.
+ *
+ * The engine reads them from ruleLogic (realtimePipeline: `ruleLogic.groupBy`,
+ * `ruleLogic.uniqueField`), so that is where they must land. Without this a rule
+ * authored "5 failed logins PER USER in 10 minutes" stores, lists as enabled and
+ * counts globally — firing on five different users' single failures. A rule that
+ * does not do what it says, with a 201 to report success, is V87-001's harm.
+ *
+ * An explicit top-level value wins over one already inside ruleLogic; absent
+ * fields are not invented, so a payload carrying neither is unchanged.
+ */
+function mergeGroupingIntoRuleLogic(
+  ruleLogic: any,
+  groupBy: unknown,
+  uniqueField: unknown,
+): any {
+  if (groupBy === undefined && uniqueField === undefined) return ruleLogic;
+  return {
+    ...(ruleLogic && typeof ruleLogic === "object" ? ruleLogic : {}),
+    ...(groupBy !== undefined ? { groupBy } : {}),
+    ...(uniqueField !== undefined ? { uniqueField } : {}),
+  };
+}
+
 router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = requestTenantId(req);
@@ -2559,7 +2610,10 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       }
     }
 
-    const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, ...rest } = validation.data as any;
+    const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
+    // groupBy/uniqueField are destructured OUT of `rest` deliberately: there is no
+    // column for them, so leaving them in the spread is what silently dropped them.
+    const persistedRuleLogic = mergeGroupingIntoRuleLogic(ruleLogic, groupBy, uniqueField);
 
     const [rule] = await db.insert(correlationRules).values({
       ...rest,
@@ -2570,7 +2624,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       mitreTechniqueIds: mitreTechniqueIds || mitreAttackIds || [],
       timeWindowMinutes: timeWindow || ruleLogic?.timeWindow || 5,
       conditions: (conditions?.length ? conditions : null) ?? ruleLogic?.conditions ?? [],
-      ruleLogic: ruleLogic || null,
+      ruleLogic: persistedRuleLogic || null,
     }).returning();
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
@@ -2633,7 +2687,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     }
 
 
-    const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, ...rest } = validation.data as any;
+    const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
     const updateFields: any = { ...rest, updatedAt: new Date() };
     if (severity !== undefined) updateFields.outputSeverity = severity;
     if (category !== undefined) updateFields.outputCategory = category;
@@ -2645,7 +2699,22 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
     if (conditions !== undefined || ruleLogic?.conditions !== undefined) {
       updateFields.conditions = (conditions?.length ? conditions : null) ?? ruleLogic?.conditions ?? [];
     }
-    if (ruleLogic !== undefined) updateFields.ruleLogic = ruleLogic;
+    // Same as create: an edit that changes only the grouping must reach ruleLogic.
+    // When the payload sends groupBy/uniqueField WITHOUT a ruleLogic, the stored
+    // ruleLogic is the base — merging onto `undefined` would drop whatever else
+    // it holds (conditions, timeWindow) and turn a grouping edit into a partial
+    // wipe. Read it only in that case, so the common path keeps one round-trip.
+    if (ruleLogic !== undefined || groupBy !== undefined || uniqueField !== undefined) {
+      let base = ruleLogic;
+      if (ruleLogic === undefined) {
+        const [current] = await db.select({ ruleLogic: correlationRules.ruleLogic })
+          .from(correlationRules)
+          .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
+          .limit(1);
+        base = current?.ruleLogic;
+      }
+      updateFields.ruleLogic = mergeGroupingIntoRuleLogic(base, groupBy, uniqueField);
+    }
 
     const [rule] = await db.update(correlationRules)
       .set(updateFields)

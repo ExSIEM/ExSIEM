@@ -45,7 +45,7 @@ import { parseLogLine } from "../server/logParsers";
 import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseClarotyDragosSyslog } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall";
-import { normalizeOutcomeFields, _extractDetectionFields, _kvq } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose } from "../server/parsers/common";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4685,7 +4685,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 426;    // may only grow
+  const FIXED_FLOOR = 428;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10674,10 +10674,17 @@ const covered = new Set<string>();
     // its value domain is real and a quoted multi-word form is not a vendor
     // shape for it.
     const KEYS = "rule_name|policy|task_type|file|rule|policy_name|rule_collection"
-      + "|GROUP|group|url|ruleName|urlPath|messageID|msg_id|path|fileType|app_name"
-      + "|process|alert_rule";
+      + "|GROUP|group|url|uri|ruleName|urlPath|messageID|message_id|msg_id|path|fileType"
+      + "|file_type|app_name|process|alert_rule|alertname|resource|file_path"
+      // spellings migrated in the loose-separator pass
+      + "|policyName|PolicyName|Policy|RuleName|RuleCollection|FilterName|TaskName"
+      + "|ObjectName|FileType|ruleGroup|securityPolicy|dst_url|url_cat"
+      + "|policy_action|policy_violation|PolicyViolation";
     const NOWS = "(?:\\\\S\\+|\\[\\^\"?\\\\s,?\\]\\+|\\[\\^\",\\\\s\\]\\+)";
-    const PAT = new RegExp(`/(?:\\\\b)?(?:\\(\\?:)?(?:${KEYS})(?:\\|[\\w.-]+)*\\)?=\"?\\(${NOWS}\\)`);
+    // `=`, `[=:\\s]+` and `\\s*[=:]\\s*` are all the same defect wearing a
+    // different separator; the loose family was migrated to _kvqLoose.
+    const SEP = "(?:=|\\\\[=:\\\\\\\\s\\\\]\\\\+|\\\\\\\\s\\\\*\\\\[=:\\\\]\\\\\\\\s\\\\*)";
+    const PAT = new RegExp(`/(?:\\\\b)?(?:\\(\\?:)?(?:${KEYS})(?:\\|[\\w.-]+)*\\)?${SEP}\"?\\(${NOWS}\\)`);
     const hits: string[] = [];
     for (const f of fs.readdirSync(dir)) {
       if (!f.endsWith(".ts") || f === "common.ts") continue;
@@ -10687,6 +10694,55 @@ const covered = new Set<string>();
     ok(hits.length === 0,
       `3dx: no parser re-implements the no-whitespace capture for a space-bearing key ` +
       `(${hits.slice(0, 4).join(" | ")})`);
+  }
+
+  // ── The LOOSE separator family ────────────────────────────────────────────
+  // A second group of text parsers reads its records as `key[=:\s]+value`,
+  // where `key=v`, `key: v` and `key v` all count. They had the same quoting
+  // defect but could not use _kvq, which requires an `=`. _kvqLoose is a
+  // separate function precisely because a bare space IS a separator here:
+  // making _kvq loose by default would let `policy value` match at the
+  // sixty-two sites already migrated, which expect an explicit `=`.
+  ok(_kvqLoose('a=1 policy="Two Words" b=2', "policy") === "Two Words",
+    `3dx: loose — an = separator with a quoted value`);
+  ok(_kvqLoose('a=1 policy: "Two Words" b=2', "policy") === "Two Words",
+    `3dx: loose — …a colon separator`);
+  ok(_kvqLoose('a=1 policy "Two Words" b=2', "policy") === "Two Words",
+    `3dx: loose — …and a bare space separator`);
+  ok(_kvqLoose("policy=Allow_All action=block src=10.0.0.1", "policy") === "Allow_All",
+    `3dx: loose — a bare value still never swallows the next pair`);
+
+  // End to end on the loose family, and on the two parsers that built their own
+  // key/value MAP with the same whitespace-forbidding class.
+  const loose: Array<[string, string, string]> = [
+    ["tufin policy_name",
+     'tufin-st SecureTrack policy_name="DMZ Policy" rule_change=modified device=NY-01 user=admin action=approve ticket=CR-4821',
+     "DMZ Policy"],
+    ["saviynt task_type",
+     'saviynt: task_type="ACCESS REQUEST" endpoint=SAP status=PENDING username=jdoe access_name=SAP_ADMIN risk_score=80',
+     "ACCESS REQUEST"],
+    ["forcepoint kv map",
+     'fp-ngfw forcepoint action=DROP protocol=tcp src_ip=203.0.113.66 src_port=51234 dst_ip=192.0.2.7 dst_port=443 policy="Internet Access Full" user=eve',
+     "Internet Access Full"],
+    // `user` — not `policy`: this parser echoes the raw line as its message, so
+    // asserting on a key it never emits would pass no matter what the kv map
+    // did. `user` is kv-derived, and a quoted display name is exactly the case
+    // the whitespace-forbidding class broke.
+    ["adfs kv map",
+     'ADFS federation event=AuthFailure policy="Require MFA" user="John Smith" client_ip=203.0.113.5 result=fail',
+     "John Smith"],
+  ];
+  for (const [name, line, want] of loose) {
+    const r: any = parseLogLine(line);
+    // Deliberately NOT including `message` for the map cases: a parser that
+    // echoes its raw line would satisfy any such check without extracting
+    // anything. Read the typed columns and fields, which are kv-derived.
+    const echoes = String(r?.message ?? "") === String(r?.rawLine ?? "");
+    const blob = (echoes ? "" : String(r?.message ?? "")) + " "
+      + JSON.stringify(r?.fields ?? {}) + " "
+      + [r?.user, r?.hostname, r?.application, r?.action].join(" ");
+    ok(blob.includes(want),
+      `3dx: ${name} — the quoted value survives (want ${JSON.stringify(want)}, got ${JSON.stringify(blob.slice(0, 140))})`);
   }
 }
 

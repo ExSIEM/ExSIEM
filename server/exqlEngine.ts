@@ -1983,8 +1983,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // strip time expressions
     .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
-    // strip bare AND/OR/NOT boolean connectors left after all shortcut removal
-    .replace(/\b(AND|OR|NOT)\b/gi, "")
+    // Strip bare AND/OR connectors left after all shortcut removal.
+    //
+    // NOT is deliberately NOT stripped here. It used to be, and the consequence
+    // was the V89-001 defect in the one place that repair did not reach: with the
+    // operator gone, `logs NOT nginx last 1h` produced `message contains "nginx"`
+    // — byte-identical to `logs nginx last 1h`, the exact rows the analyst asked
+    // to exclude. Field shortcuts negate correctly (`NOT app:nginx` →
+    // `source not_contains`); bare free text did not. It is read as polarity in
+    // the keyword pass below instead.
+    .replace(/\b(AND|OR)\b/gi, "")
     // strip bare CIDR notation (e.g. 192.168.1.0/24) — handled by the CIDR filter, not keyword search
     .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}\b/g, "")
     // strip bare IPv4 addresses (e.g. 10.0.0.1) — handled by ip: filter
@@ -2001,16 +2009,43 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // or if the bare OR/AND pre-check above already built a message filter — adding
   // a second `message contains` here would AND with it and silently narrow an OR
   // search (e.g. "mimikatz OR powershell" → message IN(...) AND contains mimikatz).
-  if (cleanKw.length > 1 && !fullQuoteMatch && !filters.some(f => f.field === "message")) {
-    if (/\bOR\b/i.test(cleanKw)) {
-      const terms = cleanKw.split(/\s+OR\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
+  // Split the residue on NOT: everything before the first NOT is searched for,
+  // every NOT-introduced tail is excluded. `failed NOT nginx` means both at once,
+  // so the negatives are additive rather than an either/or with the positive.
+  //
+  // A NOT whose operand was a shortcut leaves the bare word "NOT" behind here
+  // (the shortcut pass already emitted the correct exclusion), which yields an
+  // empty term and is dropped — `NOT app:nginx` must not gain a second, spurious
+  // message filter on top of its `source not_contains`.
+  const kwNotParts = cleanKw.split(/\bNOT\b/i);
+  const positiveKw = kwNotParts[0].trim();
+  const negatedKw = kwNotParts.slice(1)
+    // The whole-string quote strip above sees only the OUTER quotes of the
+    // residue, so `NOT "nginx"` arrives here with its opening quote still
+    // attached and its closing one already gone — an unbalanced pair that
+    // stripKwQuotes cannot match. Clear any stray quote characters per term, or
+    // the exclusion searches for a literal `"nginx` that no message contains.
+    .map(t => stripKwQuotes(t.trim()).replace(/^["']+|["']+$/g, "").trim())
+    .filter(t => t.length > 1);
+
+  if (positiveKw.length > 1 && !fullQuoteMatch && !filters.some(f => f.field === "message")) {
+    if (/\bOR\b/i.test(positiveKw)) {
+      const terms = positiveKw.split(/\s+OR\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
       filters.push({ field: "message", operator: "in", value: terms.join("|") });
-    } else if (/\bAND\b/i.test(cleanKw)) {
-      const terms = cleanKw.split(/\s+AND\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
+    } else if (/\bAND\b/i.test(positiveKw)) {
+      const terms = positiveKw.split(/\s+AND\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
       for (const term of terms) filters.push({ field: "message", operator: "contains", value: term });
     } else {
-      filters.push({ field: "message", operator: "contains", value: stripKwQuotes(cleanKw) });
+      filters.push({ field: "message", operator: "contains", value: stripKwQuotes(positiveKw) });
     }
+  }
+  // Exclusions apply whatever the positive side did — including when the OR
+  // pre-check already built a message filter, because narrowing an OR search by
+  // an explicit exclusion is what the analyst asked for. `not_contains` on a
+  // free-text column is NULL-inclusive downstream, so a row with no message at
+  // all stays in an exclusion it plainly satisfies.
+  for (const term of negatedKw) {
+    filters.push({ field: "message", operator: "not_contains", value: term });
   }
 
   // ── Parse pipes ──

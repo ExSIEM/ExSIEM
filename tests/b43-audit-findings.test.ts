@@ -179,11 +179,32 @@ if (!process.env.DATABASE_URL) {
   ok(fire({ field: "eventId", operator: "in", value: "4624,4625" }, WLB), "value-list operators resolve the payload too");
   ok(fire({ field: "eventId", operator: "exists", value: "" }, NXL), "exists sees a payload-only field");
   ok(fire({ field: "eventId", operator: "gte", value: "4600" }, XML), "numeric operators resolve the payload too");
-  // Monotonicity: the payload/label tiers must never SATISFY a negation. An
-  // attacker who can get a vendor label into a log line must not be able to
-  // suppress an alert with it.
-  ok(fire({ field: "eventId", operator: "not_equals", value: "4624" }, XML),
-    "negations keep the narrow read — a payload value cannot suppress an alert");
+  // Monotonicity: an UNTRUSTED tier must never SATISFY a negation. An attacker who
+  // can get a vendor label into a log line must not be able to suppress an alert
+  // with it.
+  //
+  // This assertion used to read "negations keep the narrow read" and used the
+  // NORMALIZED payload as its suppression vector. V88-003 deliberately moved that
+  // boundary, with the reasoning recorded at resolveTrustedEntryField(): the split
+  // is by TIER, not by polarity. Which normalized path a value lands at is chosen
+  // by the PARSER, so the catalogued normalized tree serves both polarities;
+  // rawPayload and labels are a residual sweep of whatever the LINE contained, so
+  // they serve positives only. Keeping negations narrow everywhere had its own
+  // harm — `eventId not_equals 4625` was satisfied by the very value it excluded,
+  // a suppression that cannot suppress.
+  //
+  // The property this test exists for is unchanged and is asserted below at the
+  // tier that actually carries the risk. The old form was left failing for some
+  // time because this file is not wired into CI (v91).
+  ok(!fire({ field: "eventId", operator: "not_equals", value: "4624" }, XML),
+    "a negation reads the catalogued normalized tree — the parser chose that path, so an exclusion on it excludes");
+  ok(fire({ field: "eventId", operator: "not_equals", value: "4624" }, NXL),
+    "…but rawPayload cannot satisfy a negation: line-supplied content must never SUPPRESS an alert");
+  ok(fire({ field: "eventId", operator: "not_equals", value: "4624" },
+           mk({ message: "syslog line", labels: { event_id: "4624" } })),
+    "…and neither can the labels sweep, for the same reason");
+  ok(fire({ field: "eventId", operator: "not_equals", value: "4624" }, mk({ message: "unrelated" })),
+    "…and an absent field satisfies an exclusion rather than dropping the row");
   ok(fire({ field: "message", operator: "regex", value: "EventID 4624", regex: /EventID 4624/i }, XML) &&
      fire({ field: "level", operator: "equals", value: "info" }, XML),
     "message- and column-keyed conditions are unchanged");

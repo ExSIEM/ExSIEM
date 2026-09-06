@@ -3,6 +3,47 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1246.0] - 2026-09-05
+
+
+### Fixed
+
+- **A revoked MSSP tenant grant stayed valid on every other worker for up to 30 seconds (EX84-005).** `tenantGrants` caches per worker the set of tenants an analyst may switch into, and `invalidateGrantCache()` cleared only the worker that served the revoke — so the revoked analyst kept reading the customer's tenant on any other worker, which with N workers is the common case rather than the unlucky one. The invalidation is now fanned out through the cluster primary to every worker, the fifth use of the pattern this codebase already applies to the license cache, honeypot routes, WebSocket broadcast and the live log bus. The 30-second TTL remains only as a backstop for a worker that missed the message.
+- **A compliance control could read `compliant` while mandatory evidence was never evaluated (EX84-006).** The tri-state work correctly kept `error` and `not_applicable` out of the pass *rate*, but a 100% rate over the decided subset was then labelled compliant regardless of `hostsUnevaluated` — a number reported directly beside it. A clean sweep with checks outstanding is now `partial`; a genuinely complete sweep still reads `compliant`.
+- **Endpoint posture could truncate at 20,000 rows without saying so (EX84-007).** The cap was applied to raw SCA rows *before* most-recent-per-(host, check) de-duplication, so evidence needed to complete the matrix could fall outside it with no flag — biasing host count, check coverage, pass rate and control status together. The reduction now happens in SQL via `DISTINCT ON`, so the bound applies to the de-duplicated evidence set; exceeding it sets `truncated` and puts an explicit note in the caveat that reaches the exported artifact. Measured: one noisy host previously erased five other host/check pairs; it no longer does.
+- **Three production paths sent GeoIP lookups over plaintext, and only one honoured the off switch (EX84-004).** Alert enrichment, reputation enrichment and the legacy IP-context route each carried their own copy of the same fallback to `http://ip-api.com`, and two of them ignored `GEOIP_PUBLIC_FALLBACK` entirely. Transport policy now lives in one module every caller asks, and **the default is off**: the query is observable on the wire, and the country/ISP/hosting fields it returns feed threat scoring, so a network-path adversary could steer triage rather than merely watch it. Without a local MaxMind database an address now has no geo data — which degrades a badge, where the alternative degrades a decision. `GEOIP_PROVIDER_URL` points at a TLS provider instead.
+- **Syslog accepted unmatched senders from anywhere and auto-registered them (EX84-003).** A sender with no Log Sources row is unauthenticated — UDP source addresses are trivially spoofed — yet its events were filed into the default tenant and the sender registered as a real source, on a port `docker-compose` publishes on all interfaces and `install.sh` opens in UFW. Unmatched senders are now accepted only from trusted networks (loopback, RFC1918/ULA, CGNAT, link-local by default; `SYSLOG_TRUSTED_NETWORKS` adds ranges for collectors on public addresses) and refused elsewhere. Refusals are counted, surfaced in the `[Syslog diag]` line and logged per sender — never silent, because silently losing security telemetry is its own incident. `SYSLOG_REQUIRE_SOURCE_MATCH=1` remains the strictest posture.
+
+### Verification
+
+- New gate `tests/b84-audit-findings.test.ts` — **47 checks**, wired into `ci.yml`, red-proved for every finding. EX84-005 runs over real forked workers and real cluster IPC, because a single-process test passes against the broken code.
+- EX84-002, which the audit reports as a live CI regression, **does not reproduce**: the FortiWeb verdict-fidelity expectation was corrected in the releases since Build 84 and passes 22/22. It is asserted as fixed rather than remediated.
+
+## [2.1245.0] - 2026-09-05
+
+
+### Fixed
+
+- **A bare free-text `NOT` searched for exactly what it excluded (V91-EXQL).** The keyword pass stripped `AND|OR|NOT` before building any filter, so `logs NOT nginx last 1h` compiled to `message contains "nginx"` — identical to the un-negated query. Field shortcuts already negated correctly (V89-001); bare free text did not. `NOT` is now read as polarity and emitted as `message not_contains`, which is NULL-inclusive downstream. Mixed polarity, repeated exclusions, quoted terms and shortcut-plus-free-text combinations all behave.
+- **A view-only tenant grant could revoke customer sessions (V91-SESSION).** `POST /sessions/:sessionId/revoke` re-fetched the caller and tested their stored role while scoping by `req.tenantId`, so a grant clamped to analyst authorized as its owner's home admin inside the customer's tenant and returned `200 success:true`. It now authorizes on `effectiveRoleFor(req)`, matching the two sibling read routes V88-001 already fixed; the `storage.getUser()` call is removed rather than left unused.
+- **Correlation `groupBy` / `uniqueField` were accepted and stored nowhere (V91-CORRELATION).** Neither was declared in `correlationRuleSchema`, at the top level or inside the closed `ruleLogic` object, so zod stripped every authoring shape and a "per user" threshold rule silently became a global one. Both are now declared, kept out of the column spread, and folded into the `ruleLogic` the engine actually reads. This also makes the V87-001 non-groupable-field guard reachable — it had always received `undefined` for both arguments.
+- `tests/b43-audit-findings.test.ts` asserted "negations keep the narrow read", an intent V88-003 deliberately replaced with a split by trust **tier** rather than polarity. The assertion was stale, not a live defect: `rawPayload` and `labels` still cannot satisfy a negation, so line-supplied content still cannot suppress an alert. Updated to the current policy and extended to assert that property at the untrusted tiers. 47/1 → 51/0.
+- `tests/blade-offense-find-or-create-race.test.ts` passed every assertion and then failed in teardown on `case_activities_tenant_id_fkey`, because creating an offense through the BLADE path also writes cases, case activities and SOAR playbooks. Cleanup now discovers referencing tables from `pg_constraint` and loops until stable, so a new child table cannot break it again.
+
+### Added
+
+- `tests/v91-audit-findings.test.ts` — 31 checks across all three findings, red-proved three ways (restore the `NOT` strip → 7 failures; restore the stored-role check → 4; undeclare the schema fields → 2).
+- `b43-audit-findings`, `blade-offense-find-or-create-race` and the new v91 gate are wired into `.github/workflows/ci.yml`. None of the first two had ever been in CI, which is why both had been failing on `main` unnoticed.
+
+## [2.1244.0] - 2026-09-05
+
+### Fixed
+
+- **The loose-separator half of the quoted-value cut.** A second group of text parsers reads records as `key[=:\s]+value`, where `key=v`, `key: v` and `key v` all count; they had the same quoting defect but could not use the helper added last round, which requires an `=`. Forty-four more sites migrated onto a loose-separator variant. It stays a separate function because a bare space is a real separator here — making the strict helper loose would let `policy value` match at the sixty-two sites already migrated.
+- **Two parsers built their own key/value map** with `/(\w+)=([^\s]+)/g`, so every quoted value in a Forcepoint NGFW or ADFS record came back with the opening quote attached and cut at the first space. Both maps are now quote-aware.
+
+Identifier keys (`rule_id`, `policy_id` and siblings) are deliberately excluded: an identifier has a real value domain and a quoted multi-word form is not a vendor shape for it. Of the seven sites the mutation probe still flags, three have enumerated or numeric value domains where the mutation is not a realistic vendor shape.
+
 ## [2.1243.0] - 2026-09-05
 
 ### Fixed
