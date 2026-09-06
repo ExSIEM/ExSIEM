@@ -307,6 +307,25 @@ The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regar
 
 ---
 
+## Correlation Rule Regex Safety
+
+Rule conditions using `regex` / `not_regex` are compiled through two gates before
+a rule is allowed to run. A **shape gate** statically refuses patterns whose cost
+is exponential in input length (nested/alternation groups such as `(a+)+$`), and
+an **execution budget** then measures the survivors against an adversarial battery
+— homogeneous fills at escalating lengths up to 2,048 characters — and refuses any
+pattern that exceeds the budget. Both run at rule-compile time, not per event, and
+each distinct pattern is measured once and cached.
+
+A pattern the gates refuse cannot match anything, so the rule is **disabled at
+load** with an `error` log naming the rule and the offending condition, and a
+`correlation_rule_disabled` audit event. That is deliberate: a rule that cannot
+fire must not sit in the UI reporting coverage it does not provide.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CORRELATION_REGEX_BUDGET_MS` | `25` | CPU budget for one pattern's adversarial battery. Because the limit is enforced by **measuring**, it is relative to the machine: a pattern that clears it on an idle host can exceed it on a loaded one, and the cost of compiling every rule at boot (each worker, alongside seeding) is exactly when that happens. If you see `Correlation rule … DISABLED: … refused by the regex safety gate` for rules that used to work, raising this to `50`–`75` restores them without a code change; the shape gate still refuses the exponential class independently. Shipped patterns are held to 16% of the default by `tests/correlation-regex-execution-budget.test.ts`, so on a current build no shipped rule should need this. Minimum 1. |
+
 ## Offense Storm Breaker
 
 Offense creation is the most amplified write in the platform: every new offense
