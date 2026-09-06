@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1249.0] - 2026-09-06
+
+
+### Fixed
+
+- **Five shipped correlation rules were disabled at load on real hardware while CI stayed green.** Reported from a production host after a reboot: the regex safety gate refused PCI DSS Cardholder Data Environment Anomaly, Healthcare PHI Database Access Anomaly, FTP Exfiltration to Unknown Server, Unusual Wire Transfer Approval and Source Code Repository Intellectual Property Theft, so compliance, exfiltration and insider-threat detections stopped firing with nothing red anywhere. The gate was correct — the patterns were too expensive. Each carried an open-ended numeric run with no literal prefix (`[0-9]{4,}`, `[0-9]{9,}`, `\d{2,}`, `\d+`), which is O(n²) against a digit-heavy line; bounding the upper end makes it linear. Costs fell from 4.81–6.41 ms (19–26% of the 25 ms budget) to 0.23–0.64 ms (1–3%), and 36 hit/miss cases confirm the detections themselves are unchanged.
+- **The gate that should have caught it was measuring the wrong property.** `tests/correlation-regex-execution-budget.test.ts` swept the whole corpus pass/fail, which for a *measured* limit only ever proves "under budget on this runner" — its own §2b had recorded that exact caveat after audit finding V86-003 and applied a headroom requirement to one rule. The corpus sweep now holds every shipped pattern to the same 5× standard (16% of budget), measured as the minimum of independent trials so that GC pauses cannot rank noise as cost. A failure names and costs each offending pattern.
+
+### Operational note
+
+- An operator seeing `Correlation rule ... DISABLED: ... refused by the regex safety gate` on an earlier build can restore those rules immediately by setting `CORRELATION_REGEX_BUDGET_MS` above the default 25, without upgrading. Upgrading removes the need.
+
 ## [2.1248.0] - 2026-09-06
 
 ### Fixed
