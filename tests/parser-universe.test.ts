@@ -45,6 +45,7 @@ import { parseLogLine } from "../server/logParsers";
 import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseClarotyDragosSyslog } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall";
+import { parseVPCFlowLog } from "../server/parsers/pack01-cef";
 import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose } from "../server/parsers/common";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -4685,7 +4686,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 431;    // may only grow
+  const FIXED_FLOOR = 434;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10816,6 +10817,58 @@ const covered = new Set<string>();
     ok(bad.size === 0,
       `3dy: no composed value is itself a key/value pair (${[...bad].slice(0, 5).join(", ")})`);
   }
+}
+
+// ── 3dz. A guard that was a word count ──────────────────────────────────────
+// parseVPCFlowLog's entire guard was "a non-JSON line with fourteen or more
+// whitespace-separated tokens". That is most syslog. Asking every exported
+// parser directly — rather than asking the dispatch chain, which hides this —
+// showed it claiming macOS unified log, Cisco ASA, Meraki, Juniper SRX and the
+// AWS ALB access log. Only dispatch order kept those out, and a record that
+// reached it first came back with a random token in `sourceIp`, a timestamp
+// built from parseInt() of whatever sat at field 10, and `action: "allowed"`
+// because field 12 was not the literal REJECT.
+{
+  const flow = (l: string) => parseVPCFlowLog(l);
+  ok(flow("2 123456789012 eni-0abc123def456 172.31.16.139 172.31.16.21 20641 22 6 20 4249 "
+    + "1624553758 1624553818 ACCEPT OK")?.parserUsed === "vpcflow",
+    `3dz: a real v2 flow record is still claimed`);
+  ok(flow("2 123456789012 eni-0abc123def456 10.0.1.5 203.0.113.9 4444 22 6 1 40 "
+    + "1624553758 1624553818 REJECT OK")?.action === "blocked",
+    `3dz: …and a REJECT is still a block`);
+  // Records the guard used to swallow. Each has >= 14 tokens.
+  const foreign: Array<[string, string]> = [
+    ["macos unified log",
+     "2026-08-09 14:22:31.847382-0700 0x9f3c1 Default 0x0 812 0 loginwindow: (loginsupport) "
+     + "[com.apple.sessionagent:standard] a b c d"],
+    ["cisco asa",
+     "<166>Aug 23 2026 10:30:00 fw-01 : %ASA-6-611102: User authentication failed: IP address: "
+     + "203.0.113.5, Uname: jdoe extra pad pad pad pad"],
+    ["aws alb access log",
+     "https 2026-06-30T14:00:00.123456Z app/my-alb/50dc6c495c0c9188 203.0.113.99:52134 "
+     + "10.0.1.20:443 0.001 0.045 0.000 200 200 34 1150 \"GET https://x/ HTTP/1.1\" - - - -"],
+  ];
+  for (const [name, line] of foreign) {
+    ok(line.split(/\s+/).length >= 14,
+      `3dz: ${name} — the probe line really is long enough to have been claimed`);
+    ok(flow(line) === null,
+      `3dz: ${name} is not an AWS flow record (got ${JSON.stringify(flow(line)?.message)})`);
+  }
+
+  // A NODATA row is a real flow record — AWS writes `-` for every field it has
+  // no value for — so it is still claimed. It states no verdict, and neither
+  // may the parser: the old code reported `allowed` for an interval in which no
+  // traffic was even sampled. Nor may the message assert the null tokens: it
+  // used to render "- - -:- → -:- (- packets, - bytes)".
+  const nodata = flow("2 123456789012 eni-0abc123def456 - - - - - - - 1624553758 1624553818 - NODATA");
+  ok(nodata?.parserUsed === "vpcflow",
+    `3dz: a NODATA row is still a flow record (got ${JSON.stringify(nodata?.parserUsed)})`);
+  ok(nodata?.action === undefined,
+    `3dz: …states no verdict (got ${JSON.stringify(nodata?.action)})`);
+  ok(!/-:-|- packets/.test(String(nodata?.message)),
+    `3dz: …and asserts none of its null tokens (got ${JSON.stringify(nodata?.message)})`);
+  ok(/eni-0abc123def456/.test(String(nodata?.message)),
+    `3dz: …while still naming the interface it covers (got ${JSON.stringify(nodata?.message)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -2728,6 +2728,24 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "vpc-flow-guard-was-a-word-count-claiming-five-other-vendors",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "vpc-flow-nodata-row-reported-an-invented-allowed-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "vpc-flow-message-asserted-six-null-tokens-as-facts",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
