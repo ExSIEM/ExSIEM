@@ -1983,7 +1983,7 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "ordinary-file-move-between-shares", bucket: "clean", why: "A file moving between two shares. The cross-domain rule needs two DIFFERENT classified networks named, or an explicit guard rejection — not the word 'transfer'.",
     line: `<134>Sep  6 18:0{i}:02 fs0{i} audit: file transferred from share A to share B by jdoe, {i} MB` },
 
-  // ── 2.1249.0 — ESXi administration, which looks like the attack ───────
+  // ── 2.1251.0 — ESXi administration, which looks like the attack ───────
   { id: "esxi-poweroff-one-vm", bucket: "clean", why: "Powering off a single VM for maintenance. The ransomware branch needs 'all', 'every', or a two-digit VM count beside the command — doing this to ONE machine is Tuesday.",
     line: `<134>Sep  6 19:0{i}:00 esxi0{i} shell: vim-cmd vmsvc/power.off 1{i} issued for maintenance window on vm0{i}` },
   { id: "esxi-soft-kill-hung-guest", bucket: "clean", why: "A soft kill of one hung guest — the ordinary way an administrator clears a stuck VM.",

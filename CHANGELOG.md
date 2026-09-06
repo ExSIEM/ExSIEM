@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1251.0] - 2026-09-06
+
+### Fixed
+
+- **Threshold rules that count a field nothing populates can never fire, and thirty of them existed.** A rule that counts "distinct ports from one source" or "distinct files touched by one process" resolves those field names against each event at run time. A name nothing fills in comes back empty, the distinct set is empty, the count stays at zero — and the rule never alerts while still appearing enabled and proven, because proof for these rules means the pattern matched a real attack line, not that the counting worked. The new `npm run rules:pivots` resolves every rule's grouping and counting field against every line in the test corpora and reports the ones that cannot work.
+- **The largest single cause, fixed at the root.** The engine resolved only the six fields it can filter on in the database and treated that as the list of fields an event carries. Ports, protocols and actions are real columns that were simply never consulted — so `Port Scan - Single Source Hitting Many Destination Ports`, whose entire purpose is counting distinct ports, was counting nothing. Ports also arrive as numbers rather than text, which the fix accounts for.
+- **ESXi ransomware was undetected.** `vSphere/ESXi Ransomware Targeting` waited for a hypervisor to describe a ransomware campaign in prose. Four realistic ESXiArgs lines — the encryptor's own `.args` files beside encrypted virtual disks, a datastore-wide encryption loop, a forced kill across 41 machines, powering off every registered VM — matched nothing anywhere in the library. It now reads those artefacts. Powering off a single VM or clearing one hung guest stays quiet, because that is routine administration.
+- **`Play Ransomware Indicators`** now reads the `.play` extension, the PlayCrypt name and the group's own information stealer, rather than waiting for a log to say "play ransomware detected".
+- **A rule required the word "AND" to appear in the log.** `Ransomware Deployment Kill Switch` was written as `vssadmin…delete…shadows…AND…encrypt` — the author meant a conjunction and wrote the English word inside the pattern, where it matches literally. Retired; shadow-copy deletion is detected on its own.
+- **Duplicate ransomware rules resolved.** The two file-extension rules now cover one shape each — a named ransomware family, where seeing it once is the alert, and a generic encrypted extension, which only means something in bulk. The two ransom-note rules are now one, and its counting fields have been corrected so five notes can actually reach its threshold.
+- **`Recursive Directory Encryption Pattern` switched off.** It matched every file event on every machine, with all of its precision resting on two fields that do not exist — so it was inert, and one small edit away from alerting on ordinary file activity. It stays off until the data it needs exists. Two test scenarios it appeared to cover are now covered by a rule that can genuinely fire, reading two real shapes: a document extension followed by a random one, and a rename performed by a program named for locking or encrypting.
+
+### Notes
+
+- Not every case can be fixed by editing a rule: eleven rules group by a hostname the log store has no column for. Those are reported rather than quietly left, and the audit prevents the backlog growing.
+- Detection efficacy 1,201 of 1,201 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 with coverage up from 1,095 to 1,099 detections. 699 rules proven against real vendor lines, none noisy. Untested rules down to 622, critical untested down from 34 to 29.
+
 ## [2.1250.0] - 2026-09-06
 
 ### Fixed

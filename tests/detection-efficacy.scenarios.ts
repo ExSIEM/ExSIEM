@@ -1688,7 +1688,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1078", desc: "Failed password on a host whose banner carries a portion marking", line: "<134>Sep  6 09:00:11 aut01 sshd: Failed password for jdoe from 10.9.0.4 port 51022 ssh2 banner=//SECRET//NOFORN system=siprnet-jump01" },
   { technique: "T1078", desc: "Clearance-level mismatch denial on a JWICS terminal", line: "<134>Sep  6 09:00:12 aut01 pam: authentication failure for user mallory on JWICS terminal jwics-ws-07, clearance level mismatch" },
 
-  // ── 2.1249.0 — ESXi ransomware, and a pivot that never existed ────────
+  // ── 2.1251.0 — ESXi ransomware, and a pivot that never existed ────────
   // ESXiArgs matched nothing anywhere in the library before this release.
   { technique: "T1486", desc: "ESXiArgs encryptor writing .args beside an encrypted vmdk", line: "<134>Sep  6 12:00:01 esxi01 vmkernel: ESXiArgs encryptor wrote /vmfs/volumes/datastore1/vm01/vm01.vmdk.args and vm01.vmdk encrypted" },
   { technique: "T1486", desc: "Datastore walk encrypting every vmdk on the host", line: "<134>Sep  6 12:00:04 esxi01 shell: for f in /vmfs/volumes/*/*/*.vmdk; do ./encrypt $f; done" },
