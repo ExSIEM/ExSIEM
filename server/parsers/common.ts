@@ -1358,6 +1358,12 @@ export function _unescapeJsonString(v: string): string {
   });
 }
 
+/** Nothing word-like, dotted or hyphenated may precede a key — so `url` is not
+ *  found inside `Phishing-URL` — while a leading underscore stays allowed,
+ *  because prefixed spellings (`sender_ip`, `dst_url`) are how several vendors
+ *  name the same field. */
+const _KEY_BOUNDARY = "(?:(?<![\\w.-])|(?<=_))";
+
 /**
  * `key=value` out of a TEXT record, honouring the vendor's own quotes.
  *
@@ -1383,7 +1389,7 @@ export function _unescapeJsonString(v: string): string {
 export function _kvq(text: string, ...keys: string[]): string | undefined {
   for (const k of keys) {
     const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const m = new RegExp(`(?:\\b|_)${esc}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s,;|]+))`, "i").exec(text);
+    const m = new RegExp(`${_KEY_BOUNDARY}${esc}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s,;|]+))`, "i").exec(text);
     if (!m) continue;
     const v = m[1] ?? m[2] ?? m[3];
     if (v !== undefined && v !== "") return v;
@@ -1411,10 +1417,29 @@ export function _kvq(text: string, ...keys: string[]): string | undefined {
 export function _kvqLoose(text: string, ...keys: string[]): string | undefined {
   for (const k of keys) {
     const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const m = new RegExp(`(?:\\b|_)${esc}[=:\\s]+(?:"([^"]*)"|'([^']*)'|([^\\s,;<>|]+))`, "i").exec(text);
+    // Two guards, both of which this family needs and a `=`-only lookup does
+    // not. A bare space is a separator here, so the key can be found inside
+    // ordinary prose and then "read" whatever word follows it. The Trellix ETP
+    // record is the demonstration: `threat=Phishing-URL action=quarantined`
+    // matched the URL at the tail of `Phishing-URL`, took the space as the
+    // separator, and returned `action=quarantined` as the URL. The parser then
+    // rendered `url=action=quarantined` — a value that is not a URL, is not on
+    // the record, and reads as one.
+    //
+    //  1. _KEY_BOUNDARY: nothing word-like, dotted or hyphenated may precede
+    //     the key, so `-URL` and `xurl` are not matches. A leading underscore
+    //     stays allowed, because prefixed spellings (`sender_ip`) are how
+    //     several vendors name the same field and callers rely on it.
+    //  2. A value captured across a BARE SPACE may not itself contain `=`:
+    //     that means the scan walked past the key and landed on the next
+    //     key/value pair, which is never the value being asked for.
+    const m = new RegExp(`${_KEY_BOUNDARY}${esc}(?:\\s*[=:]\\s*|(\\s+))(?:"([^"]*)"|'([^']*)'|([^\\s,;<>|]+))`, "i").exec(text);
     if (!m) continue;
-    const v = m[1] ?? m[2] ?? m[3];
-    if (v !== undefined && v !== "") return v;
+    const bareSpace = m[1] !== undefined;
+    const v = m[2] ?? m[3] ?? m[4];
+    if (v === undefined || v === "") continue;
+    if (bareSpace && m[2] === undefined && m[3] === undefined && v.includes("=")) continue;
+    return v;
   }
   return undefined;
 }

@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1247.0] - 2026-09-06
+
+### Fixed
+
+- **A key was found inside prose and read whatever word followed it.** Trellix ETP rendered `url=action=quarantined`: `url` matched at the tail of `Phishing-URL`, the following space counted as the separator, and the next field came back as the URL — a value that is not a URL, is not on the record, and reads as one. Live on a corpus record with no mutation needed, and confirmed pre-existing rather than introduced by the recent migrations.
+- The same hazard was intrinsic to the loose-separator helper that forty-four sites were migrated onto last round, so it is now guarded there: nothing word-like, dotted or hyphenated may precede a key (a leading underscore stays allowed, since prefixed spellings like `sender_ip` are how several vendors name the same field), and a value captured across a bare space may not itself contain `=` — that means the scan walked past the key onto the next pair.
+
+The remaining three probe hits from last round were settled by inspection rather than changed: barracuda-ngfw, proofpoint-tap-syslog and the CEF `fileType` extraction all read their values correctly.
+
 ## [2.1246.0] - 2026-09-05
 
 

@@ -1975,7 +1975,7 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "threat-briefing-lists-tactics", bucket: "clean", why: "A quarterly threat report naming three ATT&CK tactic ids. The post-compromise chain rule reads three tactics in one line because that is what an EDR detection summary looks like — and it is also what a document ABOUT attacks looks like.",
     line: `<134>Sep  5 17:0{i}:02 intel0{i} threatintel report: Q{i} threat briefing covering TA0001 initial access, TA0007 discovery and TA0008 lateral movement across the sector` },
 
-  // ── 2.1244.0 — classified hosts doing ordinary things ─────────────────
+  // ── 2.1247.0 — classified hosts doing ordinary things ─────────────────
   { id: "classified-host-login-success", bucket: "clean", why: "A successful login to a SIPRNet jump host. The classified-login rule needs a FAILURE as well as the marking; people log in to these systems all day.",
     line: `<134>Sep  6 18:0{i}:00 aut0{i} sshd: Accepted publickey for jdoe from 10.9.0.{i} port 5102{i} ssh2 banner=//SECRET//NOFORN system=siprnet-jump0{i}` },
   { id: "classified-host-routine-check", bucket: "clean", why: "A health check naming a classified host. The marking alone is not an event — the rule pairs it with an authentication failure.",
