@@ -143,11 +143,23 @@ const rulesSrc = [join(SERVER, "outOfBoxRules.ts"),
 // old pattern for context) so the invariant tracks the shipped condition, not prose.
 ok(!/value:\s*"[^"]*\[0-9\]\+\.\*ports\.\*scanned\.\*version/.test(rulesSrc),
   "the un-bounded [0-9]+.*ports.*scanned.*version pattern is gone from any shipped rule value");
-ok(/\[0-9\]\{1,6\}\.\{0,40\}ports\.\{0,60\}scanned\.\{0,60\}version/.test(rulesSrc),
-  "outOfBoxRules.ts ships the bounded [0-9]{1,6}.{0,40}ports.{0,60}scanned.{0,60}version form");
+// The invariant is that the numeric run is BOUNDED and the gap after it is
+// bounded — not that it is one particular spelling. This used to pin the exact
+// 2.595.0 literal, and a later change that tightened the gap further (`.{0,40}`
+// → `[^\n]{0,12}`, to buy budget headroom) failed this line while making the
+// pattern strictly cheaper. A pin that rejects an improvement to the thing it
+// guards is measuring the wrong property, so it now reads the shape from source.
+const PORTS_ALT = /\[0-9\]\{1,\d+\}(?:\[\^\\\\n\]|\.)\{0,\d+\}ports(?:\[\^\\\\n\]|\.)\{0,\d+\}scanned(?:\[\^\\\\n\]|\.)\{0,\d+\}version/;
+ok(PORTS_ALT.test(rulesSrc),
+  "the shipped ports/scanned/version alternative is bounded at every step (no unbounded run or gap)");
 
-// ── Detection preserved: the fixed rule still matches real scan log lines ──────
-const FIXED = /(nmap.*-sV|version.*scan|service.*enum|banner.*grab.*bulk|[0-9]{1,6}.{0,40}ports.{0,60}scanned.{0,60}version)/i;
+// ── Detection preserved: the SHIPPED rule still matches real scan log lines ────
+// Extracted from source rather than copied here, so this exercises what actually
+// ships. The copy version passed while the shipped rule had changed underneath it.
+const shippedAlt = rulesSrc.match(/value:\s*"\(\?i\)\((nmap[^"]*?ports[^"]*?scanned[^"]*?version)\)"/);
+ok(!!shippedAlt, "located the shipped Service Version Enumeration pattern in source");
+const FIXED = new RegExp(
+  `(${(shippedAlt?.[1] ?? "").replace(/\\\\/g, "\\")})`, "i");
 for (const sample of [
   "Nmap scan report: 1024 ports scanned, service version detection complete",
   "1024 open ports scanned during version enumeration",

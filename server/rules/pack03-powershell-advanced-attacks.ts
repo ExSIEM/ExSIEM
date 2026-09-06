@@ -276,7 +276,7 @@ export const RULES_PACK03: SeedRule[] = [
       // avoid false-rejecting ~1,700 legit multi-anchor vendor rules, so a seeded rule
       // like this one bypassed that check — the redos-shipped-rules test now guards
       // every shipped rule against an adversarial 4 KB battery.
-      { field: "message", operator: "regex", value: "(?i)(nmap.*-sV|version.*scan|service.*enum|banner.*grab.*bulk|[0-9]{1,6}.{0,40}ports.{0,60}scanned.{0,60}version)" },
+      { field: "message", operator: "regex", value: "(?i)(nmap.*-sV|version.*scan|service.*enum|banner.*grab.*bulk|[0-9]{1,6}[^\\n]{0,12}ports[^\\n]{0,60}scanned[^\\n]{0,60}version)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "source_ip" },
     timeWindowMinutes: 10,
@@ -453,7 +453,7 @@ export const RULES_PACK03: SeedRule[] = [
       // would alert on every routine FTP file transfer — an alert flood in any
       // environment that still uses FTP. Require a bulk payload (>=100 MB) so
       // ordinary transfers stay quiet.
-      { field: "message", operator: "regex", value: "(?i)([0-9]{9,}\\s*bytes|bytes.{0,3}[0-9]{9,}|[0-9]{3,}\\s*(\\bMB|\\bGB)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)([0-9]{9,20}\\s*bytes|bytes.{0,3}[0-9]{9,20}|[0-9]{3,20}\\s*(\\bMB|\\bGB)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -509,7 +509,7 @@ export const RULES_PACK03: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(wire.{0,10}(\\btransfer|\\bapprove|\\bpayment)|\\bACH\\b|\\bSWIFT\\b|\\bbeneficiar|\\bpayee|\\bIBAN\\b|payment.{0,10}(\\bapprove|\\binitiat|\\breleas))" },
-      { field: "message", operator: "regex", value: "(?i)(\\bnew\\b|first.?time|\\bunusual|chang\\w*|amount\\s*[=:]?\\s*[0-9]{5,}|[0-9]{6,}\\.[0-9]{2}|\\bexceed|after.?hours|\\bthreshold)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bnew\\b|first.?time|\\bunusual|chang\\w*|amount\\s*[=:]?\\s*[0-9]{5,15}|[0-9]{6,15}\\.[0-9]{2}|\\bexceed|after.?hours|\\bthreshold)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

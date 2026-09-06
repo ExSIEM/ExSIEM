@@ -3796,20 +3796,64 @@ export function parseVPCFlowLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   const fields = line.split(/\s+/);
   if (fields.length < 14 || fields[0] === "version") return null;
+  // The guard used to be exactly the line above: any non-JSON line with
+  // fourteen or more whitespace-separated tokens was an AWS VPC flow log. That
+  // is most syslog. macOS unified log, Cisco ASA, Meraki, Juniper SRX and the
+  // AWS ALB access log were all claimed by this parser, and only dispatch order
+  // kept them out — a record that reached here first came back with a random
+  // token in `sourceIp`, `action: "allowed"` because field 12 was not the
+  // literal REJECT, and a timestamp built from parseInt() of whatever sat at
+  // field 10. Wrong values, confidently stated, from a parser the record has
+  // nothing to do with.
+  //
+  // The v2 flow record has a fixed grammar, so read it instead of counting
+  // words: version, 12-digit account id, eni- interface, the ACCEPT/REJECT
+  // verdict and the OK/NODATA/SKIPDATA log status. Requiring the interface id
+  // OR the version+account pair keeps the custom field orders that still lead
+  // with those three, while the verdict and status pin the tail.
+  const looksLikeFlow =
+    (/^eni-[0-9a-f]+$/i.test(fields[2] ?? "")
+      || (/^[2-9]$/.test(fields[0] ?? "") && /^\d{12}$/.test(fields[1] ?? "")))
+    // A NODATA/SKIPDATA record carries `-` for the verdict and the addresses,
+    // because nothing was captured in that window. It is still a flow record
+    // and is still claimed — but it states no verdict, so neither does this.
+    // The old code claimed it too and then reported `action: "allowed"`,
+    // because `-` is not the literal REJECT: an enforcement decision invented
+    // for an interval in which no traffic was even sampled.
+    && /^(?:ACCEPT|REJECT|-)$/.test(fields[12] ?? "")
+    && /^(?:OK|NODATA|SKIPDATA)$/.test(fields[13] ?? "");
+  if (!looksLikeFlow) return null;
 
-  const action = fields[12]; // ACCEPT or REJECT
+  const action = fields[12]; // ACCEPT, REJECT, or "-" on a NODATA record
 
   return {
     timestamp: fields[10] ? new Date(parseInt(fields[10]) * 1000) : new Date(),
     source: "vpc-flow",
-    level: action === "REJECT" ? "warn" : "info",
+    level: action === "REJECT" ? "warn" : "info",   // NODATA is not a warning
     category: "firewall",
-    message: `${action} ${fields[7]} ${fields[3]}:${fields[5]} → ${fields[4]}:${fields[6]} (${fields[8]} packets, ${fields[9]} bytes)`,
+    // AWS writes `-` for every field it has no value for, so a NODATA record
+    // rendered as "- - -:- → -:- (- packets, - bytes)" — six placeholders
+    // asserted as facts. Same convention, and same treatment, as Zeek's null
+    // token: a `-` is an absent field, not a value.
+    message: (() => {
+      const v = (x?: string) => (x && x !== "-" ? x : "");
+      const ep = (ip?: string, port?: string) =>
+        v(ip) ? `${v(ip)}${v(port) ? `:${v(port)}` : ""}` : "";
+      const src = ep(fields[3], fields[5]), dst = ep(fields[4], fields[6]);
+      const pkts = v(fields[8]), bytes = v(fields[9]);
+      return [
+        v(action) || fields[13],                       // the verdict, else OK/NODATA
+        v(fields[7]),
+        src && dst ? `${src} → ${dst}` : src || dst,
+        pkts && bytes ? `(${pkts} packets, ${bytes} bytes)` : "",
+        v(action) ? "" : `interface=${v(fields[2])}`,  // a NODATA row's only subject
+      ].filter(Boolean).join(" ");
+    })(),
     sourceIp: safeIp(fields[3]),
     destinationIp: safeIp(fields[4]),
     port: safePort(fields[6]),
     protocol: safeProto(fields[7] === "6" ? "tcp" : fields[7] === "17" ? "udp" : fields[7]),
-    action: action === "REJECT" ? "blocked" : "allowed",
+    action: action === "REJECT" ? "blocked" : action === "ACCEPT" ? "allowed" : undefined,
     rawLine: line,
     parserUsed: "vpcflow",
   };

@@ -143,6 +143,69 @@ const totalMs = Date.now() - t0;
 for (const r of rejected) console.log(`     ✗ would be disabled: ${r}`);
 ok(rejected.length === 0,
   `all ${probed} shipped patterns pass the budget — ZERO vendor rules disabled (got ${rejected.length})`);
+
+// ── 3b. …and they pass with HEADROOM, not on this machine's luck ───────────────
+// §2b said it in 2026 and applied it to exactly one rule: "Corpus sweep (§3) only
+// proves 'under budget HERE'". §3 above is that sweep, and it stayed pass/fail —
+// so the guarantee it gives is "green on the CI runner", which is the weakest
+// possible reading of a MEASURED limit.
+//
+// It recurred, in five rules at once. On a production host (8 workers each
+// compiling ~1,700 rules while seeding 3,819 rules and 156 playbooks, GC charged
+// to whichever probe window is open) these were all condemned at boot:
+//
+//     Healthcare PHI Database Access Anomaly       6.41ms  26% of budget
+//     FTP Exfiltration to Unknown Server           6.41ms  26%
+//     Source Code Repository IP Theft              5.84ms  23%
+//     Unusual Wire Transfer Approval               4.81ms  19%
+//     PCI DSS Cardholder Data Environment         (shares the PHI pattern)
+//
+// while everything at or below 10% survived the same boot. PCI DSS, HIPAA PHI,
+// exfiltration and insider-IP-theft detections went silently dead, and CI was
+// green throughout, because CI is idle and fast.
+//
+// So the corpus is held to the same 5x standard §2b already demands of one rule.
+// The threshold sits inside the gap the reporting host measured — above the 10%
+// that survived, below the 19% that did not — and the post-fix corpus maximum is
+// ~4%, so a legitimate pattern clears it by 4x and a host several times slower
+// than CI still compiles every shipped rule.
+//
+// Cost is measured as the MINIMUM of independent trials: GC pauses and
+// descheduling only ever ADD to a sample, so the minimum is the best estimator of
+// a pattern's true cost. A single sample ranks noise. (Measured directly: one-shot
+// sampling put four different patterns in "worst" place across four consecutive
+// runs of the same corpus, three of which are provably cheap.)
+const HEADROOM_FRACTION = 0.16;
+const HEADROOM_MS = REDOS_PROBE_BUDGET_MS * HEADROOM_FRACTION;
+const HEADROOM_TRIALS = 3;
+console.log(`\nEvery shipped pattern clears the budget with margin (< ${HEADROOM_MS.toFixed(1)}ms, ${(HEADROOM_FRACTION * 100).toFixed(0)}% of ${REDOS_PROBE_BUDGET_MS}ms):`);
+{
+  const costs: Array<{ ms: number; pat: string }> = [];
+  for (const p of corpus) {
+    const cleaned = p.replace(/^\(\?[imsx]+\)/i, "");
+    if (!isSafeRegexShape(cleaned)) continue;
+    let re: RegExp;
+    try { re = new RegExp(cleaned, "i"); } catch { continue; }
+    let minCpu = Infinity;
+    for (let t = 0; t < HEADROOM_TRIALS; t++) {
+      const c0 = process.cpuUsage();
+      withinExecutionBudget(re, `${cleaned}|headroom-${t}`); // suffix busts the probe cache
+      const c1 = process.cpuUsage(c0);
+      minCpu = Math.min(minCpu, (c1.user + c1.system) / 1000);
+    }
+    costs.push({ ms: minCpu, pat: cleaned });
+  }
+  costs.sort((a, b) => b.ms - a.ms);
+  const over = costs.filter((c) => c.ms >= HEADROOM_MS);
+  for (const c of over) {
+    console.log(`     ✗ ${c.ms.toFixed(2)}ms (${((c.ms / REDOS_PROBE_BUDGET_MS) * 100).toFixed(0)}% of budget): ${c.pat.slice(0, 90)}`);
+  }
+  const worst = costs[0];
+  ok(over.length === 0,
+    `no shipped pattern is within ${(HEADROOM_FRACTION * 100).toFixed(0)}% of the budget — worst is ` +
+    `${worst ? `${worst.ms.toFixed(2)}ms (${((worst.ms / REDOS_PROBE_BUDGET_MS) * 100).toFixed(0)}%)` : "n/a"}, ` +
+    `${over.length} over the line`);
+}
 // The whole point of doing this at compile time: it must be cheap enough to run on every
 // rule refresh (120s) — and each distinct pattern is cached after the first measurement.
 ok(totalMs < 20_000, `probing the entire corpus took ${totalMs}ms, once, then cached (refresh interval is 120s)`);

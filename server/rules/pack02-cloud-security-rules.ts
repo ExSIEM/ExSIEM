@@ -969,7 +969,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     ruleType: "threshold",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bpatient|\\bphi\\b|\\behr\\b|\\bemr\\b|medical.?record|\\bdiagnos|\\bicd10?\\b|epic\\b|\\bcerner|\\bmeditech)" },
-      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,}\\s*(\\brows|\\brecords))" },
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,12}|limit\\s+[0-9]{4,12}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,12}\\s*(\\brows|\\brecords))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -985,7 +985,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     ruleType: "threshold",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bcardholder|\\bpan\\b|\\bcvv2?\\b|card.?number|credit.?card|payment.?card|\\bpci\\b|\\bcde\\b)" },
-      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,}\\s*(\\brows|\\brecords))" },
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,12}|limit\\s+[0-9]{4,12}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,12}\\s*(\\brows|\\brecords))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 15,
