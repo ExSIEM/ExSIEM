@@ -1681,7 +1681,16 @@ export const RULES_PACK13: SeedRule[] = [
       // a country, and a bare match on it would fire on every travel-approval
       // and sanctions-screening log in the estate. Here it is safe because it
       // is anchored to a file extension.
-      { field: "message", operator: "regex", value: "(?i)(mass[\\s_-]?file[\\s_-]?(rename|encrypt)|files[\\s_-]?renamed[^\\n]{0,60}\\.(locked|encrypted|crypt\\w{0,8})|\\bCOLDDRAW\\b|\\.(ryuk|conti|lockbit|revil|darkside|hive|locky|wncry|cerber|phobos|makop|akira|basta|royal|rhysida|cactus|cuba)\\b[^\\n]{0,40}(extension|encrypt|renam)|(extension|encrypt|renam)\\w{0,4}[^\\n]{0,40}\\.(ryuk|conti|lockbit|revil|darkside|hive|akira|basta|cuba)\\b)" },
+      // THE NAMED-FAMILY LANE. Two generic branches were removed — `mass file
+      // rename/encrypt`, and `files renamed ... .locked|.encrypted` — because
+      // they are the job of 'Ransomware File Extension Mass Rename', which counts
+      // twenty of them before firing. That is the right shape for a generic
+      // extension, since `.enc` and `.locked` have innocent uses one at a time;
+      // it is the wrong shape for `.lockbit`, where seeing it ONCE is the alert.
+      // Carrying both shapes in both rules meant one incident raised two
+      // criticals: probed on `412 files renamed to .locked extension`, both
+      // matched. Each rule now owns one shape.
+      { field: "message", operator: "regex", value: "(?i)(\\bCOLDDRAW\\b|\\.(ryuk|conti|lockbit|revil|darkside|hive|locky|wncry|cerber|phobos|makop|akira|basta|royal|rhysida|cactus|cuba)\\b[^\\n]{0,40}(extension|encrypt|renam)|(extension|encrypt|renam)\\w{0,4}[^\\n]{0,40}\\.(ryuk|conti|lockbit|revil|darkside|hive|akira|basta|cuba)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

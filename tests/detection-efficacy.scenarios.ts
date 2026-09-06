@@ -1687,4 +1687,13 @@ export const SCENARIOS: Scenario[] = [
   // brute-force alerts an ordinary workstation failure raises.
   { technique: "T1078", desc: "Failed password on a host whose banner carries a portion marking", line: "<134>Sep  6 09:00:11 aut01 sshd: Failed password for jdoe from 10.9.0.4 port 51022 ssh2 banner=//SECRET//NOFORN system=siprnet-jump01" },
   { technique: "T1078", desc: "Clearance-level mismatch denial on a JWICS terminal", line: "<134>Sep  6 09:00:12 aut01 pam: authentication failure for user mallory on JWICS terminal jwics-ws-07, clearance level mismatch" },
+
+  // ── 2.1249.0 — ESXi ransomware, and a pivot that never existed ────────
+  // ESXiArgs matched nothing anywhere in the library before this release.
+  { technique: "T1486", desc: "ESXiArgs encryptor writing .args beside an encrypted vmdk", line: "<134>Sep  6 12:00:01 esxi01 vmkernel: ESXiArgs encryptor wrote /vmfs/volumes/datastore1/vm01/vm01.vmdk.args and vm01.vmdk encrypted" },
+  { technique: "T1486", desc: "Datastore walk encrypting every vmdk on the host", line: "<134>Sep  6 12:00:04 esxi01 shell: for f in /vmfs/volumes/*/*/*.vmdk; do ./encrypt $f; done" },
+  { technique: "T1489", desc: "Forced kill across 41 VMs before encryption", line: "<134>Sep  6 12:00:02 esxi01 shell: esxcli vm process kill --type=force --world-id=2098311 executed for 41 VMs by root" },
+  { technique: "T1489", desc: "Powering off every registered VM on an ESXi host", line: "<134>Sep  6 12:00:03 esxi01 shell: vim-cmd vmsvc/power.off 12 issued for all registered virtual machines" },
+  { technique: "T1486", desc: "Play ransomware extension appended to a shared file", line: "<134>Sep  6 12:00:11 fs01 sysmon: FileCreate TargetFilename: D:\\share\\finance\\Q4.xlsx.play" },
+  { technique: "T1486", desc: "PlayCrypt dropping its ransom note", line: "<134>Sep  6 12:00:12 fs01 sysmon: FileCreate TargetFilename: D:\\share\\ReadMe.txt by PlayCrypt process" },
 ];

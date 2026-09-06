@@ -456,34 +456,39 @@ export const RULES_PACK02: SeedRule[] = [
       // ransomware alert. The extension must now end a filename, and the
       // generic ones (.locked, .encrypted, .enc) need the rename verb or a
       // file count beside them. The family list is current through 2026.
-      { field: "message", operator: "regex", value: "(?i)(\\.(\\blocky|\\bwncry|\\bwannacry|\\bcerber|\\bzepto|\\bryuk|\\blockbit|\\bconti|\\bblackcat|\\balphv|\\bakira|\\bbasta|\\bphobos|\\bdjvu|\\bmakop|\\bmedusa|\\broyal|\\brhysida|\\b8base|\\bcactus)\\b|(\\brename|\\brenamed|encrypt(ed|ing)?|mass[\\s_-]?rename)[^\\n]{0,80}\\.(\\blocked|\\bencrypted|\\bcrypted|\\bcrypt|\\benc|\\bvault|\\bransom|\\bonion|\\bpay)\\b|\\.(\\blocked|\\bencrypted|\\bcrypted|\\bransom)\\b[^\\n]{0,80}(\\d{2,}\\s*(files?|objects?)|mass[\\s_-]?rename|extension[\\s_-]?change))" },
+      // THE VOLUME LANE. The named-family extension list was removed from here
+      // and left to 'Ransomware File Extension Mass Change', which matches those
+      // names at threshold 1 — seeing `.lockbit` once is enough and does not need
+      // twenty of them. Carrying the same list in both meant one incident raised
+      // two criticals; probed on `412 files renamed to .locked extension`, both
+      // matched. What is left here is the shape that genuinely needs counting: a
+      // rename to a GENERIC encrypted extension, which is only evidence in bulk
+      // because `.enc` and `.locked` have innocent uses one at a time.
+      //
+      // TWO SHAPES ADDED, and they are here because parking 'Recursive Directory
+      // Encryption Pattern' showed they had no real detector. That rule matched
+      // every file event and could never fire, so the efficacy suite counted two
+      // ransomware scenarios as covered when nothing would have alerted on them.
+      //
+      // A document extension followed by a SECOND RANDOM one —
+      // `invoice.xlsx.a7f3` — is the per-victim extension many families append.
+      // The second extension must contain a DIGIT, which is what separates a
+      // generated suffix from `report.pdf.bak`, `app.txt.gz` and, importantly,
+      // from `report.xlsx.lockbit`: a NAMED family belongs to the single-event
+      // lane, and a first draft without the digit put it in both again.
+      //
+      // A rename performed by a binary NAMED for what it does — locker.exe,
+      // cryptor.exe — is the other. `explorer.exe` renaming a file is not.
+      { field: "message", operator: "regex", value: "(?i)((\\brename|\\brenamed|encrypt(ed|ing)?|mass[\\s_-]?rename)[^\\n]{0,80}\\.(\\blocked|\\bencrypted|\\bcrypted|\\bcrypt|\\benc|\\bvault|\\bransom|\\bonion|\\bpay)\\b|\\.(\\blocked|\\bencrypted|\\bcrypted|\\bransom)\\b[^\\n]{0,80}(\\d{2,}\\s*(files?|objects?)|mass[\\s_-]?rename|extension[\\s_-]?change)|\\.(xlsx?|docx?|pptx?|pdf|jpe?g|png|csv|txt|zip)\\.[a-z]{0,6}\\d[a-z0-9]{1,8}\\b|(renam|encrypt)\\w{0,4}[^\\n]{0,40}\\b\\w{0,12}(lock|crypt|ransom)\\w{0,6}\\.exe\\b)" },
     ],
-    ruleLogic: { threshold: 20, groupBy: "host" },
+    // `groupBy: "host"` removed: security_logs has no hostname column, so every
+    // event landed in one bucket and the grouping was decorative. Counting
+    // tenant-wide is what it was already doing; saying so is the honest version.
+    ruleLogic: { threshold: 20 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Impact",
     alertTitle: "Ransomware File Encryption Activity Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
-  {
-    name: "Ransomware Ransom Note Created",
-    description: "Detects creation of files with typical ransomware ransom note names across multiple directories.",
-    ruleType: "threshold",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(HOW[_ -]?TO[_ -]?DECRYPT|READ[_ -]?ME[^\\n]{0,20}DECRYPT|README[^\\n]{0,20}DECRYPT|RESTORE[^\\n]{0,20}FILES[^\\n]{0,12}\\.(txt|html|hta)|RECOVER[^\\n]{0,20}FILES[^\\n]{0,12}\\.(txt|html|hta)|YOUR[_ -]?FILES[^\\n]{0,24}ENCRYPTED|DECRYPT[_ -]?INSTRUCTIONS?|_HELP_DECRYPT_|READ_ME[^\\n]{0,12}RANSOM|(recover|decrypt)[^\\n]{0,24}files[^\\n]{0,24}bitcoin|pay[^\\n]{0,16}ransom[^\\n]{0,16}bitcoin)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "host" },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Note Files Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
   },

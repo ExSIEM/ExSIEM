@@ -538,7 +538,14 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects Play ransomware indicators targeting Exchange servers and using custom exfiltration tools.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(play.*ransomware.*detect|\\.play.*file.*extension|play.*ransomware.*exchange|play.*ransomware.*indicator|PlayCrypt.*ransomware|play.*group.*exfil.*tool)" },
+      // `play.*ransomware.*detect` and `.play.*file.*extension` waited for a
+      // sentence; an endpoint agent writes a path. This reads what Play actually
+      // leaves behind: the `.play` extension in a file event, the PlayCrypt name,
+      // and Grixba, the group's own information stealer. `.play` is required to
+      // sit beside file-event or encryption vocabulary so that `summer.playlist`
+      // — where the word boundary after "play" already fails — and any prose
+      // about a playbook stay out.
+      { field: "message", operator: "regex", value: "(?i)(PlayCrypt|\\bGrixba\\b|Play[\\s_-]?ransomware|\\.play\\b[^\\n]{0,40}(encrypt|renam|extension|ransom)|(encrypt|renam|extension|TargetFilename|FileCreate)[^\\n]{0,60}\\.play\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -585,21 +592,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "Pre-Ransomware Deployment Reconnaissance",
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1490"],
-  },
-  {
-    name: "Mass File Encryption in Progress",
-    description: "Detects ongoing mass file encryption activity indicative of ransomware execution in progress.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass.*file.*encrypt|rapid.*file.*extension.*change|bulk.*file.*rename.*encrypt|ransomware.*file.*encrypt.*in.*progress|mass.*\\.enc.*extension|rapid.*file.*modify.*bulk.*encrypt)" },
-    ],
-    ruleLogic: { threshold: 100 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Ransomware",
-    alertTitle: "Mass File Encryption In Progress - Ransomware",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
   },
 
   // ── Email Security Advanced ───────────────────────────────────────────────────
@@ -688,21 +680,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "CRITICAL: Business Data Destruction Initiated",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1485"],
-  },
-  {
-    name: "Ransomware Deployment Kill Switch",
-    description: "Detects rapid combination of shadow copy deletion, network share encryption, and ransom note creation.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*delete.*shadows.*AND.*encrypt|shadow.*copy.*delete.*AND.*ransom.*note|backup.*delete.*AND.*mass.*encrypt|ransom.*note.*create.*AND.*share.*encrypt|wbadmin.*delete.*AND.*mass.*file.*change)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 15,
-    outputSeverity: "critical",
-    outputCategory: "Ransomware",
-    alertTitle: "CRITICAL: Ransomware Kill Switch Sequence Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1490", "T1486"],
   },
 
   // ── SOAR Playbook Trigger Rules ────────────────────────────────────────────────
@@ -982,7 +959,24 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects ransomware targeting VMware vSphere and ESXi hypervisors for mass VM encryption.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ESXi.*ransomware|vSphere.*encrypt.*VMs|ESXiArgs.*ransomware|vmware.*ESXi.*mass.*encrypt|ESXi.*vmdk.*encrypt.*ransomware|esxcli.*shutdown.*vm.*bulk.*ransomware)" },
+      // WHAT THIS REPLACED. Six prose chains — `ESXi.*ransomware`,
+      // `vmware.*ESXi.*mass.*encrypt`, `esxcli.*shutdown.*vm.*bulk.*ransomware`
+      // — each waiting for vmkernel or an ESXi shell to narrate a ransomware
+      // campaign in English. Probed against four real ESXiArgs-shaped lines, it
+      // matched NONE of them, and neither did anything else in the library:
+      // one of the most damaging ransomware campaigns of recent years was
+      // entirely undetected.
+      //
+      // The replacement reads the artefacts. `.args` beside a `.vmdk` is the
+      // ESXiArgs encryptor's own file; `/vmfs/volumes` with encryption is the
+      // datastore being walked; the campaign names are unambiguous on their own.
+      //
+      // The two shell commands are NOT unambiguous, and that is why they carry a
+      // qualifier. `vim-cmd vmsvc/power.off` on one VM and `esxcli vm process
+      // kill --type=soft` on a hung guest are what an administrator does on a
+      // Tuesday; the attack is doing it to ALL of them, so the branch requires
+      // "all", "every", or a two-digit VM count beside the command.
+      { field: "message", operator: "regex", value: "(?i)(ESXiArgs|Cheerscrypt|/vmfs/volumes/[^\\n]{0,70}(encrypt|\\.args\\b)|\\.vmdk[^\\n]{0,40}(encrypt|\\.args\\b)|encrypt\\w{0,4}[^\\n]{0,40}\\.vmdk\\b|(esxcli[^\\n]{0,40}vm[\\s_-]?process[\\s_-]?kill|vim-cmd[^\\n]{0,20}vmsvc/power\\.off)[^\\n]{0,60}(\\ball\\b|\\bevery\\b|\\d{2,}[^\\n]{0,12}(VM|virtual))|(ESXi|vSphere)[^\\n]{0,40}ransomware)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

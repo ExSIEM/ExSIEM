@@ -349,21 +349,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1530"],
   },
-  {
-    name: "Ransomware Targeting Hospital",
-    description: "Detects ransomware patterns specifically targeting healthcare systems",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hospital.*ransomware|healthcare.*encrypt.*attack|EHR.*ransomware|ryuk.*hospital|hive.*healthcare|BlackCat.*hospital|clinical.*system.*encrypt|patient.*care.*ransomware|health.*system.*ransom)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Attack on Healthcare System",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
 
   // ── Batch 98: Telecommunications Threats ──────────────────────────────────────
 

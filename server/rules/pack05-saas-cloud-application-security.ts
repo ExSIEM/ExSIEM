@@ -1291,7 +1291,22 @@ export const RULES_PACK05: SeedRule[] = [
       // project file.
       { field: "message", operator: "regex", value: "(?i)((HOW[\\s_-]?TO[\\s_-]?(DECRYPT|BACK[\\s_]?FILES|RESTORE)|RESTORE[\\s_-]?(MY[\\s_-]?)?FILES|RECOVER[\\s_-]?(MY[\\s_-]?)?FILES|DECRYPT[\\s_-]?(MY[\\s_-]?)?FILES|YOUR[\\s_-]?FILES[\\s_-]?ARE[\\s_-]?ENCRYPTED|HELP[\\s_-]?DECRYPT|_readme|#Recovery|readme[\\s_-]?for[\\s_-]?decrypt)[^\\n]{0,24}\\.(txt|hta|html?|rtf)|\\.onion[^\\n]{0,120}(decrypt|ransom|\\bpay\\b|bitcoin|recover)|ransom[\\s_-]?note[^\\n]{0,40}(creat|drop|written|detect))" },
     ],
-    ruleLogic: { threshold: 5, groupBy: "host", uniqueField: "file_path" },
+    // BOTH PIVOTS WERE INERT, and between them they made this rule impossible.
+    // `uniqueField: "file_path"` counts DISTINCT values, and the distinct set is
+    // built from resolved values with the empties dropped — no parser in the tree
+    // populates file_path, so the set was empty, the count was 0, and a threshold
+    // of 5 could never be met. `groupBy: "host"` fails differently: security_logs
+    // has no hostname column, so every event landed in one shared bucket. The rule
+    // read as enabled and PROVEN throughout, because PROVEN on a threshold rule
+    // means its PATTERN matched a real attack line — the window is not simulated
+    // there. `npm run rules:pivots` now looks for exactly this.
+    //
+    // Counting EVENTS tenant-wide is what the engine can actually do here, and it
+    // is enough: the pattern is specific ransom-note wording, not file activity in
+    // general, so five of them inside ten minutes is an incident wherever they
+    // land. Restoring the per-host, per-path precision needs a hostname column and
+    // a file_path the parsers populate — a schema change, not a rule edit.
+    ruleLogic: { threshold: 5 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Impact",
@@ -1318,6 +1333,21 @@ export const RULES_PACK05: SeedRule[] = [
       { field: "message", operator: "regex", value: "(?i)((Event[\\s_]?ID|EventCode)[\\s:=]{1,3}11\\b|\\bFileCreate\\b|file[\\s_-]?(creat|written|writ|renam|modif|overwrit|delet)\\w{0,4}\\b|\\bIRP_MJ_(WRITE|SET_INFORMATION)\\b|CreateFile[^\\n]{0,40}(GENERIC_WRITE|FILE_WRITE_DATA)|\\b(NtWriteFile|ZwWriteFile|MoveFileEx|SetRenameInformationFile)\\b)" },
     ],
     ruleLogic: { threshold: 200, groupBy: "process_name", uniqueField: "file_path" },
+    // PARKED, because neither of its pivots exists and its condition matches
+    // every file event there is. The pattern is deliberately broad — FileCreate,
+    // NtWriteFile, IRP_MJ_WRITE, "file renamed" — and ALL of the precision lives
+    // in `200 distinct file_paths from one process_name`. Neither field resolves:
+    // no parser populates file_path, and security_logs has no process column, so
+    // the distinct count is an empty set and the group key is "" for every event.
+    //
+    // Today that makes it inert, which is why it never showed up as noise. The
+    // reason to park it rather than leave it is that the two failure modes are
+    // one edit apart: drop the unresolvable uniqueField to "fix" it and the rule
+    // becomes 200 file events tenant-wide, which every busy fileserver produces
+    // hourly — a CRITICAL noise cannon. It stays off until a file_path the
+    // parsers populate and a process column exist to make its counting real.
+    // `npm run rules:pivots` is what found it.
+    isEnabled: false,
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Impact",

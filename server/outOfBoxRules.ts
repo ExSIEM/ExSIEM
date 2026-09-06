@@ -2015,6 +2015,40 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "M&A Due Diligence Data Exfiltration": "Bulk File Download / Data Staging",
   "Unreleased Content Data Theft": "Bulk File Download / Data Staging",
 
+  // THE WORD "AND" WAS IN THE REGEX. Every branch read like
+  // `vssadmin.*delete.*shadows.*AND.*encrypt` — the author wanted a conjunction
+  // and wrote the English word inside the pattern, where it is a literal. The
+  // rule therefore required a log line containing the letters A-N-D between the
+  // two halves, which nothing writes. What it was reaching for is a two-stage
+  // correlation (shadow deletion, then encryption) that the engine cannot
+  // express at all: conditions are ANDed against ONE event. Shadow-copy deletion
+  // is covered on its own — probed, `vssadmin delete shadows /all /quiet` raises
+  // 'Shadow Copy Deletion' and 'Ransomware Pre-Deployment Reconnaissance'.
+  "Ransomware Deployment Kill Switch": "Shadow Copy Deletion",
+
+  // Prose over a mechanism two better rules already own. `mass.*file.*encrypt`
+  // and `rapid.*file.*extension.*change` waited for an English summary, and its
+  // threshold of 100 carried no groupBy at all, so it counted tenant-wide. The
+  // survivor counts 20 renames per host against a real encrypted-extension list.
+  "Mass File Encryption in Progress": "Ransomware File Extension Mass Rename",
+
+  // A LOG LINE DOES NOT KNOW IT IS IN A HOSPITAL. `hospital.*ransomware`,
+  // `patient.*care.*ransomware` — the sector is context the operator already has
+  // (it is their own network), not something an endpoint agent writes. The
+  // ransomware itself is what is observable, and the library detects it: this
+  // maps to the general indicator rule, which fires on the same evidence without
+  // asking the log to name the industry.
+  "Ransomware Targeting Hospital": "Ransomware Indicator",
+
+  // Near-identical to the rule it maps to, in name and in pattern: both matched
+  // HOW_TO_DECRYPT / RESTORE_FILES / YOUR FILES ARE ENCRYPTED wording at critical
+  // severity, and a probe on a single `HOW_TO_DECRYPT.txt` creation showed both
+  // matching. The survivor carries the richer pattern — `_readme`, `#Recovery`,
+  // and a `.onion` address beside decrypt/ransom/bitcoin wording — and its own
+  // inert pivots have been removed in this release, so it is the one that can
+  // actually count.
+  "Ransomware Ransom Note Created": "Ransomware Note File Dropped",
+
   // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
   // survivor is the best-built of them: two ANDed conditions, cloud-agnostic
   // (it catches an Azure NSG "any source" rule the AWS-specific ones miss), and

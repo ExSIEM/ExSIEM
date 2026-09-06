@@ -18020,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 620;
+  const CEILING = 615;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18957,6 +18957,155 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ] as const) {
     ok(oob.includes(`"${name}": "${to}"`),
       `866: '${name}' is retired to the rule that covers what is actually observable`);
+  }
+}
+
+// ── 867. A threshold rule's PIVOT has to exist ─────────────────────────────
+{
+  // Three separate releases found one of these by accident — a `url` pivot on a
+  // phishing-campaign rule, then `file_path` on two critical ransomware rules —
+  // so this release went looking for the rest and found thirty.
+  //
+  // A threshold rule counts inside a group. `groupBy` picks the bucket and
+  // `uniqueField`, when present, counts DISTINCT values instead of events. Both
+  // resolve through resolveGroupKey, which returns "" for a field nothing
+  // populates, and the two failures are different:
+  //
+  //   uniqueField that never resolves → the distinct set is built with the
+  //   empties dropped, so it is EMPTY, the count is 0, and the rule CANNOT FIRE.
+  //
+  //   groupBy that never resolves → every event shares one bucket, so unrelated
+  //   activity is counted together and the alert names a scope that never
+  //   existed.
+  //
+  // Nothing else catches it. The rule compiles, seeds, reads as enabled, and the
+  // verification ledger can still call it PROVEN — because PROVEN on a threshold
+  // rule means its PATTERN matched a real attack line, and the window is not
+  // simulated there. `npm run rules:pivots` resolves every pivot against every
+  // line in both corpora and ratchets the backlog.
+  const pkg = read("package.json");
+  ok(/"rules:pivots"\s*:/.test(pkg),
+    "867: package.json exposes `rules:pivots`, so the pivot audit is part of the release procedure");
+  const tool = read("tools/rule-pivot-audit.mjs");
+  ok(/process\.exit\(1\)/.test(tool), "867: the audit fails the build rather than printing a list");
+  ok(/CEILING/.test(tool) && /did not grow/.test(tool),
+    "867: …as a ratchet, because most of the backlog needs a parser or a schema column, not a rule edit");
+  ok(/inert\.length < CEILING - 3/.test(tool),
+    "867: …and the ceiling is kept honest, so one left far above the real number stops ratcheting");
+  // The audit must resolve pivots against REAL parsed events, not a hand-written
+  // list of field names. A list would have said `port` was fine.
+  ok(/parseLogLine/.test(tool) && /resolveGroupKey/.test(tool),
+    "867: …and it answers by resolving each field on parsed corpus events, not by grading spelling");
+
+  // THE ROOT CAUSE, fixed rather than worked around. resolveEntryField consulted
+  // SECURITY_LOG_COLUMN_MAP — the six fields a groupBy may narrow in SQL — and
+  // treated that as the list of columns an event carries. security_logs also has
+  // port, protocol and action. `Port Scan - Single Source Hitting Many
+  // Destination Ports` counts uniqueField "port" and was counting an empty set.
+  const pipe = read("server/realtimePipeline.ts");
+  ok(/ENTRY_SCALAR_FIELDS/.test(pipe) && /"port", "protocol", "action"/.test(pipe),
+    "867: the resolver reads the real scalar columns that are not in the SQL narrowing map");
+  {
+    const rp: any = await import("../server/realtimePipeline");
+    const { parseLogLine } = await import("../server/logParsers");
+    const line = "<134>Sep  6 12:00:01 fw01 kernel: ACCEPT IN=eth0 SRC=10.0.0.11 DST=203.0.113.44 PROTO=TCP DPT=443";
+    const p: any = parseLogLine(line);
+    const ev: any = { ...p, tenantId: "default", rawPayload: { raw: line } };
+    // Asserted through the resolver itself: port arrives as the NUMBER 443, and
+    // every tier below this one goes through a string compare, so the coercion is
+    // the fix. A source-text check would pass on a version that forgot String().
+    ok(rp.resolveGroupKey(ev, "port") === "443",
+      `867: …so a port-scan rule can count distinct ports  [got ${JSON.stringify(rp.resolveGroupKey(ev, "port"))}]`);
+    ok(rp.resolveGroupKey(ev, "sourceIp") === "10.0.0.11",
+      "867: …and the fields that already worked still do");
+  }
+
+  // ── The ransomware cluster ──────────────────────────────────────────────
+  const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const lenses: { name: string; pos: RegExp[]; neg: RegExp[] }[] = [];
+  for (const f of files) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = nocomments(read(f));
+    for (const m of src.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = src.lastIndexOf("{", m.index!);
+      if (start < 0) continue;
+      const nextName = src.indexOf('name: "', m.index! + 5);
+      const blk = src.slice(start, nextName < 0 ? src.length : nextName);
+      if (/isEnabled:\s*false/.test(blk)) continue;
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of blk.matchAll(/field: "message", operator: "(not_)?regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] ? neg : pos).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate owns anything that will not compile */ }
+      }
+      if (pos.length) lenses.push({ name: JSON.parse('"' + m[1] + '"') as string, pos, neg });
+    }
+  }
+  ok(lenses.length > 500, `867: the rule library was actually read  [${lenses.length} rules]`);
+  const firesOn = (line: string) =>
+    lenses.filter((l) => l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line))).map((l) => l.name);
+
+  // ESXiArgs — one of the most damaging ransomware campaigns of recent years —
+  // matched NOTHING in the library. All four of these did.
+  const ESXI = "vSphere/ESXi Ransomware Targeting";
+  for (const [line, why] of [
+    ["ESXiArgs encryptor wrote /vmfs/volumes/datastore1/vm01/vm01.vmdk.args and vm01.vmdk encrypted", "the ESXiArgs encryptor and its .args file"],
+    ["for f in /vmfs/volumes/*/*/*.vmdk; do ./encrypt $f; done", "a datastore walk encrypting every vmdk"],
+    ["esxcli vm process kill --type=force --world-id=2098311 executed for 41 VMs by root", "a forced kill across 41 VMs"],
+    ["vim-cmd vmsvc/power.off 12 issued for all registered virtual machines", "powering off ALL registered VMs"],
+  ] as const) {
+    ok(firesOn(line).includes(ESXI), `867: ESXi ransomware fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+  // …and not on the same commands doing their ordinary job. This is why those two
+  // branches carry an "all / every / NN VMs" qualifier instead of standing alone.
+  for (const [line, why] of [
+    ["vim-cmd vmsvc/power.off 12 issued for maintenance window on vm01", "powering off ONE VM for maintenance"],
+    ["esxcli vm process kill --type=soft --world-id=2098311 for hung guest vm07", "a soft kill of one hung guest"],
+    ["scheduled snapshot consolidation completed for vm01.vmdk, no errors", "snapshot consolidation"],
+  ] as const) {
+    ok(!firesOn(line).includes(ESXI), `867: …and not on ${why}  [${firesOn(line).join(", ") || "silent"}]`);
+  }
+
+  const PLAY = "Play Ransomware Indicators";
+  ok(firesOn("FileCreate TargetFilename: D:\\share\\finance\\Q4.xlsx.play").includes(PLAY),
+    "867: Play ransomware fires on its own file extension in a file event");
+  ok(firesOn("FileCreate TargetFilename: D:\\share\\ReadMe.txt by PlayCrypt process").includes(PLAY),
+    "867: …and on the PlayCrypt name");
+  ok(!firesOn("FileCreate TargetFilename: D:\\media\\summer.playlist").includes(PLAY),
+    "867: …and not on a playlist");
+
+  // One incident, one alert. Each extension rule owns ONE shape: a named family
+  // at threshold 1, or a generic encrypted extension in bulk.
+  const FAMILY = "Ransomware File Extension Mass Change", VOLUME = "Ransomware File Extension Mass Rename";
+  const generic = firesOn("412 files renamed to .locked extension on host fs01 in 3 minutes")
+    .filter((n) => n === FAMILY || n === VOLUME);
+  ok(generic.length === 1 && generic[0] === VOLUME,
+    `867: a bulk rename to a GENERIC extension raises the volume lane only  [${generic.join(" + ") || "NOTHING"}]`);
+  const family = firesOn("FileCreate TargetFilename: D:\\share\\report.xlsx.lockbit encrypted")
+    .filter((n) => n === FAMILY || n === VOLUME);
+  ok(family.length === 1 && family[0] === FAMILY,
+    `867: …and a NAMED family extension raises the single-event lane only  [${family.join(" + ") || "NOTHING"}]`);
+
+  // The ransom-note rule's two pivots are gone, so its threshold can be reached.
+  {
+    const p5 = nocomments(read("server/rules/pack05-saas-cloud-application-security.ts"));
+    const at = p5.indexOf('name: "Ransomware Note File Dropped"');
+    ok(at > 0, "867: the ransom-note rule is still shipped");
+    const logic = /ruleLogic: \{([^}]*)\}/.exec(p5.slice(at, p5.indexOf('name: "', at + 8)))?.[1] ?? "";
+    ok(!/uniqueField|groupBy/.test(logic),
+      `867: …and no longer pivots on fields nothing populates, so five ransom notes can actually reach its threshold  [${logic.trim()}]`);
+  }
+  // Retirements, including the one that had the word AND inside a regex.
+  const oob = read("server/outOfBoxRules.ts");
+  for (const [name, to] of [
+    ["Ransomware Deployment Kill Switch", "Shadow Copy Deletion"],
+    ["Mass File Encryption in Progress", "Ransomware File Extension Mass Rename"],
+    ["Ransomware Targeting Hospital", "Ransomware Indicator"],
+    ["Ransomware Ransom Note Created", "Ransomware Note File Dropped"],
+  ] as const) {
+    ok(oob.includes(`"${name}": "${to}"`), `867: '${name}' is retired to a rule that can actually fire`);
   }
 }
 

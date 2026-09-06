@@ -1881,12 +1881,38 @@ function resolveFromLabels(np: any, field: string, mapped: string): string {
 // tenant-wide. Ordering is most-authoritative-first, so a vendor label can never
 // shadow a first-class value — an attacker who gets `user=spoofed` into a log line
 // must not be able to redirect the grouping of a real `user` column.
+// Real security_logs columns that are NOT in SECURITY_LOG_COLUMN_MAP. That map
+// governs the SQL narrowing, which needs a safe raw identifier; this set governs
+// in-memory resolution, which only needs the value. Kept explicit rather than
+// reading arbitrary entry keys: a pivot must name a parsed column, never a
+// vendor-controlled surface that happens to share a name.
+const ENTRY_SCALAR_FIELDS = new Set(["port", "protocol", "action"]);
+
 function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
   if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
     const v = entry[mapped];
     return v != null && v !== "" ? String(v) : "";
+  }
+  // THE OTHER REAL COLUMNS. SECURITY_LOG_COLUMN_MAP lists only the six fields a
+  // groupBy may narrow in SQL; it is not the list of columns an event carries.
+  // security_logs also has port, protocol and action, hydrateThresholdRow copies
+  // all three onto the entry — and this resolver never looked at them, so a rule
+  // pivoting on one fell through every tier below and resolved to "".
+  //
+  // `Port Scan - Single Source Hitting Many Destination Ports` counts
+  // uniqueField "port". A distinct count is built from resolved values with the
+  // empties dropped, so it was counting an EMPTY SET on every window: the rule
+  // could not fire, while reading as enabled and PROVEN — because PROVEN on a
+  // threshold rule means the PATTERN matched a real line, and the window is not
+  // simulated there.
+  //
+  // Numbers matter here: port arrives as 443, not "443", and the tiers below all
+  // go through scalarKey or a string compare. String() is the whole fix.
+  if (ENTRY_SCALAR_FIELDS.has(mapped)) {
+    const v = entry[mapped];
+    if (v != null && v !== "") return String(v);
   }
   const np = entry.normalizedPayload;
   // The path table is keyed snake_case (`event_id`, `logon_type`, `command_line`)
