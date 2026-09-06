@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1250.0] - 2026-09-06
+
+### Fixed
+
+- **A parser guard that was a word count.** `parseVPCFlowLog` claimed any non-JSON line with fourteen or more whitespace-separated tokens, so macOS unified log, Cisco ASA, Meraki, Juniper SRX and the AWS ALB access log all matched it — a Cisco ASA line came back as `"203.0.113.5, User 10:30:00:: → fw-01:%ASA-6-611102: (authentication packets, failed: bytes)"`, with a random token in `sourceIp`, a timestamp built from `parseInt()` of field 10, and `action: "allowed"` because field 12 was not the literal `REJECT`. Only dispatch order kept those records out. The v2 flow record has a fixed grammar, so it is now read rather than counted.
+- **A NODATA flow row reported an invented `allowed` verdict** — an enforcement decision for an interval in which no traffic was even sampled — and rendered its message as `- - -:- → -:- (- packets, - bytes)`, six placeholders asserted as facts. It is still claimed (it is a real flow record), now states no verdict, and names the interface it covers.
+
+Found by asking every exported parser directly rather than asking the dispatch chain, which hides this class: a record still parses, just as the wrong vendor.
+
 ## [2.1249.0] - 2026-09-06
 
 
