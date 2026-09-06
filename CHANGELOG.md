@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1248.0] - 2026-09-06
+
+### Fixed
+
+- **`Classified System Unauthorized Login Attempt` could not see a classified system.** Its patterns asked an authentication daemon to describe its own host's classification; sshd writes "Failed password for jdoe" and nothing more. Checked against two real classified authentication failures, it matched neither — and both raised only the generic brute-force alerts, exactly as an ordinary workstation failure does, so the classified context was invisible from end to end. It now pairs the failure with the marking that these systems genuinely log: SIPRNet and JWICS host names, `//SECRET//NOFORN` and `TS//SCI` banner portions, and clearance-level denials. A successful login on the same host stays quiet.
+- **The most recognisable classified-boundary violation matched nothing at all.** `Classified System Network Boundary Violation` required the word "transfer" to appear after both network names, so `SIPRNet to NIPRNet file movement blocked by cross domain guard` passed it — and passed every other rule in the library. Its three working ideas — two networks either side of a gap, a high-side to low-side transfer, and an air-gap bridge — are merged into `Data Transfer Between Classification Levels`, which was already precise and proven, and the rule is retired to it.
+- **`M&A Due Diligence Data Exfiltration` and `Unreleased Content Data Theft` retired.** Both asked for a business category in a sentence written by a file server, which records paths and byte counts and knows nothing about deal rooms or release dates. Both shipped at critical severity and could never fire. What is observable is the bulk download, and that was already covered: a bulk pull from a virtual data room and from a media vault both raise `Bulk File Download / Data Staging`, where these two now point. Restoring the business context would need a data-classification label, and the label naming a particular deal is chosen by each organisation — that is a rule an operator writes, not one that can be shipped.
+
+### Notes
+
+- Detection efficacy 1,195 of 1,195 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 with coverage up from 1,092 to 1,095 detections. 699 rules proven against real vendor lines, none noisy. Untested rules down to 627, critical untested down from 38 to 34.
+
 ## [2.1247.0] - 2026-09-06
 
 ### Fixed

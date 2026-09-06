@@ -1677,7 +1677,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1048", desc: "Classified attachment addressed to personal webmail", line: "<134>Sep  5 16:00:03 dlp01 forcepoint: policy=PII-Outbound action=blocked user=bob@corp.com attachment=customer-list.xlsx recipient=personal@gmail.com classification=Confidential" },
   { technique: "T1021", desc: "EDR detection summary naming three ATT&CK tactics on one host", line: "<134>Sep  5 16:00:06 edr01 crowdstrike: detection summary tactics TA0001 TA0007 TA0008 host wks12 severity critical" },
 
-  // ── 2.1247.0 — the marking, not the business category ─────────────────
+  // ── 2.1248.0 — the marking, not the business category ─────────────────
   // Cross-domain spillage. The first line is the most recognisable classified
   // boundary violation there is and matched NOTHING in the library before this.
   { technique: "T1048", desc: "SIPRNet to NIPRNet file movement blocked by a cross domain guard", line: "<134>Sep  6 09:00:01 cds01 guard: transfer rejected: SIPRNet to NIPRNet file movement blocked by cross domain guard, user jdoe, file ops-plan.docx" },
