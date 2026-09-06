@@ -4685,7 +4685,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 428;    // may only grow
+  const FIXED_FLOOR = 431;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10743,6 +10743,78 @@ const covered = new Set<string>();
       + [r?.user, r?.hostname, r?.application, r?.action].join(" ");
     ok(blob.includes(want),
       `3dx: ${name} — the quoted value survives (want ${JSON.stringify(want)}, got ${JSON.stringify(blob.slice(0, 140))})`);
+  }
+}
+
+// ── 3dy. A key found inside prose ───────────────────────────────────────────
+// The hazard the loose separator carries, and which migrating forty-four sites
+// onto _kvqLoose would have spread rather than fixed. A bare space counts as a
+// separator, so the key can be found INSIDE ordinary text and then read
+// whatever word follows it. Trellix ETP is the demonstration and it was live
+// on a corpus record, with no mutation needed:
+//
+//   threat=Phishing-URL action=quarantined … url=http://evil-tracker.example/track
+//
+// `url` matched at the tail of `Phishing-URL`, took the following space as the
+// separator, and returned `action=quarantined`. The parser rendered
+// `url=action=quarantined` — a value that is not a URL, is not on the record,
+// and reads as one.
+{
+  ok(_kvqLoose("threat=Phishing-URL action=quarantined url=http://evil.example/t", "url")
+      === "http://evil.example/t",
+    `3dy: a key is not found at the tail of a hyphenated word ` +
+    `(got ${JSON.stringify(_kvqLoose("threat=Phishing-URL action=quarantined url=http://evil.example/t", "url"))})`);
+  ok(_kvqLoose("scanurl foo bar", "url") === undefined,
+    `3dy: …nor inside a word (got ${JSON.stringify(_kvqLoose("scanurl foo bar", "url"))})`);
+  // A prefixed spelling must still work: several vendors name the same field
+  // that way and the callers rely on it.
+  ok(_kvq("sender_ip=198.51.100.66", "ip") === "198.51.100.66",
+    `3dy: …while an underscore-prefixed spelling still matches`);
+  // A bare-space separator may not return the next key/value pair as a value.
+  ok(_kvqLoose("some policy action=block", "policy") === undefined,
+    `3dy: a bare space never reads the next pair as the value ` +
+    `(got ${JSON.stringify(_kvqLoose("some policy action=block", "policy"))})`);
+  ok(_kvqLoose('some policy "Two Words" x=1', "policy") === "Two Words",
+    `3dy: …but a quoted value after a bare space is still read`);
+
+  // End to end, on the corpus record that showed it.
+  const etp = parseLogLine(
+    "2026-07-21T09:05:28Z etp-cloud FireEye ETP email alert: from=invoice@compromised-vendor.example "
+    + "to=ap@example.com threat=Phishing-URL action=quarantined sender_ip=198.51.100.66 "
+    + "url=http://evil-tracker.example/track");
+  ok(/url=http:\/\/evil-tracker\.example\/track/.test(String(etp?.message)),
+    `3dy: the ETP record names the URL it quarantined (got ${JSON.stringify(etp?.message)})`);
+  ok(!/url=action=/.test(String(etp?.message)),
+    `3dy: …and not the field that followed the word "URL" in its threat name`);
+
+  // The class: a composed `key=` whose value is itself a whole key/value pair
+  // is a field welded to the wrong name. LDAP distinguished names, WAF query
+  // args and one synthesised AWS resource identifier legitimately contain `=`
+  // and are named rather than pattern-excluded, so the check stays honest about
+  // what it is allowing.
+  {
+    const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+    const ALLOWED = new Set(["openldap", "aws-waf", "ai-aws-bedrock", "windows-security-audit-json"]);
+    const bad = new Set<string>();
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+      for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+        const line = typeof c === "string" ? c : c?.line;
+        if (typeof line !== "string") continue;
+        if (/"v1"|=v1\b|X1"/.test(line) || /^gen-/.test(String((c as any)?.label ?? ""))) continue;
+        let r: any; try { r = parseLogLine(line); } catch { continue; }
+        const m = String(r?.message ?? "");
+        for (const mm of m.matchAll(/\b([A-Za-z_][\w.-]{1,24})=([A-Za-z_][\w.-]{1,24}=[^\s"]{1,40})/g)) {
+          if (m.slice(0, mm.index).endsWith('"')) continue;
+          if (line.includes(mm[0])) continue;                 // echoed from the raw
+          if (ALLOWED.has(String(r?.parserUsed))) continue;
+          bad.add(`${r?.parserUsed}: ${mm[0].slice(0, 50)}`);
+        }
+      }
+    }
+    ok(bad.size === 0,
+      `3dy: no composed value is itself a key/value pair (${[...bad].slice(0, 5).join(", ")})`);
   }
 }
 
