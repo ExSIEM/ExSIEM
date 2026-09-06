@@ -309,10 +309,28 @@ export const RULES_PACK08: SeedRule[] = [
   // ── Government & Defense ───────────────────────────────────────────────────
   {
     name: "Classified System Unauthorized Login Attempt",
-    description: "Detects unauthorized login attempts against classified information systems.",
+    description:
+      "Repeated authentication failures on a system that carries a classification marking — a SIPRNet or JWICS host, a banner line such as //SECRET//NOFORN or TS//SCI, or an access denial citing clearance level. The marking is the whole point: an ordinary failed password is already covered by the brute-force rules, and what raises this to critical is WHERE it happened.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(classified.*system.*login.*fail|SECRET.*system.*auth.*fail|TOP.*SECRET.*access.*denied|clearance.*level.*mismatch.*access|classified.*network.*unauth.*attempt)" },
+      // WHAT THIS REPLACED, and why nothing could ever satisfy it. Five prose
+      // chains — `classified.*system.*login.*fail`, `TOP.*SECRET.*access.*
+      // denied` — each demanding that an authentication daemon describe its own
+      // host's classification in a sentence. sshd writes "Failed password for
+      // jdoe"; it does not add "on a classified system". Probed against two real
+      // classified auth failures, this rule matched neither, and both raised only
+      // the generic brute-force rules — the same alerts an ordinary workstation
+      // failure raises, so the classified context was invisible at every stage.
+      //
+      // Two conditions, describing ONE event from two angles: the failure, and
+      // the marking that says where it happened. That is the satisfiable shape;
+      // a rule pairing two moments in time is the one that cannot fire.
+      { field: "message", operator: "regex", value: "(?i)(fail\\w{0,3}[^\\n]{0,24}(password|login|logon|auth)|auth\\w{0,12}[\\s_-]?fail|access[\\s_-]?denied|invalid[\\s_-]?(user|credential)|clearance[^\\n]{0,24}mismatch|EventID[=: ]4625)" },
+      // The marking. Real DoD and IC systems put these in the log: the network
+      // names, the banner portion markings, and the clearance-mismatch denial
+      // reason. A successful login on the same host stays quiet because the
+      // first condition is not satisfied.
+      { field: "message", operator: "regex", value: "(?i)(\\bSIPRN\\w{0,3}|\\bNIPRN\\w{0,3}|\\bJWICS\\b|//\\s?(TOP[\\s_-]?SECRET|SECRET|CONFIDENTIAL)\\s?//|\\bTS\\s?//\\s?SCI\\b|\\bNOFORN\\b|clearance[\\s_-]?level|classified[\\s_-]?(system|network|enclave|terminal))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -331,7 +349,23 @@ export const RULES_PACK08: SeedRule[] = [
       // vocabulary the systems use: spillage, a cross-domain guard rejecting a
       // transfer, a classification label downgraded or stripped. A label being
       // APPLIED is the control working.
-      { field: "message", operator: "regex", value: "(?i)(data[\\s_-]?spillage|cross[\\s_-]?domain[^\\n]{0,30}(solution|guard)[^\\n]{0,40}(reject|violat|bypass|deny)|(SECRET|CONFIDENTIAL)[^\\n]{0,40}(to|->)[^\\n]{0,20}(UNCLASS|PUBLIC|INTERNAL)|classification[^\\n]{0,30}(downgrade|violation|mismatch)|(label|marking)[^\\n]{0,30}(removed|downgraded|stripped))" },
+      // Absorbed 'Classified System Network Boundary Violation', which covered the
+      // same technique (T1048) at the same severity with prose chains. Two of
+      // its branches did work and are carried over as bounded forms — high-side
+      // to low-side, and an air-gap bridge — and the third fixes a real gap
+      // rather than a duplicate: its `SIPRNet.*to.*NIPRNet.*transfer` demanded
+      // the word "transfer" AFTER the network names, so the most recognisable
+      // classified-boundary violation there is, `SIPRNet to NIPRNet file
+      // movement blocked by cross domain guard`, matched NOTHING in the entire
+      // library. Naming the two networks either side of a gap is the evidence;
+      // what the sentence calls the movement is not.
+      //
+      // The two names must DIFFER, and be in the spilling direction. A first
+      // draft matched any two of the three network names, which the same probe
+      // caught firing on `authentication failure ... on JWICS terminal
+      // jwics-ws-07` — one network named twice, an auth event, not a transfer.
+      // High side to low side is the spill; writing up is not.
+      { field: "message", operator: "regex", value: "(?i)(data[\\s_-]?spillage|cross[\\s_-]?domain[^\\n]{0,30}(solution|guard)[^\\n]{0,40}(reject|violat|bypass|deny)|(SECRET|CONFIDENTIAL)[^\\n]{0,40}(to|->)[^\\n]{0,20}(UNCLASS|PUBLIC|INTERNAL)|classification[^\\n]{0,30}(downgrade|violation|mismatch)|(label|marking)[^\\n]{0,30}(removed|downgraded|stripped)|(SIPRN|JWICS)\\w{0,3}[^\\n]{0,40}NIPRN|JWICS[^\\n]{0,40}SIPRN|high[\\s_-]?side[^\\n]{0,30}low[\\s_-]?side|air[\\s_-]?gap[^\\n]{0,24}(bridg|cross|jump)|\\bCDS\\b[^\\n]{0,24}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

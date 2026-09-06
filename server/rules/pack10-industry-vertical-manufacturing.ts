@@ -63,21 +63,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1213"],
   },
-  {
-    name: "M&A Due Diligence Data Exfiltration",
-    description: "Detects exfiltration of sensitive M&A due diligence materials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(M.A.*due.*diligence.*exfil|merger.*acquisition.*document.*steal|M.A.*confidential.*data.*exfil|deal.*document.*exfiltrate|due.*diligence.*room.*data.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "M&A Due Diligence Material Exfiltration",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
 
   // ── Industry Vertical - Education ────────────────────────────────────────
   {
@@ -167,21 +152,6 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── Industry Vertical - Media & Entertainment ─────────────────────────────
-  {
-    name: "Unreleased Content Data Theft",
-    description: "Detects exfiltration of pre-release entertainment content (films, music, games).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unreleased.*content.*exfil|pre-release.*film.*steal|entertainment.*IP.*theft|unreleased.*game.*data.*exfil|media.*company.*content.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "Unreleased Entertainment Content Exfiltration",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
 
   // ── Advanced Threat Detection - Kernel Telemetry ─────────────────────────
   {
@@ -647,21 +617,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "ITAR-Controlled Defense Data Exfiltration",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1041"],
-  },
-  {
-    name: "Classified System Network Boundary Violation",
-    description: "Detects data transfers that violate classified system network boundaries (e.g., cross-domain solutions bypass).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cross.*domain.*solution.*bypass|classified.*network.*boundary.*violation|SIPRNet.*to.*NIPRNet.*transfer|high.*side.*to.*low.*side.*data|air.*gap.*bridge.*detected|CDS.*bypass.*attempt|classified.*data.*unclassified.*network)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Data Exfiltration",
-    alertTitle: "Classified Network Boundary Violation",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
   },
   {
     name: "Defense Industrial Base Spearphishing Campaign",

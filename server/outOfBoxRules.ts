@@ -1985,6 +1985,36 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Lateral Movement Followed by Privilege Escalation": null,
   "Spear Phishing → Execution → Persistence Chain": null,
 
+  // Same technique (T1048), same severity, same category as the rule it maps
+  // to, and prose where that one is bounded. Two of its branches did real work
+  // and were carried across rather than retired with it — high-side to low-side,
+  // and an air-gap bridge — along with a fix for the branch that mattered most:
+  // `SIPRNet.*to.*NIPRNet.*transfer` required the word "transfer" AFTER both
+  // network names, so `SIPRNet to NIPRNet file movement blocked by cross domain
+  // guard` matched nothing anywhere in the library. Probed before and after.
+  "Classified System Network Boundary Violation": "Data Transfer Between Classification Levels",
+
+  // A LOG LINE DOES NOT KNOW WHAT A DOCUMENT IS ABOUT. Both rules asked for a
+  // business category — that a file is M&A due-diligence material, that a video
+  // is an unreleased film — in a sentence written by a file server, which
+  // records paths and byte counts and nothing else. Their patterns
+  // (`M.A.*due.*diligence.*exfil`, `pre-release.*film.*steal`) waited for an
+  // English description of the motive that no product emits, so both shipped
+  // CRITICAL and inert.
+  //
+  // What IS observable is the mechanism, and it is already covered: probed with
+  // a bulk pull from a virtual data room and from a media vault, both raised
+  // 'Bulk File Download / Data Staging' — the rule they now map to — and one
+  // also raised 'User Accessing Unusual Number of Distinct Resources'. Nobody
+  // loses a detection here; the library loses two claims it could not keep.
+  //
+  // The business context could only re-enter through a data-classification
+  // LABEL, which Purview and its peers do emit — but the label naming a
+  // particular deal or title is chosen by each customer, so there is no pattern
+  // to ship. That is a rule an operator writes, not one a vendor guesses.
+  "M&A Due Diligence Data Exfiltration": "Bulk File Download / Data Staging",
+  "Unreleased Content Data Theft": "Bulk File Download / Data Staging",
+
   // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
   // survivor is the best-built of them: two ANDed conditions, cloud-agnostic
   // (it catches an Azure NSG "any source" rule the AWS-specific ones miss), and

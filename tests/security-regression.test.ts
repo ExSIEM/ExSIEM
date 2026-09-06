@@ -18020,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 624;
+  const CEILING = 620;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18854,6 +18854,110 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "865: the post-compromise chain rule is not raised by a threat briefing that lists tactic ids");
   ok(firesOn("crowdstrike: detection summary tactics TA0001 TA0007 TA0008 host wks12 severity critical").includes(CHAIN),
     "865: …but an EDR detection summary naming three tactics on one host still raises it");
+}
+
+// ── 866. A log line does not know what a document is ABOUT ─────────────────
+{
+  // Four rules named a BUSINESS CATEGORY and waited for a log to state it.
+  //
+  //   'M&A Due Diligence Data Exfiltration' asked for `M.A.*due.*diligence.*
+  //   exfil`. 'Unreleased Content Data Theft' asked for `pre-release.*film.*
+  //   steal`. A file server records paths and byte counts; it does not know a
+  //   document is deal material or that a video is unreleased. Both shipped
+  //   CRITICAL and inert.
+  //
+  // The MECHANISM is observable and was already covered — probed with a bulk
+  // pull from a virtual data room and from a media vault, both raised 'Bulk File
+  // Download / Data Staging'. So both are retired to it. The business context
+  // could only return through a classification LABEL, and the label naming a
+  // particular deal is chosen per customer: that is a rule an operator writes,
+  // not one a vendor can ship.
+  //
+  //   'Classified System Unauthorized Login Attempt' asked sshd to describe its
+  //   own host's classification. sshd writes "Failed password for jdoe". Probed
+  //   against two real classified auth failures it matched neither, and both
+  //   raised only the generic brute-force rules — the identical alerts an
+  //   ordinary workstation failure raises, so the classified context was
+  //   invisible end to end. It now reads the MARKING, which real DoD and IC
+  //   systems do put in the log.
+  //
+  //   'Classified System Network Boundary Violation' had a branch for the most
+  //   recognisable violation there is and could not match it: `SIPRNet.*to.*
+  //   NIPRNet.*transfer` demanded the word "transfer" AFTER both names.
+  const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const nocomments = (t: string) => t.replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const lenses: { name: string; pos: RegExp[]; neg: RegExp[] }[] = [];
+  for (const f of files) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = nocomments(read(f));
+    for (const m of src.matchAll(/name: "((?:[^"\\]|\\.)*)",\s*\n\s*description:/g)) {
+      const start = src.lastIndexOf("{", m.index!);
+      if (start < 0) continue;
+      const nextName = src.indexOf('name: "', m.index! + 5);
+      const blk = src.slice(start, nextName < 0 ? src.length : nextName);
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const c of blk.matchAll(/field: "message", operator: "(not_)?regex", value: ("(?:[^"\\\n]|\\.)*")/g)) {
+        try { (c[1] ? neg : pos).push(new RegExp((JSON.parse(c[2]) as string).replace(/^\(\?i\)/, ""), "i")); }
+        catch { /* the shape gate owns anything that will not compile */ }
+      }
+      if (pos.length) lenses.push({ name: JSON.parse('"' + m[1] + '"') as string, pos, neg });
+    }
+  }
+  ok(lenses.length > 500, `866: the rule library was actually read  [${lenses.length} rules]`);
+  // Condition satisfaction only: two of these are threshold rules, so this says
+  // their PATTERNS match or do not, which is the half that was broken.
+  const firesOn = (line: string) =>
+    lenses.filter((l) => l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line))).map((l) => l.name);
+
+  const CDS = "Data Transfer Between Classification Levels";
+  for (const [line, why] of [
+    ["transfer rejected: SIPRNet to NIPRNet file movement blocked by cross domain guard, user jdoe, file ops-plan.docx", "SIPRNet to NIPRNet — the branch that demanded the word 'transfer' afterwards and matched nothing"],
+    ["high side to low side transfer attempt detected for dataset ORION, operator jdoe", "a high-side to low-side transfer"],
+    ["air gap bridge detected between enclave TS and enclave U via removable media", "an air-gap bridge"],
+    ["cross domain solution reject: classification downgrade attempted SECRET -> UNCLASS", "a cross-domain guard rejecting a downgrade"],
+  ] as const) {
+    ok(firesOn(line).includes(CDS), `866: cross-domain spillage fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+  // The two network names must DIFFER, and be in the spilling direction. A first
+  // draft matched any two of the three names and the probe caught it firing on
+  // an auth event that merely said JWICS twice.
+  ok(!firesOn("authentication failure for user mallory on JWICS terminal jwics-ws-07, clearance level mismatch").includes(CDS),
+    "866: …and one network named twice is not a transfer between two of them");
+  ok(!firesOn("file transferred from share A to share B by jdoe, 4 MB").includes(CDS),
+    "866: …nor is an ordinary file move");
+
+  const CLAS = "Classified System Unauthorized Login Attempt";
+  for (const [line, why] of [
+    ["Failed password for jdoe from 10.9.0.4 port 51022 ssh2 banner=//SECRET//NOFORN system=siprnet-jump01", "a failure on a host whose banner carries a portion marking"],
+    ["authentication failure for user mallory on JWICS terminal jwics-ws-07, clearance level mismatch", "a clearance-level denial on a JWICS terminal"],
+  ] as const) {
+    ok(firesOn(line).includes(CLAS), `866: the classified-login rule fires on ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+  ok(!firesOn("Failed password for bob from 10.0.0.9 port 44120 ssh2").includes(CLAS),
+    "866: …and NOT on an ordinary failed password, which the brute-force rules already own — the marking is what makes it critical");
+  ok(!firesOn("Accepted publickey for jdoe from 10.9.0.4 port 51023 ssh2 banner=//SECRET//NOFORN system=siprnet-jump01").includes(CLAS),
+    "866: …and not on a SUCCESSFUL login to the same classified host");
+
+  // The mechanism the two withdrawn vertical rules were reaching for is still
+  // covered, which is the whole justification for retiring them.
+  const BULK = "Bulk File Download / Data Staging";
+  for (const [line, why] of [
+    ["user carol downloaded 82 files from /vdr/project-atlas in 12 minutes", "a bulk pull from a virtual data room"],
+    ["user dave exported 61 documents from media-vault/unreleased in 9 minutes", "a bulk export from a media vault"],
+  ] as const) {
+    ok(firesOn(line).includes(BULK), `866: bulk download still covers ${why}  [${firesOn(line).join(", ") || "NOTHING"}]`);
+  }
+  const oob = read("server/outOfBoxRules.ts");
+  for (const [name, to] of [
+    ["M&A Due Diligence Data Exfiltration", "Bulk File Download / Data Staging"],
+    ["Unreleased Content Data Theft", "Bulk File Download / Data Staging"],
+    ["Classified System Network Boundary Violation", "Data Transfer Between Classification Levels"],
+  ] as const) {
+    ok(oob.includes(`"${name}": "${to}"`),
+      `866: '${name}' is retired to the rule that covers what is actually observable`);
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");

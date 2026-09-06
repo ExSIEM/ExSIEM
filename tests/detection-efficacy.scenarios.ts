@@ -1676,4 +1676,15 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1048", desc: "Mail gateway recording a payroll attachment leaving the organisation", line: "<134>Sep  5 16:00:05 mail01 exchange: Send message with attachment payroll-2026.xlsx to external recipient outside organization by carol@corp.com" },
   { technique: "T1048", desc: "Classified attachment addressed to personal webmail", line: "<134>Sep  5 16:00:03 dlp01 forcepoint: policy=PII-Outbound action=blocked user=bob@corp.com attachment=customer-list.xlsx recipient=personal@gmail.com classification=Confidential" },
   { technique: "T1021", desc: "EDR detection summary naming three ATT&CK tactics on one host", line: "<134>Sep  5 16:00:06 edr01 crowdstrike: detection summary tactics TA0001 TA0007 TA0008 host wks12 severity critical" },
+
+  // ── 2.1244.0 — the marking, not the business category ─────────────────
+  // Cross-domain spillage. The first line is the most recognisable classified
+  // boundary violation there is and matched NOTHING in the library before this.
+  { technique: "T1048", desc: "SIPRNet to NIPRNet file movement blocked by a cross domain guard", line: "<134>Sep  6 09:00:01 cds01 guard: transfer rejected: SIPRNet to NIPRNet file movement blocked by cross domain guard, user jdoe, file ops-plan.docx" },
+  { technique: "T1048", desc: "High-side to low-side transfer attempt", line: "<134>Sep  6 09:00:02 cds01 radiant: high side to low side transfer attempt detected for dataset ORION, operator jdoe" },
+  { technique: "T1048", desc: "Air-gap bridge between two enclaves via removable media", line: "<134>Sep  6 09:00:03 mon01 sensor: air gap bridge detected between enclave TS and enclave U via removable media" },
+  // Classified auth failures, which previously raised only the same generic
+  // brute-force alerts an ordinary workstation failure raises.
+  { technique: "T1078", desc: "Failed password on a host whose banner carries a portion marking", line: "<134>Sep  6 09:00:11 aut01 sshd: Failed password for jdoe from 10.9.0.4 port 51022 ssh2 banner=//SECRET//NOFORN system=siprnet-jump01" },
+  { technique: "T1078", desc: "Clearance-level mismatch denial on a JWICS terminal", line: "<134>Sep  6 09:00:12 aut01 pam: authentication failure for user mallory on JWICS terminal jwics-ws-07, clearance level mismatch" },
 ];
