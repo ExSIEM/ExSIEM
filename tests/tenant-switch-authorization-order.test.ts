@@ -154,6 +154,15 @@ console.log("\n── 4. The two runtime-proved paths no longer read the home ro
   const routes = read("server/routes.ts");
   ok(!/roleAtLeast\(currentUser\?\.role, "admin"\)/.test(routes),
     "no handler in routes.ts authorizes an admin action on a re-fetched home role");
+  // The same defect in its other spellings. `storage.getUser(...)` returns the
+  // account's HOME role; the grant clamp lives on req.user and never reaches it.
+  // Twenty handlers (users CRUD, password reset, lockdown, log cleanup, branding,
+  // tenant health) admitted a view-only MSSP grantee as the customer's admin
+  // this way, and the role ceilings below them compared against the same home
+  // role, so a grantee could mint or promote a customer admin.
+  const homeRoleReads = routes.match(/(?:\['admin', ?'superadmin'\]\.includes|roleAtLeast)\((?:currentUser|callerUser)\?\.role/g) ?? [];
+  ok(homeRoleReads.length === 0,
+    `no handler in routes.ts reads a re-fetched home role for authorization (found ${homeRoleReads.length})`);
 
   const rbac = read("server/rbac.ts");
   ok(/export function requireRole[\s\S]{0,400}effectiveRoleFor\(req\)/.test(rbac),

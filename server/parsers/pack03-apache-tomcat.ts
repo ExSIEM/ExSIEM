@@ -1317,7 +1317,13 @@ export function parseShibboleth(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseMikrotik(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/mikrotik|RouterOS|/i.test(line) && !/\b(forward|input|output):.*in:\S+.*out:\S+/i.test(line)) return null;
+  // `/mikrotik|RouterOS|/` — the alternation ENDS IN AN EMPTY ALTERNATIVE, so
+  // it matched every string ever passed to it and the vendor test did nothing
+  // at all. The whole guard collapsed to the topic list below, which is why
+  // this parser claimed an AWS Network Firewall record: the word "firewall"
+  // was the only thing being checked. A one-character typo, invisible because
+  // the regex still compiles and the parser still works on real RouterOS.
+  if (!/mikrotik|RouterOS/i.test(line) && !/\b(forward|input|output):.*in:\S+.*out:\S+/i.test(line)) return null;
   if (!/\b(firewall|ipsec|l2tp|pppoe|dhcp|radius|hotspot|vpn|bridge|interface)\b/i.test(line)) return null;
   // RouterOS firewall log lines carry the flow inline:
   //   "proto TCP (SYN), 10.110.1.20:52344->172.217.16.142:443, len 60"

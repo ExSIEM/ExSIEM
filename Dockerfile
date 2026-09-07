@@ -1,11 +1,11 @@
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --production=false
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine AS production
+FROM node:22-alpine AS production
 WORKDIR /app
 RUN apk add --no-cache dumb-init
 COPY package*.json ./
@@ -18,6 +18,15 @@ COPY --from=builder /app/client/public ./client/public
 # An image built from this file therefore reported a version four hundred
 # releases old in /api/health while signed agent provenance said "unknown".
 COPY VERSION ./VERSION
+# Everything above is root-owned and the process runs as `node`. Without these
+# directories owned by that user, /var/log/exsiem (the compose log volume) and
+# /app/logs (the logger's fallback) are both unwritable — the fallback error is
+# swallowed, so the container boots with no log files at all — and the durable
+# ingest spool at /app/.ingest-spool (on by default in production) cannot be
+# written, so acked events are lost on SIGTERM: the exact loss the spool exists
+# to prevent. deploy/Dockerfile already does this; the quick-start image did not.
+RUN mkdir -p /var/log/exsiem /app/logs /app/.ingest-spool /app/.exsiem-state /app/data /app/uploads \
+    && chown -R node:node /app /var/log/exsiem
 EXPOSE 5000 5514/udp 5514/tcp 2055/udp 4739/udp
 USER node
 ENTRYPOINT ["dumb-init", "--"]

@@ -39,6 +39,14 @@ services:
       - NODE_ENV=production
       - DATABASE_URL=postgresql://exsiem:${DB_PASSWORD:?set DB_PASSWORD in .env}@postgres:5432/exsiem_db
       - SESSION_SECRET=${SESSION_SECRET:?set SESSION_SECRET in .env (openssl rand -base64 64)}
+      # Master key for every credential stored at rest, the audit seal and the
+      # agent-action signature. This service block lists its environment
+      # explicitly (no env_file), so a value set in deploy/.env was silently
+      # ignored and the server fell back to SESSION_SECRET — the cookie-signing
+      # key became the at-rest encryption key, and rotating the session secret
+      # invalidated every audit seal. DEPLOYMENT.md has said to set it since
+      # the variable existed; the compose file just never passed it through.
+      - FIELD_ENCRYPTION_KEY=${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY in .env (openssl rand -base64 32)}
       - PORT=5000
       - HOST=0.0.0.0
       # ClickHouse cold/warm tier for high-volume raw log storage + analytics

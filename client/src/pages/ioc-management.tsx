@@ -47,6 +47,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { toCsv } from "@/lib/csv";
 
 // DOM cap for the MISP attribute browser (see MispEventBrowser).
 const MAX_RENDERED_ATTRIBUTES = 200;
@@ -509,12 +510,13 @@ export default function IOCManagement() {
   };
 
   const exportIOCs = () => {
-    const csvContent = [
-      "Type,Value,Confidence,Source,ThreatLevel,TLP,Description,Tags",
-      ...filteredIOCs.map(ioc => 
-        `${ioc.type},${ioc.value},${ioc.confidence},${ioc.source},${ioc.threatLevel},${ioc.tlp},"${ioc.description}","${ioc.tags.join(';')}"`
-      )
-    ].join('\n');
+    // Every cell through csvCell: feed-supplied values/descriptions are
+    // attacker-controlled, and the old template left type/value/source
+    // unquoted (a comma in a value split the row).
+    const csvContent = toCsv(
+      ["Type", "Value", "Confidence", "Source", "ThreatLevel", "TLP", "Description", "Tags"],
+      filteredIOCs.map(ioc => [ioc.type, ioc.value, ioc.confidence, ioc.source, ioc.threatLevel, ioc.tlp, ioc.description, ioc.tags.join(';')]),
+    );
 
     const blob = new Blob([csvContent], { type: 'text/csv' });
     const url = window.URL.createObjectURL(blob);

@@ -25,7 +25,7 @@ import { createHash } from "crypto";
 import { existsSync, readFileSync, statSync } from "fs";
 import { resolve as pathResolve } from "path";
 import { AGENT_VERSION, RUNTIME_JS } from "./agentInstaller";
-import { agentSecretHmac } from "./activeResponse";
+import { agentManifestHmac } from "./activeResponse";
 
 export interface ManifestFile {
   name: string;
@@ -83,6 +83,6 @@ export function buildAgentVersionManifest(agentDir: string): AgentVersionManifes
     const { sha256, size } = fileHash(abs);
     files.push({ name, sha256, size });
   }
-  const signature = agentSecretHmac(canonicalManifest(AGENT_VERSION, files));
+  const signature = agentManifestHmac(canonicalManifest(AGENT_VERSION, files));
   return { version: AGENT_VERSION, files, signature };
 }

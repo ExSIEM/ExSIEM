@@ -180,8 +180,21 @@ function readAnyValueArray(r: Reader, end: number): any[] {
   });
   return vals;
 }
+// Attribute breadth cap, per decode. The route caps the body (16 MB) and the
+// LogRecord COUNT (10 000), but one record may carry any number of KeyValues:
+// a 16 MB body of ~1.9 M minimal attributes on a single record passed both
+// caps and cost ~600 ms of main-thread decode plus ~255 MB of transient heap
+// per request, then landed as a 1.9 M-key `rawPayload.attributes`. Deep
+// NESTING already fails safe (RangeError → 400); this bounds width the same way.
+export const MAX_KEY_VALUES_PER_DECODE = 200_000;
+let _kvBudget = MAX_KEY_VALUES_PER_DECODE;
+function resetKvBudget(): void { _kvBudget = MAX_KEY_VALUES_PER_DECODE; }
+
 // A single KeyValue { key(1), value(2):AnyValue } → { key, value }.
 function readKeyValue(r: Reader, end: number): any {
+  if (--_kvBudget < 0) {
+    throw new RangeError(`OTLP payload exceeds ${MAX_KEY_VALUES_PER_DECODE} attributes`);
+  }
   const kv: any = {};
   eachField(r, end, (field) => {
     if (field === 1) { kv.key = r.string(); return true; }
@@ -267,6 +280,7 @@ function readResourceLogs(r: Reader, end: number): any {
 }
 /** Decode an OTLP ExportLogsServiceRequest protobuf into { resourceLogs: [...] }. */
 export function decodeOtlpLogs(buf: Buffer): any {
+  resetKvBudget();
   const r = new Reader(buf);
   const resourceLogs: any[] = [];
   eachField(r, buf.length, (field) => {
@@ -330,6 +344,7 @@ function readResourceSpans(r: Reader, end: number): any {
 }
 /** Decode an OTLP ExportTraceServiceRequest protobuf into { resourceSpans: [...] }. */
 export function decodeOtlpTraces(buf: Buffer): any {
+  resetKvBudget();
   const r = new Reader(buf);
   const resourceSpans: any[] = [];
   eachField(r, buf.length, (field) => {
@@ -471,6 +486,7 @@ function readResourceMetrics(r: Reader, end: number): any {
 }
 /** Decode an OTLP ExportMetricsServiceRequest protobuf into { resourceMetrics: [...] }. */
 export function decodeOtlpMetrics(buf: Buffer): any {
+  resetKvBudget();
   const r = new Reader(buf);
   const resourceMetrics: any[] = [];
   eachField(r, buf.length, (field) => {

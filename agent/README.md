@@ -455,16 +455,29 @@ min 300s) the agent:
    dir**, writes an "upgrade-in-progress" marker, atomically swaps the staged
    files into the install dir, and **restarts**.
 
-**Trust model (honest).** Identical to Active Response: the agent authenticates
-every request with its Bearer API key over **TLS**, and *that* is the real trust
-boundary. The per-file **sha256** gives integrity against a corrupted/truncated
-download. The manifest **HMAC signature** is defence-in-depth the *server* owns —
-the agent does **not** hold the server secret, so by default it **cannot** verify
-the signature itself. An operator who wants true end-to-end verification sets
-`updateVerifyToken` to the server's HMAC signing secret
-(`FIELD_ENCRYPTION_KEY`/`SESSION_SECRET`); the agent then re-derives and checks
-the signature against the manifest before staging. Default path is
-**sha256-per-file + TLS**.
+**Trust model.** The per-file **sha256** gives integrity against a corrupted or
+truncated download — but it comes from the same server that serves the files,
+so it cannot prove *who* published the manifest. The files it names replace this
+agent's own runtime and run as root, and `enableAutoUpgrade` can be switched on
+from the server (fleet-wide via a group template). So the agent **fails closed**:
+it will not install an upgrade unless it can verify the manifest **HMAC
+signature** with a locally-held token.
+
+Set `updateVerifyToken` (env `UPDATE_VERIFY_TOKEN`) on the agent to the value of
+the server's **`AGENT_MANIFEST_SIGNING_KEY`** — a key dedicated to signing
+upgrade and add-on manifests, so the only server secret that ever leaves the
+server is one that unlocks nothing else. (Do **not** copy `FIELD_ENCRYPTION_KEY`
+or `SESSION_SECRET` onto endpoints: those are the at-rest encryption master key
+and the cookie-signing key. Older docs said to; a server without
+`AGENT_MANIFEST_SIGNING_KEY` still signs with `FIELD_ENCRYPTION_KEY` for
+compatibility and logs a warning saying so.) The token is **never**
+remote-pushable — accepting it over the channel it distrusts would defeat it.
+
+Without a token, an upgrade check reports `verify-failed / no-verify-token`
+and names the setting. An operator who knowingly accepts unsigned delivery can
+say so with `allowUnsignedUpgrade=true` (env `ALLOW_UNSIGNED_UPGRADE`), which is
+local-only and logged as a warning on every upgrade it admits. This mirrors the
+kernel-telemetry sidecar's `kernelTelemetryAllowUnsignedManifest`.
 
 **Rollback.** The in-progress marker is written *before* the swap. At startup the
 new process calls a startup hook that counts the boot attempt; once it's healthy

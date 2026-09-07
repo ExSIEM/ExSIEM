@@ -521,6 +521,55 @@ if (isNeon) {
   interactiveDb = drizzle({ client: interactivePool, schema });
 }
 
+// Dedicated DDL pool for boot-time index maintenance (server/dbOptimize.ts).
+//
+// The main pool sets statement_timeout=30s, and node-postgres applies that as
+// a per-connection startup parameter — so it bound the CREATE INDEX
+// CONCURRENTLY statements too. On any table large enough that a build takes
+// longer than 30 s (a GIN over security_logs.message on a few GB of events)
+// Postgres cancelled the build and left an INVALID index; the next boot's
+// cleanup dropped it and the loop tried again. Every restart paid one full
+// table read per index, the planner never got the index, and the write path
+// maintained the invalid one in between. No statement_timeout here; a
+// lock_timeout keeps a build from queueing behind a long transaction forever.
+let ddlPool: any;
+let ddlDb: any;
+if (isNeon) {
+  const { Pool: NeonPool } = await import('@neondatabase/serverless');
+  const { drizzle } = await import('drizzle-orm/neon-serverless');
+  ddlPool = new NeonPool({
+    connectionString: process.env.DATABASE_URL,
+    max: 1,
+    min: 0,
+    idleTimeoutMillis: IDLE_TIMEOUT,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 0,
+    lock_timeout: 60_000,
+    idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS,
+    application_name: APP_NAME("ddl"),
+  });
+  ddlDb = drizzle({ client: ddlPool, schema });
+} else {
+  const { Pool: PgPool } = await import('pg');
+  const { drizzle } = await import('drizzle-orm/node-postgres');
+  ddlPool = new PgPool({
+    connectionString: process.env.DATABASE_URL,
+    options: DURABLE_POOL_OPTIONS,
+    max: 1,
+    min: 0,
+    idleTimeoutMillis: IDLE_TIMEOUT,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 0,
+    lock_timeout: 60_000,
+    idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS,
+    application_name: APP_NAME("ddl"),
+  });
+  ddlDb = drizzle({ client: ddlPool, schema });
+}
+ddlPool.on?.("error", (err: any) => {
+  dbConnLog.error(`[DB] ddl pool idle client error (recovered): ${err?.message ?? String(err)}`);
+});
+
 // node-postgres emits 'error' on the Pool when an IDLE backend connection dies
 // (DB restart, failover, network reset). With no listener that surfaces as an
 // uncaughtException — and since every worker holds idle connections, a single
@@ -678,7 +727,7 @@ _pinSessionUtc(copyPool, "copy");
 _pinSessionUtc(interactivePool, "interactive");
 _pinSessionUtc(replicaPool, "replica");
 
-export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb };
+export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb, ddlPool, ddlDb };
 
 /**
  * Serialize cross-process startup DDL with a Postgres advisory lock.

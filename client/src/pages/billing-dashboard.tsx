@@ -98,6 +98,7 @@ interface TenantUsage {
 }
 
 import { CHART_SERIES as CHART_COLORS } from "@/lib/chartTheme";
+import { csvCell } from "@/lib/csv";
 
 // Usage data is loaded from real system metrics — no mock data
 // Chart data is derived from cost-metrics API or shows "no data" state
@@ -224,11 +225,6 @@ export default function BillingDashboard() {
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-  };
-
-  const csvCell = (value: unknown) => {
-    const s = value == null ? "" : String(value);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
 
   const handleExportReport = () => {

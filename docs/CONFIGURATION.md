@@ -307,6 +307,25 @@ The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regar
 
 ---
 
+## Correlation Rule Regex Safety
+
+Rule conditions using `regex` / `not_regex` are compiled through two gates before
+a rule is allowed to run. A **shape gate** statically refuses patterns whose cost
+is exponential in input length (nested/alternation groups such as `(a+)+$`), and
+an **execution budget** then measures the survivors against an adversarial battery
+— homogeneous fills at escalating lengths up to 2,048 characters — and refuses any
+pattern that exceeds the budget. Both run at rule-compile time, not per event, and
+each distinct pattern is measured once and cached.
+
+A pattern the gates refuse cannot match anything, so the rule is **disabled at
+load** with an `error` log naming the rule and the offending condition, and a
+`correlation_rule_disabled` audit event. That is deliberate: a rule that cannot
+fire must not sit in the UI reporting coverage it does not provide.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CORRELATION_REGEX_BUDGET_MS` | `25` | CPU budget for one pattern's adversarial battery. Because the limit is enforced by **measuring**, it is relative to the machine: a pattern that clears it on an idle host can exceed it on a loaded one, and the cost of compiling every rule at boot (each worker, alongside seeding) is exactly when that happens. If you see `Correlation rule … DISABLED: … refused by the regex safety gate` for rules that used to work, raising this to `50`–`75` restores them without a code change; the shape gate still refuses the exponential class independently. Shipped patterns are held to 16% of the default by `tests/correlation-regex-execution-budget.test.ts`, so on a current build no shipped rule should need this. Minimum 1. |
+
 ## Offense Storm Breaker
 
 Offense creation is the most amplified write in the platform: every new offense
@@ -604,6 +623,20 @@ purpose is moving data off the hot tier.
 | Variable | Default | Description |
 |---|---|---|
 | `EXSIEM_BLOCK_SQLI_PATTERNS` | `false` | Reject any request whose query string or body contains a SQL-injection signature (`UNION SELECT`, `xp_cmdshell`, SQL comments, …) with HTTP 400. **Off by default, deliberately.** On a SIEM those strings are the evidence: an analyst searching for the payload they are investigating, or a detection rule being tested against the log line that triggered it. ExSIEM's own database access is parameterized, so the block protected nothing and cost the analyst their search. The match is still detected and logged as telemetry either way. Turn it on only if these routes front something that is not parameterized. |
+
+---
+
+## Multi-Node Cluster
+
+| Variable | Default | Description |
+|---|---|---|
+| `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
+
+## Agent Manifest Signing
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_MANIFEST_SIGNING_KEY` | *(unset → falls back to `FIELD_ENCRYPTION_KEY`)* | HMAC key for the agent self-upgrade manifest (`GET /api/agents/version`) and the sidecar add-ons manifest. This is the value an agent needs as its `UPDATE_VERIFY_TOKEN` to verify an upgrade before installing it, so it is the **one server secret that is meant to leave the server**. Set it (`openssl rand -hex 32`) rather than handing agents `FIELD_ENCRYPTION_KEY`, which is also the at-rest encryption master key, the audit-seal key and the active-response signing key. When unset the server signs with `FIELD_ENCRYPTION_KEY` for compatibility and logs a warning at the first signature. Agents refuse unsigned upgrades by default; see `agent/README.md` → *Signed self-upgrade*. |
 
 ---
 

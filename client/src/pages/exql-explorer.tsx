@@ -11,6 +11,7 @@ import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { toCsv } from "@/lib/csv";
 import {
   Search, Play, Clock, HelpCircle, Terminal, BarChart3,
   ChevronRight, ChevronDown, Loader2, AlertTriangle, Zap,
@@ -144,16 +145,9 @@ function formatCellValue(col: string, val: any): { display: string; isBadge: boo
 
 function exportCSV(result: ExQLResult) {
   if (!result.rows.length) return;
-  const header = result.columns.join(",");
-  const lines = result.rows.map(row =>
-    result.columns.map(col => {
-      const v = row[col];
-      if (v === null || v === undefined) return "";
-      const s = typeof v === "object" ? JSON.stringify(v) : String(v);
-      return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
-    }).join(",")
-  );
-  const blob = new Blob([header + "\n" + lines.join("\n")], { type: "text/csv" });
+  // csvCell defangs formula prefixes and quotes \r — these are raw log fields.
+  const csv = toCsv(result.columns, result.rows.map(row => result.columns.map(col => row[col])));
+  const blob = new Blob([csv], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url; a.download = "exql-results.csv"; a.click();

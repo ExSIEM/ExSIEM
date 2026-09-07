@@ -15,13 +15,9 @@ createRoot(document.getElementById("root")!).render(
   </ThemeProvider>
 );
 
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    // Pass the build version so the SW's cache name changes each deploy — this is
-    // what lets its `activate` handler purge the previous build's cache instead of
-    // serving stale, content-hashed chunks that the new server no longer has (the
-    // cause of ChunkLoadErrors / feature pages that "don't load" after an update).
-    const v = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
-    navigator.serviceWorker.register(`/sw.js?v=${encodeURIComponent(v)}`).catch(() => {});
-  });
-}
+// The service worker is registered ONCE, by /register-sw.js (loaded from
+// index.html — see security-regression gate 543). A second registration here,
+// keyed on the app version instead of the bundle hash, registered a DIFFERENT
+// script URL for the same scope on every page load: each worker's `activate`
+// purged the other's cache, so the /assets cache-first layer never survived a
+// reload and every navigation paid two SW installs and two extra shell fetches.

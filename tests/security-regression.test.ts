@@ -6387,7 +6387,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 442. v15 F-004: only CONTENT-HASHED files may be cached immutably ───────────
 {
-  const vite = stripComments(read("server/vite.ts"));
+  // serveStatic() moved from server/vite.ts to server/staticServe.ts so that
+  // dist/index.js no longer carries a top-level import of the vite
+  // devDependency (tests/production-bundle-dev-imports.test.ts).
+  const vite = stripComments(read("server/staticServe.ts"));
   // Originally this pinned an index.html-only exemption. That was too narrow and
   // the gap was worse than the original bug: `/register-sw.js` and `/sw.js` also
   // have stable names with changing contents, and they were served
@@ -8152,6 +8155,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const sw = read("client/public/sw.js");
   ok(/searchParams\.get\("v"\)/.test(sw) && /CACHE_NAME = "exsiem-" \+ SW_VERSION/.test(sw),
     "sw.js: CACHE_NAME is derived from the ?v= version (not a constant that never purges)");
+  // And it is registered from exactly ONE place. main.tsx carried a second
+  // registration keyed on __APP_VERSION__ rather than the bundle hash: two
+  // script URLs for one scope, each activation purging the other's cache, so
+  // the cache-first asset layer this gate protects never survived a reload.
+  const mainTsx = stripComments(read("client/src/main.tsx"));
+  ok(!/serviceWorker\s*\.register/.test(mainTsx),
+    "main.tsx: no second serviceWorker.register (register-sw.js is the only registration)");
 }
 
 // ── 544. /roles security controls are wired or honestly disabled — never dead (Round 314) ──
@@ -10089,7 +10099,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // must stay counted in the fit computation, not ride along uncounted.
   ok(/main \* i\.replicaFactor \+ copy \+ inter/.test(dbsrc) && /interactivePoolSize: INTERACTIVE_POOL_SIZE/.test(dbsrc),
     "db.ts: the interactive pool is counted in the F-001 connection budget (not an uncounted extra pool)");
-  ok(/export \{ pool, db, copyPool, replicaPool, interactivePool, interactiveDb \}/.test(dbsrc),
+  ok(/export \{ pool, db, copyPool, replicaPool, interactivePool, interactiveDb(?:, [A-Za-z]+)* \}/.test(dbsrc),
     "db.ts: the interactive pool + drizzle instance are exported");
   ok(/interactivePool\.on\?\.\("error"/.test(dbsrc),
     "db.ts: the interactive pool has an idle-error listener (a DB restart can't crash the worker via it)");

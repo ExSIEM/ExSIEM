@@ -15,6 +15,7 @@ import {
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
+import { toCsv } from "@/lib/csv";
 
 type Framework = "SOC2" | "HIPAA" | "PCI_DSS" | "NIST_CSF" | "ISO27001";
 
@@ -123,13 +124,7 @@ function statusBadge(status: string) {
 
 function downloadCsv(report: ReportResult) {
   const header = ["Control ID", "Description", "Status", "Evidence"];
-  const rows = report.controls.map((c) => [
-    c.controlId,
-    `"${(c.description ?? "").replace(/"/g, '""')}"`,
-    c.status,
-    `"${(c.evidence ?? "").replace(/"/g, '""')}"`,
-  ]);
-  const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+  const csv = toCsv(header, report.controls.map((c) => [c.controlId, c.description ?? "", c.status, c.evidence ?? ""]));
   const blob = new Blob([csv], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

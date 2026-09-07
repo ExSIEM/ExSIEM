@@ -13,6 +13,7 @@ import { storage } from "./storage";
 import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
 import { apiKeyEffectiveRole } from "./rbac";
+import { PLACEHOLDER_CREDENTIAL_RE } from "./securityHardening";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 // Fail fast at module load when SESSION_SECRET is missing, too short, or an
@@ -32,7 +33,11 @@ import { DEFAULT_TENANT_ID } from "@shared/schema";
   // entropy: the documented placeholder, and single-/few-distinct-character
   // strings (e.g. "aaaaaaaaaaaaaaaa"). A real random secret always passes.
   const distinct = new Set(secret).size;
-  if (/^YOUR_SUPER_SECURE_SESSION_SECRET_HERE/i.test(secret) || distinct < 8) {
+  // PLACEHOLDER_CREDENTIAL_RE is the same rule the production security check
+  // applies to every other credential; the .env.example value
+  // (CHANGEME_run_openssl_rand_base64_64) is 35 chars with 21 distinct
+  // characters and passed the two checks below on their own.
+  if (/^YOUR_SUPER_SECURE_SESSION_SECRET_HERE/i.test(secret) || PLACEHOLDER_CREDENTIAL_RE.test(secret.trim()) || distinct < 8) {
     throw new Error(
       "SESSION_SECRET is a low-entropy placeholder or repeated-character string. " +
       "Generate a real one with: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\"",

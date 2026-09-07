@@ -169,10 +169,18 @@ export function registerHecRoutes(app: Express): void {
       // line-per-event exactly like /raw, so a Panorama HTTP server profile
       // pointed at ANY collector path just works.
       const cls = classifyBody(raw);
+      // Enforce the per-request event cap BEFORE mapping. Mapping every line of a
+      // 20 MB body into a full log object and only then discovering there were
+      // ten million of them cost ~10 s of synchronous main-thread work and a few
+      // hundred MB of garbage per request — paid in full by any valid-token
+      // sender before the 413 was ever written. Count first, map second.
+      const had = cls.kind === "json" ? cls.events.length : cls.lines.length;
+      if (had > MAX_EVENTS_PER_REQUEST) {
+        return res.status(413).json({ text: `Too many events (${had}); cap is ${MAX_EVENTS_PER_REQUEST}`, code: 6 });
+      }
       const logs: IngestableLog[] = cls.kind === "json"
         ? cls.events.map((ev) => eventToLog(ev, req.ip)).filter((l): l is NonNullable<typeof l> => l != null) as IngestableLog[]
         : cls.lines.map((line) => rawLineToLog(line, req.query as any, req.ip)) as IngestableLog[];
-      const had = cls.kind === "json" ? cls.events.length : cls.lines.length;
       return await ingest(res, auth.tenantId, logs, had);
     } catch (err: any) {
       log.error(`HEC /event error: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -190,6 +198,10 @@ export function registerHecRoutes(app: Express): void {
       // non-empty line is one event, format sniffed per line when the sender
       // did not declare a sourcetype.
       const lines = body.split(/\r?\n/).filter((l: string) => l.trim());
+      // Same count-before-map ordering as /event (see there).
+      if (lines.length > MAX_EVENTS_PER_REQUEST) {
+        return res.status(413).json({ text: `Too many events (${lines.length}); cap is ${MAX_EVENTS_PER_REQUEST}`, code: 6 });
+      }
       const logs: IngestableLog[] = lines.map((line: string) => rawLineToLog(line, req.query as any, req.ip)) as IngestableLog[];
       return await ingest(res, auth.tenantId, logs, lines.length);
     } catch (err: any) {
