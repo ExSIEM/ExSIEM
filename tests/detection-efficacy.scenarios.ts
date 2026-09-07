@@ -1697,7 +1697,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1486", desc: "Play ransomware extension appended to a shared file", line: "<134>Sep  6 12:00:11 fs01 sysmon: FileCreate TargetFilename: D:\\share\\finance\\Q4.xlsx.play" },
   { technique: "T1486", desc: "PlayCrypt dropping its ransom note", line: "<134>Sep  6 12:00:12 fs01 sysmon: FileCreate TargetFilename: D:\\share\\ReadMe.txt by PlayCrypt process" },
 
-  // ── 2.1252.0 — the vendor formats the pivot corpus was missing ────────
+  // ── 2.1253.0 — the vendor formats the pivot corpus was missing ────────
   // Six rules count distinct repositories, file ids, message ids, destination
   // hosts and patient ids. Every one of those fields resolves — through the JSON
   // ingest path, which keeps the raw object — but no corpus line exercised it,

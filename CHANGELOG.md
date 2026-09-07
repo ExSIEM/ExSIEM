@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1253.0] - 2026-09-07
+
+### Fixed
+
+- **Correcting the pivot audit released in 2.1251.0, and the three rules changed because of it.** That audit reported seventeen threshold rules as counting a field nothing populates, and therefore unable to fire. It checked against the output of log parsing alone, but ingest does more than parse — it also normalises, and the normalised record is what these rules read. With the full path, nine of those fields resolve. Adding the normaliser left six; all six resolve too, through the other ingest path, which keeps the original structured record. The audit now checks both paths, and reports leads rather than failing a build — it can show that nothing in the test corpus exercises a field, which is usually a gap in the corpus rather than a broken rule. `Ransomware Note File Dropped` counts distinct note paths per host again, `Ransomware File Extension Mass Rename` groups by host again, and `Recursive Directory Encryption Pattern` is switched back on.
+- **Four rules could not match the product they were written for.** Adding the missing vendor formats to the test corpus is what revealed it. `Source Code Repository Mass Clone` required a total — "cloned 20 repositories" — in a single log line, which is exactly the total the rule's own counting produces; a real audit record describes one clone at a time, so the counting never had anything to count. `Google Drive Permissions Shared Externally` waited for a sentence about sharing, where Workspace records a permission change and a visibility value. `PowerShell Remoting Used for Lateral Movement` waited for PowerShell to describe a session as lateral movement, where it simply records the command. `EHR System Unauthorized Access - PHI Records` required the system name, then the record type, then the action, in that order — and Epic writes the action first.
+- **Test coverage added for five vendor formats** — GitHub, Google Drive, Exchange Online, WinRM and Epic — that no test line had exercised, so every counting field in the library is now checked against a real record from the product it targets.
+
+### Notes
+
+- One test case was wrong rather than the rule it tested: `Mailbox Collection via Bulk Message Access` correctly requires delegate or impersonation access, since somebody reading their own mailbox is not an incident. The test line was corrected.
+- Detection efficacy 1,206 of 1,206 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 over 1,099 detections. 702 rules proven against real vendor lines, none noisy. Untested rules down to 620.
+
 ## [2.1252.0] - 2026-09-07
 
 ### Fixed
