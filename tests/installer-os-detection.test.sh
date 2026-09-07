@@ -159,7 +159,7 @@ grep -qx "noble" <<<"$out"; ok $? "…and returns the real codename, not the emp
 echo
 echo "=== install.sh never interpolates a bare lsb_release into an apt line ==="
 grep -q 'ubuntu/ \$(lsb_release' "$INSTALLER"; ok $((1-$?)) "the TimescaleDB deb line does not call lsb_release inline"
-grep -q '_tsdb_codename=\$(_ubuntu_codename' "$INSTALLER"; ok $? "…it resolves the codename through _ubuntu_codename first"
+grep -q '^    codename=\$(_ubuntu_codename' "$INSTALLER"; ok $? "…it resolves the codename through _ubuntu_codename first"
 grep -q 'Could not determine the Ubuntu release codename' "$INSTALLER"; ok $? "…and skips the repo deliberately when nothing can name the release"
 
 echo

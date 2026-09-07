@@ -213,10 +213,25 @@ prints a loud warning. **Never use this for a production install.**
 To support another release, add its `VERSION_ID` to the `supported` list in
 `check_ubuntu()`, flip the matching assertion in
 `tests/installer-os-detection.test.sh` (which refuses the next release by name
-until someone does this), verify the schema push and SQL migrations against the
-PostgreSQL major that release ships, and update README, `GETTING_STARTED.md`,
-`DEPLOYMENT.md` and `docs/UBUNTU_24_COMPATIBILITY.md` in the same commit — the
-gate checks that they name it.
+until someone does this), add its codename to `_tsdb_previous_lts()` so the
+TimescaleDB fallback knows which LTS came before it, verify the schema push and
+SQL migrations against the PostgreSQL major that release ships, and update
+README, `GETTING_STARTED.md`, `DEPLOYMENT.md` and
+`docs/UBUNTU_24_COMPATIBILITY.md` in the same commit — the gate checks that
+they name it. Everything else in the installer reads the PostgreSQL major from
+the host (`_pg_major`) rather than assuming one, so a new release needs no
+other installer change.
+
+### Installer environment overrides
+
+All of these are for CI, mirrors and unusual hosts — none is part of a normal
+install:
+
+| Variable | Effect |
+|---|---|
+| `EXSIEM_ALLOW_UNSUPPORTED_OS=1` | Skip the Ubuntu release gate (see above). Never for production. |
+| `EXSIEM_SKIP_TIMESCALEDB=1` | Skip the optional TimescaleDB step entirely. |
+| `EXSIEM_TSDB_CODENAME=<codename>` | Use this Timescale apt channel instead of the host codename (a private mirror, or a channel published under another name). Disables the previous-LTS fallback. |
 
 ```bash
 sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline

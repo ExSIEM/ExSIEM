@@ -1139,6 +1139,14 @@ jobs:
       # lsb_release did not start accepting Fedora (41 also parses to >= 24).
       - name: Installer identifies a supported host without lsb_release (minimal Ubuntu images)
         run: bash tests/installer-os-detection.test.sh
+      # TimescaleDB must install on every supported release's PostgreSQL (24.04 →
+      # 16, 26.04 → 18): the major is detected, never a literal 16; a release
+      # whose Timescale channel is not published yet falls back to the previous
+      # LTS channel; and after preloading the library PostgreSQL is PROVEN to be
+      # back or postgresql.conf is restored — the old `restart || true` would have
+      # left the database down under a successful install banner.
+      - name: Installer TimescaleDB step is release-agnostic and never leaves PostgreSQL down
+        run: bash tests/installer-timescaledb.test.sh
       - name: Uninstaller destructive-path safety guard
         run: bash tests/uninstaller-safety.test.sh
       - name: exsiem-update/rollback root-state safety (snapshot root is root-only, timestamp validated, restores never follow a destination symlink)
