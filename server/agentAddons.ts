@@ -30,7 +30,7 @@ import { createHash } from "crypto";
 import { existsSync, readFileSync, statSync } from "fs";
 import { resolve as pathResolve } from "path";
 import { AGENT_VERSION } from "./agentInstaller";
-import { agentSecretHmac } from "./activeResponse";
+import { agentManifestHmac } from "./activeResponse";
 
 export interface AddonArtifact {
   /** CI artifact basename served under /downloads/agent-addons/. */
@@ -114,6 +114,6 @@ export function buildAgentAddonsManifest(addonsDir: string): AgentAddonsManifest
     const { sha256, size } = fileHash(abs);
     addons.push({ name: spec.name, os: spec.os, arch: spec.arch, version: spec.version, sha256, size });
   }
-  const signature = agentSecretHmac(canonicalAddonsManifest(AGENT_VERSION, addons));
+  const signature = agentManifestHmac(canonicalAddonsManifest(AGENT_VERSION, addons));
   return { version: AGENT_VERSION, addons, signature };
 }

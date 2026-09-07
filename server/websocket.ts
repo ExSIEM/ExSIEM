@@ -33,9 +33,30 @@ type SessionData = {
     id?: string;
     tenantId?: string;
   };
+  // OIDC / SAML logins are serialized by Passport under session.passport.user
+  // (the app's own revocation SQL reads sess->'passport'->'user'). Nothing in
+  // the server ever writes a top-level session.user, so a socket check that
+  // read only that field rejected every SSO session with 401 — fail-closed, but
+  // it silently cost SSO users the live alert feed.
+  passport?: {
+    user?: {
+      id?: string;
+      tenantId?: string;
+      claims?: { sub?: string };
+    };
+  };
   // Native (username/password) auth stores the user ID here instead of user.id
   nativeUserId?: string;
 };
+
+/** The authenticated user id a session carries, whichever login path wrote it. */
+export function sessionUserId(data: SessionData | null | undefined): string | undefined {
+  return data?.user?.id
+    || data?.passport?.user?.id
+    || data?.passport?.user?.claims?.sub
+    || data?.nativeUserId
+    || undefined;
+}
 
 class WebSocketManager {
   private wss: WebSocketServer | null = null;
@@ -203,8 +224,15 @@ class WebSocketManager {
             const sessionData = session as SessionData;
             // Support both OIDC (user.id + user.tenantId) and native username/password
             // (nativeUserId only — tenant must be resolved via DB lookup, matching auth.ts).
-            let userId = sessionData?.user?.id;
-            let tenantId = sessionData?.user?.tenantId;
+            let userId = sessionData?.user?.id || sessionData?.passport?.user?.id || sessionData?.passport?.user?.claims?.sub;
+            let tenantId = sessionData?.user?.tenantId || sessionData?.passport?.user?.tenantId;
+            if (userId && !tenantId) {
+              // SSO sessions carry the id but tenant is stamped from the DB per
+              // request (auth.ts); resolve it the same way native sessions do.
+              const dbUser = await storage.getUser(userId);
+              if (!dbUser || (dbUser as any).isActive === false) { try { ws.terminate(); } catch {} resolve(); return; }
+              tenantId = dbUser.tenantId ?? undefined;
+            }
             if (!userId && sessionData?.nativeUserId) {
               const dbUser = await storage.getUser(sessionData.nativeUserId);
               if (!dbUser) { try { ws.terminate(); } catch {} resolve(); return; }
@@ -282,7 +310,7 @@ class WebSocketManager {
         this.sessionStore!.get(sessionId, (err: any, session: any) => {
           if (err || !session) { resolve(false); return; }
           const sessionData = session as SessionData;
-          resolve(Boolean(sessionData?.user?.id || sessionData?.nativeUserId));
+          resolve(Boolean(sessionUserId(sessionData)));
         });
       });
     } catch {
@@ -359,7 +387,7 @@ class WebSocketManager {
       if (err) return;
       if (!session) { this.dropClient(client, "Session ended"); return; }
       const data = session as SessionData;
-      const userId = data?.user?.id || data?.nativeUserId;
+      const userId = sessionUserId(data);
       if (!userId) { this.dropClient(client, "Session no longer authenticated"); return; }
       if (client.userId && userId !== client.userId) { this.dropClient(client, "Session user changed"); return; }
       // The socket's tenantId and authorization are fixed at connect. Re-derive the

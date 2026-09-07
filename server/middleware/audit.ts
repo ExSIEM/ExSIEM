@@ -77,7 +77,7 @@ export function auditMiddleware(req: Request, res: Response, next: NextFunction)
         requestId: req.id,
         method: req.method,
         path: req.path,
-        query: req.query,
+        query: sanitizeQuery(req.query),
         headers: sanitizeHeaders(req.headers),
         body: sanitizeRequestBody(req.body, req.path),
         statusCode: res.statusCode,
@@ -119,7 +119,7 @@ export function auditMiddleware(req: Request, res: Response, next: NextFunction)
         path: req.path,
         statusCode: res.statusCode,
         duration,
-        query: req.query,
+        query: sanitizeQuery(req.query),
         body: sanitizeRequestBody(req.body, req.path),
         responseBody: sanitizeResponseBody(responseBody, res.statusCode)
       };
@@ -238,18 +238,39 @@ function getSecuritySeverity(req: Request, res: Response): 'low' | 'medium' | 'h
   return 'low';
 }
 
-// Sanitize headers to remove sensitive information
-function sanitizeHeaders(headers: any): any {
+// Sanitize headers to remove sensitive information. Exported for the gate test.
+//
+// Two layers: a fixed list of the headers the server itself authenticates with,
+// and a shape rule for anything whose NAME says it carries a credential. The
+// fixed list alone missed x-node-secret, x-cluster-key, x-webhook-token,
+// x-enrollment-token and x-auth-access-token — every one of them accepted by a
+// handler in this codebase — so the cluster key and webhook tokens (hashed at
+// rest precisely so they never sit in plaintext) were written verbatim into the
+// 365-day audit log on every request that carried them.
+export function sanitizeHeaders(headers: any): any {
   const sanitized = { ...headers };
-  
+
   // Remove or mask sensitive headers
   const sensitiveHeaders = [
     'authorization',
+    'proxy-authorization',
     'cookie',
     'set-cookie',
     'x-api-key',
-    'x-auth-token'
+    'x-auth-token',
+    'x-auth-access-token',
+    'x-node-secret',
+    'x-cluster-key',
+    'x-webhook-token',
+    'x-enrollment-token',
+    'x-agent-token',
+    'x-forwarder-secret',
   ];
+  for (const name of Object.keys(sanitized)) {
+    if (/(secret|token|key|passw|credential|auth)/i.test(name) && !sensitiveHeaders.includes(name.toLowerCase())) {
+      sanitized[name] = '[REDACTED]';
+    }
+  }
 
   sensitiveHeaders.forEach(header => {
     if (sanitized[header]) {
@@ -368,7 +389,7 @@ export function performanceMiddleware(req: Request, res: Response, next: NextFun
         path: req.path,
         duration,
         statusCode: res.statusCode,
-        query: req.query
+        query: sanitizeQuery(req.query)
       }, req.user, req);
     }
 

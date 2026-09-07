@@ -26,6 +26,13 @@ async function main() {
     "(a+)+$", "(a|a)+", "(a*)*b",                 // classic nested quantifiers
     "((a+))+$", "((a|a))+$", "(([a-z]+))+$",      // double-paren-wrap bypasses (the fix)
     "(((x*)))*", "((\\d+))+$", "(a+){2,}",        // deeper nesting + unbounded {n,}
+    // Adjacent overlapping runs with the SECOND run wrapped in a group. The
+    // adjacency detector used to reset at every "(" / ")" so `\d+\d+x` was
+    // refused while `\d+(?:\d+)x` — the same O(n²) backtracking — was accepted,
+    // and a Log Source multiline start pattern runs on the main event loop.
+    // Measured: 3.3–4.6 s per 3000-char line for each of these before the fix.
+    "\\d+(?:\\d+)x", "\\S+(?:[^\\s]+)q", "[^x]+(?:[^y]+)z",
+    "\\d+(\\d+)x", "(\\d)+(\\d)+x", "\\d+(?:x|\\d+)y",
   ];
   for (const p of evil) ok(!isSafeRegex(p), `rejects catastrophic ${p}`);
 
@@ -35,6 +42,9 @@ async function main() {
     "^(\\d{1,3}\\.){3}\\d{1,3}$",                 // IPv4 — bounded {1,3} in a group repeated {3}
     "\\[(error|warn|info)\\]", "(?:sshd|auth)\\[\\d+\\]:",
     "(ab){1,5}", "(a+){3}",                        // bounded outer repetition = polynomial, safe
+    // Groups whose first atom is a narrow separator do not border the run before
+    // them, so the grouped-overlap fix must not refuse these everyday shapes.
+    "\\d+(?:\\s+\\w+)", "(\\w+)@(\\w+)\\.(\\w+)", "user=(\\S+) from (\\S+)", "^(\\d+) \\.(\\w+)$",
   ];
   for (const p of good) ok(isSafeRegex(p), `allows legitimate ${p}`);
 

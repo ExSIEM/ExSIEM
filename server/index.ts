@@ -16,7 +16,12 @@ if (TZ_WAS_OVERRIDDEN) {
 }
 import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp } from "./cluster";
 import { registerRoutes } from "./routes";
-import { setupVite, serveStatic, log } from "./vite";
+// Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
+// devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
+// static import here kept them top-level in dist/index.js, so the root
+// Dockerfile's `npm ci --production` image died at boot with
+// ERR_MODULE_NOT_FOUND. The dev server is loaded lazily below, in development only.
+import { serveStatic, log } from "./staticServe";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
 import { securityHeaders, requestId, sanitizeBody, preventPathTraversal, detectSQLInjection, deepRedact } from "./securityHardening";
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence, stopSystemMetricsPersistence } from "./middleware/performance-monitoring";
@@ -808,6 +813,14 @@ async function startServer(): Promise<void> {
   });
 
   if (app.get("env") === "development") {
+    // A NON-LITERAL specifier on purpose. `npm run build` bundles this file
+    // with esbuild and no code splitting, and esbuild inlines a dynamic import
+    // of a literal relative path — which would hoist vite.ts's static
+    // `import "vite"` right back to the top of dist/index.js and break the
+    // `npm ci --production` image at boot. A runtime-resolved specifier is
+    // left alone; tsx resolves it relative to this file in development.
+    const devServerModule = "./vite";
+    const { setupVite } = await import(/* @vite-ignore */ devServerModule);
     await setupVite(app, server);
   } else {
     serveStatic(app);

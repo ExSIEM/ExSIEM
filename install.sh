@@ -2212,6 +2212,13 @@ create_env_config() {
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
     fi
 
+    # A .env copied from .env.example before install carries the template's
+    # CHANGEME_run_openssl_rand_base64_* values. Those are published in the
+    # repository; preserving them "so encrypted data stays readable" would keep
+    # a known key. Treat a placeholder as missing and mint a real secret.
+    if [[ "$session_secret" =~ ^(CHANGE[-_]?ME|changeme|placeholder|YOUR[-_]) ]] ; then session_secret=""; fi
+    if [[ "$field_enc_key"  =~ ^(CHANGE[-_]?ME|changeme|placeholder|YOUR[-_]) ]] ; then field_enc_key="";  fi
+
     # Generate only what is still missing (first install or if key was never written)
     [[ -z "$session_secret"   ]] && session_secret=$(openssl rand -base64 64 | tr -d '\n')
     [[ -z "$field_enc_key"    ]] && field_enc_key=$(openssl rand -base64 32 | tr -d '\n')

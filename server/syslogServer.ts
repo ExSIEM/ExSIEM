@@ -1039,6 +1039,36 @@ function handleRawMessage(data: Buffer, sourceIp: string): void {
 let udpServer: dgram.Socket | null = null;
 let tcpServer: net.Server | null = null;
 
+/**
+ * Split the complete lines out of a TCP stream buffer, scanning ONLY the bytes
+ * that arrived in this chunk.
+ *
+ * `retained` is the partial line left over from the previous call — by
+ * construction it contains no newline — so the search for the next terminator
+ * starts at its end rather than at offset 0. Cost is proportional to the new
+ * bytes, not to everything buffered so far, which is what keeps a client that
+ * dribbles one long line in tiny segments from turning the listener into an
+ * O(n²) CPU sink on the main event loop. Exported for the gate test.
+ */
+export function splitCompleteLines(retained: string, incoming: string): { lines: string[]; rest: string } {
+  const lines: string[] = [];
+  let nl = incoming.indexOf("\n");
+  // No terminator in this chunk: append and return. The concatenation is a V8
+  // rope (no copy, no scan); nothing here ever walks `retained`.
+  if (nl === -1) return { lines, rest: retained + incoming };
+  let start = 0;
+  let prefix = retained;
+  while (nl !== -1) {
+    let line = prefix + incoming.slice(start, nl);
+    if (line.length > 0 && line.charCodeAt(line.length - 1) === 13 /* \r */) line = line.slice(0, -1);
+    lines.push(line);
+    prefix = "";
+    start = nl + 1;
+    nl = incoming.indexOf("\n", start);
+  }
+  return { lines, rest: incoming.slice(start) };
+}
+
 export function startSyslogServer(): void {
   // Master switch: no listeners at all when disabled (the parser pool was
   // already skipped at module init above).
@@ -1138,16 +1168,23 @@ export function startSyslogServer(): void {
     const TCP_BUF_MAX_BYTES = Math.max(MAX_MSG_BYTES * 4, 256 * 1024);
 
     socket.on("data", (chunk) => {
-      buf += decoder.write(chunk);
+      const decoded = decoder.write(chunk);
       // Guard against slow-loris attacks: if a client sends data without newlines
       // the buffer would grow without bound for up to socket.setTimeout duration.
-      if (buf.length > TCP_BUF_MAX_BYTES) {
+      if (buf.length + decoded.length > TCP_BUF_MAX_BYTES) {
         sysLog.warn(`[Syslog] TCP buffer overflow from ${clientIp} — closing connection`);
         socket.destroy();
         return;
       }
-      const lines = buf.split(/\r?\n/);
-      buf = lines.pop() ?? "";
+      // Scan only the bytes this chunk appended. The previous `buf.split(/\r?\n/)`
+      // re-walked the WHOLE retained partial line on every chunk, so a client
+      // dribbling one newline-free line in 16-byte segments cost O(n²) on the
+      // main event loop — measured 2.2 s of CPU per connection to reach the
+      // 256 KB cap, repeatable on reconnect. The retained tail is known to hold
+      // no newline, so the search starts where the last one stopped.
+      const { lines, rest } = splitCompleteLines(buf, decoded);
+      buf = rest;
+      if (lines.length === 0) return;
       const valid = lines.filter(l => {
         const t = l.trim();
         if (!t) return false;

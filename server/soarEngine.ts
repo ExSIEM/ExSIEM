@@ -128,6 +128,22 @@ interface StepResult {
 // ── Variable interpolation ───────────────────────────────────────────────────
 // Resolves {{path.to.value}} tokens inside any config string using the current
 // execution context. Non-string values pass through unchanged.
+/**
+ * Environment for a `run_script` child. Allow-listed on purpose — see the call
+ * site. Exported for the gate test.
+ */
+export function scriptEnvironment(context: { executionId?: string; tenantId?: string }): Record<string, string> {
+  const env: Record<string, string> = {
+    SOAR_EXEC_ID: String(context.executionId || ""),
+    SOAR_TENANT_ID: String(context.tenantId || ""),
+  };
+  for (const k of ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ"]) {
+    const v = process.env[k];
+    if (typeof v === "string" && v) env[k] = v;
+  }
+  return env;
+}
+
 function resolveVars(value: any, context: Record<string, any>): any {
   if (typeof value === "string") {
     return value.replace(/\{\{([^}]+)\}\}/g, (match, path) => {
@@ -776,10 +792,15 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             ? rawAssignee.trim() : null;
           let assignee: string | null = null;
           if (wantedOwner) {
+            // Tenant-scoped: `users` is multi-tenant, and an unscoped lookup let a
+            // playbook author probe another tenant's directory by email or display
+            // name (resolved vs `ownerUnresolved` in the execution log) and point
+            // the offense's assigned_to at a foreign-tenant user.
             const found: any = await db.execute(sql`
               SELECT id FROM users
-              WHERE id = ${wantedOwner} OR lower(email) = ${wantedOwner.toLowerCase()}
-                 OR lower(coalesce(first_name,'') || ' ' || coalesce(last_name,'')) = ${wantedOwner.toLowerCase()}
+              WHERE tenant_id = ${context.tenantId}
+                AND (id = ${wantedOwner} OR lower(email) = ${wantedOwner.toLowerCase()}
+                 OR lower(coalesce(first_name,'') || ' ' || coalesce(last_name,'')) = ${wantedOwner.toLowerCase()})
               LIMIT 1`).catch(() => ({ rows: [] }));
             assignee = (found?.rows ?? [])[0]?.id ?? null;
           }
@@ -1161,7 +1182,14 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           const { stdout, stderr } = await execFileAsync(`${scriptsDir}/${scriptName}.sh`, ["--", ...args], {
             timeout: Math.min((config.timeoutSeconds || 30) * 1000, 300_000),
             maxBuffer: 1024 * 1024,
-            env: { ...process.env, SOAR_EXEC_ID: context.executionId || "" },
+            // An allow-listed environment, not `...process.env`: the server's
+            // environment holds DATABASE_URL, FIELD_ENCRYPTION_KEY (the signing key
+            // for agent actions and update manifests), SESSION_SECRET and every
+            // provider credential. A script under SOAR_SCRIPTS_DIR is invocable by
+            // any tenant admin with operands built from log fields; it must not
+            // inherit the platform's secrets. SOAR_TENANT_ID lets a script scope
+            // its own side effects to the tenant that invoked it.
+            env: scriptEnvironment(context),
           });
           output = { scriptName, exitCode: 0, stdout: stdout.substring(0, 4096), stderr: stderr.substring(0, 1024) };
         } catch (scriptErr: any) {

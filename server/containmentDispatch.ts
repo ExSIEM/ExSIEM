@@ -30,7 +30,7 @@ import { computeActionSignature } from "./activeResponse";
 import { dispatchEdrResponse, type EdrResponseResult } from "./edrResponseActions";
 import { dispatchFirewallBlock } from "./firewallConnectors";
 import { createChildLogger } from "./logger";
-import { isValidIp } from "./activeResponse";
+import { isValidIp, validateAction } from "./activeResponse";
 
 const log = createChildLogger("containment");
 
@@ -84,6 +84,12 @@ async function enqueueAgentAction(
   reason: string,
   requestedBy: string | null,
 ): Promise<string> {
+  // Same schema the manual /api/agents/:id/actions route enforces. Without it a
+  // hostname reached the agent as `{ ip: "web01" }`, which the agent rejected
+  // structurally — after the SOAR step had already recorded the block as done.
+  const validated = validateAction(actionType, params);
+  if (!validated.ok) throw new Error(`invalid ${actionType} params: ${validated.error}`);
+  params = validated.params ?? params;
   const createdAt = new Date();
   const ttlSecs = 900;
   const signature = computeActionSignature({ agentId: agent.id, actionType, params, createdAt, ttlSecs });
@@ -120,10 +126,16 @@ export async function dispatchContainment(
   const requestedBy = opts.requestedBy ?? null;
 
   // ── 1. Endpoint agent (the product's own effector) ──────────────────────────
-  // block_ip/isolate_host locate the agent by the target host; disable_user
-  // locates it by hostHint (the machine the account is local to), since the
-  // target there is a username, not a host.
-  const agentLocator = verb === "disable_user" ? (opts.hostHint ?? "") : target;
+  // isolate_host locates the agent by the target host. block_ip and disable_user
+  // locate it by hostHint — the machine that should ENFORCE the block / owns the
+  // local account — because their target is the thing being blocked, not the
+  // enforcer. Locating a block_ip agent by the target address found the agent
+  // running ON that address and queued it "block your own IP"; the agent's
+  // self-preservation guard refused, the enqueue still counted as effected, the
+  // step reported "1/1 IP(s) blocked", and the perimeter tier below never ran.
+  // Nothing was blocked anywhere. With no hostHint, block_ip goes straight to
+  // the perimeter firewall, which is where a hostile address is blocked anyway.
+  const agentLocator = verb === "isolate_host" ? target : (opts.hostHint ?? "");
   if (agentLocator) {
     const agent = await findLiveAgentForTarget(tenantId, agentLocator);
     if (agent) {

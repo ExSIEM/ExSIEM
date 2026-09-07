@@ -140,6 +140,9 @@ function createSelfUpdate(opts = {}) {
   const now = typeof opts.now === "function" ? opts.now : () => new Date();
   const isEnabled = typeof opts.enabled === "function" ? opts.enabled : () => !!opts.enabled;
   const verifyToken = () => (typeof opts.verifyToken === "function" ? opts.verifyToken() : opts.verifyToken) || null;
+  // Local-only, informed waiver of the signature requirement (see checkAndUpgrade).
+  const allowUnsigned = () =>
+    !!(typeof opts.allowUnsignedUpgrade === "function" ? opts.allowUnsignedUpgrade() : opts.allowUnsignedUpgrade);
 
   // Injected I/O — real agent wires these to its HTTP helpers; tests inject mocks.
   const fetchManifest = opts.fetchManifest; // async () => manifest
@@ -235,9 +238,40 @@ function createSelfUpdate(opts = {}) {
         { event: "available", fromVersion: currentVersion, toVersion: manifest.version, fileCount: manifest.files.length },
       );
 
-      // Optional end-to-end signature verification (pre-shared token path).
+      // End-to-end signature verification. FAIL CLOSED without a token.
+      //
+      // The manifest's per-file sha256 comes from the same server that serves
+      // the files, so it proves integrity of the download, not authenticity of
+      // the sender; and enableAutoUpgrade is server-pushable (fleet-wide via a
+      // group template). Accepting an unsigned manifest therefore let anyone
+      // who could impersonate or compromise the server push
+      // {enableAutoUpgrade:true} and ship arbitrary JavaScript that this
+      // process — root/SYSTEM — installs and restarts into. The kernel-telemetry
+      // sidecar closed exactly this in 2.617.0; the core runtime, a bigger
+      // primitive, kept the weaker rule. Same posture now: a missing token is
+      // refused LOUDLY, naming the setting, and an operator who knowingly
+      // accepts unsigned delivery says so locally via allowUnsignedUpgrade
+      // (never remote-pushable, default false).
       const token = verifyToken();
-      if (token && !verifyManifestSignature(manifest, token)) {
+      if (!token) {
+        if (!allowUnsigned()) {
+          emitEvent(
+            "Agent upgrade ABORTED: no manifest verification token configured. The manifest's sha256 values " +
+            "come from the same source as the files, so they cannot stand in for a signature, and the files " +
+            "replace this agent's own runtime as root. Set UPDATE_VERIFY_TOKEN (agent) to the server's " +
+            "AGENT_MANIFEST_SIGNING_KEY, or — if you accept unsigned delivery — set allowUnsignedUpgrade=true locally.",
+            "error",
+            { event: "verify-failure", reason: "no-verify-token", toVersion: manifest.version },
+          );
+          return { status: "verify-failed", reason: "no-verify-token" };
+        }
+        emitEvent(
+          "Agent upgrade proceeding WITHOUT manifest signature verification (allowUnsignedUpgrade=true): " +
+          "the downloaded runtime runs as root and is trusted on the server's word alone.",
+          "warn",
+          { event: "verify-skipped", reason: "unsigned-allowed", toVersion: manifest.version },
+        );
+      } else if (!verifyManifestSignature(manifest, token)) {
         emitEvent(
           "Agent upgrade ABORTED: manifest signature verification failed",
           "error",

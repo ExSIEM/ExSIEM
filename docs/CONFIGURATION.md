@@ -626,6 +626,20 @@ purpose is moving data off the hot tier.
 
 ---
 
+## Multi-Node Cluster
+
+| Variable | Default | Description |
+|---|---|---|
+| `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
+
+## Agent Manifest Signing
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_MANIFEST_SIGNING_KEY` | *(unset → falls back to `FIELD_ENCRYPTION_KEY`)* | HMAC key for the agent self-upgrade manifest (`GET /api/agents/version`) and the sidecar add-ons manifest. This is the value an agent needs as its `UPDATE_VERIFY_TOKEN` to verify an upgrade before installing it, so it is the **one server secret that is meant to leave the server**. Set it (`openssl rand -hex 32`) rather than handing agents `FIELD_ENCRYPTION_KEY`, which is also the at-rest encryption master key, the audit-seal key and the active-response signing key. When unset the server signs with `FIELD_ENCRYPTION_KEY` for compatibility and logs a warning at the first signature. Agents refuse unsigned upgrades by default; see `agent/README.md` → *Signed self-upgrade*. |
+
+---
+
 ## Performance Tuning Summary
 
 For a dedicated 500K+ EPS deployment:

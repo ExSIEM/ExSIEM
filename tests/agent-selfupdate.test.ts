@@ -57,6 +57,10 @@ interface HarnessOpts {
   corruptSha?: string;                       // filename whose manifest sha256 is wrong
   enabled?: boolean;
   verifyToken?: string | null;
+  // Local waiver of the signature requirement. The pipeline cases below run
+  // unsigned to exercise staging/swap/rollback, so the harness waives it for
+  // them unless a case says otherwise; the trust-gate section sets it false.
+  allowUnsignedUpgrade?: boolean;
   signWith?: string | null;                  // server secret used to sign the manifest
   fetchThrows?: boolean;
   extraManifestFiles?: any[];                // append raw (possibly invalid) entries
@@ -93,6 +97,7 @@ function makeHarness(o: HarnessOpts) {
     installDir, stagingDir, backupDir, markerPath,
     enabled: o.enabled ?? true,
     verifyToken: o.verifyToken ?? null,
+    allowUnsignedUpgrade: o.allowUnsignedUpgrade ?? (o.verifyToken == null),
     fetchManifest: async () => {
       if (o.fetchThrows) throw new Error("network down");
       return manifest;
@@ -235,6 +240,50 @@ async function main() {
     assert(r.status === "verify-failed" && r.reason === "bad-entry", "rejects a traversal filename");
     assert(h.readInstall("exsiem-agent.js") === "OLD", "no swap when any entry is unsafe");
     h.cleanup();
+  }
+
+  // ── trust gate: an unsigned manifest is refused by default ────────────────
+  // The sha256 per file comes from the same server that serves the files, and
+  // enableAutoUpgrade is server-pushable, so accepting an unsigned manifest let
+  // a compromised/impersonating server ship root JavaScript fleet-wide. Mirror
+  // of the kernel-telemetry sidecar's fail-closed rule (2.617.0).
+  section("unsigned manifest: fail closed without a token");
+  {
+    const h = makeHarness({
+      serverFiles: { "exsiem-agent.js": "NEW" }, installFiles: { "exsiem-agent.js": "OLD" },
+      verifyToken: null, allowUnsignedUpgrade: false,
+    });
+    const r = await h.su.check();
+    assert(r.status === "verify-failed" && r.reason === "no-verify-token", "status verify-failed / no-verify-token");
+    assert(h.readInstall("exsiem-agent.js") === "OLD", "install dir UNCHANGED");
+    assert(!h.markerExists() && !h.stagingExists() && h.restarts() === 0, "no marker, no staging, no restart");
+    const ev = h.events.find((e) => e.metadata?.reason === "no-verify-token");
+    assert(!!ev && ev.level === "error" && /UPDATE_VERIFY_TOKEN/.test(ev.message) && /allowUnsignedUpgrade/.test(ev.message),
+      "refusal is LOUD and names both the token setting and the local waiver");
+    h.cleanup();
+  }
+  section("unsigned manifest: explicit local waiver proceeds, with a warning");
+  {
+    const h = makeHarness({
+      serverFiles: { "exsiem-agent.js": "NEW" }, installFiles: { "exsiem-agent.js": "OLD" },
+      verifyToken: null, allowUnsignedUpgrade: true,
+    });
+    const r = await h.su.check();
+    assert(r.status === "applied", "upgrade proceeds under allowUnsignedUpgrade=true");
+    assert(h.readInstall("exsiem-agent.js") === "NEW", "install dir swapped");
+    const ev = h.events.find((e) => e.metadata?.event === "verify-skipped");
+    assert(!!ev && ev.level === "warn", "a verify-skipped WARNING is emitted on every unsigned upgrade");
+    h.cleanup();
+  }
+  section("the waiver and the token are never remote-pushable");
+  {
+    const agentSrc = readFileSync(new URL("../agent/exsiem-agent.js", import.meta.url), "utf8");
+    const keys = /REMOTE_CONFIG_KEYS\s*=\s*\[([\s\S]*?)\];/.exec(agentSrc)?.[1] ?? "";
+    assert(!/"allowUnsignedUpgrade"/.test(keys), "allowUnsignedUpgrade is NOT in REMOTE_CONFIG_KEYS");
+    assert(!/"updateVerifyToken"/.test(keys), "updateVerifyToken is NOT in REMOTE_CONFIG_KEYS");
+    assert(/allowUnsignedUpgrade: \(\) => config\.allowUnsignedUpgrade/.test(agentSrc), "the agent wires allowUnsignedUpgrade from LOCAL config");
+    const su = readFileSync(new URL("../agent/exsiem-selfupdate.js", import.meta.url), "utf8");
+    assert(!/if \(token && !verifyManifestSignature/.test(su), "the optional `if (token && …)` verification is gone");
   }
 
   // ── shared-token signature verification (pass / fail) ──────────────────────

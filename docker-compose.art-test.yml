@@ -47,7 +47,9 @@ services:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:5000/api/health"]
+      # The image is node:20-alpine + dumb-init: no curl. A curl healthcheck
+      # never passed, so art-runner (depends_on: service_healthy) never started.
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5000/api/health"]
       interval: 10s
       timeout: 8s
       retries: 15

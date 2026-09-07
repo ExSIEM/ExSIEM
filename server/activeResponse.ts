@@ -39,6 +39,44 @@ export function agentSecretHmac(payload: string): string {
   return createHmac("sha256", signKey()).update(payload, "utf8").digest("hex");
 }
 
+/**
+ * HMAC-SHA256 for the agent self-upgrade and add-ons MANIFESTS specifically.
+ *
+ * The agent can only verify a manifest if it holds the signing key, and the
+ * documented way to give it one was to copy FIELD_ENCRYPTION_KEY (or
+ * SESSION_SECRET) into the config file on every endpoint. That one value is
+ * also the master key for every credential stored at rest, the audit-seal
+ * HMAC, the active-response signing key and — when FIELD_ENCRYPTION_KEY is
+ * unset — the cookie-signing secret. One compromised endpoint then decrypted
+ * every integration secret in a database dump and could forge audit
+ * checkpoints, containment orders and a fleet-wide "upgrade".
+ *
+ * AGENT_MANIFEST_SIGNING_KEY is a DEDICATED secret for the manifests: the only
+ * one that ever leaves the server. It falls back to the shared key so an
+ * existing deployment keeps verifying until the operator sets it, and the
+ * fallback is logged once so the sharing is a known state rather than a
+ * silent one.
+ */
+let _manifestKeyFallbackWarned = false;
+export function agentManifestHmac(payload: string): string {
+  const dedicated = (process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim();
+  if (dedicated) return createHmac("sha256", dedicated).update(payload, "utf8").digest("hex");
+  if (!_manifestKeyFallbackWarned) {
+    _manifestKeyFallbackWarned = true;
+    console.warn(
+      "[agent] AGENT_MANIFEST_SIGNING_KEY is not set — agent upgrade/add-on manifests are signed with " +
+      "FIELD_ENCRYPTION_KEY. Any agent configured to verify manifests then holds the server's master key. " +
+      "Set AGENT_MANIFEST_SIGNING_KEY (openssl rand -hex 32) and give agents THAT value as UPDATE_VERIFY_TOKEN.",
+    );
+  }
+  return agentSecretHmac(payload);
+}
+
+/** True when a dedicated manifest key is configured (what docs and /api/agents/version report). */
+export function manifestSigningKeyIsDedicated(): boolean {
+  return !!(process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim();
+}
+
 /** Deterministically stringify params with sorted keys (stable across hosts). */
 export function canonicalizeParams(params: Record<string, any>): string {
   const sorted: Record<string, any> = {};

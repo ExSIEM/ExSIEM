@@ -287,6 +287,39 @@ jobs:
         run: npx tsx tests/notification-dedup-severity.test.ts
       - name: Custom-parser ReDoS guard (nested-quantifier rejection)
         run: npx tsx tests/custom-parser-redos.test.ts
+      # ── Full-codebase review round (auth / ingest / SOAR / deploy) ─────────
+      - name: Syslog TCP reassembly is linear in bytes received (no O(n²) re-split on the main loop)
+        run: npx tsx tests/syslog-tcp-line-split.test.ts
+      - name: HEC enforces the per-request event cap BEFORE mapping (no 10 s pre-413 burn)
+        run: npx tsx tests/hec-event-cap-before-map.test.ts
+      - name: OTLP decoder bounds attribute width (one record cannot carry 1.9 M KeyValues)
+        run: npx tsx tests/otlp-attribute-cap.test.ts
+      - name: WebSocket auth accepts Passport (OIDC/SAML) sessions
+        run: npx tsx tests/websocket-sso-session.test.ts
+      - name: block_ip never asks the target host to block itself; queued actions are validated
+        run: npx tsx tests/containment-block-ip-dispatch.test.ts
+      - name: SOAR create_ticket assignee is tenant-scoped; run_script env is allow-listed
+        run: npx tsx tests/soar-tenant-scope-and-script-env.test.ts
+      - name: dist/index.js has no static import of a devDependency (root Docker image boots)
+        run: npx tsx tests/production-bundle-dev-imports.test.ts
+      - name: Client CSV exports defang formulas through one helper
+        run: npx tsx tests/client-csv-formula-defang.test.ts
+      - name: .env.example placeholder secrets are refused by both boot guards and install.sh
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/env-example-placeholders-refused.test.ts
+      - name: Audit log redacts every credential header and query string
+        run: npx tsx tests/audit-log-header-redaction.test.ts
+      - name: Deploy surface (release.yml fork guard, Dockerfile ownership, compose master key, ART healthcheck)
+        run: npx tsx tests/deploy-surface-hardening.test.ts
+      - name: Boot-time DDL runs without statement_timeout
+        run: npx tsx tests/ddl-executor-no-statement-timeout.test.ts
+      - name: AI model test is a probe, not a loopback proxy
+        run: npx tsx tests/ai-model-test-hardening.test.ts
+      - name: MFA backup-code regeneration requires a current TOTP
+        run: npx tsx tests/mfa-backup-codes-step-up.test.ts
+      - name: Agent manifests can be signed with a dedicated key (master key never leaves the server)
+        run: npx tsx tests/agent-manifest-signing-key.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)

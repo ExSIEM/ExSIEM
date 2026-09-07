@@ -34,8 +34,20 @@ concurrency:
 
 jobs:
   release:
-    # For workflow_run: only proceed off a successful CI run.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # For workflow_run: only proceed off a successful CI run — AND only one that
+    # was a push to THIS repository's main. `branches: [main]` above filters on
+    # the triggering run's HEAD branch, which for a pull_request run is the PR's
+    # branch name in the fork: a fork PR from a branch called `main` satisfied
+    # it, and the job below checks out `workflow_run.head_sha` (the fork commit),
+    # reads ITS package.json version and CHANGELOG, and publishes a release
+    # targeting it with `contents: write`. The event and repository checks close
+    # that: a push event can only come from someone with write access here.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

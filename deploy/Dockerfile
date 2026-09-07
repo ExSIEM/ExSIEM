@@ -2,7 +2,7 @@
 # Multi-stage build for optimized production image
 
 # ── Build Stage ───────────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 RUN apk add --no-cache python3 make g++ libc6-compat
 
@@ -30,7 +30,7 @@ COPY vite.config.ts tailwind.config.ts postcss.config.js components.json drizzle
 RUN npm run build
 
 # ── Production Stage ──────────────────────────────────────────────────────────
-FROM node:20-alpine AS production
+FROM node:22-alpine AS production
 
 RUN addgroup -g 1001 -S exsiem && adduser -S exsiem -u 1001 -G exsiem
 RUN apk add --no-cache curl tini postgresql-client && rm -rf /var/cache/apk/*

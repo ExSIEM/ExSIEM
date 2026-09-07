@@ -48,6 +48,7 @@ import { isUnauthorizedError } from "@/lib/authUtils";
 import { useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
+import { toCsv } from "@/lib/csv";
 
 // Available permissions
 const AVAILABLE_PERMISSIONS = [
@@ -208,10 +209,9 @@ export default function RolesPage() {
     if (!rows.length) { toast({ title: "No audit events to export", variant: "destructive" }); return; }
     const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))))
       .filter((k) => rows.every((r) => typeof r[k] !== "object" || r[k] == null));
-    const esc = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const csv = [cols.join(",")]
-      .concat(rows.map((r) => cols.map((c) => esc(r[c])).join(",")))
-      .join("\n");
+    // csvCell defangs formula prefixes: failed-login usernames and user agents
+    // in these events are attacker-chosen.
+    const csv = toCsv(cols, rows.map((r) => cols.map((c) => r[c])));
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

@@ -394,9 +394,15 @@ function _classMask(body: string): number {
 // literal segments the run). `\d+\d+\d+\d+\d+x`, `\w+\w+x`, `[a-z]+[a-z]+x`,
 // `\S+\S+x` all backtrack O(nᵏ) on a non-matching tail and hang the ingest
 // worker; `\d+\s+\w+` and `\s+\S+` do NOT (disjoint sets) and stay accepted.
-// Groups/alternation break the adjacency chain (grouped high-degree forms are
-// caught by the shape gate's repeated-group pattern), so this targets the
-// ungrouped case. Returns the atom's char-set mask, or 0 for a narrow literal.
+// Group boundaries are TRANSPARENT to the chain: `\d+(?:\d+)x` backtracks exactly
+// like `\d+\d+x`, and an earlier version that reset the chain at every "(" / ")"
+// accepted the grouped spelling (measured 3–5 s per 3000-char line) while
+// refusing the flat one — the one bypass an attacker needs. A group that is
+// itself repeated without bound (`(\d)+(\d)+`) is treated as one wide atom
+// whose leading atom borders what came before it and whose trailing atom
+// borders what follows. Alternation restarts the chain from the atom that
+// preceded the group, since every branch is adjacent to it. Returns the atom's
+// char-set mask, or 0 for a narrow literal.
 export function hasAdjacentOverlapQuantifiers(re: string): boolean {
   let i = 0; const n = re.length;
   const consumeQuant = (): boolean => {
@@ -411,11 +417,49 @@ export function hasAdjacentOverlapQuantifiers(re: string): boolean {
     }
     return false;
   };
-  let prev = 0; // char-set mask of the immediately-preceding unbounded-quantified wide atom (0 = none)
+  let prev = 0;     // char-set mask of the immediately-preceding unbounded-quantified wide atom (0 = none)
+  let lastAtom = 0; // char-set mask of the most recent atom, quantified or not (a repeated group's trailing edge)
+  type Frame = { prevAtEntry: number; lastAtomAtEntry: number; firstAtom: number; seenAtom: boolean };
+  const stack: Frame[] = [];
+  const noteAtom = (mask: number) => {
+    const f = stack[stack.length - 1];
+    if (f && !f.seenAtom) { f.seenAtom = true; f.firstAtom = mask; }
+    lastAtom = mask;
+  };
   while (i < n) {
     const c = re[i];
     let mask = 0;
-    if (c === "(" || c === ")" || c === "|") { prev = 0; i++; continue; } // group/alt boundary resets adjacency
+    if (c === "(") {
+      i++;
+      // Skip the group prefix — `?:`, `?=`, `?!`, `?<=`, `?<!`, `?<name>` — so its
+      // punctuation is not mistaken for a narrow literal that breaks the chain.
+      if (i < n && re[i] === "?") {
+        i++;
+        if (i < n && re[i] === "<" && re[i + 1] !== "=" && re[i + 1] !== "!") { while (i < n && re[i] !== ">") i++; i++; }
+        else if (i < n && re[i] === "<") i += 2;
+        else i++;
+      }
+      stack.push({ prevAtEntry: prev, lastAtomAtEntry: lastAtom, firstAtom: 0, seenAtom: false });
+      continue;
+    }
+    if (c === "|") {
+      const f = stack[stack.length - 1];
+      prev = f ? f.prevAtEntry : 0;
+      lastAtom = f ? f.lastAtomAtEntry : 0;
+      i++; continue;
+    }
+    if (c === ")") {
+      i++;
+      const f = stack.pop();
+      const unbounded = consumeQuant();
+      if (unbounded && f) {
+        if (f.firstAtom && f.prevAtEntry && (f.prevAtEntry & f.firstAtom) !== 0) return true;
+        prev = lastAtom;
+      }
+      // A group that is not repeated is transparent: the chain carries through
+      // from its last atom to whatever follows the ")".
+      continue;
+    }
     else if (c === "\\") {
       const nx = re[i + 1];
       if (nx === "d") mask = _CC_DIGIT;
@@ -441,6 +485,7 @@ export function hasAdjacentOverlapQuantifiers(re: string): boolean {
       mask = negated ? _CC_ALL : _classMask(body);
     } else { mask = 0; i++; }
     const unbounded = consumeQuant();
+    noteAtom(mask);
     if (mask && unbounded) {
       if (prev && (prev & mask) !== 0) return true;
       prev = mask;

@@ -435,6 +435,11 @@ function loadConfig() {
     enableAutoUpgrade: getBool("ENABLE_AUTO_UPGRADE", "enableAutoUpgrade", false),
     upgradeCheckSecs: Math.max(300, parseInt(get("UPGRADE_CHECK_SECS", "upgradeCheckSecs", "3600"), 10) || 3600),
     updateVerifyToken: get("UPDATE_VERIFY_TOKEN", "updateVerifyToken", null),
+    // Explicit, informed waiver of the upgrade-manifest signature requirement.
+    // Default false = self-upgrade REFUSES an unsigned manifest (the files it
+    // names replace this runtime and run as root). Local-only by design, like
+    // kernelTelemetryAllowUnsignedManifest — see the REMOTE_CONFIG_KEYS note.
+    allowUnsignedUpgrade: getBool("ALLOW_UNSIGNED_UPGRADE", "allowUnsignedUpgrade", false),
     // Agent self-protection / anti-tamper (see exsiem-selfprotect.js). Detects
     // and REPORTS tampering with the agent's own runtime files or config, and
     // records deliberate stops / unclean (kill -9) terminations. OFF BY DEFAULT
@@ -591,6 +596,11 @@ const REMOTE_CONFIG_KEYS = [
   // it over the very channel it distrusts would let that server overwrite the
   // signing secret and then serve an attacker-signed update → fleet-wide RCE as
   // root. It must come only from local env / agent-config.json, like url/apiKey.
+  // allowUnsignedUpgrade is local-only for the same reason. enableAutoUpgrade
+  // itself STAYS pushable: with the token local and unsigned delivery refused
+  // by default, a pushed enable can only install what the operator's own key
+  // signed — the fleet-wide toggle keeps working for an operator who has
+  // provisioned the token, and is inert for a server that has not.
   "enableAutoUpgrade", "upgradeCheckSecs",
   "enableSelfProtection", "selfProtectionIntervalSecs",
   "enableMtls",
@@ -2952,6 +2962,9 @@ const selfUpdate = createSelfUpdate({
   markerPath: UPGRADE_MARKER_PATH,
   enabled: () => !!config.enableAutoUpgrade,
   verifyToken: () => config.updateVerifyToken,
+  // Local-only (never a REMOTE_CONFIG_KEY): a server that could set this would
+  // be waiving the very check that protects against it.
+  allowUnsignedUpgrade: () => config.allowUnsignedUpgrade,
   fetchManifest: async () => {
     const res = await sendWithRetry(`${config.url}/api/agents/version`, "GET", {});
     return JSON.parse(res.body || "{}");
@@ -4250,7 +4263,7 @@ async function main() {
   console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
   console.log(`  Container: ${config.enableContainerMonitor ? `enabled (docker/podman/nerdctl risky-config + lifecycle, every ${Math.round(containerMonIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  LiveQry  : ${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
+  console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : config.allowUnsignedUpgrade ? ", UNSIGNED (allowUnsignedUpgrade=true)" : ", NO VERIFY TOKEN — upgrades will be refused"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
   console.log(`  CloudMeta: ${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);

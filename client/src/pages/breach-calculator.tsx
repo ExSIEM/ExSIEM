@@ -17,6 +17,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { csvCell } from "@/lib/csv";
 import {
   AlertTriangle,
   Shield,
@@ -505,10 +506,6 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
 
   const handleExportPdf = () => {
     try {
-      const csvCell = (value: unknown) => {
-        const s = value == null ? "" : String(value);
-        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-      };
       const rows: string[][] = [["Field", "Value"]];
       rows.push(["Assessment", assessment.assessmentName || "Untitled"]);
       rows.push(["Estimated Total Regulatory Exposure (USD)", String(exposure.totalLikelyFineUSD)]);

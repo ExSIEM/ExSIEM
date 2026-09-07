@@ -12,6 +12,21 @@
  */
 
 import { Request, Response, NextFunction } from "express";
+
+/**
+ * A credential value that is a template placeholder, not a secret.
+ *
+ * Matched by PREFIX, not whole-word: the shipped `.env.example` says
+ * `CHANGEME_run_openssl_rand_base64_32`, and the earlier whole-word rule
+ * (`change_me` plus at most ONE `_segment`) let exactly that value through both
+ * boot guards — 35 chars, 21 distinct, four segments — so an operator who copied
+ * the template and edited only DATABASE_URL booted cleanly in production with
+ * every stored credential, agent-action signature and audit seal keyed on a
+ * string published in this repository. Shared by the production security
+ * check and the SESSION_SECRET load-time guard so the two cannot disagree.
+ */
+export const PLACEHOLDER_CREDENTIAL_RE =
+  /^(change[-_ ]?me(?:[^a-z0-9].*)?|placeholder(?:[^a-z0-9].*)?|your[-_ ].*|replace[-_ ]?(?:me|this|with)(?:[^a-z0-9].*)?|example(?:[^a-z0-9].*)?|password|secret|admin|default|todo(?:[^a-z0-9].*)?|xxx+|fixme(?:[^a-z0-9].*)?)$/i;
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("security-middleware");
@@ -372,10 +387,11 @@ export function enforceStartupSecurity(): void {
   // F-04). Recognize the placeholder family by shape (change_me*, changeme,
   // YOUR_*, placeholder, password/secret literals) so renamed variants and
   // future template entries are caught without a new hardcoded list entry.
-  const PLACEHOLDER_CRED = /^(change[-_]?me([-_][a-z0-9]+)?|changeme|placeholder|your[-_].*|password|secret|admin|default)$/i;
+  const PLACEHOLDER_CRED = PLACEHOLDER_CREDENTIAL_RE;
   const CRED_VARS = [
     "CLICKHOUSE_PASSWORD", "REDIS_PASSWORD", "POSTGRES_PASSWORD", "PGPASSWORD",
-    "FIELD_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY", "SMTP_PASSWORD",
+    "FIELD_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY", "SMTP_PASSWORD", "SESSION_SECRET",
+    "CLUSTER_KEY", "EXSIEM_COLD_MASTER_KEY",
   ];
   for (const name of CRED_VARS) {
     const v = process.env[name];

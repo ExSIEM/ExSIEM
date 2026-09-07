@@ -579,6 +579,21 @@ async function testAiModel(model: any) {
           error: "SSRF protection: endpoint resolves to a private/internal address",
         };
       }
+      // A loopback endpoint is admitted for local model types so Ollama/vLLM on
+      // this host can be tested — but only as a model endpoint. A query string
+      // or fragment has no place in one, and it was the lever that turned this
+      // allowance into a request/response oracle against any loopback service:
+      // `http://127.0.0.1:11434/api/pull?x=/api/chat` satisfied the path
+      // check, was POSTed as-is with the caller's custom headers, and the whole
+      // upstream body came back in `data`.
+      if (isLoopbackEndpoint(model.endpoint) && /[?#]/.test(String(model.endpoint))) {
+        return {
+          success: false,
+          message: "A local model endpoint must be a plain base URL (no query string or fragment)",
+          responseTime: Date.now() - startTime,
+          error: "Loopback endpoint carries a query string or fragment",
+        };
+      }
       // Use the model name directly - form now properly sets the provider model ID
       const modelName = model.name;
       const isOpenAI = model.endpoint?.includes('openai.com');
@@ -606,7 +621,8 @@ async function testAiModel(model: any) {
         // `/api/chat/v1/chat/completions` path, so a healthy local runtime could
         // never pass the configuration test.
         let testEndpoint = model.endpoint.replace(/\/+$/, '');
-        if (!/\/api\/chat$/i.test(testEndpoint)) {
+        const ollamaPath = (() => { try { return new URL(testEndpoint).pathname; } catch { return testEndpoint; } })();
+        if (!/\/api\/chat$/i.test(ollamaPath)) {
           testEndpoint = testEndpoint.replace(/\/api$/i, '') + '/api/chat';
         }
         requestBody = {
@@ -716,8 +732,13 @@ async function testAiModel(model: any) {
         // an endpoint spelling that normal inference then 404s on — the two paths
         // resolve one effective target instead of normalizing independently.
         let testEndpoint = normalizeOpenAiCompatibleBaseUrl(model.endpoint).replace(/\/+$/, '');
-        const alreadyHasPath = /\/chat\/completions/i.test(testEndpoint) ||
-                               /\/completions$/i.test(testEndpoint);
+        // Decide from the PATH, not the whole string: `/x?y=/chat/completions`
+        // used to satisfy this check and was then POSTed verbatim, which turned
+        // the loopback allowance for local model types into a way to hit any
+        // path on any loopback service with a chosen body and custom headers.
+        const testPath = (() => { try { return new URL(testEndpoint).pathname; } catch { return testEndpoint; } })();
+        const alreadyHasPath = /\/chat\/completions$/i.test(testPath) ||
+                               /\/completions$/i.test(testPath);
         if (!alreadyHasPath) {
           // Strip version suffix (e.g. /v1, /v1beta) before appending the standard path
           testEndpoint = testEndpoint.replace(/\/v\d+(beta)?$/, '') + '/v1/chat/completions';
@@ -764,7 +785,8 @@ async function testAiModel(model: any) {
             message: "Endpoint reachable, but the model returned an EMPTY completion — AI tasks under this configuration will receive no usable content. Check the model name, and for reasoning models ensure the deployment emits visible text.",
             responseTime,
             testedEndpoint: model.endpoint,
-            data: data,
+            // Never the raw upstream body: only what a model test is FOR.
+            data: { assistantText: assistantText ?? "", model: (data as any)?.model ?? null },
           };
         }
         return {
@@ -772,7 +794,7 @@ async function testAiModel(model: any) {
           message: "Model endpoint is responding correctly",
           responseTime,
           testedEndpoint: model.endpoint,
-          data: data,
+          data: { assistantText: String(assistantText).slice(0, 2000), model: (data as any)?.model ?? null },
         };
       } else {
         let message: string;
@@ -3765,7 +3787,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/users/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
       // Scope mirrors the list handler exactly, so the tiles and the table agree.
@@ -3794,7 +3816,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -3960,7 +3982,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -3994,7 +4016,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // 'superadmin' (which would escape their tenant) — only a superadmin can.
       // Unknown role strings are rejected too (roleAtLeast returns false).
       const requestedRole = (bodyForSchema.role ?? "analyst") as string;
-      if (!roleAtLeast(currentUser?.role, requestedRole as any)) {
+      if (!roleAtLeast(effectiveRoleFor(req), requestedRole as any)) {
         return res.status(403).json({ message: `You cannot create a user with role '${requestedRole}' — it exceeds your own role.` });
       }
 
@@ -4068,7 +4090,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
       const targetUser = await storage.getUser(req.params.id);
@@ -4086,7 +4108,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -4102,7 +4124,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // then kick them out, neutralizing oversight. The reset-password and delete
       // handlers already enforce this; PATCH was the gap. superadmin passes
       // trivially (roleAtLeast is reflexive at the top level).
-      if (!roleAtLeast(currentUser?.role, ((targetUser as any).role || 'viewer'))) {
+      if (!roleAtLeast(effectiveRoleFor(req), ((targetUser as any).role || 'viewer'))) {
         return res.status(403).json({ message: "You cannot modify a user whose role exceeds your own." });
       }
 
@@ -4141,7 +4163,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // case above. With the current 5-role ladder the two are equivalent, but the
       // superadmin-only check is fragile if a role is ever inserted between admin
       // and superadmin; roleAtLeast makes the ceiling symmetric and future-proof.
-      if (updateData.role !== undefined && !roleAtLeast(currentUser?.role, updateData.role as any)) {
+      if (updateData.role !== undefined && !roleAtLeast(effectiveRoleFor(req), updateData.role as any)) {
         return res.status(403).json({ message: `You cannot assign role '${updateData.role}' — it exceeds your own role.` });
       }
 
@@ -4323,7 +4345,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/users/:id/reset-password", authLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -4339,7 +4361,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // superadmin colocated in the same tenant, then logging in as them =
       // full takeover). The caller must be at least as privileged as the target.
       // superadmin passes trivially (roleAtLeast is reflexive at the top level).
-      if (!roleAtLeast(currentUser?.role, ((targetUser as any).role || 'viewer'))) {
+      if (!roleAtLeast(effectiveRoleFor(req), ((targetUser as any).role || 'viewer'))) {
         return res.status(403).json({ message: "You cannot reset the password of a user whose role exceeds your own." });
       }
 
@@ -4376,7 +4398,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.delete("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -4391,7 +4413,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Deleting a peer/lower role is a legitimate admin action; deleting someone
       // above you is oversight removal / privilege abuse. The caller must be at
       // least as privileged as the target.
-      if (!roleAtLeast(currentUser?.role, ((targetUser as any).role || 'viewer'))) {
+      if (!roleAtLeast(effectiveRoleFor(req), ((targetUser as any).role || 'viewer'))) {
         return res.status(403).json({ message: "You cannot delete a user whose role exceeds your own." });
       }
 
@@ -4516,7 +4538,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // masking happens per-response, keyed on the caller's role, so a cached
       // admin read can never leak the credential to an analyst who hits the
       // same key afterwards.
-      const reveal = roleAtLeast(callerUser?.role, "admin");
+      const reveal = roleAtLeast(effectiveRoleFor(req), "admin");
       // Only superadmin sees all tenants; tenant admins see only their own
       if (callerUser?.role === 'superadmin') {
         const cacheKey = `tenants:all`;
@@ -4875,7 +4897,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   app.get("/api/tenants/health", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const callerUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -4951,7 +4973,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   app.get("/api/tenants/health/summary", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const callerUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
       const scope = callerUser?.role === 'superadmin'
@@ -16050,8 +16072,38 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const user = await storage.getUser(userId);
-      if (!user || !user.mfaEnabled) {
+      if (!user || !user.mfaEnabled || !user.mfaSecret) {
         return res.status(400).json({ message: "MFA is not enabled" });
+      }
+
+      // Step-up: regenerating backup codes mints a fresh second factor and
+      // silently invalidates the user's existing ones. mfa-generate refuses
+      // re-enrolment on a live session and mfa-disable demands a current TOTP
+      // for exactly this reason ("a stolen session could…"); this handler asked
+      // for nothing, so a hijacked browser tab got a persistent second factor
+      // that outlived session revocation. Require a current code, with the same
+      // account-level lockout, replay claim and audit trail as mfa-disable.
+      const { code } = req.body ?? {};
+      if (typeof code !== "string" || code.length !== 6) {
+        return res.status(400).json({ message: "A current 6-digit authenticator code is required to regenerate backup codes" });
+      }
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        return res.status(429).json({ message: `Account temporarily locked. Try again in ${mins} minute(s).` });
+      }
+      const stepUp = new OTPAuth.TOTP({
+        issuer: "ExSIEM",
+        label: user.email || userId,
+        algorithm: "SHA1",
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(user.mfaSecret)),
+      });
+      const stepUpDelta = stepUp.validate({ token: code, window: 1 });
+      if (stepUpDelta === null || await claimTotpCode(userId, code)) {
+        await storage.registerAuthFailure(userId);
+        auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_backup_codes_regenerate_failed", userId, reason: "invalid_code" }, req);
+        return res.status(400).json({ message: "Invalid verification code" });
       }
 
       // Org backup-code policy (FEAT-005): when the tenant disallows backup codes, the
@@ -17777,7 +17829,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/system-security", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -17808,7 +17860,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/system-security/lockdown", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -17848,7 +17900,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/system-security/unlock", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -17917,7 +17969,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.patch("/api/system-security/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -17997,7 +18049,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -18027,7 +18079,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/logs/archive", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -18070,7 +18122,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -18118,7 +18170,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -18158,7 +18210,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/branding", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -23551,7 +23603,7 @@ ${briefCtx}
   app.post("/api/detection-rules/seed-cloud", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const callerUser = await storage.getUser(req.user?.claims?.sub ?? req.user?.id);
-      if (!['admin', 'superadmin'].includes(callerUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
       const tenantId = (req as any).tenantId;
@@ -23700,7 +23752,7 @@ ${briefCtx}
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
       const callerUser = await storage.getUser(req.user?.claims?.sub ?? req.user?.id);
-      if (!['admin', 'superadmin'].includes(callerUser?.role || '')) {
+      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
       const delResult = await db.execute(

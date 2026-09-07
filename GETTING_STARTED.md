@@ -14,10 +14,10 @@
 ```bash
 git clone https://github.com/arkus626/exsiem-fixed.git
 cd exsiem-fixed
-bash setup.sh
+bash scripts/quickstart.sh
 ```
 
-`setup.sh` handles everything: secrets, database, migration, health check. When it prints the green success box, open **http://localhost:5000**.
+`scripts/quickstart.sh` handles everything: secrets, database, migration, health check. When it prints the green success box, open **http://localhost:5000**.
 
 ### What happens under the hood
 
@@ -33,9 +33,15 @@ bash setup.sh
 
 ```bash
 cp .env.example .env
-# Generate secrets:
-echo "DB_PASSWORD=$(openssl rand -hex 24)" >> .env
-echo "SESSION_SECRET=$(openssl rand -hex 32)" >> .env
+# Replace EVERY placeholder the template ships — the root docker-compose.yml
+# refuses to start without these, and the server refuses to boot on the
+# CHANGEME_* values (they are published in this repository, so they are not
+# secrets). Generate real ones:
+sed -i "s|^SESSION_SECRET=.*|SESSION_SECRET=$(openssl rand -base64 64 | tr -d '\n')|" .env
+sed -i "s|^FIELD_ENCRYPTION_KEY=.*|FIELD_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')|" .env
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"  >> .env
+echo "CLICKHOUSE_PASSWORD=$(openssl rand -hex 24)" >> .env
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)"      >> .env
 
 docker compose up -d
 docker compose logs -f exsiem   # watch startup
@@ -46,8 +52,12 @@ docker compose logs -f exsiem   # watch startup
 ## Option 2: Direct Install (Ubuntu 20.04+)
 
 ```bash
-# 1. Install Node.js 20
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# 1. Install Node.js 22 (the npm scripts use --env-file-if-exists, added in Node 22.9;
+#    Node 20 fails with "bad option"). install.sh does this with a signed keyring
+#    and a SHA256-verified tarball fallback — prefer it over piping a script to bash.
+curl -fsSL https://deb.nodesource.com/setup_22.x -o /tmp/nodesource_setup.sh
+less /tmp/nodesource_setup.sh   # read it first
+sudo -E bash /tmp/nodesource_setup.sh
 sudo apt-get install -y nodejs
 
 # 2. Install and configure PostgreSQL

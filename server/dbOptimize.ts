@@ -8,7 +8,10 @@ const dlog = createChildLogger("db-optimize");
  * Also enables pg_trgm extension for fast text search.
  */
 
-import { db } from "./db";
+// Every statement in this module runs on the DDL pool: no statement_timeout,
+// so an index build on a large table can finish instead of being cancelled at
+// 30 s and left INVALID for the next boot to drop and retry (see db.ts).
+import { ddlDb as db } from "./db";
 import { sql } from "drizzle-orm";
 
 // GIN trigram indexes dramatically slow down COPY FROM STDIN (each row must update
