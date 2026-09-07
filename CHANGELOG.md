@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1252.0] - 2026-09-07
+
+### Fixed
+
+- **A vendor test that matched everything.** MikroTik's guard read `/mikrotik|RouterOS|/i` — the alternation ends in an empty alternative, so the vendor check did nothing and the guard collapsed to a topic word list. An AWS Network Firewall record was claimed because the word "firewall" was the only thing being tested. The regex still compiles and the parser still worked on real RouterOS, which is what hid it.
+- **iptables claimed any line containing a verdict word** — accept, drop, reject or block — which is every firewall vendor's log, and an AWS VPC flow record. netfilter emits `IN=` and `OUT=` on every packet log alongside `SRC=`/`DST=`/`PROTO=`; that shape is now required.
+- **auditd required only a bare `type=`**, so an AWS Macie syslog line (`type=SensitiveData:S3Object/CredentialsData`) matched. The kernel audit marker `msg=audit(<epoch>.<ms>:<serial>)` was already being matched in the parser and then never required.
+
+Between them these three claimed 240 corpus records belonging to other products, against 16 of their own. `parseAuthLog` tops the remaining list and is deliberately unchanged: its breadth is structural — it is the RFC-3164 auth.log parser, its guard *is* the syslog line shape, and it has no vendor identity to test.
+
 ## [2.1251.0] - 2026-09-06
 
 ### Fixed

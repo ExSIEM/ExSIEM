@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1251.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1252.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -188,7 +188,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1251.0):** A threshold rule whose pivot does not exist cannot fire. Rules that count "distinct users per URL" or "distinct files per process" resolve those field names at run time, and a name nothing populates silently yields an empty set — so the count stays at zero and the rule never alerts, while still reading as enabled and proven. Three earlier releases each stumbled on one of these; this one went looking and found thirty. `npm run rules:pivots` now checks every one against real parsed events. Also in this release: ESXiArgs, one of the most damaging ransomware campaigns of recent years, matched nothing at all in the library and now does.
+> **Latest (v2.1252.0):** The MikroTik parser's vendor test was `/mikrotik|RouterOS|/` — an alternation ending in an empty alternative, so it matched every string ever passed to it. Two more guards tested a verdict word or a bare `type=` rather than the vendor's own grammar, together claiming 240 corpus records belonging to other products.
+
+> **2.1251.0**: A threshold rule whose pivot does not exist cannot fire. Rules that count "distinct users per URL" or "distinct files per process" resolve those field names at run time, and a name nothing populates silently yields an empty set — so the count stays at zero and the rule never alerts, while still reading as enabled and proven. Three earlier releases each stumbled on one of these; this one went looking and found thirty. `npm run rules:pivots` now checks every one against real parsed events. Also in this release: ESXiArgs, one of the most damaging ransomware campaigns of recent years, matched nothing at all in the library and now does.
 
 > **2.1250.0**: The AWS VPC flow-log parser's entire guard was "a non-JSON line with fourteen or more whitespace-separated tokens" — which is most syslog. It claimed macOS unified log, Cisco ASA, Meraki, Juniper SRX and the ALB access log, returning a random token as the source IP and inventing an `allowed` verdict.
 
