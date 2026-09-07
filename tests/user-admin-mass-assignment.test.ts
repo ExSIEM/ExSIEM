@@ -88,7 +88,8 @@ ok(
 
 // Role ceiling on create is retained.
 ok(
-  /roleAtLeast\(currentUser\?\.role,\s*requestedRole/.test(postBody),
+  // (On the EFFECTIVE role — a grant-switched admin is an analyst here.)
+  /roleAtLeast\(effectiveRoleFor\(req\),\s*requestedRole/.test(postBody),
   "create still enforces the role ceiling (roleAtLeast)",
 );
 
@@ -105,7 +106,7 @@ ok(
 
 // Plus a general symmetric ceiling.
 ok(
-  /updateData\.role\s*!==\s*undefined\s*&&\s*!roleAtLeast\(currentUser\?\.role,\s*updateData\.role/.test(patchBody),
+  /updateData\.role\s*!==\s*undefined\s*&&\s*!roleAtLeast\(effectiveRoleFor\(req\),\s*updateData\.role/.test(patchBody),
   "PATCH now applies a symmetric roleAtLeast ceiling on the requested role",
 );
 

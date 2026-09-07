@@ -33,7 +33,10 @@ const CHECKS: Array<[string, RegExp]> = [
   ["nested quantifier inside a group", /\\\(\[\^\)\]\*\[\+\*\]\[\^\)\]\*\\\)/],
   ["adjacent quantifier pair", /\/\[\+\*\]\\s\*\[\+\*\]\//],
   ["alternation-group quantifier", /\\\(\[\^\)\]\*\\\|\[\^\)\]\*\\\)\\s\*\[\+\*\{\]/],
-  ["adjacent same-set quantifiers", /\(\\\\\[dwsSDW\]\)\[\+\*\]\\1\[\+\*\]/],
+  // The adjacency check is now group-transparent and set-aware (it runs on a
+  // copy with group syntax removed and refuses \d+\w+ / [^x]+[^y]+ too, the
+  // round-one server bypass); the identical-atom rule survives inside it.
+  ["adjacent same-set quantifiers", /\(\\\\\[dwsSDW\]\|\\\[\[\^\\\]\]\*\\\]\)\[\+\*\]\\1\[\+\*\]/],
   ["polynomial greedy degree", /\\\.\\s\*\[\*\+\]\|\\\\\[SDW\]\\s\*\[\*\+\]/],
 ];
 for (const [label, re] of CHECKS) {

@@ -288,12 +288,22 @@ function validateYaraRule(rule) {
           || /\([^)]*\|[^)]*\)\s*[+*{]/.test(s.regex)) {   // alternation-group quantifier, e.g. (a|a)+
         return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (nested quantifier)` };
       }
-      // Adjacent SAME-set unbounded quantifiers with no separating literal (\d+\d+,
-      // \w+\w+, \S+\S+, .*.*) — polynomial backtracking the checks above miss because an
-      // atom sits between the two quantifiers.
-      if (/(\\[dwsSDW])[+*]\1[+*]/.test(s.regex) || /\.[*+]\.[*+]/.test(s.regex)
-          || /(\[[^\]]*\])[+*]\1[+*]/.test(s.regex)) {   // identical adjacent class, e.g. [a-z]+[a-z]+
-        return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (adjacent overlapping quantifiers)` };
+      // Adjacent OVERLAPPING unbounded quantifiers with no separating literal (\d+\d+,
+      // \w+\w+, \S+\S+, .*.*, \d+\w+, [^x]+[^y]+) — polynomial backtracking the checks
+      // above miss because an atom sits between the two quantifiers. Evaluated on a
+      // copy with group syntax removed: `\d+(?:\d+)x` backtracks exactly like
+      // `\d+\d+x`. Kept in lockstep with exsiem-logpipe.js (tests/agent-threatscan-
+      // redos-parity pins both).
+      {
+        const flat = s.regex.replace(/\((?:\?[:=!<]?)?/g, "").replace(/\)/g, "");
+        const WIDE = String.raw`(?:\\[dwsSDW]|\.|\[[^\]]*\])`;
+        const same = new RegExp(String.raw`(\\[dwsSDW]|\[[^\]]*\])[+*]\1[+*]`);
+        const dotdot = /\.[*+]\.[*+]/;
+        const broadPair = new RegExp(String.raw`(?:\[\^[^\]]*\]|\\[SDW]|\.)[+*]${WIDE}[+*]|${WIDE}[+*](?:\[\^[^\]]*\]|\\[SDW]|\.)[+*]`);
+        const wordDigit = /\\[dw][+*](?:\\[dw]|\[[^\]^][^\]]*\])[+*]|\[[^\]^][^\]]*\][+*]\\[dw][+*]/;
+        if (same.test(flat) || dotdot.test(flat) || broadPair.test(flat) || wordDigit.test(flat)) {
+          return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (adjacent overlapping quantifiers)` };
+        }
       }
       // Polynomial degree >=3: three or more broad greedy runs (.* .+ \S* \S+ [^..]*)
       // give O(n^k) that no file-size cap tames (e.g. .*a.*a.*b).
