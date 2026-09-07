@@ -7354,10 +7354,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "docs/UBUNTU_24_COMPATIBILITY.md must state Node.js 22, not the stale Node 20 LTS (F-010)");
   // The phrase this used to demand — "Ubuntu 24.04 LTS or newer" — went stale the
   // other way round, and the gate went red on main for it in 2.1128.0. check_ubuntu
-  // accepts 24.04 and NOTHING else, so "or newer" was never the policy; the doc had
-  // already been corrected to "24.04 LTS only" and the assertion had not.
-  ok(/Ubuntu 24\.04 LTS only/.test(compat) && !/Ubuntu 20\.04\+ through 24\.04/.test(compat),
-    "docs/UBUNTU_24_COMPATIBILITY.md must require Ubuntu 24.04 LTS ONLY (matches check_ubuntu), not 20.04+ or 'or newer' (F-010)");
+  // accepts an explicit LIST of LTS releases (24.04 and 26.04) and NOTHING else,
+  // so "or newer" was never the policy and "24.04 LTS only" stopped being it when
+  // 26.04 was opted in. The doc must name both supported releases and promise
+  // neither a floor nor a single release.
+  ok(/Ubuntu 24\.04 LTS (and|or) 26\.04 LTS/.test(compat)
+      && !/Ubuntu 20\.04\+ through 24\.04/.test(compat)
+      && !/24\.04 LTS only/.test(compat.replace(/"[^"]*"/g, ""))
+      && !/24\.04 LTS or newer/.test(compat.replace(/"[^"]*"/g, "")),
+    "docs/UBUNTU_24_COMPATIBILITY.md must list Ubuntu 24.04 LTS and 26.04 LTS (matches check_ubuntu), not 20.04+, '24.04 only' or 'or newer' (F-010)");
   // Finding the stale phrase turned up the worse defect underneath it: the support
   // matrix listed 20.04 and 22.04 as "Full Support / Tested" while the installer
   // exits on both. An operator reading that table provisions a host the install

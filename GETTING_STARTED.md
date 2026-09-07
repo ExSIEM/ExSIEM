@@ -49,7 +49,7 @@ docker compose logs -f exsiem   # watch startup
 
 ---
 
-## Option 2: Direct Install (Ubuntu 20.04+)
+## Option 2: Direct Install (Ubuntu 24.04 LTS or 26.04 LTS)
 
 ```bash
 # 1. Install Node.js 22 (the npm scripts use --env-file-if-exists, added in Node 22.9;
@@ -60,7 +60,7 @@ less /tmp/nodesource_setup.sh   # read it first
 sudo -E bash /tmp/nodesource_setup.sh
 sudo apt-get install -y nodejs
 
-# 2. Install and configure PostgreSQL
+# 2. Install and configure PostgreSQL (16 on Ubuntu 24.04, 18 on 26.04 — either works)
 sudo apt-get install -y postgresql
 sudo -u postgres psql << 'SQL'
 CREATE USER exsiem WITH PASSWORD 'changeme_strong_password';

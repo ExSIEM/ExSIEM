@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The installer must identify a supported host WITHOUT lsb_release,
-# and must accept EXACTLY Ubuntu 24.04 LTS.
+# and must accept EXACTLY the Ubuntu LTS releases ExSIEM supports:
+# 24.04 LTS and 26.04 LTS — a list, never a floor.
 #
 # `lsb_release` is a python3 script shipped by the OPTIONAL `lsb-release`
 # package. Every minimal Ubuntu image — cloud, container, debootstrap — omits
@@ -19,11 +20,14 @@
 # Ubuntu 24.04 both parse to major >= 24, so dropping lsb_release without also
 # checking ID would have started ACCEPTING Fedora. That case is pinned here.
 #
-# The supported set is exactly ONE release: Ubuntu 24.04 LTS. Not a ">= 24.04"
-# floor — a floor silently claims support for every future release, including
-# the interim ones (24.10, 25.04, 25.10) that ship untested glibc/Node/
-# PostgreSQL combinations and go EOL nine months out. Every point release
-# (24.04.1 … 24.04.4) reports VERSION_ID "24.04", so they all match.
+# The supported set is an explicit LIST: 24.04 LTS and 26.04 LTS. Not a
+# ">= 24.04" floor — a floor silently claims support for every future release,
+# including the interim ones (24.10, 25.04, 25.10, 26.10) that ship untested
+# glibc/Node/PostgreSQL combinations and go EOL nine months out. 26.04 was
+# added on purpose (Ubuntu 26.04 ships PostgreSQL 18, and the schema push and
+# SQL migrations were exercised against it); 26.10 and 27.04 are refused until
+# someone does the same for them. Every point release (24.04.1 … 24.04.4,
+# 26.04.x) reports the two-part VERSION_ID, so a whole LTS line matches.
 #
 # Run:  bash tests/installer-os-detection.test.sh
 set -uo pipefail
@@ -76,22 +80,43 @@ write_os_release 'ID=ubuntu' 'VERSION_ID="24.04"' 'VERSION_CODENAME=noble'
 out=$(run_check); grep -q "OK: Ubuntu 24.04 LTS" <<<"$out"; ok $? "…and is named as the LTS it is"
 
 echo
-echo "=== every OTHER Ubuntu is refused — 24.04 LTS is the whole supported set ==="
-# A ">= 24.04" floor would accept all three of these without anyone testing
-# them. Supporting a release is a decision, not a side effect of its number.
+echo "=== Ubuntu 26.04 LTS is a supported release (opted in deliberately) ==="
+# The exact /etc/os-release an Ubuntu 26.04 (Resolute Raccoon) image ships —
+# every field, in the order the image writes them — so this pins the real
+# file shape and not a two-line sketch of it.
+write_os_release 'PRETTY_NAME="Ubuntu 26.04 LTS"' 'NAME="Ubuntu"' 'VERSION_ID="26.04"' \
+  'VERSION="26.04 (Resolute Raccoon)"' 'VERSION_CODENAME=resolute' 'ID=ubuntu' 'ID_LIKE=debian' \
+  'HOME_URL="https://www.ubuntu.com/"' 'UBUNTU_CODENAME=resolute'
+out=$(run_check); rc=$?
+ok $rc "Ubuntu 26.04 with lsb_release absent is ACCEPTED"
+grep -q "OK: Ubuntu 26.04 LTS" <<<"$out"; ok $? "…and is named as the LTS it is"
+grep -qi "EXSIEM_ALLOW_UNSUPPORTED_OS" <<<"$out"; ok $((1-$?)) "…without telling the operator to override an 'unsupported OS' on a supported one"
+out=$(run_check _ubuntu_codename); grep -qx "resolute" <<<"$out"; ok $? "…and the codename resolves to resolute for the apt lines that key off it"
+
+echo
+echo "=== every OTHER Ubuntu is refused — the supported set is a list, not a floor ==="
+# A ">= 24.04" floor would accept all of these without anyone testing them.
+# Supporting a release is a decision, not a side effect of its number.
 for v in 24.10 25.04 25.10; do
   write_os_release 'ID=ubuntu' "VERSION_ID=\"$v\""
   out=$(run_check); rc=$?
   [[ $rc -ne 0 ]]; ok $? "Ubuntu $v is refused (interim release, never tested, EOL in 9 months)"
 done
-write_os_release 'ID=ubuntu' 'VERSION_ID="26.04"' 'VERSION_CODENAME=resolute'
-out=$(run_check); [[ $? -ne 0 ]]; ok $? "Ubuntu 26.04 is refused — the next LTS is opted in deliberately, not by arithmetic"
+write_os_release 'ID=ubuntu' 'VERSION_ID="26.10"'
+out=$(run_check); [[ $? -ne 0 ]]; ok $? "Ubuntu 26.10 is refused — accepting 26.04 did not become a '>= 26.04' floor"
+write_os_release 'ID=ubuntu' 'VERSION_ID="27.04"'
+out=$(run_check); rc=$?
+[[ $rc -ne 0 ]]; ok $? "Ubuntu 27.04 is refused — the next release after 26.04 is opted in deliberately, not by arithmetic"
+grep -q "24.04 LTS or 26.04 LTS" <<<"$out"; ok $? "…and the refusal names BOTH supported releases, so the operator knows what to provision"
+grep -q "27.04" <<<"$out"; ok $? "…and names the version actually found"
 
 # Point releases are the SAME release and must keep working.
 for v in 24.04.1 24.04.4; do
   write_os_release 'ID=ubuntu' "VERSION_ID=\"24.04\"" 'VERSION_CODENAME=noble'
   out=$(run_check); ok $? "the 24.04 point release line (e.g. $v, VERSION_ID 24.04) is accepted"
 done
+write_os_release 'ID=ubuntu' 'VERSION_ID="26.04"' 'VERSION_CODENAME=resolute'
+out=$(run_check); ok $? "the 26.04 point release line (e.g. 26.04.1, VERSION_ID 26.04) is accepted"
 
 echo
 echo "=== unsupported hosts are still refused ==="
@@ -108,6 +133,10 @@ grep -q "fedora 41" <<<"$out"; ok $? "…and the message names the distro it act
 
 write_os_release 'ID=debian' 'VERSION_ID="13"'
 out=$(run_check); [[ $? -ne 0 ]]; ok $? "Debian 13 is refused"
+
+# Derivatives that copy Ubuntu's VERSION_ID but not its ID: same rule as Fedora.
+write_os_release 'ID=linuxmint' 'VERSION_ID="26.04"'
+out=$(run_check); [[ $? -ne 0 ]]; ok $? "a non-Ubuntu ID reporting VERSION_ID 26.04 is refused"
 
 echo
 echo "=== when nothing can name the OS, the error says THAT ==="
@@ -139,25 +168,58 @@ echo "=== /etc/os-release is parsed, never sourced ==="
 grep -qE '^\s*(\.|source) .*(os-release|OS_RELEASE_FILE)' "$INSTALLER"; ok $((1-$?)) "install.sh never sources the os-release file"
 
 echo
-echo "=== the install docs do not advertise a floor the installer will not honour ==="
-# The docs promised "Ubuntu 24.04 LTS (or newer)" in nine places while the
-# installer accepts exactly 24.04 — a support claim the product refuses at its
-# first check. Quoted occurrences are legitimate: historical error messages and
-# deliberate contrasts ("...rather than accepting \"24.04 or newer\""). So strip
-# every double-quoted span first; whatever still matches is an unquoted promise.
+echo "=== the install docs match the installer's supported set ==="
+# Two ways the docs have drifted from check_ubuntu, both pinned:
+#
+#  1. A FLOOR the installer will not honour. The docs promised "Ubuntu 24.04
+#     LTS (or newer)" in nine places while the installer accepted exactly 24.04
+#     — a support claim the product refuses at its first check. One instance
+#     survived the first version of this gate because the phrase was broken
+#     across a line ("24.04 LTS or\n> newer"), so lines are joined first now.
+#
+#  2. A SINGLE-RELEASE claim after a second release was opted in. "The only
+#     release the installer accepts" was true for 2.1127.0 through the 26.04
+#     opt-in and then quietly false in every document that said it.
+#
+# Quoted occurrences are legitimate: historical error messages and deliberate
+# contrasts ("...rather than accepting \"24.04 or newer\""). So strip every
+# double-quoted span first; whatever still matches is an unquoted promise.
+# The README release banner and the per-release notes under it are written by
+# tools/release-notes.mjs and record history, so they are excluded too.
+INSTALL_DOCS=(README.md CONTRIBUTING.md docs/DEPLOYMENT.md docs/UBUNTU_DEPLOYMENT.md
+              docs/UBUNTU_24_COMPATIBILITY.md docs/DESIGN-PARTNERS.md docs/README.md
+              docs/COMPLETE_ENABLEMENT_GUIDE.md GETTING_STARTED.md DEPLOYMENT.md)
+doc_prose() {  # $1 = file → unquoted, banner-free prose on ONE line
+  # Blockquote markers and emphasis are stripped too: the instance that slipped
+  # past the first gate read "**Ubuntu 24.04 LTS or\n> newer**", and joining the
+  # lines alone still left "> " between "or" and "newer".
+  grep -v 'Latest (' "$ROOT/$1" \
+    | grep -vE '^> \*\*[0-9]+\.[0-9]+\.[0-9]+' \
+    | sed 's/"[^"]*"//g; s/^> *//; s/[*`]//g' \
+    | tr '\n' ' '
+}
 drift=""
-for f in README.md CONTRIBUTING.md docs/DEPLOYMENT.md docs/UBUNTU_DEPLOYMENT.md \
-         docs/UBUNTU_24_COMPATIBILITY.md docs/DESIGN-PARTNERS.md GETTING_STARTED.md DEPLOYMENT.md; do
+for f in "${INSTALL_DOCS[@]}"; do
   [[ -f "$ROOT/$f" ]] || continue
-  # The release banner is written by tools/release-notes.mjs and records history.
-  n=$(grep -v 'Latest (' "$ROOT/$f" \
-      | sed 's/"[^"]*"//g' \
-      | grep -cE '24\.04( LTS)?( \(or newer\)| or newer)|24\.04\+' )
+  n=$(doc_prose "$f" | grep -oE '2[46]\.04( LTS)?( +\((or|and) newer\)| +(or|and) newer)|2[46]\.04\+' | wc -l)
   [[ "$n" == "0" ]] || drift="$drift $f($n)"
 done
-[[ -z "$drift" ]]; ok $? "no install document promises 24.04-or-newer outside a quotation${drift:+ — drift in:$drift}"
+[[ -z "$drift" ]]; ok $? "no install document promises 24.04/26.04-or-newer outside a quotation${drift:+ — drift in:$drift}"
+
+drift=""
+for f in "${INSTALL_DOCS[@]}"; do
+  [[ -f "$ROOT/$f" ]] || continue
+  n=$(doc_prose "$f" | grep -oiE 'the only (supported )?release\b|only (supported )?release the installer|24\.04 LTS only|only 24\.04( LTS)?\b|exactly 24\.04|24\.04 LTS exactly|Ubuntu 2[02]\.04\+|Ubuntu 20\.04\+' | wc -l)
+  [[ "$n" == "0" ]] || drift="$drift $f($n)"
+done
+[[ -z "$drift" ]]; ok $? "no install document still claims 24.04 is the ONLY release, or advertises 20.04+/22.04+${drift:+ — drift in:$drift}"
+
+# The supported set itself must reach the front door and the install paths.
+for f in README.md GETTING_STARTED.md DEPLOYMENT.md docs/UBUNTU_24_COMPATIBILITY.md; do
+  doc_prose "$f" | grep -qE '26\.04'; ok $? "$f names Ubuntu 26.04 as a supported release"
+done
 
 echo
 echo "$passed passed, $failed failed"
 [[ $failed -eq 0 ]] || exit 1
-echo "✅ the installer identifies a supported host without lsb_release."
+echo "✅ the installer identifies a supported host without lsb_release and accepts exactly the supported LTS releases."

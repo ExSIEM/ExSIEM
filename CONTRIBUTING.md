@@ -32,7 +32,7 @@ By participating in this project, you agree to abide by our Code of Conduct. Ple
 - Node.js 18+ 
 - PostgreSQL 12+
 - Git
-- Ubuntu 20.04+ (recommended for production)
+- Ubuntu 24.04 LTS or 26.04 LTS (the releases `install.sh` accepts for production)
 
 ### Development Setup
 
@@ -201,14 +201,22 @@ not one; CI avoids it because the app boots in the same job first. The script
 does the same: it boots the built server once, waits for the tables, and stops
 it.
 
-### Testing the installer on non-Ubuntu-24 images (CI only)
+### Testing the installer on other base images (CI only)
 
-`install.sh` refuses to run unless the host is Ubuntu 24.04 LTS — exactly that
-release, not "24.04 or newer" (TimescaleDB / glibc / Node version mismatches
+`install.sh` refuses to run unless the host is Ubuntu 24.04 LTS or 26.04 LTS — exactly
+those releases, not "24.04 or newer" (TimescaleDB / glibc / Node version mismatches
 made older releases fail in confusing ways, and the interim releases are
 untested and short-lived). To exercise the rest of the installer in CI on a different
 base image, set `EXSIEM_ALLOW_UNSUPPORTED_OS=1` — it skips only the OS gate and
 prints a loud warning. **Never use this for a production install.**
+
+To support another release, add its `VERSION_ID` to the `supported` list in
+`check_ubuntu()`, flip the matching assertion in
+`tests/installer-os-detection.test.sh` (which refuses the next release by name
+until someone does this), verify the schema push and SQL migrations against the
+PostgreSQL major that release ships, and update README, `GETTING_STARTED.md`,
+`DEPLOYMENT.md` and `docs/UBUNTU_24_COMPATIBILITY.md` in the same commit — the
+gate checks that they name it.
 
 ```bash
 sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline

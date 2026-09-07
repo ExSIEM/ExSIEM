@@ -1,19 +1,20 @@
-# Ubuntu 24.04.3 LTS Compatibility Guide
+# Ubuntu LTS Compatibility Guide (24.04 / 26.04)
 
 ## Overview
 
-ExSIEM has been thoroughly tested and optimized for Ubuntu 24.04.3 LTS deployment. This guide outlines the specific compatibility measures and optimizations implemented.
+ExSIEM supports two Ubuntu releases: **24.04 LTS**, the long-standing, fully tested baseline, and **26.04 LTS**, added deliberately after its PostgreSQL 18 was exercised against the schema (see [What was verified on 26.04](#what-was-verified-on-2604) — including what was *not*). This guide outlines the specific compatibility measures and optimizations implemented.
 
 ## Compatibility Features
 
 ### System Requirements
 > These values mirror the canonical installer, [`install.sh`](../install.sh). Its `check_ubuntu()`
-> gate **requires Ubuntu 24.04 LTS, and only 24.04 LTS** (22.04 and earlier are rejected — TimescaleDB / glibc /
-> Node version mismatches), and its Node.js APT repo is pinned to **`node_22.x`**. If this table ever
+> gate **accepts Ubuntu 24.04 LTS and 26.04 LTS, and nothing else** (22.04 and earlier, and every interim
+> release, are rejected — TimescaleDB / glibc / Node version mismatches), and its Node.js APT repo is pinned to **`node_22.x`**. If this table ever
 > disagrees with the installer, the installer wins.
 
-- **Supported Versions**: Ubuntu 24.04 LTS only, any point release (64-bit x86_64 or ARM64)
+- **Supported Versions**: Ubuntu 24.04 LTS and 26.04 LTS, any point release (64-bit x86_64 or ARM64)
 - **Fully Tested On**: Ubuntu 24.04.3 LTS
+- **26.04 LTS Status**: installer gate, schema push, SQL migrations, the fresh-database smoke test and a server boot verified against PostgreSQL 18.3 from the 26.04 archive; a full `install.sh` run on a booted 26.04 host is not yet on record — see below
 - **Minimum Hardware**: 4GB RAM, 20GB storage
 - **Recommended Hardware**: 8GB RAM, 50GB+ storage
 
@@ -29,7 +30,7 @@ ExSIEM has been thoroughly tested and optimized for Ubuntu 24.04.3 LTS deploymen
 - **Repository**: Official Docker APT repository with Ubuntu 24.04 sources
 
 #### PostgreSQL
-- **Version**: Uses Ubuntu 24.04 default PostgreSQL packages
+- **Version**: Uses the release's default PostgreSQL packages — 16 on 24.04, 18 on 26.04
 - **Compatibility**: Full compatibility with systemd services
 
 ### Installation Scripts
@@ -44,7 +45,7 @@ Ubuntu 24.04.3 detected - Fully supported and tested!
 #### Updated Package Sources
 - Node.js 22 from NodeSource (signed `node_22.x` keyring)
 - Docker from official Docker repository
-- PostgreSQL from Ubuntu 24.04 packages
+- PostgreSQL from the Ubuntu release's own packages (16 on 24.04, 18 on 26.04)
 
 ## Deployment Methods
 
@@ -139,7 +140,7 @@ Those releases are not supported and the installer rejects them, so this is a
 host upgrade rather than an in-place option:
 
 1. **Backup** your current installation
-2. **Upgrade** the host to Ubuntu 24.04 LTS — ExSIEM will not install until you have
+2. **Upgrade** the host to Ubuntu 24.04 LTS or 26.04 LTS — ExSIEM will not install until you have
 3. **Run** the update script: `sudo exsiem-update`
 4. **Verify** all services are running correctly
 
@@ -156,23 +157,43 @@ The PostgreSQL database is fully compatible across Ubuntu versions. No special m
 | 24.04.1       | Full Support  | Tested         |
 | 24.04.2       | Full Support  | Tested         |
 | 24.04.3 LTS   | **Optimized** | **Fully Tested** |
+| 24.10 / 25.04 / 25.10 / 26.10 | **Rejected by the installer** (interim releases) | n/a |
+| 26.04 LTS     | Full Support  | Installer gate + PostgreSQL 18 schema push, migrations, fresh-DB smoke and server boot verified; full `install.sh` run on a booted host pending |
 
 `install.sh`'s `check_ubuntu` is the single source of truth and it accepts
-**24.04 LTS only**. This table said "Full Support / Tested" for 20.04 and 22.04
+**24.04 LTS and 26.04 LTS, and nothing else** — an explicit list, not a floor. This table once said "Full Support / Tested" for 20.04 and 22.04
 while the installer exited on both — an operator reading it would have provisioned
 a host the install refuses. TimescaleDB, glibc and the Node 22 packages are the
 reason; `EXSIEM_ALLOW_UNSUPPORTED_OS=1` exists for CI images and is not a
 supported production path.
 
+## What was verified on 26.04
+
+Ubuntu 26.04 LTS (Resolute Raccoon) was opted into `check_ubuntu` after the
+following were exercised in a minimal 26.04 environment built from the 26.04
+archive itself (`debootstrap resolute`), with the results recorded here so the
+support claim is only as wide as the evidence:
+
+| Item | 26.04 ships | Result |
+|---|---|---|
+| `/etc/os-release` | `ID=ubuntu`, `VERSION_ID="26.04"`, `VERSION_CODENAME=resolute` | `check_ubuntu()` accepts it; `_ubuntu_codename` resolves `resolute` |
+| PostgreSQL | **18.3** (`postgresql-18`, glibc 2.43) | `npm run db:push:force` created all 136 declared tables; `tests/fresh-db-smoke.ts` passed; `tools/apply-sql-migrations.cjs` applied every supplemental migration and was idempotent on re-run |
+| Server boot | — | The built server (`dist/index.js`) booted against that PostgreSQL 18 database: `/api/health` reported `healthy`, `/api/readiness` returned 200, the boot-created tables were added on top of the pushed schema, and the boot log carried no errors. `tests/security-regression.test.ts` also ran against it |
+| Node.js | 22.22 in the 26.04 archive | Satisfies `engines.node >= 22.9.0`; `install.sh` still installs Node 22 from the NodeSource `node_22.x nodistro` repo, which is release-independent |
+| TimescaleDB | optional | **Not verified.** Timescale's packagecloud repository advertises a `resolute` channel, but whether it carries `timescaledb-2-postgresql-18` could not be confirmed from the verification environment. `install.sh` treats TimescaleDB as optional on every release: if the repo fails `apt-get update` or the package is absent it removes the repo, says so, and continues on plain PostgreSQL |
+| Full `install.sh` run | — | **Not yet on record.** The installer's systemd, nginx, UFW and PM2 steps need a booted host, which the chroot could not provide. CI runs the fresh-database smoke against PostgreSQL 18 on every push (`.github/workflows/fresh-db-smoke.yml`), so the schema half stays proven |
+
+If you complete a full `install.sh` run on a 26.04 host, record it in this table.
+
 ## Additional Resources
 
 - [DEPLOYMENT.md](./DEPLOYMENT.md) - Full deployment guide
-- [install.sh](../install.sh) - The Ubuntu 24.04 installer (repo root)
+- [install.sh](../install.sh) - The Ubuntu installer (repo root)
 - [tools/validate-install.sh](../tools/validate-install.sh) - Post-install validator
 
 ## Getting Help
 
-If you encounter issues specific to Ubuntu 24.04.3 LTS:
+If you encounter issues specific to a supported Ubuntu release:
 
 1. Check the system logs: `sudo journalctl -f`
 2. Verify service status: `sudo systemctl status exsiem`
