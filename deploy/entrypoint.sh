@@ -17,10 +17,7 @@ echo "Database is ready."
 # Optionally wait for ClickHouse when the enterprise pipeline is enabled
 if [ -n "$CLICKHOUSE_URL" ]; then
   echo "Waiting for ClickHouse..."
-  # Extract host:port from CLICKHOUSE_URL (e.g. http://clickhouse:8123)
-  CH_HOST=$(echo "$CLICKHOUSE_URL" | sed 's|.*://||' | cut -d: -f1)
-  CH_PORT=$(echo "$CLICKHOUSE_URL" | sed 's|.*://||' | cut -d: -f2 | cut -d/ -f1)
-  CH_PORT="${CH_PORT:-8123}"
+  # The readiness probe hits CLICKHOUSE_URL directly (e.g. http://clickhouse:8123/ping).
   attempts=0
   until wget -q --spider "${CLICKHOUSE_URL}/ping" 2>/dev/null || [ $attempts -ge 60 ]; do
     sleep 2

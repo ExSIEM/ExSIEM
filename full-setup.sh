@@ -237,10 +237,6 @@ ok "Total offenses: $OFFENSE_COUNT"
 # Create an offense from the recent alerts if none exist
 if [ "$OFFENSE_COUNT" -eq "0" ]; then
   info "No offenses yet — creating one from recent alerts..."
-  ALERT_IDS=$(psql "$PG_URL" -t -A -c \
-    "SELECT id FROM alerts WHERE tenant_id='$TENANT_ID' ORDER BY created_at DESC LIMIT 5;" 2>/dev/null | \
-    tr -d ' \n' | head -c 200)
-
   OFFENSE=$(psql "$PG_URL" -t -A -c \
     "INSERT INTO offenses (title, description, severity, status, category, source, risk_score, tenant_id, created_by)
      VALUES (
@@ -295,7 +291,7 @@ server.serve_forever()
 " > /tmp/soar-server.log 2>&1 &
 SOAR_PID=$!
 sleep 1
-SOAR_UP=$(curl -sf -X POST http://127.0.0.1:8888/test -H 'Content-Type: application/json' -d '{"test":true}' 2>/dev/null || echo "down")
+curl -sf -X POST http://127.0.0.1:8888/test -H 'Content-Type: application/json' -d '{"test":true}' >/dev/null 2>&1 || true
 ok "SOAR webhook receiver started (PID $SOAR_PID) at http://127.0.0.1:8888"
 
 # Create a webhook notification channel pointing to our receiver
@@ -396,8 +392,8 @@ if [ -n "$OFFENSE_ID" ]; then
 
   # Execute playbook via API
   if [ -n "$PB_ID" ]; then
-    PB_EXEC=$(api_post "/api/soar/playbooks/$PB_ID/execute" \
-      "{\"offenseId\": \"$OFFENSE_ID\", \"triggeredBy\": \"manual\", \"context\": {\"offenseTitle\": \"SSH Brute Force + Lateral Movement\"}}" 2>/dev/null || echo "{}")
+    api_post "/api/soar/playbooks/$PB_ID/execute" \
+      "{\"offenseId\": \"$OFFENSE_ID\", \"triggeredBy\": \"manual\", \"context\": {\"offenseTitle\": \"SSH Brute Force + Lateral Movement\"}}" >/dev/null 2>&1 || true
     ok "Playbook execute triggered"
   fi
 fi

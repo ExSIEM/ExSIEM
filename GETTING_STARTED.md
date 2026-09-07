@@ -87,8 +87,9 @@ nano .env
 # 3b. Provision the backup destination (from-source installs only — install.sh
 #     does this for you). Without it, Backup & Recovery blocks Create Backup
 #     with "Recovery readiness: blocked" because the service user cannot write
-#     the default /var/lib/exsiem/backups. 0700: a backup file is the whole
-#     tenant with only field-level redaction.
+#     the default /var/lib/exsiem/backups. 0700: current backups are sealed
+#     ciphertext, but older (format 2/3) ones hold the whole tenant with only
+#     the auth columns encrypted, and even a sealed one is offline-attack material.
 sudo mkdir -p /var/lib/exsiem/backups
 sudo chown "$(id -u):$(id -g)" /var/lib/exsiem/backups
 sudo chmod 700 /var/lib/exsiem/backups

@@ -117,8 +117,8 @@ cat >> "$PG_CONF" << PGCONF
 # ═══════════════════════════════════════════════════════════════
 
 # Store and compare timestamps in UTC. The app writes UTC instants into
-# `timestamp without time zone` columns; a server on local time makes every
-# `WHERE timestamp > NOW() - interval ...` off by the UTC offset, and makes
+# 'timestamp without time zone' columns; a server on local time makes every
+# "WHERE timestamp > NOW() - interval ..." off by the UTC offset, and makes
 # DB-side defaults disagree with app-inserted values. A SIEM correlating
 # hosts across zones needs one clock, and UTC is it.
 timezone = 'UTC'

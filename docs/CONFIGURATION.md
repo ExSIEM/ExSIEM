@@ -427,13 +427,25 @@ tenant's sign-in at their own IdP by claiming the shared portal address.
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
 
-Secure (passphrase) backups are **format 3**: the PBKDF2 passphrase key is a
-master from which HKDF derives separate encryption, MAC and passphrase-check
-keys, and the whole file carries an HMAC-SHA256 that `verify` and `restore`
-check before anything is decrypted or written. A file edited after it was
-written is refused. Backups taken under the earlier format (no MAC) still
-verify and restore, with a warning that their contents are not authenticated —
-treat an off-box copy of one as untrusted.
+Secure (passphrase) backups are **format 4**: the whole archive is encrypted.
+The PBKDF2 passphrase key (600,000 iterations) is a master from which HKDF
+derives four independent keys — field encryption for the credential columns,
+an HMAC-SHA256 over the serialized body, a *file* key, and a passphrase
+verifier. The serialized body (records, field-encrypted credentials, HMAC) is
+then sealed under the file key with AES-256-GCM, a 16-byte tag, and the format
+name, version and backup id bound as additional authenticated data. What is
+written to `BACKUP_DIR` is a small cleartext envelope — format, version, backup
+id, KDF parameters, salt, IV, ciphertext length — and the ciphertext. Nothing a
+tenant put into the system is readable without the passphrase; a wrong
+passphrase fails at the verifier before any decryption; one modified byte
+anywhere fails authentication and nothing is returned.
+
+Backups taken under **formats 2.x/3.0** encrypted only six credential columns
+and left offenses, alerts, IOCs, rules, login and audit events and user records
+readable in the file. They still verify and restore (format 3 files are
+HMAC-checked, format 2 files are not), and every verify or restore of one logs
+and returns a *legacy plaintext-bearing* warning — treat an off-box copy as
+disclosed and re-take the backup under the current release.
 
 ### `BACKUP_DIR` on a from-source install
 
@@ -452,7 +464,7 @@ echo 'BACKUP_DIR=/srv/exsiem/backups' >> .env
 mkdir -p /srv/exsiem/backups && chmod 700 /srv/exsiem/backups
 ```
 
-Mode `0700` is not cosmetic: a backup file is the entire tenant — offenses, alerts, security logs, IOCs, login history and the audit trail — with only field-level redaction of auth columns.
+Mode `0700` is not cosmetic. A current (format 4) backup is ciphertext, but its envelope still reveals that a backup exists, its id and its size, and a copied ciphertext is material for an offline passphrase attack; a legacy (format 2/3) backup in the same directory is the entire tenant — offenses, alerts, IOCs, login history, audit trail — with only the auth columns encrypted.
 
 `GET /api/storage-info` reports the destination's readiness (`backupDirReady`, `backupDirProblem`, `backupDirRemediation`), and the Backup dashboard disables **Create Backup** with a *Recovery readiness: blocked* card while it is unwritable, rather than letting the failure surface as a failed backup at recovery time.
 

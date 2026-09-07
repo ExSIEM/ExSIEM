@@ -4,7 +4,7 @@
 # portable KTEL mapping is unit-tested on the build host.
 BIN := exsiem-ktel-etw.exe
 
-.PHONY: all build test probe clean
+.PHONY: all build test vet verify probe clean
 
 all: build
 
@@ -16,6 +16,8 @@ test: ## run the portable KTEL-mapping unit tests (no ETW / no Windows needed)
 
 vet: ## vet the Windows build (compile-checks etw_windows.go)
 	GOOS=windows GOARCH=amd64 go vet ./...
+
+verify: build test vet ## what CI runs on a clean checkout
 
 clean:
 	rm -f $(BIN) exsiem-ktel-etw

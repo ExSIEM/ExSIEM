@@ -1,4 +1,5 @@
 import rateLimit from "express-rate-limit";
+import { hstsMiddleware } from "./hsts";
 import helmet from "helmet";
 import cors from "cors";
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
@@ -727,12 +728,11 @@ export const setupSecurity = (app: Express) => {
       }
     },
     crossOriginEmbedderPolicy: false,
-    hsts: isDevelopment ? false : {
-      maxAge: 31536000,
-      includeSubDomains: true,
-      preload: true
-    }
+    // HSTS is NOT left to helmet: helmet emits it on every response, TLS or not.
+    // hstsMiddleware below sends the same value only when req.secure is true.
+    hsts: false,
   }));
+  app.use(hstsMiddleware);
 
   // CORS configuration.
   // In production the API and SPA are served from the same Express origin, so
@@ -1095,12 +1095,23 @@ export function decryptField(encryptedStr: string): string {
     const ENCRYPTION_KEY = getEncryptionKey();
     const [saltHex, ivHex, authTagHex, ciphertextHex] = encryptedStr.split(':');
     if (!saltHex || !ivHex || !authTagHex || !ciphertextHex) return encryptedStr;
+    // Frame lengths are checked BEFORE the key is touched, and the decipher is
+    // told the tag length. Without `authTagLength`, Node accepts any tag of
+    // 4, 8, 12, 13, 14, 15 or 16 bytes at setAuthTag() — so a stored value whose
+    // tag had been cut to 4 bytes still decrypted, and the integrity guarantee
+    // silently fell from 128 bits to 32. (isEncrypted() rejects such a value,
+    // but not every caller goes through it.) A malformed frame is a hard
+    // failure, never a pass-through of the input.
     const salt = Buffer.from(saltHex, 'hex');
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');
     const ciphertext = Buffer.from(ciphertextHex, 'hex');
+    if (!/^[0-9a-f]+$/i.test(saltHex + ivHex + authTagHex + ciphertextHex)
+        || salt.length !== 16 || iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) {
+      throw new Error(`malformed encrypted field (salt ${salt.length}B, iv ${iv.length}B, tag ${authTag.length}B)`);
+    }
     const key = deriveFieldKey(ENCRYPTION_KEY, salt, saltHex);
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch (err: any) {

@@ -8918,6 +8918,8 @@ Agent package inventory is correlated against the [OSV.dev](https://osv.dev) fee
 | `GET` | `/api/backups/:id/download` | Download backup archive |
 | `GET` | `/api/exports/:tableName` | Export table as CSV (e.g. `/api/exports/security_logs`) |
 
+**Secure (passphrase) backups are encrypted as a whole.** The archive on disk is a small cleartext envelope (format, version, backup id, KDF parameters, salt, IV) plus one AES-256-GCM ciphertext covering every record — offenses, alerts, IOCs, rules, login and audit events, users — with the credential columns additionally field-encrypted and the body HMAC'd inside it. A wrong passphrase fails before anything is decrypted; a single modified byte fails authentication with no output. Earlier backups (formats 2.x/3.0) encrypted only six credential columns and left the operational records readable: they still verify and restore, and every verify or restore of one now warns that it is *plaintext-bearing* — re-take them. Details in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#backups).
+
 ---
 
 ### Enterprise Operations

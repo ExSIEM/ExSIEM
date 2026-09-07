@@ -122,7 +122,6 @@ S=$(POST /api/users "{
   \"tenantId\":\"${TENANT_ID}\"
 }")
 chk_http "Create analyst Alice" 201 "$S"
-ALICE_ID=$(id)
 
 S=$(POST /api/users "{
   \"email\":\"${BOB_EMAIL}\",
@@ -141,7 +140,6 @@ S=$(POST /api/users "{
   \"tenantId\":\"${TENANT_ID}\"
 }")
 chk_http "Create tenant SOC admin" 201 "$S"
-TENANT_ADMIN_ID=$(id)
 
 S=$(GET /api/users)
 chk_count "Users list populated" 1
@@ -173,7 +171,6 @@ S=$(POST /api/agents "{
   \"tags\":[\"red-team\",\"endpoint\",\"windows\"]
 }")
 chk_http "Register endpoint log source" 201 "$S"
-ENDPOINT_SRC=$(id)
 
 S=$(POST /api/agents "{
   \"name\":\"RedTeamCo-EmailGateway\",
@@ -288,7 +285,6 @@ S=$(POST /api/offenses '{
   "source":"CrowdStrike-EDR","status":"open","riskScore":95
 }')
 chk_http "Create offense: credential dump" 201 "$S"
-OFF1=$(id)
 
 S=$(POST /api/offenses '{
   "title":"Red Canary: Cobalt Strike C2 Beacon via Fake svchost",
@@ -297,7 +293,6 @@ S=$(POST /api/offenses '{
   "source":"NetworkIDS","status":"open","riskScore":98
 }')
 chk_http "Create offense: C2 Cobalt Strike beacon" 201 "$S"
-OFF2=$(id)
 
 S=$(POST /api/offenses '{
   "title":"Phishing Campaign: Spear-Phish + Credential Harvesting + DLP",
@@ -315,7 +310,6 @@ S=$(POST /api/offenses '{
   "source":"WinEDR-DC01","status":"investigating","riskScore":94
 }')
 chk_http "Create offense: lateral movement to DC" 201 "$S"
-OFF4=$(id)
 
 S=$(GET /api/offenses)
 chk_count "All offenses visible" 4
@@ -494,7 +488,6 @@ S=$(POST /api/iocs '{
   "tags":["c2","cobalt-strike","tor-exit","mitre-t1071","apt"]
 }')
 chk_http "Add IOC: C2 IP (Cobalt Strike)" 201 "$S"
-IOC1=$(id)
 
 S=$(POST /api/iocs '{
   "type":"Domain","value":"evil-domain.com","severity":"high","confidence":94,
@@ -747,7 +740,6 @@ S=$(POST /api/custom-parsers '{
   ]
 }')
 chk_http "Create parser: Proofpoint TAP email security" 201 "$S"
-PARSER2=$(id)
 
 # Parser 3: CrowdStrike Falcon EDR
 S=$(POST /api/custom-parsers '{
@@ -768,7 +760,6 @@ S=$(POST /api/custom-parsers '{
   ]
 }')
 chk_http "Create parser: CrowdStrike Falcon EDR" 201 "$S"
-PARSER3=$(id)
 
 # Test parser against Caldera sample
 S=$(POST /api/custom-parsers/test '{
@@ -918,7 +909,6 @@ S=$(POST /api/users "{
   \"tenantId\":\"${TENANT_ID}\"
 }")
 chk_http "Create 2FA test user" 201 "$S"
-MFA_USER_ID=$(id)
 
 # Login as that user to get their session
 login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_JAR"

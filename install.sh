@@ -3190,6 +3190,10 @@ configure_nginx() {
     fi
 
     local _server_name="${TLS_SERVER_NAME:-_}"
+    # Host forwarded to the app: the configured canonical name when there is
+    # one, otherwise the client's (\$host) — the app validates it itself.
+    local _proxy_host='$host'
+    [[ "$_server_name" != "_" ]] && _proxy_host="$_server_name"
 
     if [[ "$_tls_enabled" == true ]]; then
         # Unquoted heredoc so ${APP_PORT} / ${_server_name} expand; nginx's own
@@ -3200,13 +3204,19 @@ upstream exsiem_backend {
     keepalive 32;
 }
 
-# Set the upstream Connection header by request type: a WebSocket upgrade gets
-# "upgrade"; every other request gets an empty value so the keepalive pool above
-# is actually usable. Hardcoding "upgrade" sends a malformed Connection header on
-# normal requests and defeats upstream keepalive.
+# Only a genuine WebSocket handshake may upgrade the upstream connection. The
+# old map forwarded ANY client Upgrade value verbatim (h2c, or anything else the
+# backend might one day honour) — the h2c-smuggling precondition. Anything other
+# than "websocket" is dropped and the request is proxied as plain HTTP/1.1, and a
+# normal request gets an empty Connection value so the keepalive pool above is
+# actually usable (hardcoding "upgrade" defeated it).
 map \$http_upgrade \$connection_upgrade {
-    default upgrade;
-    ''      '';
+    default          '';
+    "~*^websocket\$" upgrade;
+}
+map \$http_upgrade \$upstream_upgrade {
+    default          '';
+    "~*^websocket\$" \$http_upgrade;
 }
 
 server {
@@ -3242,9 +3252,11 @@ server {
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
-        proxy_set_header   Upgrade    \$http_upgrade;
+        proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
-        proxy_set_header   Host       \$host;
+        # The canonical host when one is configured (TLS_SERVER_NAME), so the
+        # backend never sees an attacker-chosen Host; the client's when not.
+        proxy_set_header   Host       ${_proxy_host};
         proxy_set_header   X-Real-IP  \$remote_addr;
         proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto \$scheme;
@@ -3271,13 +3283,19 @@ upstream exsiem_backend {
     keepalive 32;
 }
 
-# Set the upstream Connection header by request type: a WebSocket upgrade gets
-# "upgrade"; every other request gets an empty value so the keepalive pool above
-# is actually usable. Hardcoding "upgrade" sends a malformed Connection header on
-# normal requests and defeats upstream keepalive.
+# Only a genuine WebSocket handshake may upgrade the upstream connection. The
+# old map forwarded ANY client Upgrade value verbatim (h2c, or anything else the
+# backend might one day honour) — the h2c-smuggling precondition. Anything other
+# than "websocket" is dropped and the request is proxied as plain HTTP/1.1, and a
+# normal request gets an empty Connection value so the keepalive pool above is
+# actually usable (hardcoding "upgrade" defeated it).
 map \$http_upgrade \$connection_upgrade {
-    default upgrade;
-    ''      '';
+    default          '';
+    "~*^websocket\$" upgrade;
+}
+map \$http_upgrade \$upstream_upgrade {
+    default          '';
+    "~*^websocket\$" \$http_upgrade;
 }
 
 server {
@@ -3295,9 +3313,11 @@ server {
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
-        proxy_set_header   Upgrade    \$http_upgrade;
+        proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
-        proxy_set_header   Host       \$host;
+        # The canonical host when one is configured (TLS_SERVER_NAME), so the
+        # backend never sees an attacker-chosen Host; the client's when not.
+        proxy_set_header   Host       ${_proxy_host};
         proxy_set_header   X-Real-IP  \$remote_addr;
         proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto \$scheme;

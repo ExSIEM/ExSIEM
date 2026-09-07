@@ -172,7 +172,7 @@ async function main() {
   console.log("\n── Secure backups are authenticated (format 3), forensic bundles use a derived key ──");
   {
     const src = strip(read("server/secureBackupService.ts"));
-    ok(/const BACKUP_FORMAT_VERSION = "3\.0"/.test(src) && /hkdfSync\("sha256", master, "", info, KEY_LENGTH\)/.test(src), "format 3 derives enc/mac/verifier keys with HKDF from the PBKDF2 master");
+    ok(/const BACKUP_FORMAT_VERSION = "4\.0"/.test(src) && /hkdfSync\("sha256", master, "", info, KEY_LENGTH\)/.test(src), "format 3 derives enc/mac/verifier keys with HKDF from the PBKDF2 master");
     ok(/if \(!hexEqual\(expected, String\(parsed\.mac \?\? ""\)\)\)/.test(src), "…and restore/verify check the whole-file HMAC");
     // Behavioural: build a format-3 file with the same schedule and drive verifyBackupPassphrase.
     const { verifyBackupPassphrase } = await import("../server/secureBackupService");
@@ -187,7 +187,12 @@ async function main() {
       const mac = createHmac("sha256", hk("exsiem-backup-mac-v3")).update(JSON.stringify(body)).digest("hex");
       const good = join(dir, "good.json"); writeFileSync(good, JSON.stringify({ ...body, mac }));
       const v = await verifyBackupPassphrase(good, pass);
-      ok(v.valid === true && !v.warning, `a genuine format-3 file verifies (${v.error ?? "ok"})`);
+      // Format 3 files are HMAC-authenticated but PLAINTEXT-BEARING (only credential
+      // columns encrypted): since format 4 sealed the whole file, verifying one is
+      // still valid and now says so — and must NOT carry the "not authenticated"
+      // warning reserved for format 2.
+      ok(v.valid === true && /plaintext-bearing/.test(v.warning ?? "") && !/NOT authenticated/.test(v.warning ?? ""),
+        `a genuine format-3 file verifies, flagged plaintext-bearing but authenticated (${v.error ?? v.warning ?? "ok"})`);
       const tampered = { ...body, data: { users: [{ id: "u1", role: "superadmin" }] } };
       const bad = join(dir, "bad.json"); writeFileSync(bad, JSON.stringify({ ...tampered, mac }));
       const t = await verifyBackupPassphrase(bad, pass);
@@ -197,7 +202,7 @@ async function main() {
       const legacyBody = { metadata: { backupId: "b0", encryption: { salt: salt.toString("hex"), verificationHash: createHash("sha256").update(master).digest("hex") } }, data: {} };
       const legacy = join(dir, "legacy.json"); writeFileSync(legacy, JSON.stringify(legacyBody));
       const l = await verifyBackupPassphrase(legacy, pass);
-      ok(l.valid === true && /NOT authenticated/.test(l.warning ?? ""), "a pre-format-3 file still verifies but carries the unauthenticated warning");
+      ok(l.valid === true && /NOT authenticated/.test(l.warning ?? "") && /plaintext-bearing/.test(l.warning ?? ""), "a pre-format-3 file still verifies but carries BOTH warnings: unauthenticated and plaintext-bearing");
     } finally { rmSync(dir, { recursive: true, force: true }); }
     const fx = strip(read("server/forensicExporter.ts"));
     ok(/const SIGN_KEY: Buffer = Buffer\.from\(crypto\.hkdfSync\("sha256", _rawSignKey, "", FORENSIC_SIGNING_KEY_INFO, 32\)\);/.test(fx), "forensic bundles are signed with an HKDF-derived key, never FIELD_ENCRYPTION_KEY itself");
