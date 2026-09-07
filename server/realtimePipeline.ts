@@ -1897,19 +1897,22 @@ function resolveEntryField(entry: any, field: string): string {
   }
   // THE OTHER REAL COLUMNS. SECURITY_LOG_COLUMN_MAP lists only the six fields a
   // groupBy may narrow in SQL; it is not the list of columns an event carries.
-  // security_logs also has port, protocol and action, hydrateThresholdRow copies
-  // all three onto the entry — and this resolver never looked at them, so a rule
-  // pivoting on one fell through every tier below and resolved to "".
+  // security_logs also has port, protocol and action, and hydrateThresholdRow
+  // copies all three onto the entry, but this resolver never looked at them.
   //
-  // `Port Scan - Single Source Hitting Many Destination Ports` counts
-  // uniqueField "port". A distinct count is built from resolved values with the
-  // empties dropped, so it was counting an EMPTY SET on every window: the rule
-  // could not fire, while reading as enabled and PROVEN — because PROVEN on a
-  // threshold rule means the PATTERN matched a real line, and the window is not
-  // simulated there.
+  // CORRECTION, recorded because the first version of this comment claimed more
+  // than was true. It said `Port Scan - Single Source Hitting Many Destination
+  // Ports` was counting an empty set and could not fire. It was not: ingest runs
+  // normalizeParsedLine, which puts the port at `destination.port`, and the tier
+  // below resolves it from there on both the live event and the hydrated row.
+  // The rule worked. What this tier actually buys is the case where no
+  // normalized payload exists — the structured ingest path that passes an
+  // explicit message through unparsed, and rows written before normalisation —
+  // where the column is present and was still resolving to "".
   //
-  // Numbers matter here: port arrives as 443, not "443", and the tiers below all
-  // go through scalarKey or a string compare. String() is the whole fix.
+  // It also makes this resolver agree with evaluateCondition, which already
+  // reads the flat column first for exactly these fields. Numbers are coerced
+  // because port arrives as 443, not "443".
   if (ENTRY_SCALAR_FIELDS.has(mapped)) {
     const v = entry[mapped];
     if (v != null && v !== "") return String(v);

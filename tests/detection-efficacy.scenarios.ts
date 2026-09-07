@@ -1696,4 +1696,16 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1489", desc: "Powering off every registered VM on an ESXi host", line: "<134>Sep  6 12:00:03 esxi01 shell: vim-cmd vmsvc/power.off 12 issued for all registered virtual machines" },
   { technique: "T1486", desc: "Play ransomware extension appended to a shared file", line: "<134>Sep  6 12:00:11 fs01 sysmon: FileCreate TargetFilename: D:\\share\\finance\\Q4.xlsx.play" },
   { technique: "T1486", desc: "PlayCrypt dropping its ransom note", line: "<134>Sep  6 12:00:12 fs01 sysmon: FileCreate TargetFilename: D:\\share\\ReadMe.txt by PlayCrypt process" },
+
+  // ── 2.1252.0 — the vendor formats the pivot corpus was missing ────────
+  // Six rules count distinct repositories, file ids, message ids, destination
+  // hosts and patient ids. Every one of those fields resolves — through the JSON
+  // ingest path, which keeps the raw object — but no corpus line exercised it,
+  // so an audit built on the syslog path alone called them dead. These lines
+  // close that gap so the claim is checked rather than assumed.
+  { technique: "T1213", desc: "GitHub audit: repository cloned by an outside actor", line: "{\"action\": \"git.clone\", \"actor\": \"mallory\", \"repo\": \"corp/payments-core\", \"repository\": \"corp/payments-core\", \"actor_ip\": \"45.9.148.99\", \"created_at\": 1757000000}" },
+  { technique: "T1537", desc: "Google Drive: a document shared outside the organisation", line: "{\"actor\": {\"email\": \"mallory@corp.com\"}, \"file_id\": \"1AbCdEf\", \"doc_id\": \"1AbCdEf\", \"doc_title\": \"Q4 board pack\", \"visibility\": \"shared_externally\", \"target_user\": \"outsider@other.tld\"}" },
+  { technique: "T1114.002", desc: "Exchange Online: bulk mailbox item access", line: "{\"Operation\": \"MailItemsAccessed\", \"UserId\": \"mallory@corp.com\", \"email_id\": \"<a1@corp.example>\", \"InternetMessageId\": \"<a1@corp.example>\", \"ClientIPAddress\": \"45.9.148.99\", \"LogonType\": 2, \"MailboxOwnerUPN\": \"ceo@corp.example\", \"ResultStatus\": \"Succeeded\"}" },
+  { technique: "T1021.006", desc: "WinRM session opened to a remote host with a local account", line: "{\"event\": \"winrm_session_opened\", \"src_ip\": \"10.0.4.12\", \"dst_host\": \"srv-app01\", \"user\": \"CORP\\\\\\\\localadmin\", \"logon_type\": 3}" },
+  { technique: "T1530", desc: "Epic EHR audit: patient chart viewed", line: "<134>Sep  7 11:00:01 ehr01 epic: audit user=nurse01 action=view patient_id=PT-88213 record=chart" },
 ];

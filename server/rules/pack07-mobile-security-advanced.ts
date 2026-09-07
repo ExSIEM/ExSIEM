@@ -224,7 +224,15 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects bulk Google Drive files made shareable with external or public users.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Google.*Drive.*share.*anyone.*link|GDrive.*external.*permission.*bulk|Drive.*public.*link.*mass.*create|Google.*Drive.*exfil.*share|GSuite.*Drive.*external.*share)" },
+      // Five prose chains — `Google.*Drive.*share.*anyone.*link`,
+      // `GSuite.*Drive.*external.*share` — waiting for a Workspace audit record
+      // to describe itself in a sentence. It does not: it emits
+      // `change_user_access` with `"visibility":"shared_externally"`, and the
+      // generic JSON parser passes that through as the message. Probed against a
+      // real record, the rule matched nothing. It now reads the vocabulary the
+      // product actually writes, and a document set to `"visibility":"private"`
+      // stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(shared?[\\s_\"']{0,3}external|change_(user|document)_access|\"visibility\"\\s*:\\s*\"(shared_externally|people_with_link|public)|anyone[\\s_]?with[\\s_]?(the[\\s_])?link|(google|g)[\\s_-]?drive[^\\n]{0,40}(external|public|anyone))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user", uniqueField: "file_id" },
     timeWindowMinutes: 30,
@@ -951,7 +959,13 @@ export const RULES_PACK07: SeedRule[] = [
       // fewer. Sites should tune it against their own busiest role before
       // trusting the alert, and `break the glass` is included because an
       // explicit emergency override is worth counting even on its own.
-      { field: "message", operator: "regex", value: "(?i)((\\bEHR\\b|\\bEMR\\b|\\bEpic\\b|\\bCerner|PowerChart|Hyperspace|Meditech|Allscripts|athenahealth)[^\\n]{0,40}(\\bpatient|\\bchart|\\brecord|\\bPHI\\b|\\bMRN\\b)[^\\n]{0,24}(\\baccess|\\bview|\\bopen|\\bread|\\bretriev)|(\\bpatient|\\bmedical|\\bhealth)[\\s_-]?record[\\s_-]{0,3}(access|view|open|read)|\\bchart[\\s_-]?(access|view|open)|\\bMRN[\\s_=:-]{1,3}\\d|break[\\s_-]?the[\\s_-]?glass)" },
+      // `patient_id=` added because that is what an Epic audit record writes.
+      // The branches above want the product name, then a noun, then a verb, in
+      // that order — and the real line is `epic: audit user=nurse01 action=view
+      // patient_id=PT-88213`, where the verb comes BEFORE the noun. Probed: it
+      // matched nothing, so the rule that counts 30 distinct patients per user
+      // never saw a patient. Naming the field is what the record actually offers.
+      { field: "message", operator: "regex", value: "(?i)((\\bEHR\\b|\\bEMR\\b|\\bEpic\\b|\\bCerner|PowerChart|Hyperspace|Meditech|Allscripts|athenahealth)[^\\n]{0,40}(\\bpatient|\\bchart|\\brecord|\\bPHI\\b|\\bMRN\\b)[^\\n]{0,24}(\\baccess|\\bview|\\bopen|\\bread|\\bretriev)|(\\bpatient|\\bmedical|\\bhealth)[\\s_-]?record[\\s_-]{0,3}(access|view|open|read)|\\bchart[\\s_-]?(access|view|open)|\\bMRN[\\s_=:-]{1,3}\\d|break[\\s_-]?the[\\s_-]?glass|patient[\\s_-]?id[\\s_=:-]{1,3}\\S)" },
     ],
     ruleLogic: { threshold: 30, groupBy: "user", uniqueField: "patient_id" },
     timeWindowMinutes: 60,

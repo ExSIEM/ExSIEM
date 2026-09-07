@@ -34,8 +34,8 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
 **In the box:** 3,885 log parsers · 1,344 detection rules mapped to MITRE ATT&CK
-(1,282 out-of-box · 47 cloud · 31 AI/MCP), of which **1,322 are enabled on a fresh
-install** — 22 ship switched off because they need tuning to your environment
+(1,282 out-of-box · 47 cloud · 31 AI/MCP), of which **1,323 are enabled on a fresh
+install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
 Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL ·

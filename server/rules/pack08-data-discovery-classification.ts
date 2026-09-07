@@ -236,7 +236,12 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects PowerShell Remoting (WinRM) connections used for lateral movement.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Enter-PSSession.*remote.*host|Invoke-Command.*computername.*lateral|WinRM.*powershell.*remote.*exec|PSRemoting.*lateral.*move|winrm.*pwsh.*remote.*exec)" },
+      // `Enter-PSSession.*remote.*host`, `WinRM.*powershell.*remote.*exec` — five
+      // prose chains asking PowerShell to explain that a session is lateral
+      // movement. It writes the cmdlet. This reads the cmdlets and the WinRM
+      // session event instead; `Get-Process` stays quiet, and counting distinct
+      // destination hosts per user is left to the threshold, where it belongs.
+      { field: "message", operator: "regex", value: "(?i)(New-PSSession|Enter-PSSession|Invoke-Command[^\\n]{0,60}-ComputerName|winrm[\\s_-]?session[\\s_-]?opened|wsman[^\\n]{0,30}(connect|shell)|PSRemoting)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user", uniqueField: "dst_host" },
     timeWindowMinutes: 30,

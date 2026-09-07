@@ -18020,7 +18020,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 615;
+  const CEILING = 613;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -18987,21 +18987,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/"rules:pivots"\s*:/.test(pkg),
     "867: package.json exposes `rules:pivots`, so the pivot audit is part of the release procedure");
   const tool = read("tools/rule-pivot-audit.mjs");
-  ok(/process\.exit\(1\)/.test(tool), "867: the audit fails the build rather than printing a list");
-  ok(/CEILING/.test(tool) && /did not grow/.test(tool),
-    "867: …as a ratchet, because most of the backlog needs a parser or a schema column, not a rule edit");
-  ok(/inert\.length < CEILING - 3/.test(tool),
-    "867: …and the ceiling is kept honest, so one left far above the real number stops ratcheting");
-  // The audit must resolve pivots against REAL parsed events, not a hand-written
-  // list of field names. A list would have said `port` was fine.
+  // NOT a gate, and that is the correction. Two earlier versions of this tool
+  // reported 17 and then 6 rules as unable to fire, and every one of them
+  // resolved once the real ingest path was used — the first missed the
+  // normaliser, the second missed the JSON path that keeps the raw object. It
+  // prints leads now, like tools/rule-promises, because its false positives are
+  // structural: a pivot with no corpus line is usually a corpus gap.
+  ok(!/process\.exit\(1\)/.test(tool),
+    "867: the pivot audit prints LEADS and does not fail a build, because it cannot prove a field is dead");
+  ok(/LEADS and this is NOT a gate/.test(tool),
+    "867: …and says so where somebody quoting it will read it");
+  // BOTH ingest paths, which is the whole lesson. A version that models one of
+  // them reports working rules as broken.
+  ok(/normalizeParsedLine/.test(tool) && /normalizeLog\(/.test(tool),
+    "867: …and it resolves through BOTH ingest paths — the parsed-syslog one and the JSON one that keeps the raw object");
   ok(/parseLogLine/.test(tool) && /resolveGroupKey/.test(tool),
-    "867: …and it answers by resolving each field on parsed corpus events, not by grading spelling");
+    "867: …answering by resolving each field on real events rather than by grading spelling");
 
-  // THE ROOT CAUSE, fixed rather than worked around. resolveEntryField consulted
-  // SECURITY_LOG_COLUMN_MAP — the six fields a groupBy may narrow in SQL — and
-  // treated that as the list of columns an event carries. security_logs also has
-  // port, protocol and action. `Port Scan - Single Source Hitting Many
-  // Destination Ports` counts uniqueField "port" and was counting an empty set.
+  // A ROBUSTNESS TIER, and the claim attached to it has been corrected.
+  // resolveEntryField consulted SECURITY_LOG_COLUMN_MAP — the six fields a
+  // groupBy may narrow in SQL — and treated that as the list of columns an event
+  // carries. security_logs also has port, protocol and action.
+  //
+  // The first version of this gate said that left `Port Scan - Single Source
+  // Hitting Many Destination Ports` counting an empty set. It did not: ingest
+  // normalises, the port lands at `destination.port`, and the tier below found
+  // it. What this tier covers is an event with NO normalized payload — the
+  // structured path that passes a message through unparsed — where the column is
+  // present and was resolving to "". Asserted that way below.
   const pipe = read("server/realtimePipeline.ts");
   ok(/ENTRY_SCALAR_FIELDS/.test(pipe) && /"port", "protocol", "action"/.test(pipe),
     "867: the resolver reads the real scalar columns that are not in the SQL narrowing map");
@@ -19014,8 +19027,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     // Asserted through the resolver itself: port arrives as the NUMBER 443, and
     // every tier below this one goes through a string compare, so the coercion is
     // the fix. A source-text check would pass on a version that forgot String().
+    // No normalizedPayload on this event on purpose: that is the case the tier
+    // exists for. With one, the payload tier already resolved the port.
     ok(rp.resolveGroupKey(ev, "port") === "443",
-      `867: …so a port-scan rule can count distinct ports  [got ${JSON.stringify(rp.resolveGroupKey(ev, "port"))}]`);
+      `867: …so a port pivot resolves even on an event carrying no normalized payload  [got ${JSON.stringify(rp.resolveGroupKey(ev, "port"))}]`);
     ok(rp.resolveGroupKey(ev, "sourceIp") === "10.0.0.11",
       "867: …and the fields that already worked still do");
   }
@@ -19088,14 +19103,77 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(family.length === 1 && family[0] === FAMILY,
     `867: …and a NAMED family extension raises the single-event lane only  [${family.join(" + ") || "NOTHING"}]`);
 
-  // The ransom-note rule's two pivots are gone, so its threshold can be reached.
+  // ── The rules those pivots belonged to could not match their own vendor ──
+  //
+  // Closing the corpus gap the audit pointed at surfaced the real defect: five
+  // rules count distinct repositories, files, messages, hosts and patients, and
+  // four of them could not match a single event from the product they target.
+  // The pivot was never the problem.
   {
+    const vend: { name: string; line: string; why: string }[] = [
+      { name: "Source Code Repository Mass Clone",
+        line: "git.clone by mallory on corp/payments-core",
+        why: "a GitHub audit record describing ONE clone — every branch wanted a COUNT in the line, which is the aggregate the rule's own threshold computes" },
+      { name: "Google Drive Permissions Shared Externally",
+        line: '{"actor":{"email":"mallory@corp.com"},"file_id":"1AbCdEf","doc_title":"Q4 board pack","visibility":"shared_externally"}',
+        why: "a Workspace audit record, which writes change_user_access and shared_externally rather than an English sentence" },
+      { name: "PowerShell Remoting Used for Lateral Movement",
+        line: "powershell: New-PSSession -ComputerName srv-app01 by CORP\\bob",
+        why: "the cmdlet PowerShell actually writes, instead of asking it to say the session was lateral movement" },
+      { name: "EHR System Unauthorized Access - PHI Records",
+        line: "epic: audit user=nurse01 action=view patient_id=PT-88213 record=chart",
+        why: "an Epic audit line, where the verb comes BEFORE the noun the old branches required in order" },
+    ];
+    for (const v of vend) {
+      const hit = lenses.filter((l) => l.name === v.name && l.pos.every((r) => r.test(v.line)) && !l.neg.some((r) => r.test(v.line)));
+      ok(hit.length === 1, `867: '${v.name}' matches ${v.why}`);
+    }
+    // …and the shapes that are not the event stay out.
+    for (const [name, line, why] of [
+      ["Source Code Repository Mass Clone", "git.push by bob on corp/docs", "a push is not a clone"],
+      ["Google Drive Permissions Shared Externally", '{"actor":{"email":"bob@corp.com"},"file_id":"1Zz","visibility":"private","action":"edit"}', "a document kept private"],
+      ["PowerShell Remoting Used for Lateral Movement", "powershell: Get-Process -Name explorer completed", "an ordinary local cmdlet"],
+    ] as const) {
+      const hit = lenses.filter((l) => l.name === name && l.pos.every((r) => r.test(line)) && !l.neg.some((r) => r.test(line)));
+      ok(hit.length === 0, `867: …and '${name}' stays quiet on ${why}`);
+    }
+  }
+
+  // THE PIVOTS THAT WERE WRONGLY REMOVED, put back and pinned so they are not
+  // removed again. An earlier release in this session stripped `groupBy: "host"`
+  // and `uniqueField: "file_path"` from the ransom-note rule, and switched off
+  // 'Recursive Directory Encryption Pattern' entirely, on an audit that parsed
+  // lines without the normalisation ingest applies. Both fields resolve through
+  // normalized_payload — asserted here against the real path, not by reading a
+  // list of field names, because reading a list is exactly what got it wrong.
+  {
+    const rp2: any = await import("../server/realtimePipeline");
+    const { parseLogLine } = await import("../server/logParsers");
+    const { normalizeParsedLine } = await import("../server/logNormalizer");
+    const line = "<134>Sep  7 09:00:02 wks12 sysmon: FileCreate TargetFilename: C:\\share\\HOW_TO_DECRYPT.txt Image: C:\\Users\\bob\\enc.exe";
+    const p: any = parseLogLine(line);
+    const ev: any = { ...p, tenantId: "default", normalizedPayload: normalizeParsedLine(p, undefined, line), rawPayload: { raw: line } };
+    ok(rp2.resolveGroupKey(ev, "file_path") !== "",
+      `867: file_path resolves once ingest normalisation is in the path  [${JSON.stringify(rp2.resolveGroupKey(ev, "file_path")).slice(0, 40)}]`);
+    ok(rp2.resolveGroupKey(ev, "process_name") !== "",
+      `867: …and so does process_name  [${JSON.stringify(rp2.resolveGroupKey(ev, "process_name")).slice(0, 40)}]`);
+    const hostLine = "<134>Sep  7 09:00:03 wks12 auditd: process nginx opened outbound connection to 10.0.0.9";
+    const hp: any = parseLogLine(hostLine);
+    const hev: any = { ...hp, tenantId: "default", normalizedPayload: normalizeParsedLine(hp, undefined, hostLine), rawPayload: { raw: hostLine } };
+    ok(rp2.resolveGroupKey(hev, "host") === "wks12",
+      `867: …and host, which needs no schema change after all  [${JSON.stringify(rp2.resolveGroupKey(hev, "host"))}]`);
+
     const p5 = nocomments(read("server/rules/pack05-saas-cloud-application-security.ts"));
     const at = p5.indexOf('name: "Ransomware Note File Dropped"');
     ok(at > 0, "867: the ransom-note rule is still shipped");
-    const logic = /ruleLogic: \{([^}]*)\}/.exec(p5.slice(at, p5.indexOf('name: "', at + 8)))?.[1] ?? "";
-    ok(!/uniqueField|groupBy/.test(logic),
-      `867: …and no longer pivots on fields nothing populates, so five ransom notes can actually reach its threshold  [${logic.trim()}]`);
+    const blk5 = p5.slice(at, p5.indexOf('name: "', at + 8));
+    const logic = /ruleLogic: \{([^}]*)\}/.exec(blk5)?.[1] ?? "";
+    ok(/groupBy: "host"/.test(logic) && /uniqueField: "file_path"/.test(logic),
+      `867: …and counts DISTINCT note paths per host, the precision that was wrongly stripped  [${logic.trim()}]`);
+    const at2 = p5.indexOf('name: "Recursive Directory Encryption Pattern"');
+    const blk2 = p5.slice(at2, p5.indexOf('name: "', at2 + 8));
+    ok(at2 > 0 && !/isEnabled:\s*false/.test(blk2),
+      "867: …and the recursive-encryption rule is switched back on, because its pivots were never dead");
   }
   // Retirements, including the one that had the word AND inside a regex.
   const oob = read("server/outOfBoxRules.ts");
