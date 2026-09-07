@@ -38,7 +38,7 @@
  */
 
 import { db } from './db';
-import { randomBytes, pbkdf2, createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "crypto";
+import { randomBytes, pbkdf2, createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { createChildLogger } from "./logger";
 const secureLog = createChildLogger("secure-backup");
@@ -60,7 +60,7 @@ const IV_LENGTH = 12;                // 96 bits (GCM standard)
 const AUTH_TAG_LENGTH = 16;          // 128 bits
 const PBKDF2_ITERATIONS = 600_000;   // OWASP 2024 minimum for SHA-256
 const SALT_LENGTH = 32;              // 256 bits
-const BACKUP_FORMAT_VERSION = "2.0"; // v2.0 introduces encryption
+const BACKUP_FORMAT_VERSION = "3.0"; // v2.0 introduced encryption; v3.0 adds the whole-file HMAC + HKDF key schedule
 
 /**
  * Sensitive fields keyed by table name. During backup these are encrypted.
@@ -93,7 +93,7 @@ export interface SecureBackupMetadata {
   tenantId?: string;
   // Cryptographic material (stored in metadata so restore can verify)
   salt: string;              // hex — PBKDF2 salt
-  verificationHash: string;  // SHA-256(key) — for checking passphrase without decrypting
+  verificationHash: string;  // passphrase check value (v3: HKDF verifier; v2: SHA-256(key)) — never the AES key
   // Truncation surfacing (additive, item #235) — mirrors backupService.ts:
   // true when any table hit the per-table row cap, with per-table detail.
   truncated?: boolean;
@@ -157,8 +157,42 @@ async function deriveKey(passphrase: string, salt: Buffer): Promise<Buffer> {
   return pbkdf2Async(passphrase, salt, PBKDF2_ITERATIONS, KEY_LENGTH, "sha256");
 }
 
+/** Legacy (format 2.x) passphrase check: SHA-256 of the AES key itself. */
 function verificationHashOf(key: Buffer): string {
   return createHash("sha256").update(key).digest("hex");
+}
+
+/**
+ * Format 3 key schedule. The PBKDF2 output is a MASTER from which three
+ * independent keys are derived with HKDF, so no key does two jobs:
+ *   enc      — AES-256-GCM for the flagged fields (as before)
+ *   mac      — HMAC-SHA256 over the WHOLE file body
+ *   verifier — the stored passphrase check
+ *
+ * Two defects this closes. (1) Nothing authenticated the file: the passphrase
+ * check was SHA-256(enc key) read from the file itself, and every non-encrypted
+ * value (users.role, a plaintext passwordHash, ...) restored verbatim — so a
+ * backup edited off-box passed /verify and restore applied it. (2) The check
+ * value was a key-check of the actual AES key, an offline oracle for the
+ * passphrase that needed no ciphertext.
+ */
+interface BackupKeys { enc: Buffer; mac: Buffer; verifier: string }
+function deriveBackupKeys(master: Buffer): BackupKeys {
+  const hk = (info: string) => Buffer.from(hkdfSync("sha256", master, "", info, KEY_LENGTH));
+  return {
+    enc: hk("exsiem-backup-enc-v3"),
+    mac: hk("exsiem-backup-mac-v3"),
+    verifier: hk("exsiem-backup-verify-v3").toString("hex"),
+  };
+}
+const BACKUP_MAC_VERSION = 3;
+/** HMAC over the canonical (compact) JSON of everything except the mac itself. */
+function backupMac(macKey: Buffer, body: { metadata: unknown; data: unknown }): string {
+  return createHmac("sha256", macKey).update(JSON.stringify({ metadata: body.metadata, data: body.data })).digest("hex");
+}
+function hexEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(String(a ?? "")), bb = Buffer.from(String(b ?? ""));
+  return ab.length === bb.length && ab.length > 0 && timingSafeEqual(ab, bb);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -236,8 +270,11 @@ export async function createSecureBackup(
 
   // Derive encryption key from passphrase
   const salt = randomBytes(SALT_LENGTH);
-  const key = await deriveKey(passphrase, salt);
-  const verificationHash = verificationHashOf(key);
+  const master = await deriveKey(passphrase, salt);
+  const keys = deriveBackupKeys(master);
+  master.fill(0);
+  const key = keys.enc;
+  const verificationHash = keys.verifier;
 
   const metadata: SecureBackupMetadata = {
     id: backupId,
@@ -384,17 +421,20 @@ export async function createSecureBackup(
         truncation: truncatedTables,
         encryption: {
           algorithm: ALGORITHM,
-          keyDerivation: "PBKDF2-SHA256",
+          keyDerivation: "PBKDF2-SHA256+HKDF-SHA256",
+          version: BACKUP_MAC_VERSION,
           iterations: PBKDF2_ITERATIONS,
           salt: salt.toString("hex"),
           verificationHash,
           protectedFields: SENSITIVE_FIELDS,
+          mac: "HMAC-SHA256 over JSON.stringify({metadata,data}); see top-level `mac`",
         },
       },
       data: tableExports,
     };
 
-    const jsonData = JSON.stringify(backupData, null, 2);
+    const mac = backupMac(keys.mac, backupData);
+    const jsonData = JSON.stringify({ ...backupData, mac }, null, 2);
     metadata.sizeBytes = Buffer.byteLength(jsonData, "utf8");
 
     const storagePath = path.join(backupDir, `${backupId}.json`);
@@ -427,8 +467,8 @@ export async function createSecureBackup(
       `${metadata.sizeBytes} bytes`
     );
 
-    // Clear key from memory (best-effort; JS GC will handle it)
-    key.fill(0);
+    // Clear keys from memory (best-effort; JS GC will handle it)
+    key.fill(0); keys.mac.fill(0);
 
     return metadata;
   } catch (error: any) {
@@ -445,10 +485,51 @@ export async function createSecureBackup(
 // BACKUP VERIFICATION (check passphrase without restoring)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Shared by verify and restore: derive, check the passphrase, and for format 3
+ * files check the HMAC over the whole body. Legacy (2.x) files have no MAC and
+ * are accepted with a warning — refusing them would strand every backup taken
+ * before this format existed — but nothing they contain is authenticated.
+ */
+async function checkBackupAuthenticity(
+  parsed: any,
+  passphrase: string,
+): Promise<{ ok: boolean; encKey?: Buffer; error?: string; warning?: string }> {
+  const enc = parsed?.metadata?.encryption;
+  if (!enc?.salt) return { ok: false, error: "Not an encrypted backup" };
+  const salt = Buffer.from(String(enc.salt), "hex");
+  const master = await deriveKey(passphrase, salt);
+  if (Number(enc.version) >= BACKUP_MAC_VERSION) {
+    const keys = deriveBackupKeys(master);
+    master.fill(0);
+    if (!hexEqual(keys.verifier, String(enc.verificationHash ?? ""))) {
+      keys.enc.fill(0); keys.mac.fill(0);
+      return { ok: false, error: "Incorrect passphrase" };
+    }
+    const expected = backupMac(keys.mac, { metadata: parsed.metadata, data: parsed.data });
+    keys.mac.fill(0);
+    if (!hexEqual(expected, String(parsed.mac ?? ""))) {
+      keys.enc.fill(0);
+      return { ok: false, error: "Backup integrity check failed: the file was modified after it was written (HMAC mismatch)" };
+    }
+    return { ok: true, encKey: keys.enc };
+  }
+  // Legacy format: SHA-256(enc key) is the only check and nothing is authenticated.
+  const hash = verificationHashOf(master);
+  if (!hexEqual(hash, String(enc.verificationHash ?? ""))) {
+    master.fill(0);
+    return { ok: false, error: "Incorrect passphrase" };
+  }
+  return {
+    ok: true, encKey: master,
+    warning: "legacy backup format (no whole-file MAC): the passphrase is verified but the file contents are NOT authenticated — treat an off-box copy as untrusted",
+  };
+}
+
 export async function verifyBackupPassphrase(
   backupPath: string,
   passphrase: string,
-): Promise<{ valid: boolean; metadata?: any; error?: string }> {
+): Promise<{ valid: boolean; metadata?: any; error?: string; warning?: string }> {
   try {
     const content = await fs.readFile(backupPath, "utf8");
     const parsed = JSON.parse(content);
@@ -457,18 +538,12 @@ export async function verifyBackupPassphrase(
       return { valid: false, error: "Not an encrypted backup (pre-v2.0 format)" };
     }
 
-    const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = await deriveKey(passphrase, salt);
-    const hash = verificationHashOf(key);
-    key.fill(0);
-
-    const stored = parsed.metadata.encryption.verificationHash as string;
-    if (!timingSafeEqual(Buffer.from(hash), Buffer.from(stored))) {
-      return { valid: false, error: "Incorrect passphrase" };
-    }
+    const check = await checkBackupAuthenticity(parsed, passphrase);
+    if (!check.ok) return { valid: false, error: check.error };
 
     return {
       valid: true,
+      ...(check.warning ? { warning: check.warning } : {}),
       metadata: {
         backupId: parsed.metadata.backupId,
         timestamp: parsed.metadata.timestamp,
@@ -501,16 +576,11 @@ export async function decryptBackup(
       throw new Error("Not an encrypted backup");
     }
 
-    const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = await deriveKey(passphrase, salt);
-
-    // Verify passphrase before doing work (timing-safe comparison)
-    const computedHash = verificationHashOf(key);
-    const storedHash = parsed.metadata.encryption.verificationHash as string;
-    if (!timingSafeEqual(Buffer.from(computedHash), Buffer.from(storedHash))) {
-      key.fill(0);
-      throw new Error("Incorrect passphrase");
-    }
+    // Passphrase AND (format 3) whole-file MAC, before any decryption work.
+    const check = await checkBackupAuthenticity(parsed, passphrase);
+    if (!check.ok || !check.encKey) throw new Error(check.error ?? "backup authentication failed");
+    if (check.warning) secureLog.warn(`Backup ${backupPath}: ${check.warning}`);
+    const key = check.encKey;
 
     const decryptedTables: Record<string, any[]> = {};
     for (const [tableName, records] of Object.entries(parsed.data) as any) {

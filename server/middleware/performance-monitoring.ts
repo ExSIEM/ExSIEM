@@ -772,10 +772,10 @@ export function initializePerformanceMonitoring(workerId?: number) {
     PerformanceMonitor.collectSystemMetrics();
   }, 60000).unref();
 
-  // Start performance regression detection
-  setInterval(() => {
-    PerformanceMonitor.detectPerformanceRegressions();
-  }, 300000).unref();
+  // No periodic regression sweep: detectPerformanceRegressions() only BUILDS a
+  // list — it never alerted or persisted anything — so the 5-minute interval
+  // copied and sorted up to 2000 endpoints x 1000 samples on every worker for
+  // nothing. GET /api/performance/regressions computes it on demand.
 
   // Alert handler — log warning (DB persistence is handled by initSystemMetricsPersistence in index.ts)
   PerformanceMonitor.onAlert((alert) => {
@@ -794,6 +794,9 @@ export function initializePerformanceMonitoring(workerId?: number) {
 // (split-brain double-write) and a leader→follower→leader flap stacks intervals.
 let _smpTimeout: ReturnType<typeof setTimeout> | null = null;
 let _smpInterval: ReturnType<typeof setInterval> | null = null;
+let _smpPruneInterval: ReturnType<typeof setInterval> | null = null;
+/** Days of system_metrics / system_health_metrics history kept (pruned hourly). */
+const SYSTEM_METRICS_RETENTION_DAYS = 30;
 let _smpActive = false;
 let _smpHandlerRegistered = false;
 
@@ -802,6 +805,7 @@ export function stopSystemMetricsPersistence(): void {
   _smpActive = false;
   if (_smpTimeout) { clearTimeout(_smpTimeout); _smpTimeout = null; }
   if (_smpInterval) { clearInterval(_smpInterval); _smpInterval = null; }
+  if (_smpPruneInterval) { clearInterval(_smpPruneInterval); _smpPruneInterval = null; }
 }
 
 export function initSystemMetricsPersistence(deps: {
@@ -899,6 +903,26 @@ export function initSystemMetricsPersistence(deps: {
     }
   }
 
+  async function pruneSystemMetrics() {
+    try {
+      const cutoff = new Date(Date.now() - SYSTEM_METRICS_RETENTION_DAYS * 86_400_000);
+      // Batched so a first prune on a years-old table is not one giant DELETE
+      // holding locks; the hourly cadence catches up over a few runs.
+      const m: any = await db.execute(sql`
+        DELETE FROM system_metrics WHERE id IN (
+          SELECT id FROM system_metrics WHERE recorded_at < ${cutoff} LIMIT 50000
+        )`);
+      const h: any = await db.execute(sql`
+        DELETE FROM system_health_metrics WHERE id IN (
+          SELECT id FROM system_health_metrics WHERE recorded_at < ${cutoff} LIMIT 50000
+        )`);
+      const removed = Number(m?.rowCount ?? 0) + Number(h?.rowCount ?? 0);
+      if (removed > 0) perfLog.info(`Pruned ${removed} system metric row(s) older than ${SYSTEM_METRICS_RETENTION_DAYS} days`);
+    } catch (err: any) {
+      perfLog.warn(`System metrics prune failed: ${err?.message ?? String(err)}`);
+    }
+  }
+
   async function persistAiModelHealth() {
     try {
       const { aiLoadBalancer } = await import('../aiLoadBalancer');
@@ -976,6 +1000,11 @@ export function initSystemMetricsPersistence(deps: {
   _smpTimeout = setTimeout(() => { persistSystemMetrics(); persistAiModelHealth(); }, 15_000);
   _smpTimeout.unref?.();
   _smpInterval = setInterval(() => { persistSystemMetrics(); persistAiModelHealth(); }, 5 * 60 * 1000);
+  // system_metrics / system_health_metrics had NO retention: one row per tenant
+  // plus two health rows every 5 minutes, forever (a thousand tenants is ~100M
+  // rows a year). Prune hourly; the dashboards read the last few hours.
+  _smpPruneInterval = setInterval(() => { pruneSystemMetrics(); }, 60 * 60 * 1000);
+  _smpPruneInterval.unref();
   _smpInterval.unref?.();
 }
 

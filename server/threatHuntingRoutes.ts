@@ -8,7 +8,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { enforceTenantIsolation, aiSearchLimiter } from "./security";
 import { isSafeRegex } from "./customParserEngine";
 import { db } from "./db";
 import { escapeLike } from "./storage";
@@ -658,7 +658,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // POST /api/threat-hunts/:id/analyze
-  app.post("/api/threat-hunts/:id/analyze", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/threat-hunts/:id/analyze", aiSearchLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;

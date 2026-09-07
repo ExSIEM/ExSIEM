@@ -51,6 +51,25 @@ import {
 import { authorizeAgentAction } from "./aiAgentRevocation";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 
+/**
+ * The planner model's `params` are JSON from an LLM: only action NAMES are
+ * allow-listed, so a numeric parameter can arrive as a string, NaN, 1e12 or
+ * negative. Clamp before they reach LIMIT / a time window — an unbounded limit
+ * is a tenant-wide scan, a bogus timeRange is a full-history query.
+ */
+const PLANNER_LIMIT_MAX = 500;
+const PLANNER_HOURS_MAX = 24 * 90;
+function plannerLimit(v: unknown, dflt = 20): number {
+  const n = Math.trunc(Number(v));
+  if (!Number.isFinite(n) || n <= 0) return dflt;
+  return Math.min(n, PLANNER_LIMIT_MAX);
+}
+function plannerHours(v: unknown): number | null {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(n, PLANNER_HOURS_MAX);
+}
+
 const log = createChildLogger("agentic-ai");
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -213,7 +232,7 @@ reg({
       if (params.source) conds.push(ilike(securityLogs.source, `%${escapeLike(params.source)}%`));
       if (params.sourceIp) conds.push(eq(securityLogs.sourceIp, params.sourceIp));
       if (params.category) conds.push(ilike(securityLogs.category, `%${escapeLike(params.category)}%`));
-      if (params.timeRange) conds.push(gte(securityLogs.timestamp, new Date(Date.now() - params.timeRange * 3600000)));
+      if (plannerHours(params.timeRange)) conds.push(gte(securityLogs.timestamp, new Date(Date.now() - plannerHours(params.timeRange)! * 3600000)));
       return conds;
     };
     const runQuery = async (keyword?: string) => {
@@ -249,7 +268,7 @@ reg({
         (usedKeyword && usedKeyword !== params.keyword ? ` — matched on extracted term "${usedKeyword}" after the literal phrase matched nothing` : "");
     } else if (params.keyword) {
       const windowConds: any[] = [eq(securityLogs.tenantId, ctx.tenantId)];
-      if (params.timeRange) windowConds.push(gte(securityLogs.timestamp, new Date(Date.now() - params.timeRange * 3600000)));
+      if (plannerHours(params.timeRange)) windowConds.push(gte(securityLogs.timestamp, new Date(Date.now() - plannerHours(params.timeRange)! * 3600000)));
       const [windowCnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(and(...windowConds));
       summary = windowCnt.count > 0
         ? `No logs matched "${params.keyword}"${retriedTerms.length ? ` (also tried: ${retriedTerms.join(", ")})` : ""}, but the tenant HAS ${windowCnt.count} logs in this window — treat this as an unmatched query, not as absence of activity`
@@ -273,7 +292,7 @@ reg({
     const conds: any[] = [eq(alerts.tenantId, ctx.tenantId)];
     if (params.severity) conds.push(eq(alerts.severity, params.severity));
     if (params.status) conds.push(eq(alerts.status, params.status));
-    const result = await db.select().from(alerts).where(and(...conds)).orderBy(desc(alerts.createdAt)).limit(params.limit || 20);
+    const result = await db.select().from(alerts).where(and(...conds)).orderBy(desc(alerts.createdAt)).limit(plannerLimit(params.limit));
     return { actionName: "list_alerts", success: true, duration: Date.now() - t0,
       summary: `${result.length} alerts`, data: { alerts: result.map((a: any) => ({ id: a.id, title: a.title, severity: a.severity, status: a.status, createdAt: a.createdAt })) },
     };
@@ -328,7 +347,7 @@ reg({
     const conds: any[] = [eq(uebaAnomalies.tenantId, ctx.tenantId)];
     if (params.entity) conds.push(sql`(${uebaAnomalies.sourceIp} = ${params.entity} OR EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username = ${params.entity}))`);
     if (params.severity) conds.push(eq(uebaAnomalies.severity, params.severity));
-    const anomalies = await db.select().from(uebaAnomalies).where(and(...conds)).orderBy(desc(uebaAnomalies.detectedAt)).limit(params.limit || 20);
+    const anomalies = await db.select().from(uebaAnomalies).where(and(...conds)).orderBy(desc(uebaAnomalies.detectedAt)).limit(plannerLimit(params.limit));
     const byTactic = anomalies.reduce((acc: Record<string, number>, a: any) => { acc[a.anomalyCategory] = (acc[a.anomalyCategory] || 0) + 1; return acc; }, {});
     return { actionName: "get_blade_anomalies", success: true, duration: Date.now() - t0,
       summary: `${anomalies.length} BLADE anomalies${params.entity ? ` for ${params.entity}` : ""}: ${Object.entries(byTactic).map(([k, v]) => `${k}(${v})`).join(", ") || "none"}`,

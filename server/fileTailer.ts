@@ -137,6 +137,12 @@ const WATCH_DEBOUNCE_MS = 120;
 const STATE_PERSIST_MS = 5_000;
 
 const ALLOWED_ROOTS_RAW = process.env.FILE_WATCH_ALLOWED_ROOTS ?? "/var/log";
+/** Directories the process writes its OWN logs to (see server/logger.ts); excluded unconditionally. */
+const OWN_LOG_DIRS = Array.from(new Set([
+  "/var/log/exsiem",
+  path.join(process.cwd(), "logs"),
+  (process.env.EXSIEM_LOG_DIR ?? "").trim(),
+].filter(Boolean).map((d) => path.resolve(d))));
 const ALLOW_ANY_PATH = ALLOWED_ROOTS_RAW.trim() === "*";
 const ALLOWED_ROOTS = ALLOW_ANY_PATH
   ? []
@@ -535,8 +541,15 @@ function normalizeEncoding(enc: string | null | undefined): string {
  * prefix.
  */
 function isWithinAllowedRoots(p: string): boolean {
-  if (ALLOW_ANY_PATH) return true;
   const norm = path.resolve(p);
+  // The SIEM's own log directory is never a tenant-ingestible source, whatever
+  // the roots say. ExSIEM-audit-*.log / ExSIEM-security-*.log there are
+  // process-wide — every tenant's audit events in one file — and the default
+  // root (/var/log) contains /var/log/exsiem, so a tenant admin creating a
+  // source with pathGlob /var/log/exsiem/ExSIEM-audit-*.log indexed every other
+  // tenant's user ids, IPs and config changes into their own search.
+  if (OWN_LOG_DIRS.some((d) => norm === d || norm.startsWith(d + path.sep))) return false;
+  if (ALLOW_ANY_PATH) return true;
   return ALLOWED_ROOTS.some((root) => norm === root || norm.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
 }
 

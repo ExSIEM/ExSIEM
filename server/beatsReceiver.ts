@@ -180,6 +180,10 @@ const MAX_FRAME_NESTING = 1;
 const PIPELINE_BATCH = 2_000;
 /** Truncate a synthesized message (metric documents with no `message` field). */
 const MAX_MESSAGE_CHARS = 32_768;
+/** Largest document retained VERBATIM as rawPayload; larger ones keep the
+ *  first-class fields plus a size marker (see jsonToDoc). */
+const MAX_RAW_PAYLOAD_CHARS = (parseInt(process.env.BEATS_MAX_RAW_PAYLOAD_KB ?? "", 10) || 256) * 1024;
+const OVERSIZED_MARK = "@exsiem_oversized_bytes";
 
 const BEATS_PORT = parseInt(process.env.BEATS_PORT ?? "5044", 10);
 const BEATS_BIND = process.env.BEATS_BIND ?? "0.0.0.0";
@@ -216,7 +220,8 @@ export const beatsStats = {
    *  refused so the shipper replays it. An operator seeing this climb needs
    *  INGEST_SPOOL_ENABLED=true or more ingest capacity, and should be told so. */
   eventsLostToBackpressure: 0,
-  malformedEvents: 0, // JSON that didn't parse — ingested as raw text, never discarded
+  malformedEvents: 0,
+  oversizedDocuments: 0, // JSON that didn't parse — ingested as raw text, never discarded
   acksSent: 0,
   protocolErrors: 0,
   authFailures: 0,
@@ -547,7 +552,20 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
 function jsonToDoc(raw: string): Record<string, unknown> {
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      // The wire cap (MAX_EVENT_BYTES) bounds what one frame may DECLARE; it does
+      // not bound what is RETAINED. `message` is truncated to 32K but the whole
+      // document became rawPayload, so a shipper (or an unauthenticated peer —
+      // Beats has no auth by default) could enqueue multi-megabyte documents at
+      // parse speed while the count-capped writer lanes drained them at DB
+      // speed: memory grew at line rate until the process died. Mark oversized
+      // documents; beatsDocToLog keeps the first-class fields and drops the tree.
+      if (raw.length > MAX_RAW_PAYLOAD_CHARS) {
+        beatsStats.oversizedDocuments++;
+        (parsed as Record<string, unknown>)[OVERSIZED_MARK] = raw.length;
+      }
+      return parsed as Record<string, unknown>;
+    }
     return { message: typeof parsed === "string" ? parsed : JSON.stringify(parsed) };
   } catch {
     beatsStats.malformedEvents++;
@@ -882,7 +900,9 @@ export function beatsDocToLog(doc: Record<string, unknown>, peerIp: string): Ing
     // The complete ECS document. log.file.path, fields.*, tags[] and everything
     // else the shipper sent are preserved verbatim — the point of speaking the
     // native protocol instead of forcing an HTTP reformat.
-    rawPayload: doc,
+    rawPayload: (doc as any)[OVERSIZED_MARK]
+      ? { "@metadata": { exsiem_oversized_bytes: (doc as any)[OVERSIZED_MARK], exsiem_raw_dropped: true, keys: Object.keys(doc).slice(0, 50) } }
+      : doc,
     // ECS source.ip is the network peer the EVENT describes (e.g. an SSH client),
     // which is the analytically useful address. The beat's own TCP address is only
     // a fallback — using it unconditionally would label every event with the

@@ -15,6 +15,7 @@ import { enforceTenantIsolation } from "./security";
 import { requireAdmin, requireAnalyst } from "./rbac";
 import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash, timingSafeEqual } from "crypto";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
+import { escapeLike } from "./storage";
 
 const fedLog = createChildLogger("federated");
 
@@ -531,7 +532,7 @@ async function queryLocalData(
         .where(
           and(
             eq(securityLogs.tenantId, tenantId),
-            sql`message ILIKE ${"%" + q + "%"}`,
+            sql`message ILIKE ${"%" + escapeLike(q) + "%"}`,
           ),
         )
         .orderBy(desc(securityLogs.timestamp))
@@ -552,7 +553,7 @@ async function queryLocalData(
             // try/catch swallowed → federated ALERT search silently returned zero
             // results for every query. Search the real searchable column (title),
             // matching the offenses branch (`description ILIKE`) and iocs (`value ILIKE`).
-            sql`title ILIKE ${"%" + q + "%"}`,
+            sql`title ILIKE ${"%" + escapeLike(q) + "%"}`,
           ),
         )
         .orderBy(desc(alerts.createdAt))
@@ -568,7 +569,7 @@ async function queryLocalData(
         .where(
           and(
             eq(offenses.tenantId, tenantId),
-            sql`description ILIKE ${"%" + q + "%"}`,
+            sql`description ILIKE ${"%" + escapeLike(q) + "%"}`,
           ),
         )
         .orderBy(desc(offenses.createdAt))
@@ -584,7 +585,7 @@ async function queryLocalData(
         .where(
           and(
             eq(iocEntries.tenantId, tenantId),
-            sql`value ILIKE ${"%" + q + "%"}`,
+            sql`value ILIKE ${"%" + escapeLike(q) + "%"}`,
           ),
         )
         .orderBy(desc(iocEntries.createdAt))

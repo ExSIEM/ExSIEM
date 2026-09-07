@@ -1320,7 +1320,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 82. NetFlow per-exporter template map bounded + safe Date construction ──────
 {
   const nf = stripComments(read("server/netflowCollector.ts"));
-  ok(/tplMap\.size >= 1024/.test(nf) && /function safeDate/.test(nf) && !/flowStartAt: new Date\(epochMs/.test(nf),
+  // Round three replaced the literal 1024 with MAX_TEMPLATES_PER_EXPORTER (256) and
+  // added a per-template field cap and a global template ceiling; the bound is still
+  // the invariant, not its number.
+  ok(/tplMap\.size >= MAX_TEMPLATES_PER_EXPORTER/.test(nf) && /const MAX_TEMPLATES_PER_EXPORTER = \d+;/.test(nf) && /function safeDate/.test(nf) && !/flowStartAt: new Date\(epochMs/.test(nf),
     "netflowCollector.ts: per-exporter template map must be size-bounded and switched-time Dates must go through safeDate");
 }
 

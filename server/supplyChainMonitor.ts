@@ -30,6 +30,9 @@ import { tenants, securityLogs, alerts } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { probe, takeCapped } from "./sweepCoverage";
 
+/** Alert INSERTs in flight at once per scan — see the risk fan-out below. */
+const ALERT_CREATE_CONCURRENCY = 8;
+
 const log = createChildLogger("supply-chain");
 
 // ── Schema (inline, auto-created) ─────────────────────────────────────────────
@@ -838,8 +841,15 @@ export async function scanForSupplyChainRisks(tenantId: string): Promise<{
   let risksFound = 0;
 
   if (dedupedRisks.length > 0) {
-    // Create alerts in parallel (one per risk) then batch-insert supply_chain_risks
-    const alertIds = await Promise.all(dedupedRisks.map(risk => createAlertForRisk(tenantId, risk)));
+    // Create alerts in bounded batches (one INSERT per risk) then batch-insert
+    // supply_chain_risks. An unbounded Promise.all here checked out one pool
+    // connection per risk — hundreds at once from a noisy build tenant every
+    // 15 minutes, starving foreground queries.
+    const alertIds: Array<string | null> = [];
+    for (let i = 0; i < dedupedRisks.length; i += ALERT_CREATE_CONCURRENCY) {
+      const slice = dedupedRisks.slice(i, i + ALERT_CREATE_CONCURRENCY);
+      alertIds.push(...await Promise.all(slice.map(risk => createAlertForRisk(tenantId, risk))));
+    }
 
     try {
       await db.insert(supplyChainRisks).values(

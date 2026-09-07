@@ -326,6 +326,10 @@ jobs:
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/review-round2-findings.test.ts
+      - name: Review round 3 — AI credentials/policy, auth lockout+MFA+SSO, route tenancy, query cost, outbound secrets, backups/forensics, engines, ingest bounds
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/review-round3-findings.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)

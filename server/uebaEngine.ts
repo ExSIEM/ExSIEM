@@ -52,6 +52,10 @@ import { recordOffenseLogMappings } from "./offenseEvidence";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 import { isPrivateOrReservedIp } from "./ipScope";
+import { probe, takeCapped } from "./sweepCoverage";
+
+/** Tenants analysed per UEBA cycle; beyond this the sweep-coverage gap is reported. */
+const UEBA_MAX_TENANTS_PER_CYCLE = 300;
 import { offenseCreationAllowed } from "./offenseStormBreaker";
 import { bladeOffenseGate, bladeWarmupDays, bladeOffenseMaxPerCycle } from "./lib/bladeNoise";
 
@@ -2617,9 +2621,16 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
   try {
     // Get tenants to analyse — scope to a single tenant when called from a user request
+    // Cap the sweep like the sibling engines (causality 500, attackChain 100):
+    // with no cap and no time budget one very large fleet ran a cycle longer
+    // than the 10-minute detector window, and every log between two windows
+    // was never scanned. The gap is recorded so /api/... coverage reports it.
     const allTenants = onlyTenantId
       ? [{ id: onlyTenantId }]
-      : await db.select({ id: tenants.id }).from(tenants);
+      : takeCapped(
+          await db.select({ id: tenants.id }).from(tenants).limit(probe(UEBA_MAX_TENANTS_PER_CYCLE)),
+          UEBA_MAX_TENANTS_PER_CYCLE, "ueba:tenants", "tenant",
+        );
     if (allTenants.length === 0) return { anomaliesFound: 0, detectorsRun: 0 };
 
     for (const tenant of allTenants) {

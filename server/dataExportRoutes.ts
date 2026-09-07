@@ -20,6 +20,16 @@ import { safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { setAllOtlpDestinations, markDrainKindsLoaded, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, alertsToWebhookPayload, type OtlpDestination, type WebhookFormat, type ExportKind, type ExportableAlert } from "./otlpExporter";
 
+/**
+ * The webhook `secret` keys the X-ExSIEM-Signature HMAC a receiver uses to
+ * decide whether a delivery is ours. Any length was accepted, so a one-character
+ * secret made the signature trivially forgeable at the receiver.
+ */
+const EXPORT_SECRET_MIN_LENGTH = 16;
+function exportSecretStrongEnough(secret: unknown): boolean {
+  return typeof secret === "string" && secret.length >= EXPORT_SECRET_MIN_LENGTH;
+}
+
 // Decrypt a secret read from the DB, tolerating legacy plaintext rows written
 // before at-rest encryption (mirrors LogStorageService.dec). encryptField is
 // applied on every write below, so new rows are always ciphertext.
@@ -433,6 +443,9 @@ export function registerDataExportRoutes(
       }
       if (!isAllowedExportUrl(url)) {
         return res.status(400).json({ error: "url must be a public HTTPS endpoint (set EXSIEM_EXPORT_ALLOW_HTTP=true to permit http)" });
+      }
+      if (secret !== undefined && secret !== null && secret !== "" && !exportSecretStrongEnough(secret)) {
+        return res.status(400).json({ error: `secret must be at least ${EXPORT_SECRET_MIN_LENGTH} characters — it keys the X-ExSIEM-Signature HMAC the receiver trusts` });
       }
       if (!["json", "cef", "leef"].includes(format)) {
         return res.status(400).json({ error: "format must be json, cef, or leef" });

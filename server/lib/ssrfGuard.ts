@@ -334,7 +334,7 @@ function flattenHeaders(h: Record<string, string | string[] | undefined>): Recor
  */
 export async function safeFetchJson(
   raw: string,
-  opts: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal } = {},
+  opts: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number; totalTimeoutMs?: number; maxBytes?: number; signal?: AbortSignal } = {},
 ): Promise<SafeFetchResult> {
   const url = new URL(raw);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
@@ -355,6 +355,8 @@ export async function safeFetchJson(
     }
   }
   const { method = "GET", headers = {}, body, timeoutMs = 30_000, maxBytes = 16 * 1024 * 1024, signal } = opts;
+  // Hard ceiling on the whole exchange (default 4x the idle timeout, at least 60s).
+  const totalTimeoutMs = opts.totalTimeoutMs ?? Math.max(timeoutMs * 4, 60_000);
   const doRequest = url.protocol === "https:" ? httpsRequest : httpRequest;
 
   if (signal?.aborted) {
@@ -412,7 +414,14 @@ export async function safeFetchJson(
       signal.addEventListener("abort", onAbort, { once: true });
       req.on("close", () => signal.removeEventListener("abort", onAbort));
     }
-    req.setTimeout(timeoutMs, () => req.destroy(new Error(`Request timed out (${timeoutMs}ms)`)));
+    // Idle timeout AND a hard total deadline. setTimeout alone is an inactivity
+    // timer: a server trickling one byte every (timeoutMs - 1) ms held the
+    // socket open until maxBytes arrived — for the sequential per-tenant alert
+    // dispatch that meant one slow webhook stalled every connector behind it.
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`Request timed out (${timeoutMs}ms idle)`)));
+    const deadline = setTimeout(() => req.destroy(new Error(`Request exceeded the total deadline (${totalTimeoutMs}ms)`)), totalTimeoutMs);
+    deadline.unref();
+    req.on("close", () => clearTimeout(deadline));
     req.on("error", reject);
     if (body) req.write(body);
     req.end();

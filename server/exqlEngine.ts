@@ -3184,6 +3184,21 @@ const _CACHEABLE_SOURCES = new Set(["alerts", "offenses", "anomalies", "iocs", "
 
 // ── Query Executor ───────────────────────────────────────────────────────────
 
+/**
+ * A failed Drizzle query throws `Failed query: <compiled SQL>\nparams: <values>`.
+ * That went to the browser verbatim, so any input Postgres rejected (`port > abc`,
+ * an out-of-range offset) disclosed the full statement, table and column names
+ * and every bound value. Keep the database's own reason (the `cause`), drop the
+ * statement.
+ */
+function clientSafeExqlError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (!/^Failed query/i.test(msg)) return msg;
+  const cause = (err as any)?.cause;
+  const reason = cause instanceof Error ? cause.message : (typeof cause === "string" ? cause : "");
+  return reason ? `Query failed: ${reason.split("\n")[0].slice(0, 300)}` : "Query failed";
+}
+
 export async function executeExQL(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
   const res = await _executeExQLCore(query, tenantId, offset);
   // Surface non-fatal validation warnings (unknown command / where-field that
@@ -5636,7 +5651,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     return {
       success: false, query, rows: [], totalCount: 0,
       executionMs: Date.now() - t0, columns: [],
-      error: err instanceof Error ? err.message : String(err),
+      error: clientSafeExqlError(err),
       // A typed refusal keeps its detail so the caller can answer with a
       // machine-readable client error rather than re-parsing the message.
       ...(err instanceof ExQLUnsupportedFieldError

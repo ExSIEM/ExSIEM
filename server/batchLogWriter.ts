@@ -32,6 +32,11 @@ import { eq, and, sql, inArray } from "drizzle-orm";
 import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
 import path from "path";
 
+/** Event timestamps before this (1990-01-01) are treated as a broken clock. */
+const MIN_PLAUSIBLE_EVENT_MS = Date.UTC(1990, 0, 1);
+/** ...and more than this far ahead of the writer's clock likewise. */
+const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+
 // ── Durable ingest spool (zero-drop) ─────────────────────────────────────────
 // When a lane is saturated or a flush fails, valid logs are spilled to a durable
 // on-disk spool instead of being dropped, then replayed once capacity frees.
@@ -187,6 +192,10 @@ interface BatchWriterStats {
   totalEnqueued: number;
   totalWritten: number;
   totalDropped: number;
+  /** PG-only retry rows released at lane capacity (data is in ClickHouse; PG metadata lost). */
+  pgMetadataRetriesReleased: number;
+  /** Timestamps outside the plausible window (before 1990 / >1 day ahead) coerced to now. */
+  implausibleTimestampsClamped: number;
   totalBatches: number;
   avgBatchSize: number;
   eventsPerSecond: number;
@@ -288,6 +297,8 @@ class BatchLogWriter {
     totalEnqueued: 0,
     totalWritten: 0,
     totalDropped: 0,
+    pgMetadataRetriesReleased: 0,
+    implausibleTimestampsClamped: 0,
     totalBatches: 0,
     avgBatchSize: 0,
     eventsPerSecond: 0,
@@ -524,6 +535,21 @@ class BatchLogWriter {
       const d = new Date(entry.timestamp as any);
       entry.timestamp = isNaN(d.getTime()) ? new Date() : d;
     }
+    // Plausibility window, enforced at the ONE place every receiver converges.
+    // A valid-but-absurd timestamp is worse than an invalid one: ClickHouse
+    // partitions by month and expires by `timestamp + TTL`, so a 1970 row (a
+    // shipper with an unset clock) was deleted on the next TTL merge — after the
+    // flush had already nulled its PG rawPayload — and a year-2200 row never
+    // expires. The Beats receiver clamped the future only; Azure, CloudTrail and
+    // the cloud API poller clamped nothing.
+    {
+      const ms = (entry.timestamp as Date).getTime();
+      const now = Date.now();
+      if (ms < MIN_PLAUSIBLE_EVENT_MS || ms > now + MAX_FUTURE_SKEW_MS) {
+        this.stats.implausibleTimestampsClamped++;
+        entry.timestamp = new Date(now);
+      }
+    }
     // Port int-overflow guard: a port beyond PG `integer` max (e.g. Palo Alto's
     // 2147483648 sentinel) fails the whole batch INSERT. Keep a valid in-range
     // port; drop only genuinely invalid values.
@@ -678,7 +704,21 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
           // Data is in CH but PG metadata lost — requeue with pgOnly flag so retry
           // writes to PG only and doesn't re-send to CH (no duplicates)
           writerLog.warn(`[BatchWriter] PG metadata sync failed after CH success (${priority}), requeueing for PG-only retry: ${pgErr?.message}`);
-          const retryEntries: BatchLogEntry[] = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
+          let retryEntries: BatchLogEntry[] = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
+          // Bounded. This prepend used to be uncapped and skipped the spool: with
+          // Postgres down and ClickHouse up, every flush swapped the whole lane out,
+          // enqueue() refilled it during the await, PG failed again and the lot was
+          // prepended — the lane grew by up to GLOBAL_QUEUE_MAX per failed cycle.
+          // The rows ARE in ClickHouse; what is at risk is PG metadata only, so the
+          // OLDEST retries beyond the lane's headroom are released and counted,
+          // never fresh (un-persisted) events.
+          const headroom = Math.max(0, lane.maxSize - lane.buffer.length);
+          if (retryEntries.length > headroom) {
+            const released = retryEntries.length - headroom;
+            retryEntries = retryEntries.slice(released);
+            this.stats.pgMetadataRetriesReleased += released;
+            writerLog.warn(`[BatchWriter] released ${released} PG-only retry row(s) (${priority}) — rows are in ClickHouse, PG metadata for them is lost; lane at capacity`);
+          }
           // concat, not unshift(...spread): medium/low lanes routinely exceed the
           // ~65-125k-arg spread limit, and a RangeError here would escape to the
           // OUTER catch, which re-queues the ORIGINAL (un-tagged) batch → the next

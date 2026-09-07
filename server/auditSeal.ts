@@ -310,6 +310,20 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     const stale = staleRes?.rowCount ?? 0;
     if (stale > 0) {
       log.warn(`Cleared ${stale} audit row seal mark(s) at or above #${nextSeq} that no checkpoint accounts for — the checkpoint chain was truncated or restored. Those rows will be re-sealed.`);
+      // Durable, not just a log line. Re-sealing is self-healing by design (a
+      // restore must not be reported as tampering forever), which means someone
+      // with DB write access can edit sealed rows, delete the trailing
+      // checkpoints, and have the next seal chain cleanly onto the survivor.
+      // The one thing that cannot be made to disappear is a record of the
+      // truncation INSIDE the chain being re-sealed: this row is written before
+      // the checkpoint and so is covered by it.
+      await db.execute(sql`
+        INSERT INTO security_audit_events (event_type, severity, source, description, details, user_id, tenant_id, ip_address, user_agent, outcome)
+        VALUES ('audit_chain_truncated', 'critical', 'audit-seal',
+                ${`Audit checkpoint chain truncated or restored: ${stale} sealed row(s) at or above checkpoint #${nextSeq} had no checkpoint; they are being re-sealed under a new chain`},
+                ${JSON.stringify({ staleRows: stale, nextSeq, lastSurvivingSeq: last ? Number(last.seq) : null })}::jsonb,
+                'system', NULL, 'internal', 'audit-seal', 'success')
+      `).catch((e: any) => log.error(`could not record audit chain truncation: ${e?.message ?? String(e)}`));
     }
 
     // The one place a watermark is still needed: rows covered by a PRE-UPGRADE

@@ -91,6 +91,22 @@ setInterval(() => {
 
 // Template cache for NetFlow v9 / IPFIX
 const templateCache: Map<string, Map<number, any>> = new Map();
+/** Bounds on attacker-influenced template state (all from unauthenticated UDP). */
+const MAX_EXPORTERS = 1000;
+const MAX_TEMPLATES_PER_EXPORTER = 256;
+const MAX_TEMPLATE_FIELDS = 512;
+const MAX_TEMPLATES_TOTAL = 16_384;
+let templateTotal = 0;
+let templatesRejected = 0;
+export function getNetflowTemplateStats() { return { exporters: templateCache.size, templates: templateTotal, templatesRejected }; }
+function evictOldestExporter(keep?: string): void {
+  for (const k of templateCache.keys()) {
+    if (k === keep) continue;
+    templateTotal -= templateCache.get(k)!.size;
+    templateCache.delete(k);
+    return;
+  }
+}
 
 // UDP sockets (module-level so they can be stopped)
 let sock2055: dgram.Socket | null = null;
@@ -457,8 +473,8 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
 
   const cacheKey = `${senderIp}:${hdr.sourceId}`;
   if (!templateCache.has(cacheKey)) {
-    if (templateCache.size >= 1000) {
-      templateCache.delete(templateCache.keys().next().value!);
+    if (templateCache.size >= MAX_EXPORTERS) {
+      evictOldestExporter();
     }
     templateCache.set(cacheKey, new Map());
   }
@@ -482,6 +498,15 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         const templateId = buf.readUInt16BE(tPos);
         const fieldCount = buf.readUInt16BE(tPos + 2);
         tPos += 4;
+        // fieldCount is a wire uint16 from an unauthenticated datagram. Real
+        // exporters use tens of fields; a 64 KB datagram can declare ~16k per
+        // template, and (per-exporter cap x exporter cap) that multiplied into
+        // hundreds of GB of template objects. Beyond the cap the template — and
+        // the rest of this flowset, whose layout it defines — is skipped.
+        if (fieldCount > MAX_TEMPLATE_FIELDS) {
+          templatesRejected++;
+          break;
+        }
         const fields: Array<{ type: number; length: number }> = [];
         for (let f = 0; f < fieldCount; f++) {
           if (tPos + 4 > pos + flowSetLen) break;
@@ -516,9 +541,15 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         // (0..65535) over unauthenticated UDP, and a single datagram can define
         // thousands of empty templates — without a cap one spoofed exporter fills
         // 2^16 entries and, across the 1000 cached exporters, OOMs the process.
-        if (!tplMap.has(templateId) && tplMap.size >= 1024) {
-          const oldest = tplMap.keys().next().value;
-          if (oldest !== undefined) tplMap.delete(oldest);
+        if (!tplMap.has(templateId)) {
+          if (tplMap.size >= MAX_TEMPLATES_PER_EXPORTER) {
+            const oldest = tplMap.keys().next().value;
+            if (oldest !== undefined) { tplMap.delete(oldest); templateTotal--; }
+          }
+          // Global ceiling across exporters too: sourceId comes from the datagram,
+          // so one sender can occupy every exporter slot without spoofing.
+          while (templateTotal >= MAX_TEMPLATES_TOTAL && templateCache.size > 1) evictOldestExporter(cacheKey);
+          templateTotal++;
         }
         tplMap.set(templateId, fields);
       }

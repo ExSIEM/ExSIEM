@@ -45,6 +45,21 @@ import {
 } from "@shared/schema";
 import { gte, lt, avg, count, lte } from "drizzle-orm";
 
+/**
+ * Page offset for the ExQL endpoints. It reached Postgres as whatever
+ * Number(req.body.offset) produced: 1e12 forced an ordered scan of the whole
+ * tenant before discarding the rows, "Infinity" became `OFFSET Infinity` (a raw
+ * PG error echoed to the client), and "abc" (NaN) silently dropped the clause.
+ * An integer within a bounded window, or a 400.
+ */
+const EXQL_MAX_OFFSET = 100_000;
+function exqlOffset(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return 0;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > EXQL_MAX_OFFSET) return null;
+  return n;
+}
+
 const router = Router();
 
 // Apply rate limiting to all feature routes
@@ -755,7 +770,9 @@ router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, enforceTenantIs
     // time/head pipes are covered too.
     const rejected = structuredExQLPreflight(enriched);
     if (rejected) return res.status(rejected.status).json(rejected.body);
-    const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    const pageOffset = exqlOffset(offset);
+    if (pageOffset === null) return res.status(400).json({ error: `offset must be an integer between 0 and ${EXQL_MAX_OFFSET}` });
+    const result = await executeExQL(enriched, tenantId, pageOffset);
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
@@ -796,7 +813,9 @@ router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, enforceTenantIsola
     // Same fail-fast preflight as /exql/execute — the alias must never drift.
     const rejected = structuredExQLPreflight(enriched);
     if (rejected) return res.status(rejected.status).json(rejected.body);
-    const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    const pageOffset = exqlOffset(offset);
+    if (pageOffset === null) return res.status(400).json({ error: `offset must be an integer between 0 and ${EXQL_MAX_OFFSET}` });
+    const result = await executeExQL(enriched, tenantId, pageOffset);
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {

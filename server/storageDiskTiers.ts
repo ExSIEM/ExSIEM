@@ -17,6 +17,7 @@
 // schema migration is required to leave it off.
 
 import { promises as fs } from "fs";
+import { randomBytes } from "crypto";
 import path from "path";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
@@ -107,10 +108,16 @@ export async function measureDiskIops(mountPath: string): Promise<number> {
   const BLOCK = 4096;                    // 4 KiB random reads
   const READS = 400;                     // capped read count
   const MAX_MS = 3000;                   // hard wall-clock cap
-  const tmp = path.join(mountPath, `.exsiem-iops-probe-${process.pid}`);
+  // Unpredictable name, created exclusively (O_EXCL) with an owner-only mode. The
+  // old `.exsiem-iops-probe-<pid>` was guessable from /proc and written with
+  // fs.writeFile, which follows a symlink — so a local user who pre-planted the
+  // name in a world-writable mount could have 8 MiB of 0x01 written over any
+  // file the service user can write.
+  const tmp = path.join(mountPath, `.exsiem-iops-probe-${process.pid}-${randomBytes(8).toString("hex")}`);
   let fh: any = null;
   try {
-    await fs.writeFile(tmp, Buffer.alloc(FILE_BYTES, 1));
+    const wh = await fs.open(tmp, "wx", 0o600);
+    try { await wh.writeFile(Buffer.alloc(FILE_BYTES, 1)); } finally { await wh.close(); }
     fh = await fs.open(tmp, "r");
     const buf = Buffer.alloc(BLOCK);
     const started = Date.now();

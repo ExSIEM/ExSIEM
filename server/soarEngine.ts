@@ -97,11 +97,28 @@ export function redactActionConfigSecrets(cfg: any): any {
   if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, () => SOAR_MASK);
   return out;
 }
+const SOAR_TARGET_KEYS = ["apiUrl", "url", "webhookUrl", "endpoint", "baseUrl"];
 export function mergeActionConfigSecrets(incoming: any, existingDecrypted: any): any {
   if (!incoming || typeof incoming !== "object") return incoming;
   if (!existingDecrypted || typeof existingDecrypted !== "object") return incoming;
   const blank = (v: any) => v === undefined || v === null || v === "" || v === SOAR_MASK;
   const out: Record<string, any> = { ...incoming };
+  // A stored secret is restored ONLY for the target it was entered for. The
+  // step editor is content_developer and can /execute; if the step's URL moves
+  // to a new host while its token stays masked, executing it would send the
+  // admin-entered bearer token to that host. Repointing means re-entering.
+  const targetMoved = SOAR_TARGET_KEYS.some(
+    (k) => out[k] !== undefined && existingDecrypted[k] !== undefined && String(out[k]) !== String(existingDecrypted[k]),
+  );
+  if (targetMoved) {
+    for (const k of SOAR_SECRET_KEYS) if (out[k] === SOAR_MASK) out[k] = "";
+    if (out.headers && typeof out.headers === "object") {
+      const oh: Record<string, any> = { ...out.headers };
+      for (const k of Object.keys(oh)) if (oh[k] === SOAR_MASK && isSensitiveHeaderName(k)) oh[k] = "";
+      out.headers = oh;
+    }
+    return out;
+  }
   for (const k of SOAR_SECRET_KEYS) {
     if (blank(out[k]) && typeof existingDecrypted[k] === "string" && existingDecrypted[k]) out[k] = existingDecrypted[k];
   }

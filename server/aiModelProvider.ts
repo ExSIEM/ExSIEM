@@ -68,6 +68,32 @@ export function pruneClientCache<T>(cache: Map<string, { client: T; expiry: numb
 // Local/self-hosted runtimes — the operator's own endpoint IS the target, so the
 // loopback/private-range SSRF guard must NOT rewrite them. API keys are also
 // optional for these (mock-AI, Ollama, llamafile all accept any token).
+/**
+ * Normalize a model row's `headers` jsonb into the string map the SDKs accept.
+ * Non-object shapes and non-scalar values are dropped; header names that would
+ * let a stored row override the request framing (host, content-length,
+ * transfer-encoding) are refused.
+ */
+const FORBIDDEN_CUSTOM_HEADERS = new Set(['host', 'content-length', 'transfer-encoding', 'connection']);
+function modelHeaders(h: unknown): Record<string, string> | undefined {
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h as Record<string, unknown>)) {
+    if (typeof k !== 'string' || !/^[A-Za-z0-9-]{1,128}$/.test(k)) continue;
+    if (FORBIDDEN_CUSTOM_HEADERS.has(k.toLowerCase())) continue;
+    if (v === null || v === undefined || v === '') continue;
+    if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') continue;
+    const sv = String(v);
+    if (/[\r\n\0]/.test(sv)) continue;
+    out[k] = sv;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+function headersCacheDigest(h?: Record<string, string>): string {
+  if (!h) return '';
+  return JSON.stringify(Object.keys(h).sort().map((k) => [k, h[k]]));
+}
+
 const LOCAL_MODEL_TYPES = new Set([
   'local', 'ollama', 'vllm', 'llamafile', 'gguf',
   'transformers', 'onnx', 'tensorrt',
@@ -312,6 +338,14 @@ export class AIModelProvider {
       // client cache on this value, so the cache identity is the effective
       // target rather than the pre-normalization spelling.
       if (isAllowedFetchUrl(endpoint, modelType)) return normalizeOpenAiCompatibleBaseUrl(endpoint);
+      // A stored endpoint the guard now rejects (the row was re-typed after
+      // validation, or the guard tightened) has NO sensible default for a local /
+      // custom / gateway model type: the `default` arm below is api.openai.com,
+      // which would receive this row's key as a Bearer token. Refuse instead —
+      // the provider-native types keep their provider default.
+      if (modelType !== 'openai' && modelType !== 'google' && modelType !== 'anthropic') {
+        throw new Error(`Model endpoint '${endpoint}' is not an allowed target for model type '${modelType}'`);
+      }
     }
 
     switch (modelType) {
@@ -370,48 +404,62 @@ export class AIModelProvider {
     return !!endpoint && !this.isLoopbackLiteralEndpoint(endpoint) && isAllowedFetchUrl(endpoint, modelType);
   }
 
-  private createOpenAIClient(apiKey: string, baseURL: string, pin = false): OpenAI {
+  private createOpenAIClient(apiKey: string, baseURL: string, pin = false, headers?: Record<string, string>): OpenAI {
     // Key the cache on a digest of the FULL key, not a prefix — OpenAI/Anthropic
     // keys share long common prefixes (sk-, sk-ant-a…), so a prefix cache key
     // would return one tenant's authenticated client to every other tenant. The
     // pin flag is part of the key so a pinned and unpinned client for the same
-    // baseURL never alias.
-    const cacheKey = `${createHash('sha256').update(apiKey).digest('hex')}-${baseURL}-${pin ? 'pin' : 'std'}`;
+    // baseURL never alias, and so are the custom headers — two models on one
+    // gateway with different per-tenant header tokens must not share a client.
+    const cacheKey = `${createHash('sha256').update(apiKey).update('\0').update(headersCacheDigest(headers)).digest('hex')}-${baseURL}-${pin ? 'pin' : 'std'}`;
     const cached = openaiClientCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) return cached.client;
     // For a pinned custom endpoint, route the SDK through guardedFetch, which pins
     // the connect-time IP to a guardedLookup-validated public address (closing the
     // DNS-rebinding TOCTOU) while keeping Host/SNI as the hostname.
-    const client = new OpenAI(pin ? { apiKey, baseURL, fetch: guardedFetch as any } : { apiKey, baseURL });
+    const client = new OpenAI({
+      apiKey, baseURL,
+      ...(headers ? { defaultHeaders: headers } : {}),
+      ...(pin ? { fetch: guardedFetch as any } : {}),
+    });
     pruneClientCache(openaiClientCache);
     openaiClientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
     return client;
   }
 
-  private createAnthropicClient(apiKey: string): Anthropic {
+  private createAnthropicClient(apiKey: string, headers?: Record<string, string>): Anthropic {
     // Digest of the full key — every Anthropic key starts with "sk-ant-a", so a
     // prefix cache key collides across all tenants (credential bleed).
-    const cacheKey = createHash('sha256').update(apiKey).digest('hex');
+    const cacheKey = createHash('sha256').update(apiKey).update('\0').update(headersCacheDigest(headers)).digest('hex');
     const cached = anthropicClientCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) return cached.client;
-    const client = new Anthropic({ apiKey });
+    const client = new Anthropic({ apiKey, ...(headers ? { defaultHeaders: headers } : {}) });
     pruneClientCache(anthropicClientCache);
     anthropicClientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
     return client;
   }
 
-  /** Build the right SDK client for a given model type and API key. */
-  private buildClient(apiKey: string | null | undefined, modelType: string, endpoint?: string | null): AIClient {
+  /**
+   * Build the right SDK client for a given model type and API key.
+   *
+   * `headers` is the model row's custom `headers` bag. The connection test
+   * (/api/ai-models/:id/test) and aiService always sent it, but the inference
+   * path built its clients from apiKey + baseURL only — so a model behind a
+   * gateway that authenticates via a custom header tested green and then failed
+   * (or, under selfHeal, silently escalated to another model) on every real call.
+   */
+  private buildClient(apiKey: string | null | undefined, modelType: string, endpoint?: string | null, headers?: unknown): AIClient {
     // Local runtimes (mock-AI, Ollama, llamafile, ...) ignore the API key but
     // the OpenAI SDK constructor rejects empty strings, so substitute a sentinel.
     const key = apiKey && apiKey.length > 0
       ? apiKey
       : (LOCAL_MODEL_TYPES.has(modelType) ? 'local-no-auth' : '');
+    const extraHeaders = modelHeaders(headers);
     if (modelType === 'anthropic' && !endpoint) {
-      return { kind: 'anthropic', sdk: this.createAnthropicClient(key) };
+      return { kind: 'anthropic', sdk: this.createAnthropicClient(key, extraHeaders) };
     }
     const baseURL = this.getBaseUrl(modelType, endpoint);
-    return { kind: 'openai', sdk: this.createOpenAIClient(key, baseURL, this.shouldPinEndpoint(modelType, endpoint)) };
+    return { kind: 'openai', sdk: this.createOpenAIClient(key, baseURL, this.shouldPinEndpoint(modelType, endpoint), extraHeaders) };
   }
 
   /** A model is usable if it has an API key OR is a local self-hosted runtime with an endpoint. */
@@ -485,7 +533,7 @@ export class AIModelProvider {
         const modelUserOk = model != null && aclFilter(acl, [model], (m) => m.id).length === 1;
         if (model && modelTenantOk && modelUserOk && model.isEnabled && this.hasUsableCredentials(model)) {
           return {
-            client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
+            client: this.buildClient(model.apiKey, model.modelType, model.endpoint, model.headers),
             model: model.name,
             maxTokens: assignment.maxTokens || model.maxTokens || 4096,
             temperature: assignment.temperature ?? model.temperature ?? 0.7,
@@ -532,7 +580,14 @@ export class AIModelProvider {
       return null;
     }
     try {
-      const models = await storage.getAiModels(tenantId);
+      // No tenant (superadmin "all tenants" view, a tenant-less hunt, a system
+      // caller): only PLATFORM-WIDE models are eligible. getAiModels() with no
+      // tenant returns every row, so the priority sort used to hand the call
+      // the first tenant's private key/endpoint — and isOverBudget(null) is
+      // false, so that tenant's model ran uncounted against any budget.
+      const models = tenantId
+        ? await storage.getAiModels(tenantId)
+        : (await storage.getAiModels()).filter(m => m.tenantId == null);
       let enabledModels = aclFilter(acl, models.filter(m => m.isEnabled && this.hasUsableCredentials(m)), (m) => m.id);
       // Auto-select a local model when one is installed: local runtimes (Ollama,
       // LM Studio, vLLM, llamafile, …) are auto-discovered at startup, and are
@@ -553,7 +608,7 @@ export class AIModelProvider {
       if (enabledModels.length > 0) {
         const model = enabledModels[0];
         return {
-          client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
+          client: this.buildClient(model.apiKey, model.modelType, model.endpoint, model.headers),
           model: model.name,
           maxTokens: model.maxTokens || 4096,
           // ?? not ||: temperature 0 is a deliberate setting (deterministic JSON
@@ -648,7 +703,7 @@ export class AIModelProvider {
         : 'local-no-auth';
 
       if (model.modelType === 'anthropic' && !model.endpoint) {
-        const client = new Anthropic({ apiKey: effectiveKey });
+        const client = this.createAnthropicClient(effectiveKey, modelHeaders(model.headers));
         await client.messages.create({
           model: modelName,
           messages: [{ role: 'user', content: 'Hello' }],
@@ -656,7 +711,7 @@ export class AIModelProvider {
         });
       } else {
         const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-        const client = this.createOpenAIClient(effectiveKey, baseURL, this.shouldPinEndpoint(model.modelType, model.endpoint));
+        const client = this.createOpenAIClient(effectiveKey, baseURL, this.shouldPinEndpoint(model.modelType, model.endpoint), modelHeaders(model.headers));
         await client.chat.completions.create({
           model: modelName,
           messages: [{ role: 'user', content: 'Hello' }],
@@ -809,7 +864,7 @@ export class AIModelProvider {
         return (a.priority || 999) - (b.priority || 999);
       });
       return enabled.map(m => ({
-        client: this.buildClient(m.apiKey, m.modelType, m.endpoint),
+        client: this.buildClient(m.apiKey, m.modelType, m.endpoint, m.headers),
         model: m.name,
         maxTokens: m.maxTokens || 4096,
         // ?? not ||: an explicit temperature of 0 must survive the fallback chain.
@@ -1096,7 +1151,7 @@ export class AIModelProvider {
     const lockedMessages = this.applyDomainLock(messages);
 
     if (model.modelType === 'anthropic' && !model.endpoint) {
-      const client = this.createAnthropicClient(effectiveKey);
+      const client = this.createAnthropicClient(effectiveKey, modelHeaders(model.headers));
       const systemContent = lockedMessages.find(m => m.role === 'system')?.content;
       const nonSystemMessages = lockedMessages.filter(m => m.role !== 'system');
 
@@ -1129,7 +1184,7 @@ export class AIModelProvider {
 
     // OpenAI and OpenAI-compatible providers (Google, custom endpoints, local)
     const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-    const client = this.createOpenAIClient(effectiveKey, baseURL, this.shouldPinEndpoint(model.modelType, model.endpoint));
+    const client = this.createOpenAIClient(effectiveKey, baseURL, this.shouldPinEndpoint(model.modelType, model.endpoint), modelHeaders(model.headers));
 
     const response = await Promise.race([
       client.chat.completions.create({

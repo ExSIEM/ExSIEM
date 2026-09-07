@@ -83,13 +83,16 @@ async function main() {
   ok(/private isLoopbackLiteralEndpoint\(/.test(amp) &&
      /h === 'localhost' \|\| \/\^127\\\.\/\.test\(h\) \|\| h === '::1' \|\| h\.startsWith\('::ffff:127\.'\)/.test(amp),
     "isLoopbackLiteralEndpoint recognizes localhost / 127.x / ::1 / ::ffff:127.x");
-  ok(/new OpenAI\(pin \? \{ apiKey, baseURL, fetch: guardedFetch as any \} : \{ apiKey, baseURL \}\)/.test(amp),
+  // Round three threaded the model's custom headers (defaultHeaders) into the same
+  // constructor; the pin decision still selects guardedFetch and nothing else.
+  ok(/new OpenAI\(\{\s*apiKey, baseURL,\s*\.\.\.\(headers \? \{ defaultHeaders: headers \} : \{\}\),\s*\.\.\.\(pin \? \{ fetch: guardedFetch as any \} : \{\}\),\s*\}\)/.test(amp),
     "the OpenAI client uses guardedFetch only when pinned");
   ok(/-\$\{pin \? 'pin' : 'std'\}/.test(amp), "the client cache key includes the pin flag (no pinned/unpinned aliasing)");
   // Every OpenAI client-creation site threads the pin decision.
   ok((amp.match(/shouldPinEndpoint\(/g) || []).length >= 4, "all createOpenAIClient sites (+ the definition) thread shouldPinEndpoint");
   // The default Anthropic path (no custom endpoint) is unchanged — no pinning needed.
-  ok(/createAnthropicClient\(apiKey: string\): Anthropic/.test(amp), "the Anthropic default-cloud client is unchanged (not a rebinding surface)");
+  ok(/createAnthropicClient\(apiKey: string, headers\?: Record<string, string>\): Anthropic/.test(amp) && !/new Anthropic\(\{[^}]*fetch/.test(amp),
+    "the Anthropic default-cloud client is unchanged (not a rebinding surface; no custom fetch)");
 
   console.log(`\n=== ai-inference-ssrf-pin: ${passed} passed, ${failed} failed ===`);
   if (failed > 0) { console.log("FAILURES"); process.exit(1); }

@@ -239,12 +239,23 @@ async function countAlertRules(tenantId: string): Promise<number> {
 }
 
 /** Count total logs in the last 7 days for completeness score */
+const ZT_RECENT_LOG_CAP = 50_000;
 async function countRecentLogs(tenantId: string, days = 7): Promise<number> {
+  // Bounded like countMatchingLogs/countActiveSources: this was the one exact
+  // 7-day COUNT(*) left, and on a high-volume tenant it blew past
+  // statement_timeout and failed the whole assessment on every page load.
+  try {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
   const result = await db.execute(sql`
-    SELECT COUNT(*) AS cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+    SELECT COUNT(*) AS cnt FROM (
+      SELECT 1 FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+      LIMIT ${ZT_RECENT_LOG_CAP}
+    ) _zt_recent
   `);
   return parseInt((result.rows?.[0] as any)?.cnt ?? "0", 10);
+  } catch {
+    return 0;
+  }
 }
 
 // ── Pillar Scorers ─────────────────────────────────────────────────────────────

@@ -496,8 +496,8 @@ export class LogStorageService {
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
     }
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, data);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
+    await fs.writeFile(fullPath, data, { mode: 0o600 });
   }
 
   private async writeToGCS(config: LogStorageConfig, objectKey: string, data: Buffer): Promise<void> {
@@ -833,8 +833,8 @@ export class LogStorageService {
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
     }
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, data);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
+    await fs.writeFile(fullPath, data, { mode: 0o600 });
   }
 
   private async writeToGCSBucket(
