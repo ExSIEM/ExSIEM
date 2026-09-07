@@ -481,10 +481,12 @@ export const RULES_PACK02: SeedRule[] = [
       // cryptor.exe — is the other. `explorer.exe` renaming a file is not.
       { field: "message", operator: "regex", value: "(?i)((\\brename|\\brenamed|encrypt(ed|ing)?|mass[\\s_-]?rename)[^\\n]{0,80}\\.(\\blocked|\\bencrypted|\\bcrypted|\\bcrypt|\\benc|\\bvault|\\bransom|\\bonion|\\bpay)\\b|\\.(\\blocked|\\bencrypted|\\bcrypted|\\bransom)\\b[^\\n]{0,80}(\\d{2,}\\s*(files?|objects?)|mass[\\s_-]?rename|extension[\\s_-]?change)|\\.(xlsx?|docx?|pptx?|pdf|jpe?g|png|csv|txt|zip)\\.[a-z]{0,6}\\d[a-z0-9]{1,8}\\b|(renam|encrypt)\\w{0,4}[^\\n]{0,40}\\b\\w{0,12}(lock|crypt|ransom)\\w{0,6}\\.exe\\b)" },
     ],
-    // `groupBy: "host"` removed: security_logs has no hostname column, so every
-    // event landed in one bucket and the grouping was decorative. Counting
-    // tenant-wide is what it was already doing; saying so is the honest version.
-    ruleLogic: { threshold: 20 },
+    // Per host, because twenty renames spread over twenty machines is a backup
+    // job and twenty on ONE machine is an incident. An earlier release in this
+    // session removed this grouping on a bad reading — security_logs indeed has
+    // no hostname column, but ingest stores `host.name` in normalized_payload,
+    // which IS a column and is carried into the threshold recount.
+    ruleLogic: { threshold: 20, groupBy: "host" },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Impact",

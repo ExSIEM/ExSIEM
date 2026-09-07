@@ -657,6 +657,14 @@ export function parseAuditd(line: string): NormalizedLog | null {
   const typeMatch = line.match(/type=(\S+)/);
   const auditMatch = line.match(/msg=audit\((\d+\.\d+):\d+\)/);
   if (!typeMatch) return null;
+  // `type=` alone is not an auditd record. An AWS Macie syslog line reads
+  // `type=SensitiveData:S3Object/CredentialsData …`, and 65 corpus records
+  // belonging to other vendors were claimed here against 4 of its own. The
+  // kernel audit marker `msg=audit(<epoch>.<ms>:<serial>)` is what identifies
+  // one, and it was already being matched two lines up and then never
+  // required. `node=`-prefixed audispd forwarding still carries it, and the
+  // explicit token covers renderings that drop the marker.
+  if (!auditMatch && !/\bauditd?\b|\baudispd\b/i.test(line)) return null;
   // Native /var/log/audit/audit.log AVC records start `type=AVC msg=audit(`, so
   // this parser — dispatch step 10 — claimed 100% of them and parseSELinuxAVC,
   // step 230, was structurally unreachable for the primary SELinux source. An
@@ -2899,7 +2907,18 @@ export function parseMcAfeeJSON(obj: any): NormalizedLog | null {
 
 export function parseIptables(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/(iptables|nftables|UFW|BLOCK|DROP|ACCEPT|REJECT|IN=|OUT=)/i.test(line)) return null;
+  // The alternation admitted any line containing the WORD accept, drop, reject
+  // or block — which is every firewall vendor's log, and an AWS VPC flow
+  // record ("… ACCEPT OK"). A verdict is not an identity: 129 corpus records
+  // belonging to other vendors were claimed here against 8 of its own.
+  //
+  // netfilter's own grammar is unmistakable — it emits `IN=` and `OUT=` on
+  // every packet log (either may be empty, both are always present) alongside
+  // SRC=/DST=/PROTO= in that upper-case spelling. Require the field shape, or
+  // an explicit iptables/nftables/UFW token for the prefix-only variants.
+  const netfilterShape = /\bIN=\S*\s/.test(line) && /\bOUT=\S*/.test(line)
+    && /\b(?:SRC|DST|PROTO)=/.test(line);
+  if (!netfilterShape && !/\b(?:iptables|nftables|ufw)\b/i.test(line)) return null;
 
   const isBlock = /DROP|BLOCK|REJECT|DENY/i.test(line);
   const src = line.match(/SRC=(\S+)/)?.[1];

@@ -1,31 +1,32 @@
 /**
- * Does a threshold rule's PIVOT actually exist on the events it will see?
+ * Which threshold pivots has nothing in the corpus ever populated?
  *
- * A threshold rule counts within a group: `groupBy` picks the bucket, and
- * `uniqueField` — when present — counts DISTINCT values of a field instead of
- * counting events. Both are resolved at run time by resolveGroupKey, which
- * returns "" for a field nothing populates.
+ * A threshold rule counts inside a group: `groupBy` picks the bucket, and
+ * `uniqueField` counts DISTINCT values of a field instead of counting events.
+ * Both are resolved at run time by resolveGroupKey, which returns "" for a field
+ * the event does not carry — and an empty distinct set means the count is 0 and
+ * the rule cannot fire.
  *
- * That "" is the whole problem, and it fails in two directions at once:
+ * WHAT THIS TOOL CAN AND CANNOT TELL YOU, learned by getting it wrong twice.
  *
- *   groupBy that never resolves   → every event in the tenant shares one
- *   bucket, so unrelated activity is counted together and the alert names a
- *   scope that does not exist.
+ * The first version parsed each corpus line and stopped. Ingest does not: it
+ * also runs normalizeParsedLine and stores the result in normalized_payload,
+ * which resolveEntryField reads. That version reported seventeen rules as unable
+ * to fire; nine of those fields resolve perfectly well once the normaliser is in
+ * the path. Three rules were edited on that reading and had to be put back.
  *
- *   uniqueField that never resolves → the distinct count is `new Set([...])`
- *   after `.filter(Boolean)`, which is EMPTY. The count is 0, the threshold is
- *   never met, and the rule cannot fire at all.
+ * The second version added the normaliser and reported six. All six resolve too
+ * — through the OTHER ingest path. A JSON event goes through normalizeLog, which
+ * stores the raw object as raw_payload, and the resolver's raw-payload tier
+ * finds `repository`, `file_id`, `email_id` and `dst_host` there by name. The
+ * corpus simply had no GitHub, Drive, Exchange or WinRM JSON in it.
  *
- * Neither shows up anywhere else. The rule compiles, seeds, is listed as
- * enabled, and the verification ledger can still call it PROVEN — because
- * PROVEN on a threshold rule means its PATTERN matched a real attack line, and
- * the window is not simulated there. Three separate rules were found inert
- * this way (a `url` pivot on a phishing-campaign rule, and `file_path` on two
- * critical ransomware rules) before this audit existed to look for the rest.
- *
- * Ground truth, not a guess: every line in the detection-efficacy corpus and
- * the benign corpus is parsed exactly as ingest would, and a field counts as
- * resolvable if it comes back non-empty on at least ONE of them.
+ * So this is a LEAD GENERATOR, not a gate, and it says one thing only: no line
+ * in either corpus populates this pivot, through either ingest path. That is
+ * worth knowing — an untested pivot is an untested rule — but the answer is
+ * usually "add a line for the vendor format that rule targets", not "the rule is
+ * broken". It follows tools/rule-promises in printing leads and letting a human
+ * decide, for the same reason: its false positives are structural.
  */
 import { readFileSync, readdirSync, existsSync } from "fs";
 import { join } from "path";
@@ -33,6 +34,15 @@ import { join } from "path";
 const ROOT = process.cwd();
 const rp = await import(join(ROOT, "server/realtimePipeline.ts"));
 const { parseLogLine } = await import(join(ROOT, "server/logParsers.ts"));
+// THE NORMALISER IS PART OF THE ANSWER, and leaving it out is how the first
+// version of this audit got the answer wrong. Ingest does not hand rules the
+// parser's output directly: logGate runs normalizeParsedLine over it and stores
+// the result as normalized_payload, which is a real column and is carried into
+// the threshold recount by hydrateThresholdRow. resolveEntryField reads that ECS
+// tree — `host` resolves through host.name, `file_path` through file.path — so
+// an audit that parses and stops reports fields as dead when production resolves
+// them fine. Mirror the ingest call exactly.
+const { normalizeParsedLine, normalizeLog } = await import(join(ROOT, "server/logNormalizer.ts"));
 
 /* ── the pivots the shipped library uses ─────────────────────────────────── */
 const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
@@ -65,8 +75,24 @@ for (const m of ben.matchAll(/line: `([^`]*)`/g)) lines.push(m[1].replace(/\{i\}
 
 const events = [];
 for (const raw of lines) {
+  // Path 1: syslog text — parseLogLine, then the normaliser logGate runs.
   const p = parseLogLine(raw);
-  events.push({ ...(p ?? {}), tenantId: "default", message: p?.message ?? raw, rawPayload: { raw } });
+  let np;
+  try { np = normalizeParsedLine(p, undefined, raw); } catch { np = undefined; }
+  events.push({ ...(p ?? {}), tenantId: "default", message: p?.message ?? raw,
+    normalizedPayload: np, rawPayload: { raw } });
+  // Path 2: structured JSON — normalizeLog, which keeps the raw OBJECT as
+  // raw_payload. Omitting this is what made the previous run call six working
+  // rules dead: `repository`, `file_id`, `email_id` and `dst_host` all resolve
+  // from that object by name, and only ever appear in JSON.
+  const t = raw.trim();
+  if (t.startsWith("{")) {
+    try {
+      const obj = JSON.parse(t);
+      const norm = normalizeLog(obj);
+      events.push({ tenantId: "default", message: t, ...norm });
+    } catch { /* not JSON after all */ }
+  }
 }
 
 const resolvable = new Map();
@@ -102,27 +128,13 @@ if (wide.length) {
   for (const d of wide) console.log(`    [${d.sev.padEnd(8)}] ${d.name}  (groupBy "${d.field}")`);
 }
 console.log("\n───────────────────────────────────────────────────────────────");
-console.log("  Read before quoting: a field counts as resolvable if ANY corpus");
-console.log("  event populates it. That is a floor — a field can resolve here");
-console.log("  and still be absent from the vendor format a given rule targets.");
-console.log("  It cannot be the other way round: a field nothing populates");
-console.log("  anywhere is inert wherever that rule is used.");
+console.log("  Read before quoting: these are LEADS and this is NOT a gate.");
+console.log("  A pivot listed here means no line in either corpus populated it");
+console.log("  through either ingest path — usually a corpus gap, because the");
+console.log("  rule targets a vendor format the corpus does not carry. Two");
+console.log("  earlier versions of this tool reported 17 and then 6 rules as");
+console.log("  unable to fire; every one of them resolved once the real ingest");
+console.log("  path was used. Check by hand before editing a rule.");
 console.log("───────────────────────────────────────────────────────────────");
-// A RATCHET, not a ban. Fourteen rules count distinct values of a field nothing
-// populates, and most need a parser or a schema column before they can be made
-// real — `hostname` is not a security_logs column at all, so eleven groupBy
-// "host" rules cannot be repaired by editing a rule. Failing the build on all of
-// them today would help nobody. What must not happen is the number GROWING,
-// because a new rule in this shape ships enabled, counts toward the advertised
-// total, and cannot fire.
-const CEILING = 14;
-if (inert.length > CEILING) {
-  console.log(`\n❌ ${inert.length} rule(s) count DISTINCT values of a field nothing populates (ceiling ${CEILING}). They cannot fire.`);
-  process.exit(1);
-}
-if (inert.length < CEILING - 3) {
-  console.log(`\n❌ the ceiling has drifted: ${inert.length} inert pivots against a ceiling of ${CEILING}. Lower it to ${inert.length}.`);
-  process.exit(1);
-}
-console.log(`\n⚠ ${inert.length} rule(s) still count a field nothing populates (ceiling ${CEILING}); ${wide.length} more group by one.`);
-console.log("  Not a pass. The backlog did not grow, which is all this gate asserts.");
+console.log(`\n${inert.length} uniqueField and ${wide.length} groupBy pivot(s) have no corpus coverage.`);
+console.log("Nothing here fails a build; a human decides.");

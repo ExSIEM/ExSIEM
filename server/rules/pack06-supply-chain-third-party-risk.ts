@@ -734,7 +734,17 @@ export const RULES_PACK06: SeedRule[] = [
       // writes. GitLab says "cloned 214 repositories". The observable is a COUNT
       // next to the word repository, in either order — which also keeps a single
       // `git clone` in CI quiet.
-      { field: "message", operator: "regex", value: "(?i)((\\bclone|\\bdownload)[^\\n]{0,40}\\b\\d{2,}\\b[^\\n]{0,20}(\\brepositor|repos\\b)|\\b\\d{2,}\\b[^\\n]{0,20}(\\brepositor|repos\\b)[^\\n]{0,30}(\\bclone|\\bdownload)|mass[^\\n]{0,10}repo[^\\n]{0,10}clone|(\\bgithub|\\bgitlab|\\bbitbucket)[^\\n]{0,20}(\\bbulk|\\bmass)[^\\n]{0,20}(\\bclone|\\bdownload)|source[^\\n]{0,10}code[^\\n]{0,20}(\\bbulk|\\bmass)[^\\n]{0,10}clone)" },
+      // THE RULE DEMANDED THE AGGREGATE IT EXISTS TO COMPUTE. Every branch wanted
+      // a COUNT in the log line — `clone … 20 … repositories`, `mass repo clone`
+      // — while the rule itself counts 5 distinct repositories per user. A
+      // GitHub audit record describes ONE clone: `git.clone by mallory on
+      // corp/payments-core`. Probed against exactly that, the rule matched
+      // nothing, so the threshold never had anything to count.
+      //
+      // Single-clone spellings are now matched and the counting is left to the
+      // threshold, which is the half that works. The aggregate branches stay for
+      // products that do summarise.
+      { field: "message", operator: "regex", value: "(?i)(\\bgit[.\\s_-]?clone\\b|git-upload-pack|repo(sitory)?[\\s_.-]{0,3}clone\\b|(\\bclone|\\bdownload)[^\\n]{0,40}\\b\\d{2,}\\b[^\\n]{0,20}(\\brepositor|repos\\b)|\\b\\d{2,}\\b[^\\n]{0,20}(\\brepositor|repos\\b)[^\\n]{0,30}(\\bclone|\\bdownload)|mass[^\\n]{0,10}repo[^\\n]{0,10}clone|(\\bgithub|\\bgitlab|\\bbitbucket)[^\\n]{0,20}(\\bbulk|\\bmass)[^\\n]{0,20}(\\bclone|\\bdownload)|source[^\\n]{0,10}code[^\\n]{0,20}(\\bbulk|\\bmass)[^\\n]{0,10}clone)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user", uniqueField: "repository" },
     timeWindowMinutes: 30,
