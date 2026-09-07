@@ -2237,11 +2237,18 @@ export async function checkPlaybookTriggers(
         if (!matched) continue;
       }
 
-      // Skip playbooks that require manual approval in auto-trigger paths
-      if (playbook.requiresApproval) {
-        slog.info("Skipping auto-trigger for approval-required playbook", { playbookId: playbook.id, name: playbook.name });
-        continue;
-      }
+      // An approval-required playbook is QUEUED for an analyst, not skipped.
+      // Every other trigger path (manual, mobile, AI analyst, the scheduler)
+      // produces a waiting_approval execution that shows up in the approval
+      // queue and that expireStalePendingApprovals governs; this path alone
+      // `continue`d with an info log, so an operator who configured
+      // "alert_based + requiresApproval" for an isolate-host playbook got no
+      // pending approval, no alert, nothing in the execution list — the
+      // playbook looked enabled and never ran. The dedup/cooldown transaction
+      // below still applies (a storm of matching alerts must not flood the
+      // queue either); the row is inserted as waiting_approval and
+      // executePlaybook is NOT called until an analyst approves it.
+      const queueForApproval = !!playbook.requiresApproval;
 
       // Dedup + cooldown guard: use an advisory lock to prevent two cluster workers
       // from both executing the same playbook for the same entity in the same
@@ -2401,7 +2408,7 @@ export async function checkPlaybookTriggers(
             triggerEntityId: entity.id,
             triggerEntityType: entityType,
             caseId: entityCaseId,
-            status: "running",
+            status: queueForApproval ? "waiting_approval" : "running",
             startedAt: new Date(),
             totalSteps: 0,
             inputData: entity || {},
@@ -2419,6 +2426,11 @@ export async function checkPlaybookTriggers(
         });
 
         if (!dedupExecutionId) continue;
+      }
+
+      if (queueForApproval) {
+        slog.info(`Playbook "${playbook.name}" queued pending approval (auto-trigger ${triggerType} on ${entityType} ${entity.id ?? "-"})`, { playbookId: playbook.id, executionId: dedupExecutionId });
+        continue;
       }
 
       // Execute playbook asynchronously, resuming the row we pre-inserted above

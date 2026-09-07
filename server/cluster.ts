@@ -47,6 +47,14 @@ const WORKER_COUNT = resolveWorkerCount();
 // respawn immediately, with no crash-loop penalty — it is not a failure.
 const EXIT_HEAP_RECYCLE = 12;
 
+// Exit code a planned (heap-recycle) shutdown should end with. Set by the heap
+// guard before it raises SIGTERM on itself; read by the worker's graceful
+// shutdown in server/index.ts at its clean exit, so the flush/spill path runs
+// AND the primary still sees EXIT_HEAP_RECYCLE (respawn, no crash penalty).
+let _plannedExitCode: number | undefined;
+export function requestPlannedExit(code: number): void { _plannedExitCode = code; }
+export function plannedExitCode(): number | undefined { return _plannedExitCode; }
+
 /**
  * Per-worker heap watchdog (runs inside each worker). Node caps every worker's
  * V8 old-space at ~2 GB regardless of how much RAM the host has, so ANY slow
@@ -85,9 +93,18 @@ function startHeapGuard(): void {
           `recycling gracefully before OOM (planned restart, service stays up)`
         );
         clearInterval(t);
-        // Brief grace for in-flight requests, then exit; the OS routes new
-        // connections to the sibling workers and the primary respawns this slot.
-        setTimeout(() => process.exit(EXIT_HEAP_RECYCLE), 2_000);
+        // Brief grace for in-flight requests, then a GRACEFUL exit through the
+        // worker's SIGTERM path (flush → spill → engines stopped) with the
+        // planned exit code so the primary respawns the slot immediately. A
+        // bare process.exit here skipped flushAll/spillAllLanes entirely: the
+        // busiest worker — the one most likely to recycle — dropped every
+        // buffered lane on each recycle, logged as a healthy rolling restart.
+        // The fallback timer is the old behaviour if the handler never returns.
+        setTimeout(() => {
+          requestPlannedExit(EXIT_HEAP_RECYCLE);
+          try { process.kill(process.pid, "SIGTERM"); } catch { process.exit(EXIT_HEAP_RECYCLE); }
+          setTimeout(() => process.exit(EXIT_HEAP_RECYCLE), 40_000).unref();
+        }, 2_000);
       }
     }, CHECK_MS);
     t.unref();
@@ -356,7 +373,42 @@ export function startCluster(startServer: () => Promise<void>): void {
     const GIVEUP_RETRY_MS = 30_000;
     const restartHistory = new Map<number, number[]>(); // slot → timestamps
 
+    // Graceful shutdown of the PRIMARY. It had no signal handler at all, so
+    // SIGTERM took Node's default (immediate exit) and, because a worker's
+    // IPC channel closing makes the cluster child code process.exit(0)
+    // unconditionally, every worker died mid-flush — its own SIGTERM handler
+    // (flushAll → spillAllLanes) never ran or was cut off, and the primary
+    // logged each as "exited cleanly". Reproduced on Node 22 for both the
+    // primary-only signal (Kubernetes, docker stop under tini) and the
+    // process-group signal (systemd, dumb-init). Forward the signal, stop
+    // respawning, wait for the workers (bounded above their own 30 s hard
+    // exit), then leave.
+    let primaryShuttingDown = false;
+    const shutdownPrimary = (sig: NodeJS.Signals) => {
+      if (primaryShuttingDown) return;
+      primaryShuttingDown = true;
+      const workers = Object.values(cluster.workers ?? {}).filter(Boolean) as NonNullable<typeof cluster.workers>[string][];
+      clusterLog.info(`[Cluster] Primary received ${sig} — forwarding to ${workers.length} worker(s) and waiting for them to drain`);
+      for (const w of workers) { try { w!.process.kill(sig); } catch { /* already gone */ } }
+      const deadline = Date.now() + 35_000;
+      const poll = setInterval(() => {
+        const alive = Object.values(cluster.workers ?? {}).filter(Boolean).length;
+        if (alive === 0 || Date.now() > deadline) {
+          clearInterval(poll);
+          if (alive > 0) clusterLog.warn(`[Cluster] ${alive} worker(s) still alive at the shutdown deadline — exiting anyway`);
+          else clusterLog.info("[Cluster] All workers exited — primary exiting");
+          process.exit(0);
+        }
+      }, 250);
+    };
+    process.on("SIGTERM", () => shutdownPrimary("SIGTERM"));
+    process.on("SIGINT", () => shutdownPrimary("SIGINT"));
+
     cluster.on("exit", (worker, code, signal) => {
+      if (primaryShuttingDown) {
+        clusterLog.info(`[Cluster] Worker ${worker.id} exited during primary shutdown (${signal ?? `code ${code}`}) — not respawning`);
+        return;
+      }
       const slot = workerSlots.get(worker.id) ?? worker.id;
       const spawnedAt = workerSpawnedAt.get(worker.id);
       const aliveMs = spawnedAt ? Date.now() - spawnedAt : 0;

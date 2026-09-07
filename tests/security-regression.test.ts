@@ -5260,7 +5260,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // the candidate rows in memory (all conditions, incl. regex) — NOT an approximate
   // single-condition SQL predicate that dropped to a tenant-wide count-all for
   // regex/unmapped fields.
-  ok(/\.map\(hydrateThresholdRow\)\.filter\(\(c\) => evaluateRule\(c, rule\)\)/.test(rp),
+  // (Now a sliced loop that yields to the event loop every 64 rows — same
+  // full-rule evaluation over every candidate, without a 20k-row stall.)
+  ok(/const c = hydrateThresholdRow\(rows\[i\]\);\s*if \(evaluateRule\(c, rule\)\) survivors\.push\(c\);/.test(rp),
     "realtimePipeline: threshold count must evaluate the full compiled rule in memory over candidates (F-001, no count-all)");
   ok(/const countGate = skipCountGate \? sql`TRUE` : \(thresholdMet \? sql`TRUE` : sql`FALSE`\);/.test(rp),
     "realtimePipeline: the fire gate must consume the accurate in-memory decision (thresholdMet), not an SQL count subquery");
@@ -6865,7 +6867,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // id with the SAME 404 as a nonexistent id — never assertTenantAccess's 403,
   // which would let a tenant-A user distinguish "exists in tenant B" (403) from
   // "no such case" (404). The tenant mismatch must fold into the not-found path.
-  ok(/if \(!row \|\| \(!req\.isSuperAdmin && \(!row\.tenantId \|\| row\.tenantId !== req\.tenantId\)\)\) \{\s*\n\s*res\.status\(404\)\.json\(\{ error: "Case not found" \}\);/.test(cr),
+  // (superadminReach = all-tenants view or no workspace — the B50-UI-003 rule
+  // assertTenantAccess applies; a superadmin with a concrete workspace selected
+  // is confined to it like every other object.)
+  ok(/if \(!row \|\| \(!superadminReach && \(!row\.tenantId \|\| row\.tenantId !== req\.tenantId\)\)\) \{\s*\n\s*res\.status\(404\)\.json\(\{ error: "Case not found" \}\);/.test(cr),
     "caseRoutes.getCaseWithAccessCheck must return a uniform 404 on a cross-tenant id (no 403 existence oracle)");
   ok(!/assertTenantAccess\(req, res, rows\[0\]\.tenantId, "Case"\)/.test(cr),
     "caseRoutes.getCaseWithAccessCheck must not surface assertTenantAccess's 403 (which reveals cross-tenant existence)");
@@ -9794,7 +9799,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const us2 = stripComments(read("server/updateService.ts"));
   ok(/app\.post\("\/api\/system\/update"[^)]*(enforceClusterTransport|enforceClusterTlsOnly)/.test(us2),
     "updateService: /api/system/update carries a cluster TLS transport floor");
-  ok(/hasValidClusterKey\)\s*\{[\s\S]{0,400}?clusterMtlsSatisfied\(req\)/.test(us2),
+  ok(/hasValidClusterKey\)\s*\{[\s\S]{0,1200}?clusterMtlsSatisfied\(req\)/.test(us2),
     "updateService: the cluster-key (node) branch still requires mTLS");
   ok(/sec-fetch-site["']\)\s*===\s*["']cross-site/.test(us2),
     "updateService: the browser-session branch refuses cross-site requests (CSRF)");

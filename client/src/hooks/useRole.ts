@@ -17,16 +17,22 @@ export type Role = "viewer" | "analyst" | "content_developer" | "admin" | "super
 const ROLE_ORDER: Role[] = ["viewer", "analyst", "content_developer", "admin", "superadmin"];
 
 function roleIndex(role: string | undefined): number {
-  const idx = ROLE_ORDER.indexOf((role ?? "analyst") as Role);
-  // Unknown roles fall back to analyst-level access rather than -1 (which would
-  // lock the user out of every page). Server-side enforcement is authoritative.
-  return idx < 0 ? ROLE_ORDER.indexOf("analyst") : idx;
+  const idx = ROLE_ORDER.indexOf((role ?? "viewer") as Role);
+  // Unknown roles fall back to VIEWER, the same fail-closed default the
+  // server's roleAtLeast/effectiveRoleFor apply. Falling back to analyst here
+  // showed write controls that the server then refused with 403.
+  return idx < 0 ? ROLE_ORDER.indexOf("viewer") : idx;
 }
 
 export function useRole() {
   const { user } = useAuth();
-  const rawRole = (user as { role?: string } | undefined)?.role ?? "analyst";
-  const role = (ROLE_ORDER.includes(rawRole as Role) ? rawRole : "analyst") as Role;
+  // effectiveRole is what /api/auth/user says this REQUEST context may act as:
+  // the stored role clamped to analyst when the user has switched into a
+  // granted tenant. Prefer it so the sidebar and every RoleGuard agree with
+  // what the server will actually allow.
+  const u = user as { role?: string; effectiveRole?: string } | undefined;
+  const rawRole = u?.effectiveRole ?? u?.role ?? "viewer";
+  const role = (ROLE_ORDER.includes(rawRole as Role) ? rawRole : "viewer") as Role;
   const idx = roleIndex(role);
 
   return {
@@ -70,6 +76,6 @@ export function useRole() {
       content_developer: "Content Developer",
       admin:             "Administrator",
       superadmin:        "Super Admin",
-    }[role] ?? "Analyst",
+    }[role] ?? "Viewer (Read-only)",
   };
 }

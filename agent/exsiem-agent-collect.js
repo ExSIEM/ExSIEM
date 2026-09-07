@@ -79,7 +79,9 @@ const SECRET_NAME_PATTERN =
 const URL_NAME_PATTERN = /(_URL$|^DATABASE_URL$|^REDIS_URL$|ENDPOINT$|_BASE$|BROKERS$|^LDAP_HOST$)/i;
 
 const SHAPE_RULES = [
-  [/\b([a-z][a-z0-9+.-]*:\/\/)([^:/@\s]+):([^@/\s]+)@/gi, "$1$2:***@"],
+  // Username may be EMPTY (`redis://:password@host`) — kept identical to
+  // tools/exsiem-issue-report.mjs; tests/agent-bundle.test.ts pins parity.
+  [/\b([a-z][a-z0-9+.-]*:\/\/)([^:/@\s]*):([^@/\s]+)@/gi, "$1$2:***@"],
   [/\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi, "Bearer ***"],
   [/\bBasic\s+[A-Za-z0-9+/]{8,}=*/gi, "Basic ***"],
   [/\b(authorization|proxy-authorization)(["']?\s*[:=]\s*)(["']?)([^"'\n,}]+)/gi, "$1$2$3***"],

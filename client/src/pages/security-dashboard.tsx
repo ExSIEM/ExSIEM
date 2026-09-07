@@ -202,7 +202,7 @@ export default function SecurityDashboard() {
   ];
 
   return (
-    <RoleGuard minimum="analyst" fallback="page">
+    <RoleGuard minimum="admin" fallback="page">
       <div>
         <div className="border-b border-border bg-background/80 backdrop-blur">
           <div className="container mx-auto px-6 py-4 flex items-center justify-between">

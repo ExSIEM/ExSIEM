@@ -1854,7 +1854,12 @@ version_cmp() {  # $1, $2  → is $1 newer/older/same relative to $2
 # Paths that must never be copied from source, and never deleted from an
 # existing install (runtime state / secrets / local deps). Kept in one place so
 # the rsync path and the tar fallback stay in lockstep.
-SYNC_EXCLUDES=('.git' 'logs' '.env' 'node_modules')
+# Runtime state the server writes under its working directory (= INSTALL_DIR)
+# must survive a re-install's rsync --delete: the durable ingest spool
+# (.ingest-spool: acked events not yet flushed), file-tailer offsets
+# (.exsiem-state: losing them re-ingests every tailed file from byte 0), the
+# ingest-node identity (.cluster-node) and the synced GeoIP database.
+SYNC_EXCLUDES=('.git' 'logs' '.env' 'node_modules' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip' 'uploads' 'backups')
 
 sync_source_tree() {  # $1 = source dir, $2 = destination dir
     local src="${1%/}" dest="${2%/}"
@@ -3503,7 +3508,8 @@ if [[ -n "$SRC_DIR" ]]; then
     # rsync is the fast path; fall back to tar when it is not installed so an
     # update on a minimal host doesn't silently no-op (same guard as install.sh's
     # sync_source_tree).
-    _upd_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups')
+    # Same runtime-state list as SYNC_EXCLUDES in install.sh's sync_source_tree.
+    _upd_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups' '.ingest-spool' '.exsiem-state' '.cluster-node' 'data/geoip')
     if command -v rsync >/dev/null 2>&1; then
         _rex=(); for _e in "${_upd_excludes[@]}"; do _rex+=(--exclude="$_e"); done
         rsync -a --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \

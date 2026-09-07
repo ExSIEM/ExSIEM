@@ -3429,7 +3429,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const q = req.query as Record<string, string | undefined>;
       const hasFilters = !!(q.search || q.level || q.from || q.to || q.sourceIp || q.user);
       if (hasFilters) {
-        const page = Math.max(1, parseInt(q.page as string) || 1);
+        // Clamp the page and default the window, as the management handler
+        // (/api/management/security-logs) already does. Unclamped, any role
+        // could send ?search=a&limit=2000&page=1000000 — OFFSET 2×10⁹ on an
+        // ILIKE scan of the tenant's whole history, per request.
+        const page = Math.min(1000, Math.max(1, parseInt(q.page as string) || 1));
         const result = await storage.getSecurityLogsPaginated({
           // This handler returns result.logs only — the count would be computed
           // and discarded, doubling the work of every filtered search.
@@ -3439,7 +3443,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           limit,
           level: q.level,
           search: q.search,
-          startDate: q.from ? new Date(q.from) : undefined,
+          startDate: q.from ? new Date(q.from) : new Date(Date.now() - 24 * 60 * 60 * 1000),
           endDate: q.to ? new Date(q.to) : undefined,
           userFilter: q.user,
           sourceIp: q.sourceIp,
@@ -3746,7 +3750,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Strip sensitive fields before sending to browser
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
-      return res.json(safeUser);
+      // The role this REQUEST may act with. `role` is the stored home role;
+      // when a non-superadmin has switched into a granted tenant
+      // (X-Selected-Tenant) the server clamps them to analyst (rbac.ts
+      // effectiveRoleFor), but the client only ever saw `role`, so a switched
+      // admin got a full admin sidebar whose every page then 403'd. The
+      // tenant switcher clears the query cache, so this refetches per switch.
+      return res.json({ ...safeUser, effectiveRole: effectiveRoleFor(req) });
     } catch (error: any) {
       routeLog.error(`Error fetching user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch user" });
@@ -16520,13 +16530,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       // sends empty host/baseDn/bindDn expecting the server to source them — so
       // fall back to the LDAP_* env before the required-field guard, otherwise
       // "Sync Users" 400'd on every click.
+      // The env bind password is used ONLY when the bind TARGET also comes from
+      // the env. Merging a caller-supplied host/port/bindDn over the env while
+      // still falling back to LDAP_BIND_PASSWORD made this route bind — a simple
+      // bind, password on the wire — to any host a tenant admin named, handing
+      // them the directory service account (and, with LDAP_USE_SSL unset, in
+      // plaintext). A caller who chooses the server supplies the credential.
+      const targetFromEnv = !req.body.host && !req.body.port && !req.body.bindDn && req.body.useSsl === undefined;
       const config = {
         ...req.body,
         tenantId: (req as any).tenantId,
         host: req.body.host || process.env.LDAP_HOST || "",
         baseDn: req.body.baseDn || process.env.LDAP_BASE_DN || "",
         bindDn: req.body.bindDn || process.env.LDAP_BIND_DN || "",
-        bindPassword: req.body.bindPassword || process.env.LDAP_BIND_PASSWORD || "",
+        bindPassword: req.body.bindPassword || (targetFromEnv ? process.env.LDAP_BIND_PASSWORD : "") || "",
         port: req.body.port || parseInt(process.env.LDAP_PORT || "389", 10),
         userFilter: req.body.userFilter || process.env.LDAP_USER_FILTER || "(objectClass=user)",
         emailAttr: req.body.emailAttr || process.env.LDAP_EMAIL_ATTR || "mail",
@@ -16539,6 +16556,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       };
       if (!config.host || !config.baseDn || !config.bindDn) {
         return res.status(400).json({ message: "host, baseDn, and bindDn are required (set them in the request or the LDAP_* env vars)" });
+      }
+      if (!targetFromEnv && !req.body.bindPassword) {
+        return res.status(400).json({ message: "bindPassword is required when host, port, bindDn or useSsl are supplied in the request (the configured LDAP_BIND_PASSWORD is only used against the configured LDAP_HOST)" });
       }
       const result = await syncLdapUsers(config);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: "ldap_sync", ...result }, req);

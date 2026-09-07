@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
+import { localInputToIso } from "@/lib/dates";
 import {
   Plus,
   Search,
@@ -387,7 +388,7 @@ function CreateCaseDialog({
       category: form.category || undefined,
       assignedTo: (form.assignedTo === "unassigned" || form.assignedTo === "") ? null : form.assignedTo,
       offenseId: form.offenseId || undefined,
-      slaDeadline: form.slaDeadline || undefined,
+      slaDeadline: localInputToIso(form.slaDeadline),
     };
     createMutation.mutate(payload);
   };

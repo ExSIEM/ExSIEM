@@ -76,3 +76,52 @@ SOAR templating, approvals, storm controls, outbound dispatch; correlation dedup
 offense locking; leader election; all three `dangerouslySetInnerHTML` sites; WebSocket
 server auth and caps; static caching; compose port binding and secrets; install.sh
 entropy and permissions; CI permissions; logger rotation and support-bundle redaction.
+
+---
+
+# Round two (same day)
+
+A second pass over the areas round one only sampled: `storage.ts` method by method,
+cases and reports, SSO/LDAP and cluster trust, the detection content layer (feeds,
+parsers, Sigma), the remaining agent modules and the generated installers, the
+client/server contract, schema and tooling, and process lifecycle. Same method, same
+rules: every fix below has a gate (`tests/review-round2-deferred-fixes.test.ts`,
+`tests/review-round2-findings.test.ts`, plus extended existing gates) shown red with the
+defect reintroduced.
+
+**What ran here:** `tsc`, the security-regression gate (10 916), both new gates, every
+existing gate that reads a changed file, `go build` / `go vet` / `go test` for the Go lane,
+and `vite build`. **Not exercised:** Docker, a live PostgreSQL/ClickHouse, LDAP, an IdP, a
+multi-node cluster, Windows PowerShell, dpkg.
+
+## Fixed in round two
+
+| ID | Sev | Area | Finding |
+|----|-----|------|---------|
+| R2-01 | High | LDAP | `POST /api/ldap/sync` merged a caller-supplied host/port/bindDn over the env while still falling back to `LDAP_BIND_PASSWORD`: a tenant admin bound the directory service account to a host of their choosing (simple bind, password on the wire). The env password now binds only to the env target; a sync never lowers a superadmin. |
+| R2-02 | High | Update | `/api/system/update` and `/cluster-update` accepted a stored *admin* role (restart the shared SIEM, pull `main`); the cluster-key branch let any collector update the manager. Superadmin on the effective role; key-initiated updates on ingest nodes only; the auth promise no longer leaks on 401. |
+| R2-03 | Med | Cluster | `/api/cluster/alerts` and `node-stats` answered the shared key on the manager with every tenant's alert titles; "deleting" a node set it `offline` and its next heartbeat set it back. Ingest-node-only reads; delete revokes the secret. mTLS with no pinned CA now refuses to start. |
+| R2-04 | Med | Crypto | Direct cold-tier blobs consulted only the primary key, so a documented key rotation made every pre-envelope object unreadable. The ring is tried on an auth failure. |
+| R2-05 | Med | Cases | Case access kept the pre-B50 superadmin rule (any workspace, any tenant). Attachment uploads gained the per-user limiter and 400/413 mapping; PATCH `tags` is a string array and `resolutionNotes` is capped; `deleteSoarPlaybook` proves ownership before deleting history. `/api/security-logs` clamps `page` and defaults to 24 h. Mail links get `PUBLIC_BASE_URL` (`server/lib/publicUrl.ts`). |
+| R2-06 | High | Feeds | No private/bogon filter on the feed path (`0.0.0.0 evil.example` hosts files ingested the sinkhole and dropped the domain → "IOC Match: high" on every loopback event); CIDR indicators stored as `IP` with `/nn` could never match (two catalogue feeds were dead content); IPv6 indicators were dropped; `999.1.1.1` was an IP. Poison filter on every path, hosts-file convention, `/32` collapsed, prefix matching in the cache, IPv6 classified, bounded octets. |
+| R2-07 | High | Parsers | `safeIp` dropped `::ffff:a.b.c.d` (every dual-stack source lost its address); ISO-header auth lines (rsyslog ForwardFormat, no PRI) never reached `parseAuthLog` — no `login_failed`, brute-force rules blind; CEF `\|` header escapes shifted every field; Zeek ISO `ts` and any parser returning Invalid Date were stamped with ingest time. |
+| R2-08 | Med | Sigma | `Field: ''` / `null` compiled to `contains ""` — an enabled-by-default rule that matched every event. The importer fails loud; the engine treats an empty `contains` needle as never-matching. |
+| R2-09 | High | Agent | Windows installer wrote `agent-config.json` with a BOM the agent could not parse (no Windows host ever registered); a supervised post-upgrade exit 0 was not restarted by `Restart=on-failure` / `-RestartCount` (fleet stopped after an auto-upgrade); `.deb` embedded the API key in a world-readable postinst; installers adopted a user-writable PATH `node` into a root/SYSTEM service; the agent-side log-pipeline ReDoS guard had round one's group bypass (1 s per 2 KB message); FIM read whole files into memory with no cap and a truncated walk reported evicted files as deleted; a pushed non-array list key crash-looped the agent. |
+| R2-10 | High | Client | The MSSP grant clamp was invisible to the client (full admin UI, every page 403). `/api/auth/user` reports `effectiveRole`; `useRole` prefers it and fails closed to viewer. Security Dashboard was analyst-visible with an admin-only data source; the operations health card rendered fabricated zeros for analysts; `datetime-local` values were sent zone-less and read as UTC (searches and SLA deadlines off by the browser offset). |
+| R2-11 | High | DB | `db:push` (drizzle-kit) drops every index `shared/schema.ts` does not declare — 42 migration indexes on the second run, 13 never rebuilt. `tools/db-push.cjs` snapshots `pg_indexes` before the push and re-creates what vanished. |
+| R2-12 | Med | Go | CEF/LEEF records were stamped with receive time (Node used `rt`/`end`/`devTime`); `/health` was a literal `ok` while every batch was dropped. Device time parsed; health is 503 `degraded` on recent drops or a stalled writer; Kafka read errors counted. |
+| R2-13 | High | Lifecycle | The cluster primary had no signal handler: SIGTERM killed it and Node's cluster child code `exit(0)`'d every worker mid-flush (reproduced on Node 22). The heap-recycle path exited without flushing. The pinned leader connection had no `error` listener (a PG restart killed the worker). Syslog stop left sessions open and drained into a destroyed pool. All four fixed; buffered lanes are spilled on any process exit. |
+| R2-14 | Med | Tooling | `verify:e2e` deleted alerts/offenses by title across tenants with no guard; a test `TRUNCATE`d the durable ingest queue without the disposable-DB guard; the support-bundle redactor missed `exs_<hex>` keys and user-less `redis://:pw@` URLs. |
+| R2-15 | Med | Deferred items from round one | D-03 ExQL in-flight cap (per user + per worker, 429), D-04 batched retention deletes, D-08 approval-required playbooks queued as `waiting_approval`, D-09 threshold recount yields, D-11 error boundary above the shell, D-12 install excludes / logrotate path, D-13 per-evaluation parser ceiling, WebSocket flood reply through the backpressure cap. |
+
+## Still deferred after round two
+
+| ID | Sev | Finding | Recommendation |
+|----|-----|---------|----------------|
+| D2-01 | Med | The API self-update spawns the root-only `exsiem-update` without `sudo`, so it fails on every installer deployment; a successful in-process update exits 0 and the slot is not respawned. | Scoped sudoers entry + `sudo -n`, or a marker a root path unit acts on; exit with a respawn code. |
+| D2-02 | Med-Low | `authLimiter` / `apiLimiter` use a per-worker MemoryStore (effective limits × worker count). | A `Store` over `ClusterRateLimiter`. |
+| D2-03 | Low-Med | Lumberjack frames inflate synchronously (up to 64 MB, ~70–100 ms each); `POST /api/attack-paths` fans out one INSERT per user-supplied node. | Async inflate with the same cap; length cap + batched insert. |
+| D2-04 | Low | LEEF `devTimeFormat` ignored; Sigma numeric values on message-flattened fields are 1–2 char substring matches; syslog envelope hostname dropped when a vendor parser claims the payload; Windows 4625 `action` vocabulary differs by transport. | Per finding in the round-two parser report. |
+| D2-05 | Low | Compliance scheduled-report `email_recipients` is never written (feature is dead); analysts may set executive-report recipients; case route reads still bypass `assertTenantAccess` by helper (now equivalent). | Add the field to the schema; consider admin for recipients. |
+| D2-06 | Low | Cleanup tools decide "test tenant" by name heuristics; `cleanup-test-users` treats `@test.com` as disposable. | Explicit id lists / `--yes` and a production check. |
+| D2-07 | Info | `ai_model_status.model_id` is an `ON CONFLICT` target; the unique index comes from `dbOptimize` at boot, not the schema — verify on a live DB. AI-client collector reads only the service account's home. Agent `http://` base URL yields a plaintext runtime download. | Declare the unique index in `shared/schema.ts`; enumerate user homes; refuse non-loopback `http://` without an override. |

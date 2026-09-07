@@ -491,9 +491,12 @@ agent alone; it relies on the service manager + the marker check.)
 
 **systemd vs bare.** Under a service manager (systemd sets `INVOCATION_ID`;
 launchd/Windows SCM via the installer, or `EXSIEM_SERVICE_MANAGED=1`) the agent
-**exits cleanly** and is restarted. A bare `node exsiem-agent.js` run just exits
-and logs "restart me" — no service manager means nothing restarts it
-automatically.
+exits with code **75** (`EX_TEMPFAIL`) so the manager restarts it — a clean exit 0
+is *not* restarted by `Restart=on-failure` units or by the Windows task's
+`-RestartCount`, which is how an earlier fleet-wide upgrade left hosts stopped.
+Installers now emit `Restart=always`; the non-zero exit covers units already
+deployed. A bare `node exsiem-agent.js` run just exits and logs "restart me" —
+no service manager means nothing restarts it automatically.
 
 Every step emits an agent event (`source: "agent-upgrade"`, category
 `agent-health`): upgrade available, staged/verified, applied (old→new), verify
@@ -1602,7 +1605,7 @@ Type=simple
 User=root
 WorkingDirectory=/opt/exsiem-agent
 ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-agent.js
-Restart=on-failure
+Restart=always
 RestartSec=10
 StandardOutput=journal
 StandardError=journal

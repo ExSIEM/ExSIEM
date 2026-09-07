@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { localInputToIso } from "@/lib/dates";
 import { 
   Search, 
   Download, 
@@ -238,8 +239,8 @@ export default function LogManagementPage() {
     
     setQuery(prev => ({
       ...prev,
-      startDate: query.timeRange === 'custom' ? customDateRange.start : undefined,
-      endDate: query.timeRange === 'custom' ? customDateRange.end : undefined,
+      startDate: query.timeRange === 'custom' ? localInputToIso(customDateRange.start) : undefined,
+      endDate: query.timeRange === 'custom' ? localInputToIso(customDateRange.end) : undefined,
       offset: 0
     }));
   };

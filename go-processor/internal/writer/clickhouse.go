@@ -78,6 +78,9 @@ type BatchWriter struct {
 	dropped   atomic.Int64
 	flushes   atomic.Int64
 	lastFlush time.Time
+	// Unix seconds of the last successful insert, readable without the mutex
+	// (the /health handler runs on another goroutine).
+	lastFlushUnix atomic.Int64
 }
 
 // Sustained throughput ≈ flushers × flushSize ÷ insert-latency, because each
@@ -262,6 +265,7 @@ func (w *BatchWriter) insertRows(rows []LogRow) {
 	}
 	w.inserted.Add(int64(len(rows)))
 	w.flushes.Add(1)
+	w.lastFlushUnix.Store(time.Now().Unix())
 	w.mu.Lock()
 	w.lastFlush = time.Now()
 	w.mu.Unlock()
@@ -340,9 +344,10 @@ func (w *BatchWriter) resetTimerLocked() {
 
 func (w *BatchWriter) Stats() map[string]int64 {
 	return map[string]int64{
-		"inserted": w.inserted.Load(),
-		"dropped":  w.dropped.Load(),
-		"flushes":  w.flushes.Load(),
+		"inserted":        w.inserted.Load(),
+		"dropped":         w.dropped.Load(),
+		"flushes":         w.flushes.Load(),
+		"last_flush_unix": w.lastFlushUnix.Load(),
 	}
 }
 

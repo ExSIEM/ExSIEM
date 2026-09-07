@@ -22,7 +22,7 @@ import {
   USER_PROSE_STOPWORDS,
 } from "./parsers/common";
 import {
-  parseAIControlPlaneJson, parseAuditd, parseAuthLog, parseAzureLog, parseCEF, parseCiscoSyslog, parseCloudTrail, parseCloudflare,
+  parseAIControlPlaneJson, parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseAzureLog, parseCEF, parseCiscoSyslog, parseCloudTrail, parseCloudflare,
   parseContainerLog, parseDHCPLog, parseDNSLog, parseDatabaseLog, parseEDRJson, parseFortinet, parseGCPAuditLog, parseHAProxyLog,
   parseIptables, parseJuniper, parseLEEF, parseMCPJson, parseMcAfeeJSON, parseMcAfeeTrellix, parsePaloAlto, parseRoute53QueryLog,
   parseSuricataEVE, parseSyslog3164, parseSyslog5424, parseVPCFlowLog, parseWebAccessLog, parseWindowsEventLog, parseZeek,
@@ -708,6 +708,34 @@ function _preferEnvelopeTs(specific: NormalizedLog, envTs: Date | string | undef
 // Recursive re-parse wrapper for the syslog envelope branches: inner payloads
 // must never record or consult the per-source memo (the source's format is the
 // OUTER envelope; memoizing the inner vendor fn would hijack non-syslog lines).
+const _BSD_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/**
+ * If `inner` is `app[pid]: body` from an auth daemon, rebuild the BSD-stamped
+ * line parseAuthLog anchors on, parse it, and re-stamp with the envelope's ISO
+ * timestamp. Returns null when the program is not an auth daemon or the auth
+ * parser declines, so the caller continues with its own dispatch.
+ */
+function _authHandoff(inner: string, host: string, isoTs: string, rawLine: string, parserUsed: string): NormalizedLog | null {
+  const m = inner.match(/^(\S+?)(?:\[(\d+)\])?:\s+(.*)$/);
+  if (!m || !AUTH_PROGRAM_RE.test(m[1])) return null;
+  const when = new Date(isoTs);
+  const tsValid = !isNaN(when.getTime());
+  const d = tsValid ? when : new Date();
+  const stamp = `${_BSD_MON[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, " ")} ` +
+    `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(d.getUTCSeconds()).padStart(2, "0")}`;
+  const auth = parseAuthLog(`${stamp} ${host || "-"} ${m[1]}${m[2] ? `[${m[2]}]` : ""}: ${m[3]}`);
+  if (!auth) return null;
+  return {
+    ...auth,
+    timestamp: tsValid ? when : auth.timestamp,
+    source: m[1],
+    hostname: host && host !== "-" ? host : undefined,
+    application: m[1],
+    rawLine,
+    parserUsed,
+  };
+}
+
 function _parseInner(line: string, tenantId?: string): NormalizedLog {
   const savedKey = _currentSourceKey;
   const savedVerify = _verifyExpectedFn;
@@ -4630,6 +4658,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       const [, pri, ts, host, inner] = envM;
       const priNum = parseInt(pri, 10);
       if (priNum >= 0 && priNum <= 191 && inner.length > 4) {
+        // Auth-daemon hand-off, as parseSyslog3164/5424 already do (F-006):
+        // rsyslog's RSYSLOG_ForwardFormat writes this ISO-header shape, and
+        // parseAuthLog anchors on a BSD stamp, so `sshd: Failed password …`
+        // came out as category "syslog" with no user, no action — every
+        // brute-force rule keyed on login_failed missed it.
+        const authHand = _authHandoff(inner, host, ts, line, "syslog5424_auth");
+        if (authHand) return authHand;
         const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw") {
           return { ..._preferEnvelopeTs(specific, ts), rawLine: line };
@@ -13440,6 +13475,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 
   if (_jsonGeneric) return _memoHit(parseJSON, _jsonGeneric);
 
+  // 30b. ISO-header syslog with NO PRI (RSYSLOG_FileFormat, journald exports):
+  // `2026-09-07T10:00:00Z host sshd[1]: Failed password …`. Same auth hand-off
+  // as branch 4b; without it this landed in the raw fallback below.
+  {
+    const isoM = trimmed.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\s+(\S+)\s+(\S.*)$/);
+    if (isoM) {
+      const authHand = _authHandoff(isoM[3], isoM[2], isoM[1], line, "syslog_iso_auth");
+      if (authHand) return authHand;
+    }
+  }
+
   // 31. Fallback — raw line with best-effort level detection.
   // Best-effort leading-timestamp extraction: ISO 8601 (with optional millis
   // and +HH:MM or Z offset) at the start of the line. Without this, dispatched
@@ -13734,7 +13780,16 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   try {
     const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp as any);
     if (isNaN(ts.getTime())) {
-      result.timestamp = new Date();
+      // Same salvage the out-of-range branch below performs: a parser that
+      // returned Invalid Date (Zeek JSON with ISO `ts`, for one) still has
+      // the event time in plain text on the line. Only ingest-stamp when the
+      // line itself carries nothing usable.
+      const now = Date.now();
+      const salvaged = new Date(extractTimestamp(line));
+      result.timestamp = (!isNaN(salvaged.getTime())
+        && salvaged.getTime() <= now + 365 * 24 * 3600 * 1000
+        && salvaged.getTime() >= now - 50 * 365 * 24 * 3600 * 1000)
+        ? salvaged : new Date();
     } else {
       const now = Date.now();
       const oneYear  = 365 * 24 * 3600 * 1000;

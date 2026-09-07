@@ -10,7 +10,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { apiLimiter } from "./security";
-import { roleAtLeast, requireAdmin } from "./rbac";
+import { roleAtLeast, requireAdmin, effectiveRoleFor } from "./rbac";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("update-service");
@@ -586,6 +586,15 @@ export function registerUpdateRoutes(app: Express): void {
     const hasValidClusterKey = !!a && !!b && a.length === b.length && timingSafeEqual(a, b);
 
     if (hasValidClusterKey) {
+      // A node is an update TARGET (the manager's cluster-update pushes to it),
+      // never an initiator: the shared key is held by every ingest node, so on
+      // the manager this branch let any compromised collector restart the
+      // manager and pull whatever is on the update source. Only a process
+      // running as an ingest node accepts a key-authenticated update.
+      if ((process.env.EXSIEM_MODE || "standalone") !== "ingest") {
+        log.warn(`Cluster-key update refused on a ${process.env.EXSIEM_MODE || "standalone"} node: ${req.method} ${req.path} from ${req.ip}`);
+        return res.status(403).json({ error: "Cluster-key updates are accepted on ingest nodes only; use a superadmin session on the manager." });
+      }
       // Node-to-node path keeps the FULL mTLS requirement: a peer authenticating
       // with the shared cluster key must also prove its identity with a client
       // certificate chaining to the pinned cluster CA. Only the browser-admin path
@@ -605,17 +614,25 @@ export function registerUpdateRoutes(app: Express): void {
       if (req.get?.("sec-fetch-site") === "cross-site") {
         return res.status(403).json({ error: "Cross-site request refused" });
       }
-      // Fall through to session auth — require admin or superadmin role
+      // Fall through to session auth — require the superadmin role. Pulling a new
+      // build and restarting the process is a PLATFORM-operator action: in an
+      // MSSP deployment a customer's tenant admin must not be able to restart
+      // the shared SIEM (every tenant loses ingest for the restart window) or
+      // change what code it runs. The promise resolves false when the auth
+      // middleware ends the response itself (it never calls next on a 401), so
+      // a refused request no longer leaves a pending closure behind.
       const isAuth = await new Promise<boolean>((resolve) => {
+        const done = () => resolve(false);
+        res.once?.("finish", done);
+        res.once?.("close", done);
         isAuthenticated(req, res, () => resolve(true));
       });
       if (!isAuth) {
         // isAuthenticated already sent the response
         return;
       }
-      const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
-      if (!["admin", "superadmin"].includes(userRole)) {
-        return res.status(403).json({ error: "Admin role required to trigger system update" });
+      if (effectiveRoleFor(req) !== "superadmin") {
+        return res.status(403).json({ error: "Superadmin role required to trigger a system update" });
       }
     }
 
@@ -682,9 +699,10 @@ export function registerUpdateRoutes(app: Express): void {
   // A viewer should never reach this; the inline role check matches the
   // sibling /api/system/update path above (which can also be cluster-key auth).
   app.post("/api/system/cluster-update", isAuthenticated, (req: any, res) => {
-    const role = req.user?.role /* server-stamped DB role only; never the IdP claim */;
-    if (!roleAtLeast(role, "admin")) {
-      return res.status(403).json({ error: "Admin access required to trigger cluster updates" });
+    // Superadmin only, on the EFFECTIVE role (an MSSP grant clamps to analyst):
+    // this delivers CLUSTER_KEY to every node and restarts each of them.
+    if (effectiveRoleFor(req) !== "superadmin") {
+      return res.status(403).json({ error: "Superadmin access required to trigger cluster updates" });
     }
     res.status(202).json({ started: true });
 

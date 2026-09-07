@@ -1151,7 +1151,8 @@ export function startSyslogServer(): void {
     const clientIp = socket.remoteAddress ?? "unknown";
     if (!acquireTcpIpSlot(clientIp)) { socket.destroy(); return; }
     noteSyslogProtocol(clientIp, "syslog_tcp");
-    socket.on("close", () => releaseTcpIpSlot(clientIp));
+    _tcpSockets.add(socket);
+    socket.on("close", () => { releaseTcpIpSlot(clientIp); _tcpSockets.delete(socket); });
     socket.setNoDelay(true);
     let buf = "";
     // Decode the TCP byte stream with a StringDecoder, not per-chunk
@@ -1209,12 +1210,37 @@ export function startSyslogServer(): void {
   tcpServer.on("error", (err) => sysLog.error(`[Syslog] TCP error: ${err.message}`));
 }
 
-export function stopSyslogServer(): void {
+// Established TCP sessions (rsyslog / syslog-ng keep one open for hours).
+// net.Server.close() only stops ACCEPTING; these must be ended on stop or they
+// keep delivering into a pipeline that is being torn down.
+const _tcpSockets = new Set<net.Socket>();
+
+export async function stopSyslogServer(): Promise<void> {
   udpServer?.close();
   tcpServer?.close();
   // Null the handles so the double-start guard in startSyslogServer doesn't
   // read a closed socket as "already running".
   udpServer = null;
   tcpServer = null;
-  pool.destroy().catch(() => {});
+  // Order matters — the old stop was close() then pool.destroy(): established
+  // TCP sessions kept delivering, their lines landed in _accBuf, the 10 ms
+  // drain fired AFTER the Piscina pool was destroying and every processBatch
+  // was rejected ("queue is being terminated") — dropped, un-acked to nobody
+  // (syslog TCP has no application ack, so the sender considered them
+  // delivered), and not counted anywhere. Now: end every session first (the
+  // sender re-queues and reconnects to the new process), then drain what is
+  // buffered THROUGH the still-live pool, then destroy it.
+  for (const s of _tcpSockets) { try { s.end(); s.destroy(); } catch { /* already gone */ } }
+  _tcpSockets.clear();
+  if (_accTimer) { clearTimeout(_accTimer); _accTimer = null; }
+  if (_accBuf.size > 0) {
+    const snapshot = [..._accBuf.entries()];
+    _accBuf.clear();
+    await Promise.allSettled(snapshot.map(([ip, lines]) =>
+      processBatch(lines, ip).catch((err: any) => {
+        sysLog.error(`[Syslog] processBatch error during shutdown drain from ${ip}: ${err?.message ?? err}`);
+      }),
+    ));
+  }
+  await pool.destroy().catch(() => {});
 }

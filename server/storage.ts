@@ -5024,13 +5024,21 @@ export class DatabaseStorage implements IStorage {
   async deleteSoarPlaybook(id: string, tenantId?: string): Promise<void> {
     // soar_playbook_executions FKs the playbook without ON DELETE CASCADE,
     // so a plain DELETE fails with 23503 the moment a user has ever
-    // executed the playbook. Drop dependent executions first.
+    // executed the playbook. Drop dependent executions first — but only
+    // once ownership is established, inside one transaction: the execution
+    // delete used to run unconditionally BEFORE the tenant-scoped playbook
+    // delete, so called with a foreign id the playbook survived while its
+    // history vanished (the shape deleteOffense already fixed).
     // soar_playbook_steps already cascades via its own FK definition.
-    await db.delete(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, id));
-    const whereClause = tenantId
-      ? and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId))
-      : eq(soarPlaybooks.id, id);
-    await db.delete(soarPlaybooks).where(whereClause);
+    await db.transaction(async (tx: any) => {
+      const whereClause = tenantId
+        ? and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId))
+        : eq(soarPlaybooks.id, id);
+      const owned = await tx.select({ id: soarPlaybooks.id }).from(soarPlaybooks).where(whereClause).limit(1);
+      if (owned.length === 0) return;
+      await tx.delete(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, id));
+      await tx.delete(soarPlaybooks).where(whereClause);
+    });
   }
 
 

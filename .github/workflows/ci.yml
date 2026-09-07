@@ -320,6 +320,12 @@ jobs:
         run: npx tsx tests/mfa-backup-codes-step-up.test.ts
       - name: Agent manifests can be signed with a dedicated key (master key never leaves the server)
         run: npx tsx tests/agent-manifest-signing-key.test.ts
+      - name: Review round 2 — ExQL in-flight cap, batched retention, approval queueing, parser ceiling, WS flood
+        run: npx tsx tests/review-round2-deferred-fixes.test.ts
+      - name: Review round 2 — LDAP/update/cluster trust, feeds + parsers, agent installers, client contract, db:push indexes, lifecycle
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/review-round2-findings.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)

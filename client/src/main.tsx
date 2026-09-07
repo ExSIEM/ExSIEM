@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "@/contexts/ThemeContext";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import App from "./App";
 // Self-hosted variable fonts (bundled woff2 — no CDN, offline-safe). index.css
 // has always REQUESTED Inter/JetBrains Mono; until these imports nothing
@@ -9,10 +10,17 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./index.css";
 
+// Outermost boundary. App.tsx has one INSIDE AppShell, which catches a page
+// that throws — but a throw in AppShell itself (branding, the tenant switcher,
+// navigation) or in the pre-auth router branches happened above it and
+// unmounted the whole tree to a blank page. This one has no resetKey: if the
+// shell cannot render, the fallback's reload is the only way forward.
 createRoot(document.getElementById("root")!).render(
-  <ThemeProvider>
-    <App />
-  </ThemeProvider>
+  <ErrorBoundary>
+    <ThemeProvider>
+      <App />
+    </ThemeProvider>
+  </ErrorBoundary>
 );
 
 // The service worker is registered ONCE, by /register-sw.js (loaded from

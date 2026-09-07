@@ -88,6 +88,15 @@ if (!ready) process.exit(1);
 // deleting the prior alert is test isolation, not a product change — the same
 // reason the cleanup step at the end exists.
 const RULE_NAME = "Failed Login Attempt";
+// This tool DELETES detections. Its cleanup matches alerts/offenses by TITLE
+// within a time window, with no tenant predicate: run against a live install
+// during a real brute force, the incident and its evidence vanish and the
+// rule's storm control resets for every tenant. Refuse on a production
+// process unless the operator says so explicitly.
+if (process.env.NODE_ENV === "production" && process.env.E2E_ALLOW_PRODUCTION !== "1") {
+  console.error("verify:e2e refuses to run with NODE_ENV=production: its cleanup deletes 'Failed Login Attempt' alerts and offenses by title. Set E2E_ALLOW_PRODUCTION=1 to override on a disposable instance.");
+  process.exit(2);
+}
 if (process.env.DATABASE_URL) {
   const { Client } = await import("pg");
   const c = new Client({ connectionString: process.env.DATABASE_URL });

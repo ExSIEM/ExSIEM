@@ -4,7 +4,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation, getEffectiveTenantId, auditLog, SecurityEvents } from "./security";
+import { enforceTenantIsolation, getEffectiveTenantId, auditLog, SecurityEvents, apiLimiter, uploadLimiter } from "./security";
 import { db } from "./db";
 import { safeDate } from "./lib/dates";
 import { tenants, users, offenses, alerts, soarPlaybookExecutions, soarPlaybooks, slaConfigurations } from "@shared/schema";
@@ -604,7 +604,14 @@ export function registerCaseRoutes(app: any) {
   async function getCaseWithAccessCheck(req: any, res: any, caseId: string): Promise<any | null> {
     const rows = await db.select().from(cases).where(eq(cases.id, caseId)).limit(1);
     const row = rows[0];
-    if (!row || (!req.isSuperAdmin && (!row.tenantId || row.tenantId !== req.tenantId))) {
+    // Same rule as assertTenantAccess (B50-UI-003): a superadmin reaches across
+    // tenants only in the all-tenants view (or with no workspace at all). With a
+    // CONCRETE workspace selected they are confined to it, exactly like every
+    // other object — this helper kept the older "any superadmin, any tenant"
+    // rule, so with Tenant C selected a case URL from Tenant B still opened,
+    // edited, closed and took evidence.
+    const superadminReach = !!req.isSuperAdmin && (!!req.viewAllTenants || !req.tenantId);
+    if (!row || (!superadminReach && (!row.tenantId || row.tenantId !== req.tenantId))) {
       res.status(404).json({ error: "Case not found" });
       return null;
     }
@@ -1093,9 +1100,16 @@ export function registerCaseRoutes(app: any) {
       if (priority !== undefined) updates.priority = priority;
       if (severity !== undefined) updates.severity = severity;
       if (category !== undefined) updates.category = category;
-      if (tags !== undefined) updates.tags = tags;
+      // Same shape POST enforces: a string array, never arbitrary JSON into the
+      // jsonb column (the list, detail and AI-summary serializers assume it).
+      if (tags !== undefined) updates.tags = Array.isArray(tags) ? tags.filter((t: unknown) => typeof t === "string").slice(0, 100) : [];
       if (slaDeadline !== undefined) updates.slaDeadline = safeDate(slaDeadline);
-      if (resolutionNotes !== undefined) updates.resolutionNotes = resolutionNotes;
+      if (resolutionNotes !== undefined) {
+        if (typeof resolutionNotes !== "string" || resolutionNotes.length > 20000) {
+          return res.status(400).json({ error: "resolutionNotes must be a string of at most 20000 characters" });
+        }
+        updates.resolutionNotes = resolutionNotes;
+      }
       if (disposition !== undefined) updates.disposition = disposition;
       if (offenseId !== undefined) updates.offenseId = offenseId;
 
@@ -1658,7 +1672,19 @@ export function registerCaseRoutes(app: any) {
     },
   });
 
-  app.post("/api/cases/:id/attachments", isAuthenticated, requireAnalyst, enforceTenantIsolation, caseAttachmentUpload.single("file"), async (req: any, res: any) => {
+  // multer's errors carry no HTTP status, so a rejected type or an oversize
+  // body used to fall through to the global handler as 500 "Internal Server
+  // Error"; map them to 400/413 here. uploadLimiter (20/hour per user) is the
+  // same per-user budget the offense-note upload has — this route had only the
+  // generic 500/15-min limiter, i.e. ~12 GB of buffered multipart per window.
+  const caseAttachmentSingle = (req: any, res: any, next: any) =>
+    caseAttachmentUpload.single("file")(req, res, (err: any) => {
+      if (!err) return next();
+      const status = err?.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+      return res.status(status).json({ error: err?.message || "Upload rejected" });
+    });
+
+  app.post("/api/cases/:id/attachments", apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseAttachmentSingle, async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;

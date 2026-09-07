@@ -19,6 +19,9 @@ interface WebSocketClient extends WebSocket {
   // that the session still exists / still authenticates the same user, and
   // terminate the socket otherwise (logout / admin session-revoke).
   sessionId?: string;
+  // Consecutive frames refused by the per-client rate limit; reset on any
+  // accepted frame, closes the socket past MAX_OVER_LIMIT_STRIKES.
+  overLimitStrikes?: number;
 }
 
 interface BroadcastMessage {
@@ -68,6 +71,7 @@ class WebSocketManager {
   private clientMsgTimestamps = new WeakMap<WebSocketClient, number[]>();
   private static readonly MAX_SUBS_PER_CLIENT = 50;
   private static readonly MAX_MSG_PER_10S = 100;
+  private static readonly MAX_OVER_LIMIT_STRIKES = 50;
   // Outbound backpressure cap. Inbound is bounded (maxPayload + rate limit) but
   // outbound was not: a client that reads its socket slowly (or stalls) makes the
   // ws lib buffer frames in server memory at up to ingest/broadcast rate. Since
@@ -176,9 +180,21 @@ class WebSocketManager {
         const now = Date.now();
         const timestamps = (this.clientMsgTimestamps.get(ws) ?? []).filter(t => now - t < 10_000);
         if (timestamps.length >= WebSocketManager.MAX_MSG_PER_10S) {
-          ws.send(JSON.stringify({ type: "error", payload: { message: "Rate limit exceeded" } }));
+          // Answer through safeSend (backpressure cap) and give up on a client
+          // that keeps flooding. The old raw ws.send here ran outside the
+          // outbound cap that broadcasts respect, so an authenticated client
+          // that flooded frames and never read its socket grew a server-side
+          // backlog until the next tenant broadcast happened to trip the cap.
+          ws.overLimitStrikes = (ws.overLimitStrikes ?? 0) + 1;
+          if (ws.overLimitStrikes > WebSocketManager.MAX_OVER_LIMIT_STRIKES) {
+            wsLog.warn(`Closing WS client: ${ws.overLimitStrikes} consecutive over-limit frames`);
+            try { ws.close(1008, "Rate limit exceeded"); } catch { ws.terminate(); }
+            return;
+          }
+          this.safeSend(ws, JSON.stringify({ type: "error", payload: { message: "Rate limit exceeded" } }));
           return;
         }
+        ws.overLimitStrikes = 0;
         timestamps.push(now);
         this.clientMsgTimestamps.set(ws, timestamps);
         try {
