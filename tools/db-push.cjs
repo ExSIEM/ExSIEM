@@ -50,7 +50,12 @@ async function restoreDroppedIndexes(url, before) {
   try {
     await client.connect();
     for (const [name, def] of missing) {
-      const stmt = def.replace(/^CREATE (UNIQUE )?INDEX /i, (m, u) => `CREATE ${u || ""}INDEX IF NOT EXISTS `);
+      // CONCURRENTLY: a plain CREATE INDEX holds a SHARE lock on the table for the
+      // whole build — on security_logs that is every trigram/tsvector GIN over the
+      // full table, blocking ingest writes for the duration of an upgrade run
+      // against a live service. pg's Client runs each query in its own implicit
+      // transaction, which is what CONCURRENTLY requires.
+      const stmt = def.replace(/^CREATE (UNIQUE )?INDEX /i, (m, u) => `CREATE ${u || ""}INDEX CONCURRENTLY IF NOT EXISTS `);
       try {
         await client.query(stmt);
         restored++;

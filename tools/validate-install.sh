@@ -114,6 +114,9 @@ else
         # would override it — re-keying and orphaning existing cold-tier data.
         pass "$var not set (using EXSIEM_COLD_MASTER_KEY_FILE)"
       elif [[ "$FIX_MODE" == true && "$var" == "EXSIEM_COLD_MASTER_KEY" ]]; then
+        # Never append through a symlink: this runs as root (from exsiem-update)
+        # against a file in the service user's directory.
+        if [[ -L "$ENV" ]]; then fail "$ENV is a symlink — refusing to append to it"; continue; fi
         echo "EXSIEM_COLD_MASTER_KEY=$(openssl rand -hex 32)" >> "$ENV"
         fix "appended EXSIEM_COLD_MASTER_KEY to $ENV"
       else

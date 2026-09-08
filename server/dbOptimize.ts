@@ -234,6 +234,8 @@ const CRITICAL_INDEXES = [
 
   // ai_model_status — unique per model_id so health upserts are O(1)
   `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_model_status_model_id ON ai_model_status (model_id)`,
+  // security_audit_events — the paginated audit list + its count (declared in shared/schema.ts too)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_events_tenant_created ON security_audit_events (tenant_id, created_at, id)`,
 
   // offenses — the main list (getOffenses) is WHERE tenant_id=? ORDER BY
   // last_updated DESC, id DESC LIMIT/OFFSET. Existing offense indexes cover

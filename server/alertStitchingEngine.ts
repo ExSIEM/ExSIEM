@@ -31,6 +31,7 @@ import { createChildLogger } from "./logger";
 import { recordOffenseLogMappings } from "./offenseEvidence";
 import { offenseCreationAllowed } from "./offenseStormBreaker";
 import { titleStitchEnabled } from "./offenseTitleStitch";
+import { invalidateOffenseListCache } from "./cacheService";
 
 const log = createChildLogger("alert-stitching");
 
@@ -600,6 +601,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               firstSeen: alert.createdAt,
               lastUpdated: new Date(),
             } as any).returning();
+            invalidateOffenseListCache(alert.tenantId);
             // Link alert to offense atomically within the same transaction
             await tx.update(alerts).set({
               offenseId: newOffense.id,

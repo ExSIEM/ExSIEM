@@ -178,6 +178,9 @@ func compileCustomParser(def CustomParserDef) *compiledCustomParser {
 // "custom parsers FIRST" dispatch.
 func ParseWithTenant(line, tenantID string) *ParsedLog {
 	if p := tryCustomParsers(line, tenantID); p != nil {
+		if len(p.Message) > maxMessageBytes {
+			p.Message = capUTF8(p.Message, maxMessageBytes)
+		}
 		return p
 	}
 	return Parse(line)

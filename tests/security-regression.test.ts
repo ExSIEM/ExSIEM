@@ -506,11 +506,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "sigmaImporter.ts: |re modifier must be isSafeRegex-validated before storing");
 }
 
-// ── 28. Rule-backtest ~* sink must be isSafeRegex-guarded ─────────────────────
+// ── 28. Rule-backtest regex sink must be isSafeRegex-guarded ──────────────────
+// Round five moved both backtest routes onto server/ruleBacktest.ts, which
+// replays every condition in process; the regex still runs against every row
+// in the window, so the guard lives there now.
 {
+  const rb = stripComments(read("server/ruleBacktest.ts"));
+  ok(/condRegex = isSafeRegex\(val\) \? new RegExp\(val, "i"\) : null/.test(rb) && /ruleLogic\?\.pattern && isSafeRegex\(ruleLogic\.pattern\)/.test(rb),
+    "ruleBacktest.ts: condition and ruleLogic regexes must pass isSafeRegex before compiling");
   const rt = stripComments(read("server/routes.ts"));
-  ok(/isSafeRegex\(val\)[\s\S]{0,80}Unsafe or oversized regex/.test(rt),
-    "routes.ts: correlation-rule backtest ~* must reject unsafe/oversized regex");
+  ok(/backtestCorrelationRule\(tenantId, req\.params\.id, backtestDays\(req\.body\?\.days\)\)/.test(rt) && !/\~\* \$\{val\}/.test(rt),
+    "routes.ts: the API backtest delegates to the shared implementation (no first-condition SQL approximation)");
 }
 
 // ── 29. logGate hot-path regex must use canonical isSafeRegex ─────────────────
@@ -692,8 +698,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/syncAuthIdentity\(user \?\? null\)/.test(ua),
     "useAuth: must report every auth observation so an identity change drops the cache");
   const setTenant = qc.slice(qc.indexOf("export function setSelectedTenant"), qc.indexOf("/** Adds the selected-tenant header"));
-  ok(/queryClient\.clear\(\);/.test(setTenant) && !/queryClient\.invalidateQueries\(\);/.test(setTenant),
-    "queryClient.ts: a superadmin tenant switch must CLEAR the cache, not invalidate (invalidation keeps rendering the old tenant's rows)");
+  ok(/queryClient\.removeQueries\(\{ predicate: \(q\) => String\(q\.queryKey\[0\] \?\? ""\) !== "\/api\/auth\/user" \}\);/.test(setTenant) && !/queryClient\.invalidateQueries\(\);/.test(setTenant),
+    "queryClient.ts: a superadmin tenant switch must DROP the cache (all but the user-scoped auth identity), not invalidate (invalidation keeps rendering the old tenant's rows)");
   // Logout must land before the document navigation, or session.destroy never runs.
   const eula = read("client/src/components/EulaModal.tsx");
   ok(/await fetch\("\/api\/auth\/logout", \{ method: "POST" \}\)/.test(eula) &&
@@ -11611,8 +11617,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // pg_stat_statements: postmaster-context, so it needs the restart pg-tune
   // already performs; the extension itself is created by dbOptimize at boot.
-  ok(/shared_preload_libraries = 'pg_stat_statements'/.test(pt),
-    "pg-tune: preloads pg_stat_statements (without it, 'which query is slow' is guesswork)");
+  ok(/PRELOAD_LIBS="pg_stat_statements"/.test(pt) && /shared_preload_libraries = '\$\{PRELOAD_LIBS\}'/.test(pt) && /PRELOAD_LIBS="\$\{_lib\},\$\{PRELOAD_LIBS\}"/.test(pt),
+    "pg-tune: preloads pg_stat_statements, MERGED with any library already preloaded (timescaledb) rather than replacing it (without it, 'which query is slow' is guesswork)");
   ok(/CREATE EXTENSION IF NOT EXISTS pg_stat_statements/.test(read("server/dbOptimize.ts")),
     "…and dbOptimize creates the extension at boot (skipped harmlessly when not preloaded)");
 }

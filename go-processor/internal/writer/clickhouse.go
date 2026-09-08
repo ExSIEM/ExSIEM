@@ -10,8 +10,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"crypto/tls"
+	"encoding/json"
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 )
 
 // LogRow is one row to insert into ClickHouse security_logs.
@@ -81,6 +89,23 @@ type BatchWriter struct {
 	// Unix seconds of the last successful insert, readable without the mutex
 	// (the /health handler runs on another goroutine).
 	lastFlushUnix atomic.Int64
+	// Rows currently buffered or queued — what "stalled" must be measured
+	// against: an idle topic is not a stalled writer.
+	inflight atomic.Int64
+
+	// spool: a batch that exhausts its retries is written here as JSON and
+	// replayed later instead of being dropped. Kafka offsets auto-commit on a
+	// timer decoupled from inserts, so before this a ClickHouse restart lost
+	// every batch in flight — offsets already past them, nothing to replay.
+	spoolDir    string
+	spoolMaxB   int64
+	spooled     atomic.Int64
+	spoolDrops  atomic.Int64
+	spoolReplay atomic.Int64
+	replayStop  chan struct{}
+	replayWG    sync.WaitGroup
+	// insertFn is the durable insert; tests substitute it.
+	insertFn func([]LogRow) error
 }
 
 // Sustained throughput ≈ flushers × flushSize ÷ insert-latency, because each
@@ -139,6 +164,13 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize, flushTimeout
 	if dsnHasDBPath(dsn) {
 		database = parseDSNDB(dsn)
 	}
+	// TLS when the DSN asks for it (?secure=true) or CLICKHOUSE_SECURE=true.
+	// dsnParts strips the query string, so "secure=true" used to be silently
+	// discarded and the password went over a plaintext native connection.
+	var tlsCfg *tls.Config
+	if dsnSecure(dsn) || strings.EqualFold(os.Getenv("CLICKHOUSE_SECURE"), "true") {
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr: []string{parseDSNAddr(dsn)},
 		Auth: clickhouse.Auth{
@@ -146,6 +178,7 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize, flushTimeout
 			Username: user,
 			Password: pass,
 		},
+		TLS:         tlsCfg,
 		Settings:    insertSettings,
 		Compression: &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
 		// Every flusher needs a connection of its own or the pool serializes
@@ -178,10 +211,23 @@ func newBatchWriter(conn driver.Conn, flushSize, flushTimeoutMs, flushers int) *
 		flushTimeout: time.Duration(flushTimeoutMs) * time.Millisecond,
 		lastFlush:    time.Now(),
 		pending:      make(chan []LogRow, pendingBatchesFor(flushers)),
+		spoolDir:     spoolDirFromEnv(),
+		spoolMaxB:    spoolMaxBytesFromEnv(),
+		replayStop:   make(chan struct{}),
 	}
+	w.insertFn = w.tryInsertBatch
 	for i := 0; i < flushers; i++ {
 		w.flusherWG.Add(1)
 		go w.flushLoop()
+	}
+	if w.spoolDir != "" {
+		if err := os.MkdirAll(w.spoolDir, 0o700); err != nil {
+			fmt.Printf("[clickhouse-writer] spool dir %s unusable (%v) — permanent insert failures will be DROPPED\n", w.spoolDir, err)
+			w.spoolDir = ""
+		} else {
+			w.replayWG.Add(1)
+			go w.replayLoop()
+		}
 	}
 	w.mu.Lock()
 	w.resetTimerLocked()
@@ -197,6 +243,7 @@ func (w *BatchWriter) flushLoop() {
 }
 
 func (w *BatchWriter) Write(row LogRow) {
+	w.inflight.Add(1)
 	w.mu.Lock()
 	w.batch = append(w.batch, row)
 	shouldFlush := len(w.batch) >= w.flushSize
@@ -208,6 +255,7 @@ func (w *BatchWriter) Write(row LogRow) {
 }
 
 func (w *BatchWriter) WriteBatch(rows []LogRow) {
+	w.inflight.Add(int64(len(rows)))
 	w.mu.Lock()
 	w.batch = append(w.batch, rows...)
 	shouldFlush := len(w.batch) >= w.flushSize
@@ -258,7 +306,11 @@ func (w *BatchWriter) enqueue(rows []LogRow) {
 
 // insertRows performs one durable insert (with retries) and settles the stats.
 func (w *BatchWriter) insertRows(rows []LogRow) {
+	defer w.inflight.Add(-int64(len(rows)))
 	if err := w.insertBatch(rows); err != nil {
+		if w.spill(rows, err) {
+			return
+		}
 		fmt.Printf("[clickhouse-writer] insert error (dropped %d rows): %v\n", len(rows), err)
 		w.dropped.Add(int64(len(rows)))
 		return
@@ -281,9 +333,12 @@ func (w *BatchWriter) insertBatch(rows []LogRow) error {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+			// Backoff with jitter: three workers x N flushers retrying on the
+			// same fixed schedule re-hit a recovering server in lockstep.
+			base := time.Duration(attempt) * 500 * time.Millisecond
+			time.Sleep(base + time.Duration(rand.Int63n(int64(base/2)+1)))
 		}
-		if err := w.tryInsertBatch(rows); err != nil {
+		if err := w.insertFn(rows); err != nil {
 			lastErr = err
 			continue
 		}
@@ -348,6 +403,10 @@ func (w *BatchWriter) Stats() map[string]int64 {
 		"dropped":         w.dropped.Load(),
 		"flushes":         w.flushes.Load(),
 		"last_flush_unix": w.lastFlushUnix.Load(),
+		"inflight":        w.inflight.Load(),
+		"spooled":         w.spooled.Load(),
+		"spool_replayed":  w.spoolReplay.Load(),
+		"spool_dropped":   w.spoolDrops.Load(),
 	}
 }
 
@@ -371,6 +430,13 @@ func (w *BatchWriter) Close() error {
 	if !alreadyClosed {
 		close(w.pending)
 		w.flusherWG.Wait()
+		// Stop the spool replay loop (a final pass first, so a backlog that became
+		// deliverable while we were draining is not left for the next start).
+		if w.spoolDir != "" {
+			close(w.replayStop)
+			w.replayWG.Wait()
+			w.replaySpool()
+		}
 	}
 	return w.conn.Close()
 }
@@ -488,4 +554,138 @@ func lastIndexOf(s, sub string) int {
 		}
 	}
 	return result
+}
+
+// ── Disk spool: zero-drop across a ClickHouse outage ─────────────────────────
+
+func spoolDirFromEnv() string {
+	if v := os.Getenv("PROCESSOR_SPOOL_DIR"); v != "" {
+		if strings.EqualFold(v, "off") {
+			return ""
+		}
+		return v
+	}
+	return ".processor-spool"
+}
+
+func spoolMaxBytesFromEnv() int64 {
+	mb := int64(1024)
+	if v := os.Getenv("PROCESSOR_SPOOL_MAX_MB"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			mb = n
+		}
+	}
+	return mb * 1024 * 1024
+}
+
+func (w *BatchWriter) spoolUsage() int64 {
+	var total int64
+	entries, err := os.ReadDir(w.spoolDir)
+	if err != nil {
+		return 0
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && !e.IsDir() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+// spill writes a batch that exhausted its retries to the spool. Returns false
+// (caller drops and counts) when the spool is off or its disk cap is reached.
+func (w *BatchWriter) spill(rows []LogRow, cause error) bool {
+	if w.spoolDir == "" {
+		return false
+	}
+	b, err := json.Marshal(rows)
+	if err != nil {
+		return false
+	}
+	if w.spoolUsage()+int64(len(b)) > w.spoolMaxB {
+		w.spoolDrops.Add(int64(len(rows)))
+		fmt.Printf("[clickhouse-writer] spool full (%d MB cap): dropped %d rows\n", w.spoolMaxB/1024/1024, len(rows))
+		return false
+	}
+	name := filepath.Join(w.spoolDir, fmt.Sprintf("%d-%d.json", time.Now().UnixNano(), len(rows)))
+	tmp := name + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return false
+	}
+	if err := os.Rename(tmp, name); err != nil {
+		os.Remove(tmp)
+		return false
+	}
+	w.spooled.Add(int64(len(rows)))
+	fmt.Printf("[clickhouse-writer] insert failed (%v): spooled %d rows to %s for replay\n", cause, len(rows), name)
+	return true
+}
+
+// replaySpool inserts spooled batches oldest-first; a failure stops the pass
+// (the server is still down). Returns rows replayed.
+func (w *BatchWriter) replaySpool() int {
+	entries, err := os.ReadDir(w.spoolDir)
+	if err != nil {
+		return 0
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	replayed := 0
+	for _, n := range names {
+		full := filepath.Join(w.spoolDir, n)
+		b, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		var rows []LogRow
+		if err := json.Unmarshal(b, &rows); err != nil {
+			// Not a batch we wrote — park it out of the way rather than loop on it.
+			os.Rename(full, full+".corrupt")
+			continue
+		}
+		if err := w.insertFn(rows); err != nil {
+			return replayed
+		}
+		os.Remove(full)
+		w.inserted.Add(int64(len(rows)))
+		w.spoolReplay.Add(int64(len(rows)))
+		w.lastFlushUnix.Store(time.Now().Unix())
+		replayed += len(rows)
+	}
+	return replayed
+}
+
+func (w *BatchWriter) replayLoop() {
+	defer w.replayWG.Done()
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	// One pass at start so a backlog left by a previous run drains immediately.
+	w.replaySpool()
+	for {
+		select {
+		case <-w.replayStop:
+			return
+		case <-t.C:
+			if n := w.replaySpool(); n > 0 {
+				fmt.Printf("[clickhouse-writer] replayed %d spooled rows\n", n)
+			}
+		}
+	}
+}
+
+// dsnSecure reports whether the DSN's query string asks for TLS (secure=true).
+func dsnSecure(dsn string) bool {
+	if q := strings.Index(dsn, "?"); q >= 0 {
+		for _, kv := range strings.Split(dsn[q+1:], "&") {
+			if strings.EqualFold(kv, "secure=true") {
+				return true
+			}
+		}
+	}
+	return false
 }

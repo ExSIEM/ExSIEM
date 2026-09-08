@@ -58,6 +58,7 @@ import { probe, takeCapped } from "./sweepCoverage";
 const UEBA_MAX_TENANTS_PER_CYCLE = 300;
 import { offenseCreationAllowed } from "./offenseStormBreaker";
 import { bladeOffenseGate, bladeWarmupDays, bladeOffenseMaxPerCycle } from "./lib/bladeNoise";
+import { invalidateOffenseListCache } from "./cacheService";
 
 const log = createChildLogger("blade");
 
@@ -287,6 +288,7 @@ export async function createBladeOffense(anomaly: any, triage: any | null, tenan
         createdBy: "system",
         lastUpdated: new Date(),
       } as any).returning();
+      invalidateOffenseListCache(tenantId);
       return inserted ? { id: inserted.id as string, created: true } : null;
     });
 

@@ -125,7 +125,7 @@ import { retryPendingPings } from "./registrationPing";
 import { seedDefaultPolicies } from "./aiTaskPolicies";
 import { getHardwareProfile } from "./aiHarnessProfiler";
 import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
-import { initReportScheduler } from "./reportScheduler";
+import { initReportScheduler, stopReportScheduler } from "./reportScheduler";
 import { initComplianceReportScheduler, stopComplianceReportScheduler } from "./complianceReportScheduler";
 import { startEnrichmentWorker } from "./iocEnrichmentService";
 import { setupTimescaleDB } from "./timescaledbSetup";
@@ -987,6 +987,11 @@ async function startServer(): Promise<void> {
       // schedulers below) deadlocked ACROSS nodes. Chain them (removes the same-node
       // race) and gate on leadership (removes the cross-node race) — matching the
       // singleton-scheduler pattern that follows.
+      // VAPID setup is per PROCESS, not per leader: alerts are dispatched (and
+      // /api/push/vapid-public-key is served) from whichever worker handled the
+      // request; on every non-leader worker push reported "VAPID keys not
+      // configured" and subscription got an empty key.
+      initWebPush();
       onBecomeLeader(() => {
         optimizeDatabase()
           .then(() => optimizeBrinIndexes())
@@ -1030,6 +1035,10 @@ async function startServer(): Promise<void> {
           startLog.warn(`[Report Scheduler] Init skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
         )
       );
+      // …and stop on demotion, like the compliance scheduler: the 50 s claim
+      // prevented double delivery, but a demoted ex-leader still rendered every
+      // report (metrics + model call) before losing the claim.
+      onLoseLeader(() => stopReportScheduler());
 
       // TimescaleDB hypertable (non-fatal if extension not installed)
       setupTimescaleDB().catch(err => startLog.warn(`TimescaleDB setup skipped: ${err?.message ?? String(err)}`, { stack: err?.stack }));
@@ -1224,7 +1233,6 @@ async function startServer(): Promise<void> {
       _stagger(() => startZeroTrustScheduler());
 
       // Initialize Web Push (VAPID key setup)
-      initWebPush();
       initPushSchema().catch(() => {});
 
       // Retry any registration pings that failed during a previous startup
@@ -1528,6 +1536,11 @@ async function startServer(): Promise<void> {
       } catch (e: any) { log(`capacityMonitor stop failed: ${e?.message}`); }
       // Release cluster leadership so a peer promotes immediately (don't wait for
       // the DB session to time out).
+      // Stop every leader-gated singleton BEFORE releasing the lock. Releasing
+      // first let a peer promote and start its sealer/rollups/schedulers while
+      // this node's timers kept firing until process.exit — the split-brain the
+      // leadership gate exists to prevent, on every rolling restart.
+      try { await stopSingletonEngines(); } catch (e: any) { log(`stopSingletonEngines during shutdown failed: ${e?.message}`); }
       try { stopLeaderElection(); } catch (e: any) { log(`leaderElection stop failed: ${e?.message}`); }
 
       // Drain queued AI verdicts before the writer, while ClickHouse is still

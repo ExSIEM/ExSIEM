@@ -968,7 +968,7 @@ export default function Dashboard() {
 
   // Rollup-backed Top Sources widget — sub-5ms response thanks to the
   // log_rollup_hourly pre-aggregation table.
-  const { data: topSourcesResp } = useQuery<{ rows: Array<{ bucket: string; n: number }>; ms: number }>({
+  const { data: topSourcesResp, isError: topSourcesError } = useQuery<{ rows: Array<{ bucket: string; n: number }>; ms: number }>({
     queryKey: ["/api/dashboards/top?groupBy=source&windowHours=24&limit=10"],
     refetchInterval: 60000,
   });
@@ -976,11 +976,11 @@ export default function Dashboard() {
   // HLL-backed distinct-count widgets — unique users + unique source IPs
   // over the last 24 hours, served from log_rollup_distinct_hourly. Sub-
   // 50ms response regardless of underlying event count.
-  const { data: distinctUsersResp } = useQuery<{ rows: Array<{ bucket: string; distinct_count: number }>; ms: number }>({
+  const { data: distinctUsersResp, isError: distinctUsersError } = useQuery<{ rows: Array<{ bucket: string; distinct_count: number }>; ms: number }>({
     queryKey: ["/api/dashboards/distinct?dimension=user&groupBy=source&windowHours=24"],
     refetchInterval: 60000,
   });
-  const { data: distinctIpsResp } = useQuery<{ rows: Array<{ bucket: string; distinct_count: number }>; ms: number }>({
+  const { data: distinctIpsResp, isError: distinctIpsError } = useQuery<{ rows: Array<{ bucket: string; distinct_count: number }>; ms: number }>({
     queryKey: ["/api/dashboards/distinct?dimension=source_ip&groupBy=source&windowHours=24"],
     refetchInterval: 60000,
   });
@@ -1404,7 +1404,9 @@ export default function Dashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {!topSourcesResp ? (
+                  {topSourcesError ? (
+                    <div className="text-sm text-muted-foreground">Rollup unavailable — the query failed; it will retry on the next refresh.</div>
+                  ) : !topSourcesResp ? (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin" /> Loading rollup…
                     </div>
@@ -1445,7 +1447,9 @@ export default function Dashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {!distinctUsersResp ? (
+                  {distinctUsersError ? (
+                    <div className="text-sm text-muted-foreground">Rollup unavailable — the query failed; it will retry on the next refresh.</div>
+                  ) : !distinctUsersResp ? (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin" /> Loading HLL sketch…
                     </div>
@@ -1486,7 +1490,9 @@ export default function Dashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {!distinctIpsResp ? (
+                  {distinctIpsError ? (
+                    <div className="text-sm text-muted-foreground">Rollup unavailable — the query failed; it will retry on the next refresh.</div>
+                  ) : !distinctIpsResp ? (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin" /> Loading HLL sketch…
                     </div>

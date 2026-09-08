@@ -286,3 +286,18 @@ export function invalidateTenantCache(tenantId: string): number {
   total += cache.deletePattern('query', `(^|:)${escapedId}(:|$)`);
   return total;
 }
+
+/**
+ * Drop the cached default offense list page for a tenant. The REST create/update
+ * handlers did this; the engines that ALSO create offenses (alert stitching, UEBA,
+ * title stitching, threat hunting) did not, so an automated detection stayed
+ * invisible on the SOC queue's first page for the 120 s TTL.
+ */
+export function invalidateOffenseListCache(tenantId: string | null | undefined): void {
+  if (!tenantId) return;
+  try {
+    const cache = CacheService.getInstance();
+    cache.delete('query', `offenses:${tenantId}`);
+    cache.delete('query', `offenses:counts:${tenantId}`);
+  } catch { /* cache is best-effort */ }
+}

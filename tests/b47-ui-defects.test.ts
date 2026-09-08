@@ -162,7 +162,7 @@ console.log("\n=== B47-UI-P2-01: a created offense appears without a page reload
   // absorbed) AND still be invalidated on write, or this trade is a regression.
   ok(/cache\.set\('query', cacheKey, \{ _items: items, _total: total \}/.test(list),
     "the server-side list cache is retained");
-  const create = src.slice(src.indexOf('app.post("/api/offenses"'), src.indexOf('app.post("/api/offenses"') + 4000);
+  const create = src.slice(src.indexOf('app.post("/api/offenses"'), src.indexOf('app.post("/api/offenses"') + 5000);
   ok(/CacheService\.getInstance\(\)\.delete\('query', `offenses:\$\{\(req as any\)\.tenantId\}`\)/.test(create),
     "…and creating an offense invalidates the list cache for that tenant");
   ok(/CacheService\.getInstance\(\)\.delete\('query', `offenses:counts:\$\{\(req as any\)\.tenantId\}`\)/.test(create),

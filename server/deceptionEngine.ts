@@ -249,6 +249,28 @@ const registeredExpressPaths = new Set<string>();
 const DECOY_HIT_TTL_MS = 60_000;
 const DECOY_HIT_MAX = 50_000;
 const recentDecoyHits = new Map<string, number>();
+/**
+ * Per-tenant alert budget for decoy hits. decoyHitSeen dedups (ip, path) for a
+ * minute, which a rotating source pool (an IPv6 /64, a small botnet, or a
+ * spoofed X-Forwarded-For when Node is exposed without a proxy) defeats: every
+ * new address minted one critical alert per trap. Past the budget, hits are
+ * still served and counted but roll into ONE "storm" alert per window.
+ */
+const DECOY_ALERT_BUDGET_PER_MIN = Math.max(1, parseInt(process.env.DECEPTION_ALERTS_PER_MINUTE ?? "", 10) || 30);
+const decoyAlertWindow = new Map<string, { start: number; count: number; stormAlerted: boolean }>();
+let decoyHitsOverBudget = 0;
+/** Decoy hits that were served and counted but not individually alerted (over the per-minute budget). */
+export function getDecoyHitsOverBudget(): number { return decoyHitsOverBudget; }
+export function decoyAlertBudgetAllows(tenantId: string, now = Date.now()): { allowed: boolean; firstOverBudget: boolean } {
+  let w = decoyAlertWindow.get(tenantId);
+  if (!w || now - w.start >= 60_000) { w = { start: now, count: 0, stormAlerted: false }; decoyAlertWindow.set(tenantId, w); }
+  if (decoyAlertWindow.size > 10_000) decoyAlertWindow.clear();
+  w.count++;
+  if (w.count <= DECOY_ALERT_BUDGET_PER_MIN) return { allowed: true, firstOverBudget: false };
+  const first = !w.stormAlerted; w.stormAlerted = true;
+  return { allowed: false, firstOverBudget: first };
+}
+
 function decoyHitSeen(sourceIp: string, path: string): boolean {
   const key = `${sourceIp}:${path}`;
   const now = Date.now();
@@ -397,8 +419,29 @@ async function handleTrapTriggered(
     typeof req.body === "string" ? req.body : JSON.stringify(req.body || ""),
   ].join("\n");
 
-  // 1. Create alert
+  // 1. Create alert — within the tenant's per-minute decoy budget. Over budget,
+  //    the FIRST excess hit raises one storm alert; the rest are counted only.
   let alertId = "";
+  const budget = isTest ? { allowed: true, firstOverBudget: false } : decoyAlertBudgetAllows(honeypot.tenantId);
+  if (!isTest && !budget.allowed) {
+    decoyHitsOverBudget++;
+    if (budget.firstOverBudget) {
+      try {
+        await db.insert(alerts).values({
+          tenantId: honeypot.tenantId,
+          title: `[DECEPTION] Honeypot alert storm: more than ${DECOY_ALERT_BUDGET_PER_MIN} decoy hits in a minute`,
+          description: `Decoy hits exceeded ${DECOY_ALERT_BUDGET_PER_MIN}/min for this tenant (latest: ${honeypot.name} from ${sourceIp}). Further hits this minute are counted but not alerted individually — treat as an active scan or a spoofed-source flood.`,
+          severity: "high",
+          category: "intrusion",
+          status: "new",
+          iocs: { sourceIp, userAgent, trapPath: honeypot.path, budgetPerMinute: DECOY_ALERT_BUDGET_PER_MIN },
+          threatScore: 8.0,
+        } as any);
+      } catch (e: any) { log.warn(`decoy storm alert failed: ${e?.message ?? String(e)}`); }
+    }
+    if (!skipResponse) sendTrapResponse(res, honeypot);
+    return;
+  }
   if (!isTest) {
     try {
       const [newAlert] = await db
@@ -699,8 +742,13 @@ export async function reloadActiveRoutes(reason = "reloaded"): Promise<void> {
         and(
           eq(honeypots.isActive, true),
           sql`${honeypots.path} IS NOT NULL`,
+          // Agent-planted decoys (agent://host/port, agent-canary://…) are
+          // never HTTP-routable; with no ORDER BY they filled the 500-row
+          // quota and pushed real traps out non-deterministically.
+          sql`${honeypots.path} NOT LIKE 'agent://%' AND ${honeypots.path} NOT LIKE 'agent-canary://%'`,
         ),
       )
+      .orderBy(honeypots.createdAt)
       .limit(500);
 
     // Rebuild from the DB rather than patching, so a worker that missed an
@@ -837,6 +885,13 @@ export async function ensureDeceptionTables(): Promise<void> {
     // decoy is served as text/plain until a superadmin re-saves it — the safe
     // direction, since the sandbox CSP that used to contain it is gone.
     await db.execute(sql`ALTER TABLE honeypots ADD COLUMN IF NOT EXISTS active_content_approved BOOLEAN NOT NULL DEFAULT FALSE`);
+    // (tenant, path) is the identity recordAgentDecoyEvent's find-or-create
+    // relies on; the comment there claimed a unique path, the DDL never had one,
+    // so a race or a varying hostname created duplicate rows without bound.
+    // Best-effort: an existing deployment with duplicates keeps working and is
+    // told once.
+    await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS honeypots_tenant_path_uq ON honeypots (tenant_id, path) WHERE path IS NOT NULL`)
+      .catch((e: any) => log.warn(`honeypots (tenant_id, path) unique index not created — duplicate rows exist: ${e?.message ?? String(e)}`));
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS deception_events (
         id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1202,6 +1257,10 @@ export function scanLogForHoneyTokens(logEntry: any): void {
   if (hay.length > 65_536) hay = hay.slice(0, 65_536);
   const hit = findHoneyTokenHit(hay.toLowerCase(), tokens);
   if (hit) {
+    // Same (source, token) dedup window the HTTP traps get: a leaked canary
+    // sprayed into URL paths otherwise produced one critical alert per access-
+    // log line during ingest.
+    if (decoyHitSeen(String(logEntry.sourceIp || "unknown"), `token:${tenant}:${hit.slice(0, 64)}`)) return;
     checkHoneyToken(hit, {
       tenantId: tenant,
       sourceIp: logEntry.sourceIp || undefined,
@@ -1366,12 +1425,15 @@ export async function recordAgentDecoyEvent(entry: {
     // the same trigger path as a server trap. skipResponse: there is no live
     // socket to answer — the agent already handled the wire.
     const capture = String(d.capture || "").slice(0, 4096);
+    // Every field here is agent-supplied and lands in alerts / deception_events.
+    const clip = (v: unknown, n: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, n);
+    const srcIp = clip(d.sourceIp || "unknown", 64);
     const fakeReq = {
-      headers: { "user-agent": isCanary ? `canary-file-touch (${d.change ?? "modified"})` : `decoy-${d.persona ?? "service"}` },
-      socket: { remoteAddress: d.sourceIp || "unknown", remotePort: d.sourcePort || 0 },
-      ip: d.sourceIp || "unknown",
+      headers: { "user-agent": isCanary ? `canary-file-touch (${clip(d.change ?? "modified", 40)})` : `decoy-${clip(d.persona ?? "service", 64)}` },
+      socket: { remoteAddress: srcIp, remotePort: Number(d.sourcePort) || 0 },
+      ip: srcIp,
       method: isCanary ? "FILE" : "TCP",
-      path: isCanary ? String(d.path || "") : `:${d.port}`,
+      path: isCanary ? clip(d.path || "", 512) : `:${Number(d.port) || 0}`,
       body: capture,
     } as unknown as Request;
     const fakeRes = {

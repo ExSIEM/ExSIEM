@@ -548,7 +548,12 @@ export const aiModelStatus = pgTable("ai_model_status", {
   processingRate: decimal("processing_rate", { precision: 5, scale: 2 }).default('0'), // requests per minute
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (table) => [
+  // The ON CONFLICT (model_id) target of every health upsert. It existed only
+  // as a leader-gated boot statement in dbOptimize, so a fresh db:push install
+  // failed every model-health persist (one warning per 5 min) until that ran.
+  uniqueIndex("idx_ai_model_status_model_id").on(table.modelId),
+]);
 
 // Model artifacts and storage
 export const modelArtifacts = pgTable("model_artifacts", {
@@ -4231,6 +4236,11 @@ export const securityAuditEvents = pgTable("security_audit_events", {
   // whole table. The verifier reads `sealed_seq = N ORDER BY created_at, id`,
   // which is the same shape one group along.
   index("idx_security_events_seal").on(table.sealedSeq, table.createdAt, table.id),
+  // (tenant_id, created_at, id) — the paginated audit list and its per-page
+  // count(*). Without a tenant-leading composite, an MSSP database either walks
+  // (created_at, id) backwards filtering other tenants out or bitmap-scans
+  // (tenant_id) and sorts the tenant's whole audit history on every page.
+  index("idx_security_events_tenant_created").on(table.tenantId, table.createdAt, table.id),
 ]);
 
 // Tamper-evidence anchor for security_audit_events. Periodically sealed ranges

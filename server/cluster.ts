@@ -470,7 +470,13 @@ export function startCluster(startServer: () => Promise<void>): void {
 
       const respawn = (delayMs: number, note: string) => {
         clusterLog.info(`[Cluster] Respawning slot ${slot} in ${delayMs}ms (${note})...`);
-        setTimeout(() => spawnWorker(slot), delayMs);
+        setTimeout(() => {
+          // A worker forked after SIGTERM reached the primary never receives the
+          // signal (shutdownPrimary signalled the workers alive at that instant)
+          // and dies with the IPC channel, skipping the flush/spill path.
+          if (primaryShuttingDown) { clusterLog.info(`[Cluster] Not respawning slot ${slot}: primary is shutting down`); return; }
+          spawnWorker(slot);
+        }, delayMs);
       };
 
       if (history.length > MAX_RESTARTS) {

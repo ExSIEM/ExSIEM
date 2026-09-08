@@ -168,13 +168,40 @@ func cefSeverityToLevel(sev int) string {
 
 // ── KV Extraction ────────────────────────────────────────────────────────────
 
+// Bounds on attacker-shaped input. A Kafka message may be up to MaxBytes
+// (10 MiB); one CEF line of 5M "a=" pairs cost ~936 MB and 5 s per worker in
+// extractKV (measured), and PROCESSOR_WORKERS defaults to GOMAXPROCS. The
+// sibling caps (splitKVDelim 1000 fragments, Palo Alto SplitN 256) existed;
+// this path — also used by iptables and auditd — did not.
+const (
+	maxKVInputBytes = 64 * 1024
+	maxKVPairs      = 1024
+	// maxMessageBytes bounds ParsedLog.Message the way main.go bounds RawLine:
+	// several parsers set Message to the whole line, mitre.Match lower-cases
+	// it, and the column stores it — the 64 KiB RawLine cap was bypassed.
+	maxMessageBytes = 64 * 1024
+)
+
+// capUTF8 truncates s to at most maxBytes on a rune boundary.
+func capUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && cut < len(s) && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
+}
+
 func extractKV(s string) map[string]string {
 	m := make(map[string]string, 16)
+	s = capUTF8(s, maxKVInputBytes)
 	// Find all "key=" boundaries, then take each value as the text up to the start
 	// of the next key. This mirrors the TS reference parser (parseCEF), so values
 	// that contain spaces — notably CEF/LEEF "msg=worm stopped" — are preserved
 	// rather than truncated at the first space, which a bare `\S+` value pattern did.
-	idx := reKV.FindAllStringSubmatchIndex(s, -1)
+	idx := reKV.FindAllStringSubmatchIndex(s, maxKVPairs)
 	for i, loc := range idx {
 		// loc = [matchStart, matchEnd, keyStart, keyEnd]; matchEnd is just past '='.
 		key := s[loc[2]:loc[3]]
@@ -882,7 +909,16 @@ func parseJSON(line string) *ParsedLog {
 // ── Main Entry Point ─────────────────────────────────────────────────────────
 
 // Parse detects the log format and returns a normalized ParsedLog.
+// Parse runs the built-in format chain and bounds the retained Message.
 func Parse(line string) *ParsedLog {
+	p := parseUncapped(line)
+	if p != nil && len(p.Message) > maxMessageBytes {
+		p.Message = capUTF8(p.Message, maxMessageBytes)
+	}
+	return p
+}
+
+func parseUncapped(line string) *ParsedLog {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return &ParsedLog{

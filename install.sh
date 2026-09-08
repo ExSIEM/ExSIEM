@@ -1161,16 +1161,17 @@ install_nodejs() {
     # Any failure here falls through to snap / the checksummed tarball below.
     mkdir -p /etc/apt/keyrings
     command -v gpg >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg -qq >/dev/null 2>&1 || true
-    if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /tmp/nodesource.key 2>/dev/null \
-         && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < /tmp/nodesource.key 2>/dev/null; then
-        rm -f /tmp/nodesource.key
+    local _ns_key; _ns_key=$(mktemp "${TMPDIR:-/tmp}/nodesource.XXXXXX")
+    if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o "$_ns_key" 2>/dev/null \
+         && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < "$_ns_key" 2>/dev/null; then
+        rm -f "$_ns_key"
         chmod 644 /etc/apt/keyrings/nodesource.gpg
         echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
             > /etc/apt/sources.list.d/nodesource.list
         apt-get update -qq >/dev/null 2>&1
         DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs -qq && installed=true
     fi
-    rm -f /tmp/nodesource.key 2>/dev/null || true
+    rm -f "${_ns_key:-}" 2>/dev/null || true
 
     # Method 2: snap fallback
     if [[ "$installed" = false ]] && command -v snap &>/dev/null; then
@@ -2347,6 +2348,13 @@ create_env_config() {
         field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         install_id=$(    grep '^EXSIEM_INSTALL_ID='     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # The file is regenerated from the template below, so anything the operator
+        # added by hand (PUBLIC_BASE_URL, SMTP/Slack keys, AI endpoints, proxy hops,
+        # a custom BACKUP_DIR …) is about to disappear. Keep a copy and say so.
+        _env_bak="$INSTALL_DIR/.env.bak.$(date +%Y%m%d%H%M%S)"
+        cp -P "$INSTALL_DIR/.env" "$_env_bak" && chmod 600 "$_env_bak" && chown "$SERVICE_USER" "$_env_bak" 2>/dev/null || true
+        print_warning "Existing .env backed up to $_env_bak — settings the installer does not manage must be re-added by hand."
     fi
 
     # A .env copied from .env.example before install carries the template's
@@ -2497,8 +2505,17 @@ EOF
 
         # ── Manager ─────────────────────────────────────────────────────────
         manager)
-            # Generate cluster key
-            CLUSTER_KEY=$(openssl rand -hex 32)
+            # Cluster key: an explicit --cluster-key wins, then the key already in
+            # .env (every ingest node carries a copy — regenerating it on a manager
+            # re-install silently broke cluster auth for all of them), then a new one.
+            if [[ -n "${CLUSTER_KEY:-}" ]]; then
+                :
+            elif [[ -n "${existing_cluster_key:-}" ]]; then
+                CLUSTER_KEY="$existing_cluster_key"
+                print_status "Keeping the existing CLUSTER_KEY (ingest nodes stay enrolled)"
+            else
+                CLUSTER_KEY=$(openssl rand -hex 32)
+            fi
 
             # Determine the actual DB host/port
             local db_url
@@ -2924,8 +2941,41 @@ LimitNPROC=65536
 WantedBy=multi-user.target
 EOF
 
+    # Self-update from the UI. The service runs with NoNewPrivileges=true, so
+    # neither `sudo` nor a setuid helper can ever work from inside it (the
+    # kernel refuses the privilege transition before sudoers is consulted) —
+    # the "Update" button always failed with exit 1 on installer deployments.
+    # Instead the app writes a marker file into a directory it may write, and a
+    # ROOT-owned systemd path unit runs the helper out of the service's reach.
+    # The helper's output is appended to the installer log the app already
+    # tails for /api/system/update/history.
+    install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 0750 /var/lib/exsiem
+    cat > /etc/systemd/system/exsiem-update.path <<EOF
+[Unit]
+Description=ExSIEM self-update trigger (marker written by the app)
+
+[Path]
+PathExists=/var/lib/exsiem/update.request
+Unit=exsiem-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > /etc/systemd/system/exsiem-update.service <<EOF
+[Unit]
+Description=ExSIEM self-update (root helper, triggered by exsiem-update.path)
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/rm -f /var/lib/exsiem/update.request
+ExecStart=/bin/bash -c '/usr/local/bin/exsiem-update; echo "[UPDATE] EXIT \$?"'
+StandardOutput=append:/var/log/exsiem-installer/update.log
+StandardError=append:/var/log/exsiem-installer/update.log
+EOF
+
     if _has_systemd; then
         systemctl daemon-reload
+        systemctl enable --now exsiem-update.path 2>/dev/null || true
         systemctl enable exsiem
         # `systemctl start` is a no-op if the unit is already active — on a
         # re-install with the service running, that means the operator gets
@@ -3116,16 +3166,35 @@ CERTHELPER
     chown root:root /usr/local/sbin/exsiem-apply-cert
     chmod 0755 /usr/local/sbin/exsiem-apply-cert
 
-    cat > /etc/sudoers.d/exsiem-cert <<SUDOERS
-# ExSIEM: allow the service user to apply a staged TLS cert via the fixed helper.
-${SERVICE_USER} ALL=(root) NOPASSWD: /usr/local/sbin/exsiem-apply-cert
-SUDOERS
-    chmod 0440 /etc/sudoers.d/exsiem-cert
+    # NOT a sudoers entry: the service runs with NoNewPrivileges=true, under
+    # which sudo aborts before consulting sudoers ("--enable-cert-ui" printed
+    # success and the button always fell back to the copy-paste command). The
+    # app drops an apply.request marker into its own tls-staging directory; a
+    # root-owned path unit runs the helper and writes apply.result back.
+    rm -f /etc/sudoers.d/exsiem-cert
+    cat > /etc/systemd/system/exsiem-apply-cert.path <<EOF
+[Unit]
+Description=ExSIEM TLS certificate apply trigger
 
-    if visudo -cf /etc/sudoers.d/exsiem-cert >/dev/null 2>&1; then
+[Path]
+PathExists=${INSTALL_DIR}/tls-staging/apply.request
+Unit=exsiem-apply-cert.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > /etc/systemd/system/exsiem-apply-cert.service <<EOF
+[Unit]
+Description=ExSIEM TLS certificate apply (root helper)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$S/apply.log" 2>&1; then echo OK >"\$S/apply.result"; else echo "ERR \$?" >"\$S/apply.result"; fi; chown ${SERVICE_USER} "\$S/apply.result" "\$S/apply.log"'
+EOF
+    if _has_systemd && systemctl daemon-reload && systemctl enable --now exsiem-apply-cert.path >/dev/null 2>&1; then
         print_success "Cert UI enabled — replace TLS certs from System Health in one click."
     else
-        rm -f /etc/sudoers.d/exsiem-cert
+        rm -f /etc/systemd/system/exsiem-apply-cert.path /etc/systemd/system/exsiem-apply-cert.service
         print_warning "sudoers validation failed — cert UI disabled (UI install will fall back to a copy-paste command)."
     fi
 }
@@ -3234,7 +3303,9 @@ server {
     ssl_certificate     /etc/exsiem/tls/server.crt;
     ssl_certificate_key /etc/exsiem/tls/server.key;
     ssl_protocols       TLSv1.2 TLSv1.3;
-    ssl_ciphers         HIGH:!aNULL:!MD5:!3DES;
+    # Mozilla "intermediate": forward-secret AEAD suites only. The old
+    # HIGH:!aNULL:!MD5:!3DES admitted TLS 1.2 CBC and non-PFS RSA-kx suites.
+    ssl_ciphers         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
     ssl_prefer_server_ciphers on;
     ssl_session_cache   shared:SSL:10m;
     ssl_session_timeout 1d;
@@ -3270,7 +3341,7 @@ server {
         proxy_read_timeout    300s;
     }
 
-    client_max_body_size 100M;
+    client_max_body_size 32M;  # the app caps bodies at 16 MB (uploads 25 MB); nginx must not buffer 100 MB to disk before the app can answer 413
     server_tokens        off;
     gzip on;
     gzip_vary on;
@@ -3335,7 +3406,7 @@ server {
         proxy_read_timeout    300s;
     }
 
-    client_max_body_size 100M;
+    client_max_body_size 32M;  # the app caps bodies at 16 MB (uploads 25 MB); nginx must not buffer 100 MB to disk before the app can answer 413
     server_tokens        off;
     gzip on;
     gzip_vary on;
@@ -3350,11 +3421,12 @@ NGINX
     # Validate before reloading — a bad config (e.g. a TLS cert/key mismatch
     # only warned about earlier) makes nginx keep the old config on reload,
     # so don't hide the error behind `|| true`. Surface it and skip the reload.
-    if nginx -t 2>/tmp/exsiem-nginx-test.log; then
+    local _ngx_log; _ngx_log=$(mktemp "${TMPDIR:-/tmp}/exsiem-nginx-test.XXXXXX")
+    if nginx -t 2>"$_ngx_log"; then
         svc_reload nginx
     else
         print_warning "nginx config test failed — not reloading. Output:"
-        cat /tmp/exsiem-nginx-test.log >&2 || true
+        cat "$_ngx_log" >&2 || true; rm -f "$_ngx_log"
     fi
 
     # Verify Nginx is actually listening. In TLS mode we probe HTTPS too.
@@ -3404,32 +3476,14 @@ setup_log_rotation() {
     # state; world-listable is an unnecessary info leak.
     chmod 750 /var/log/exsiem-installer
 
+    # NOTE: /var/log/exsiem is NOT listed here on purpose. Every file in it is a
+    # winston DailyRotateFile (server/logger.ts): rotated by date and size,
+    # gzipped, retained 365 days and archive-verified by the app. A logrotate
+    # copytruncate on the same files desynchronised winston's size accounting,
+    # left one uncompressed .log.1 per stream per day that its retention never
+    # saw, and dropped lines written in the copy->truncate window. Only the
+    # installer's own logs (below) belong to logrotate.
     cat > /etc/logrotate.d/exsiem <<EOF
-/var/log/exsiem/*.log {
-    daily
-    # High-volume installs hit GB-scale log files between rotation
-    # passes. maxsize 500M asks logrotate to rotate out-of-band whenever
-    # a file crosses 500 MB. To make that actually trigger more often
-    # than once a day, we install an hourly cron below that re-runs
-    # logrotate against just this config.
-    maxsize 500M
-    missingok
-    rotate 52
-    compress
-    delaycompress
-    notifempty
-    create 640 ${SERVICE_USER} ${SERVICE_USER}
-    # copytruncate works regardless of init system (systemd / sysv / docker).
-    # The previous postrotate sent 'systemctl reload exsiem' which is a no-op
-    # in environments without systemd, AND even with systemd doesn't make
-    # Node re-open its log file descriptors — so post-rotation logs were
-    # being written into the renamed-but-still-open .log.1 file.
-    # copytruncate keeps writers happy at the cost of a small window where
-    # lines mid-write may be duplicated; for stdout/stderr capture that's
-    # the right tradeoff.
-    copytruncate
-}
-
 /var/log/exsiem-installer/*.log {
     monthly
     missingok
@@ -3624,13 +3678,23 @@ echo -e "${NC}"
 log "Creating rollback point at $BACKUP_DIR..."
 mkdir -p "$BACKUP_DIR"
 
-# Preserve all customer configuration files
-cp "$INSTALL_DIR/.env"           "$BACKUP_DIR/.env"           2>/dev/null || true
+# Preserve all customer configuration files. This runs as root inside the
+# service user's directory: a symlinked .env (planted by a compromised service
+# account) would have its TARGET copied into the snapshot and written back as a
+# real .env owned by the service user — a root-file-read primitive. Refuse.
+if [[ -L "$INSTALL_DIR/.env" ]]; then die "$INSTALL_DIR/.env is a symlink — refusing to snapshot it. Replace it with a regular file and re-run."; fi
+cp -P "$INSTALL_DIR/.env"        "$BACKUP_DIR/.env"           2>/dev/null || true
 cp "$INSTALL_DIR/VERSION"        "$BACKUP_DIR/VERSION"        2>/dev/null || true
 cp -r "$INSTALL_DIR/scripts"     "$BACKUP_DIR/scripts"        2>/dev/null || true
 
 # Save current git commit for rollback
 cd "$INSTALL_DIR"
+# git >= 2.35.2 refuses to operate in a checkout owned by another uid ("dubious
+# ownership"), and this helper runs as root in the service user's tree: rev-parse
+# silently wrote an EMPTY git-commit.txt (so rollback restored nothing) and the
+# fetch below died with a misleading "could not reach GitHub". Trust the install
+# directory explicitly for root before any git command.
+git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null || true
 git rev-parse HEAD > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
 git log --oneline -1 > "$BACKUP_DIR/git-log.txt" 2>/dev/null || true
 
@@ -3736,7 +3800,9 @@ log "Updating dependencies..."
 # node_modules in a broken state. We back up node_modules, run npm, and
 # restore if the result is broken (missing build tools like vite/esbuild).
 _nm="$INSTALL_DIR/node_modules"
-_nm_bak="/tmp/exsiem-nm-backup"
+# Under the root-only snapshot dir, not a fixed /tmp name a local user could pre-own
+# (root later cp -a's it back INTO node_modules).
+_nm_bak="$BACKUP_DIR/node_modules.bak"
 if [[ -d "$_nm" ]]; then
     log "Snapshotting node_modules before npm..."
     rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
@@ -3760,7 +3826,7 @@ unset _nm _nm_bak
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed — rolled back to previous version"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────
 log "Running database migrations (additive only — no data loss)..."
@@ -3816,7 +3882,7 @@ if [[ "$STATUS" == "healthy" ]]; then
     # remaining failures are surfaced for follow-up.
     if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
         log "Running install validator..."
-        VLOG="/tmp/exsiem-update-validate.log"
+        VLOG="$BACKUP_DIR/validate.log"
         if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
            bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
             PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)

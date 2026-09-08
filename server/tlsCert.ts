@@ -157,8 +157,10 @@ export async function installCert(certPem: string, keyPem: string): Promise<Inst
     // installs: it copies the staged files into place and reloads nginx. The
     // sudoers entry permits ONLY this one command.
     try {
-      const { stdout, stderr } = await pexec("sudo -n /usr/local/sbin/exsiem-apply-cert", { timeout: 15_000 });
-      return { validated: true, written: true, reloaded: true, certPath, keyPath, errors: [], warnings: v.warnings, reloadOutput: (stdout || stderr || "").trim() };
+      // NoNewPrivileges on the unit means sudo can never succeed from here; the
+      // installer's path unit watches for this marker and writes apply.result.
+      const out = await applyViaPathUnit(stageDir);
+      return { validated: true, written: true, reloaded: true, certPath, keyPath, errors: [], warnings: v.warnings, reloadOutput: out };
     } catch (e: any) {
       return {
         validated: true, written: false, reloaded: false, certPath, keyPath,
@@ -198,4 +200,29 @@ export async function getInstalledCert(): Promise<{ configured: boolean; path: s
   } catch (e: any) {
     return { configured: false, path: certPath, error: e?.code === "ENOENT" ? "No certificate installed at this path yet." : (e?.message ?? String(e)) };
   }
+}
+
+/**
+ * Ask the root-owned exsiem-apply-cert path unit to apply the staged cert.
+ * Writes apply.request into the staging dir, then waits for apply.result
+ * ("OK" or "ERR <code>") which the unit writes and chowns to the service user.
+ */
+async function applyViaPathUnit(stageDir: string): Promise<string> {
+  const request = join(stageDir, "apply.request");
+  const result = join(stageDir, "apply.result");
+  const logFile = join(stageDir, "apply.log");
+  await fs.rm(result, { force: true }).catch(() => {});
+  await fs.writeFile(request, `${new Date().toISOString()}\n`, { mode: 0o600 });
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 500));
+    let verdict: string;
+    try { verdict = (await fs.readFile(result, "utf8")).trim(); }
+    catch (e: any) { if (e?.code === "ENOENT") continue; throw e; }
+    const out = await fs.readFile(logFile, "utf8").catch(() => "");
+    if (verdict === "OK") return out.trim();
+    throw new Error(`cert helper failed (${verdict}): ${out.trim().slice(-500)}`);
+  }
+  await fs.rm(request, { force: true }).catch(() => {});
+  throw new Error("timed out waiting for exsiem-apply-cert.path (is the unit enabled? re-run install.sh --enable-cert-ui)");
 }

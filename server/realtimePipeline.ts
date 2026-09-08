@@ -2672,6 +2672,29 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
 // produced duplicate, non-monotonic numbers and reset to 0 on restart.
 
 // ── Sub-second streaming correlator ─────────────────────────────────────────
+/**
+ * INGEST_QUEUE_MODE=pg: the drain moves rows ingest_queue → security_logs with
+ * a pure SQL CTE, so nothing on that path ever reached the correlation engine
+ * (attached only to the batch writer's onPreWrite/onFlush). Every HTTP-family
+ * surface — agent, HEC, OTLP, Beats, file tailer, /api/logs/ingest — was stored
+ * but never correlated: no alerts, no offenses, no SOAR. The drain now hands the
+ * rows it moved (snake_case, as Postgres returns them) here.
+ */
+export async function correlateDrainedRows(rows: Array<Record<string, unknown>>): Promise<void> {
+  if (!rows.length) return;
+  const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+  const entries: BatchLogEntry[] = rows.map((r) => {
+    const e: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(r)) e[camel(k)] = v;
+    if (typeof e.timestamp === "string") e.timestamp = new Date(e.timestamp);
+    return e as unknown as BatchLogEntry;
+  });
+  for (const entry of entries) {
+    try { evaluateLogImmediate(entry); } catch (err: any) { plog.warn(`evaluateLogImmediate (drain) failed: ${err?.message ?? String(err)}`); }
+  }
+  await processFlushBatch(entries, "medium");
+}
+
 // Called synchronously for every log via batchLogWriter.onPreWrite().
 // Evaluates only threshold=1 (single-event) rules — no DB needed.
 // Broadcasts RULE_MATCH_IMMEDIATE via WebSocket in <5ms, then queues the

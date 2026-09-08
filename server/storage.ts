@@ -2301,11 +2301,21 @@ export class DatabaseStorage implements IStorage {
       const anomalyIds = (await tx.execute(sql`SELECT id FROM ueba_anomalies WHERE linked_offense_id = ${id}`)).rows?.map((r: any) => r.id) ?? [];
       const caseIds = (await tx.execute(sql`SELECT id FROM cases WHERE offense_id = ${id}`)).rows?.map((r: any) => r.id) ?? [];
       const logMappings = (await tx.execute(sql`SELECT log_id, relevance, confidence FROM log_offense_mapping WHERE offense_id = ${id}`)).rows ?? [];
+      // The children cascade on delete (offense_notes, note_attachments,
+      // offense_artifacts, offense_activities) and were NOT in the snapshot, so
+      // "restore" brought back a bare offense: analyst notes, uploaded evidence
+      // metadata, extracted IOC artifacts and the timeline were gone for good.
+      // Captured as snake_case JSON so restore can jsonb_populate_record them.
+      const childRows = async (table: string) =>
+        ((await tx.execute(sql`SELECT to_jsonb(t) AS j FROM ${sql.raw(table)} t WHERE t.offense_id = ${id}`)).rows ?? []).map((r: any) => r.j);
+      const [notes, attachments, artifacts, activities] = await Promise.all([
+        childRows("offense_notes"), childRows("note_attachments"), childRows("offense_artifacts"), childRows("offense_activities"),
+      ]);
       await tx.insert(offenseDeletions).values({
         offenseId: id,
         tenantId: ownJson.tenant_id ?? tenantId ?? null,
         deletedBy: deletedBy ?? null,
-        snapshot: { offense: ownJson, alertIds, anomalyIds, caseIds, logMappings },
+        snapshot: { offense: ownJson, alertIds, anomalyIds, caseIds, logMappings, notes, attachments, artifacts, activities },
       } as any);
 
       await tx.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id = ${id}`);
@@ -2359,6 +2369,20 @@ export class DatabaseStorage implements IStorage {
       for (const m of (snap.logMappings ?? [])) {
         await tx.execute(sql`INSERT INTO log_offense_mapping (log_id, offense_id, relevance, confidence) VALUES (${m.log_id}, ${offenseId}, ${m.relevance ?? 'primary'}, ${m.confidence ?? 80}) ON CONFLICT DO NOTHING`);
       }
+      // Children, in FK order (notes before their attachments). Snapshots taken
+      // before this round carry none of these; they restore as they always did.
+      const restoreChildren = async (table: string, rows: unknown[]) => {
+        for (const row of rows) {
+          await tx.execute(sql`
+            INSERT INTO ${sql.raw(table)}
+            SELECT * FROM jsonb_populate_record(NULL::${sql.raw(table)}, ${JSON.stringify(row)}::jsonb)
+            ON CONFLICT (id) DO NOTHING`);
+        }
+      };
+      await restoreChildren("offense_notes", snap.notes ?? []);
+      await restoreChildren("note_attachments", snap.attachments ?? []);
+      await restoreChildren("offense_artifacts", snap.artifacts ?? []);
+      await restoreChildren("offense_activities", snap.activities ?? []);
       await tx.delete(offenseDeletions).where(eq(offenseDeletions.id, (archived as any).id));
       return true;
     });

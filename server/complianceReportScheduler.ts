@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { createComplianceRun, evaluateComplianceRun } from "./routes/productionSiem";
 import { sendScheduledReportEmail } from "./emailService";
+import { publicUrlFor } from "./lib/publicUrl";
 
 const clog = createChildLogger("compliance-scheduler");
 
@@ -90,7 +91,12 @@ async function backfillNextRuns(): Promise<void> {
   }
 }
 
+let sweepInFlight = false;
 async function sweep(): Promise<void> {
+  // One sweep at a time: a 60 s interval with no in-flight guard let a slow
+  // sweep (500 due reports x five count queries each) overlap the next tick.
+  if (sweepInFlight) { clog.warn("Compliance report sweep skipped — previous sweep still running"); return; }
+  sweepInFlight = true;
   try {
     // Candidates that are due. We claim each atomically below so a second leader/tick
     // can't double-fire.
@@ -140,16 +146,30 @@ async function sweep(): Promise<void> {
           reportName: `${r.name}${result ? ` — score ${result.overallScore}%` : ""}`,
           tenantName,
           format: r.export_format,
-          downloadUrl: `/compliance-reports/${r.id}/runs`,
+          // Absolute (PUBLIC_BASE_URL) and pointing at a page that exists: the
+          // SPA has /compliance, not /compliance-reports/:id/runs, and a
+          // root-relative href resolves to nothing in a mail client.
+          downloadUrl: publicUrlFor(`/compliance?report=${encodeURIComponent(r.id)}`),
           periodDays,
         });
         clog.info(`Dispatched scheduled compliance report "${r.name}" (tenant=${r.tenant_id}, runId=${run.id}, next=${next.toISOString()})`);
       } catch (genErr: any) {
         clog.error(`Scheduled compliance report ${r.id} generation/email failed: ${genErr?.message ?? String(genErr)}`, { stack: genErr?.stack });
+        // The claim already stamped last_generated_at / generation_count, so a
+        // failed run looked freshly generated. Retry in an hour instead of
+        // waiting a whole period, and take the phantom generation back.
+        await db.execute(sql`
+          UPDATE compliance_reports
+             SET next_scheduled_run = NOW() + INTERVAL '1 hour',
+                 generation_count   = GREATEST(COALESCE(generation_count, 1) - 1, 0)
+           WHERE id = ${r.id}
+        `).catch(() => {});
       }
     }
   } catch (err: any) {
     clog.error(`Compliance report sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  } finally {
+    sweepInFlight = false;
   }
 }
 

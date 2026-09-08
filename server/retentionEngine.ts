@@ -283,11 +283,20 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   let totalDeleted = 0;
   let batchDeleted = BATCH_SIZE;
   while (batchDeleted >= BATCH_SIZE) {
+    // Rows that are evidence of a still-open offense are kept: log_offense_mapping
+    // cascades on log delete, so an age-only purge hollowed out any investigation
+    // open longer than logRetentionDays (90 by default, against a 365-day offense
+    // retention). They fall out once the offense closes.
     const result = await db.execute(sql`
       DELETE FROM security_logs
       WHERE id IN (
-        SELECT id FROM security_logs
-        WHERE tenant_id = ${tenantId} AND timestamp < ${securityLogsCutoff}
+        SELECT l.id FROM security_logs l
+        WHERE l.tenant_id = ${tenantId} AND l.timestamp < ${securityLogsCutoff}
+          AND NOT EXISTS (
+            SELECT 1 FROM log_offense_mapping m
+            JOIN offenses o ON o.id = m.offense_id
+            WHERE m.log_id = l.id AND o.status IN ('open', 'investigating', 'escalated')
+          )
         LIMIT ${BATCH_SIZE}
       )
     `);
@@ -336,8 +345,10 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   // already use; each statement is small enough to finish inside the timeout.
 
   // alerts — only delete resolved/closed/false_positive
+  // …and only alerts whose offense (if any) is itself closed.
   const alertCount = await batchedDelete("alerts",
-    sql`tenant_id = ${tenantId} AND created_at < ${alertCutoff} AND status IN ('resolved', 'closed', 'false_positive')`);
+    sql`tenant_id = ${tenantId} AND created_at < ${alertCutoff} AND status IN ('resolved', 'closed', 'false_positive')
+        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = alerts.offense_id AND o.status IN ('open', 'investigating', 'escalated'))`);
   if (alertCount > 0) results.push({ table: "alerts", deletedCount: alertCount });
 
   // ai_insights
@@ -351,7 +362,8 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
 
   // ueba_anomalies — only delete resolved
   const uebaCount = await batchedDelete("ueba_anomalies",
-    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('resolved', 'false_positive')`);
+    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('resolved', 'false_positive')
+        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = ueba_anomalies.linked_offense_id AND o.status IN ('open', 'investigating', 'escalated'))`);
   if (uebaCount > 0) results.push({ table: "ueba_anomalies", deletedCount: uebaCount });
 
   // soar_playbook_executions — delete completed/failed

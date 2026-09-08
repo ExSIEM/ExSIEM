@@ -6010,6 +6010,8 @@ sudo exsiem-update
 
 To roll back a bad update: `sudo exsiem-rollback <timestamp>` (timestamp is printed at the end of each update run).
 
+The **Update** button in the web UI runs the same helper. The service is sandboxed with `NoNewPrivileges`, so it cannot `sudo`; instead it drops a marker in `/var/lib/exsiem` and a root-owned systemd path unit (`exsiem-update.path`, installed by `install.sh`) runs `exsiem-update` and streams its output back. The same mechanism backs one-click certificate installs when the installer was run with `--enable-cert-ui`.
+
 Or update from the UI: **Settings → System → Check for Updates**.
 
 **Infrastructure updates** (new nginx config, kernel tuning changes, cluster reconfiguration) — re-run the installer. It detects the existing installation, preserves the database and all secrets, and only re-applies infrastructure:

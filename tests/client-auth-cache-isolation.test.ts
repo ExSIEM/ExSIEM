@@ -154,8 +154,10 @@ ok(identityOf({ id: "u1", tenantId: "t1" }) === identityOf({ id: "u1", tenantId:
 console.log("\n=== a superadmin tenant switch DROPS the previous tenant's data ===");
 const setTenantBlock = qcSrc.slice(qcSrc.indexOf("export function setSelectedTenant"), qcSrc.indexOf("/** Adds the selected-tenant header"));
 ok(setTenantBlock.length > 100, "located setSelectedTenant");
-ok(/queryClient\.clear\(\);/.test(setTenantBlock),
-  "setSelectedTenant clears the cache");
+ok(/queryClient\.removeQueries\(\{ predicate: \(q\) => String\(q\.queryKey\[0\] \?\? ""\) !== "\/api\/auth\/user" \}\);/.test(setTenantBlock),
+  "setSelectedTenant drops every cached query except the auth identity (which is user-scoped, and whose removal unmounted the whole app)");
+ok(/queryClient\.invalidateQueries\(\{ queryKey: \["\/api\/auth\/user"\] \}\);/.test(setTenantBlock),
+  "…and refetches the auth identity so the effective role for the new tenant lands");
 ok(!/queryClient\.invalidateQueries\(\);/.test(setTenantBlock),
   "…rather than invalidateQueries, which keeps rendering the OLD tenant's rows until each refetch lands");
 

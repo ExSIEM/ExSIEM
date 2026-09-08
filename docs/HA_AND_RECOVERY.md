@@ -73,6 +73,8 @@ Four layers protect ingested events from loss:
 
 > **For HA, set `INGEST_QUEUE_MODE=pg` and `INGEST_SPOOL_ENABLED=true`.** Together they give zero-loss ingest across node crashes and DB blips.
 
+> Rows the drain moves are handed to the correlation engine (they used to bypass it entirely in queue mode), and a row the main table refuses is parked in `ingest_queue_dead` rather than wedging the queue — see *Ingest Queue Mode* in `docs/CONFIGURATION.md`. The ClickHouse mirror is not written on the queue path.
+
 ---
 
 ## 5. Node health / fleet monitoring (`server/nodeRegistry.ts`)

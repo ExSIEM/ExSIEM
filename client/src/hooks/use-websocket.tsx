@@ -154,7 +154,18 @@ export function WebSocketProvider({ children, userId, tenantId }: {
     }
   }, [userId, tenantId]);
 
+  // The socket is a module singleton and connect() early-returns while it is
+  // OPEN, so a different user signing in on the same tab (session expiry →
+  // re-login without a reload) kept receiving the PREVIOUS user's tenant feed
+  // until the server's periodic revalidation (up to ~5 min). Close it whenever
+  // the identity changes so the next connect() authenticates as the new user.
+  const lastUserRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
+    if (lastUserRef.current !== undefined && lastUserRef.current !== (userId ?? null) && globalWs) {
+      try { globalWs.close(); } catch { /* already closed */ }
+      globalWs = null;
+    }
+    lastUserRef.current = userId ?? null;
     if (userId) {
       connect();
     }

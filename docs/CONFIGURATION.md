@@ -233,6 +233,12 @@ parses + MITRE-matches each line, and batch-writes to ClickHouse. It reads:
 | `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` / `CLICKHOUSE_DB` | `default` / *(empty)* / `exsiem` | Auth for credential-free DSNs. |
 | `PUNT_TOPIC` | *(unset = off)* | When set, lines the firehose parsers can't claim are forwarded to this topic for the Node full-fidelity chain instead of being stored raw. |
 | `CUSTOM_PARSERS_TOPIC` | `exsiem.custom-parsers` | Compacted control topic carrying tenant custom parsers. `off` disables. |
+| `KAFKA_SSL` | `false` | `true` enables TLS on the Go lane's readers and producer (same name the Node client uses). |
+| `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` / `KAFKA_SASL_MECHANISM` | *(unset)* / `scram-sha-256` | SASL for the Go lane (`plain`, `scram-sha-256`, `scram-sha-512`). Unset, the lane is unauthenticated plaintext. |
+| `KAFKA_START_OFFSET` | `earliest` | Where a consumer group with **no committed offset** starts. `earliest` processes the backlog (a first deploy, a renamed group, an outage longer than the broker's offset retention); `latest` skips it — the pre-round-five behaviour, which silently skipped everything produced before the group existed. |
+| `CLICKHOUSE_SECURE` | `false` | `true` (or `?secure=true` on `CLICKHOUSE_URL`) uses TLS for the native connection. The DSN flag used to be stripped and ignored. |
+| `PROCESSOR_SPOOL_DIR` | `.processor-spool` | Directory where a batch that exhausted its ClickHouse insert retries is written and replayed every 30 s. Kafka offsets auto-commit on a timer, so before this a ClickHouse restart lost every batch in flight. `off` disables (batches are then dropped and counted). |
+| `PROCESSOR_SPOOL_MAX_MB` | `1024` | Disk cap for the spool; past it batches are dropped and `spool_dropped` in `/health` counts them. |
 | `AI_SAMPLE_RATE` | `0.05` | Fraction of logs sampled for AI classification. |
 
 ---
@@ -427,6 +433,32 @@ label) is reserved for the platform, so a tenant admin cannot re-point every
 tenant's sign-in at their own IdP by claiming the shared portal address.
 
 ---
+
+## Ingest Queue Mode
+
+With `INGEST_QUEUE_MODE=pg` every HTTP-family surface (agents, HEC, OTLP,
+Beats, file tailer, `/api/logs/ingest`) lands events in the durable
+`ingest_queue` table and the drain moves them into `security_logs`. Two things
+round five changed there:
+
+- **Drained rows are correlated.** The drain used to be a pure SQL move that
+  never reached the correlation engine, so in queue mode those surfaces were
+  stored but never produced alerts, offenses or SOAR runs — only syslog (which
+  bypasses the queue) kept detecting. The rows the drain moves are now handed
+  to the same engine the batch writer feeds.
+- **Poison rows are parked, not retried forever.** A row the main table refuses
+  (a tenant deleted while its rows were queued, a column added to
+  `security_logs` that the queue never gained) used to roll the whole batch
+  back on every lane on every node, every 500 ms. The lane now moves rows one at
+  a time when a batch fails and parks the undeliverable ones in
+  `ingest_queue_dead` with the database's reason (`dead_reason`). Inspect that
+  table when `/health` shows the queue depth growing.
+
+`INGEST_QUEUE_POISON_PASS_MAX` (default `200`) bounds how many rows one lane
+moves individually after a failed batch before returning to batch mode.
+
+The ClickHouse mirror is still written only on the batch-writer path; queue-mode
+rows reach PostgreSQL and the correlation engine but not ClickHouse.
 
 ## Backups
 
@@ -679,6 +711,12 @@ to the shipper only once it is held durably: forwarded, or spooled to disk with
 off, the batch is neither buffered in memory nor acknowledged — Filebeat keeps
 it and replays. Turn the spool on for an ingest node that must absorb manager
 outages without shipper backpressure.
+
+## Deception
+
+| Variable | Default | Description |
+|---|---|---|
+| `DECEPTION_ALERTS_PER_MINUTE` | `30` | Per-tenant budget of individual decoy-hit alerts per minute. The (source, trap) dedup alone is defeated by a rotating source pool; past the budget the hits are still served, counted and visible in deception stats, and one "alert storm" alert is raised per window instead of one alert per address. |
 
 ## File Watch Sources
 

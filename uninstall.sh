@@ -633,6 +633,13 @@ remove_application() {
         rm -f /usr/local/sbin/exsiem-apply-cert
         print_info "Removed /usr/local/sbin/exsiem-apply-cert"
     fi
+    for _unit in exsiem-update.path exsiem-update.service exsiem-apply-cert.path exsiem-apply-cert.service; do
+        if [[ -f "/etc/systemd/system/$_unit" ]]; then
+            systemctl disable --now "$_unit" >/dev/null 2>&1 || true
+            rm -f "/etc/systemd/system/$_unit"
+            print_info "Removed /etc/systemd/system/$_unit"
+        fi
+    done
     if [[ -f /etc/sudoers.d/exsiem-cert ]]; then
         rm -f /etc/sudoers.d/exsiem-cert
         print_info "Removed /etc/sudoers.d/exsiem-cert"

@@ -2,6 +2,13 @@ import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
 import { maskModel, maskModelHeaders, unmaskModelHeadersInto } from "./lib/aiModelMask";
 import { localStoragePathProblem } from "./lib/localStoragePath";
+import { backtestCorrelationRule, backtestDays } from "./ruleBacktest";
+
+/** Rendered report PDFs, per (tenant, report), kept for an hour — see GET /api/reports/:id/download.pdf. */
+const reportPdfCache = new Map<string, { buf: Buffer; at: number }>();
+const REPORT_PDF_TTL_MS = 60 * 60 * 1000;
+const REPORT_PDF_CACHE_MAX = 50;
+import { recordAlertFeedback, correlationRuleStats } from "./alertFeedback";
 import { validatePasswordStrength } from "./passwordPolicy";
 import { probeObjectStore } from "./objectStoreProbe";
 import express from "express";
@@ -63,7 +70,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
@@ -10150,8 +10157,8 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // GET /api/reports/:id — fetch a single report row for the detail page.
   // v10 QA: previously missing — UI's report detail drawer had to filter
-  // the full list client-side. Routed via the list query (no per-row
-  // accessor in storage) since reports is small and tenant-scoped.
+  // the full list client-side. Looked up by (id, tenant) directly: the old
+  // "newest 500 then find" window 404'd on any report older than that.
   app.get("/api/reports/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res, next) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -10159,8 +10166,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Don't let the :id param swallow the literal /api/reports/history route
       // (registered later) — fall through to it.
       if (id === "history") return next();
-      const all = await storage.getRecentReports(500, tenantId);
-      const found = all.find((r: any) => r.id === id);
+      const [found] = await db.select().from(reportsTable)
+        .where(sql`${reportsTable.id} = ${id} AND ${reportsTable.tenantId} = ${tenantId}`)
+        .limit(1);
       if (!found) return res.status(404).json({ message: "Report not found" });
       res.json(found);
     } catch (error: any) {
@@ -10193,8 +10201,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       const queryFormat = String((req.query?.format ?? "")).toLowerCase();
       const ext = (req.params.ext || "").replace(/^\./, "").toLowerCase() || queryFormat || "csv";
 
-      const all = await storage.getRecentReports(500, tenantId);
-      const report = all.find((r: any) => r.id === id);
+      // Direct lookup, not "newest 500 then find": a daily schedule plus
+      // on-demand runs passed 500 rows in about a year and a half, after which
+      // every older report — and every emailed link to one — answered 404.
+      const [report] = await db.select().from(reportsTable)
+        .where(sql`${reportsTable.id} = ${id} AND ${reportsTable.tenantId} = ${tenantId}`)
+        .limit(1);
       if (!report) return res.status(404).json({ message: "Report not found" });
 
       if (ext === "pdf") {
@@ -10215,14 +10227,28 @@ Be specific, actionable, and concise. Use security terminology.`;
         const storedEnd = m0 ? new Date(m0[2]) : undefined;
         const periodEnd = storedEnd && !isNaN(+storedEnd) ? storedEnd : undefined;
         const tenant = await storage.getTenantById(tenantId);
-        const pdf = await generateReport({
-          tenantId,
-          tenantName: (tenant as any)?.name || tenantId,
-          periodDays,
-          periodEnd,
-          generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system",
-          userId: req.user?.claims?.sub ?? req.user?.id ?? null,
-        });
+        // Rendered once per hour per report, like /api/reports/executive: each
+        // download used to re-run the metrics scan AND the model narrative.
+        const pdfKey = `${tenantId}:${id}`;
+        const cachedPdf = reportPdfCache.get(pdfKey);
+        let pdf: Buffer;
+        if (cachedPdf && Date.now() - cachedPdf.at < REPORT_PDF_TTL_MS) {
+          pdf = cachedPdf.buf;
+        } else {
+          pdf = await generateReport({
+            tenantId,
+            tenantName: (tenant as any)?.name || tenantId,
+            periodDays,
+            periodEnd,
+            generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system",
+            userId: req.user?.claims?.sub ?? req.user?.id ?? null,
+          });
+          if (reportPdfCache.size >= REPORT_PDF_CACHE_MAX) {
+            const oldest = reportPdfCache.keys().next().value;
+            if (oldest !== undefined) reportPdfCache.delete(oldest);
+          }
+          reportPdfCache.set(pdfKey, { buf: pdf, at: Date.now() });
+        }
         const safeName = String((report as any).title || "report").replace(/[^\w.-]+/g, "_").slice(0, 80);
         res.setHeader("Content-Type", "application/pdf");
         res.setHeader("Content-Disposition", `attachment; filename="${safeName}.pdf"`);
@@ -12041,6 +12067,10 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/offenses", apiLimiter, isAuthenticated, requireScope("write:offenses"), requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // A superadmin in the "all tenants" view has tenantId null; offenses.tenant_id
+      // is nullable, so the row was created with NO tenant and no tenant could ever
+      // read or edit it again. Pick a tenant first.
+      if (!(req as any).tenantId) return res.status(400).json({ message: "Select a tenant before creating an offense" });
       // Pre-fill sensible defaults for fields the QA frequently sees missing
       // on manual creation (category, source). The schema marks them
       // required at the DB level — keep those required for INSERTs but let
@@ -12146,7 +12176,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       const offense = await storage.getOffense(id);
       if (!offense) return res.status(404).json({ message: "Offense not found" });
       if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
-      res.json(offense);
+      // The offense row has no source IP column, but the detail page hands
+      // `sourceIp` to the SOAR panel as the default block/isolate target — it
+      // was always undefined, so every one-click containment opened blank.
+      // Derive the most frequent source among the linked evidence.
+      let sourceIp: string | null = null;
+      try {
+        const top: any = await db.execute(sql`
+          SELECT l.source_ip AS ip, COUNT(*)::int AS n
+            FROM log_offense_mapping m JOIN security_logs l ON l.id = m.log_id
+           WHERE m.offense_id = ${id} AND l.tenant_id = ${offense.tenantId} AND l.source_ip IS NOT NULL AND l.source_ip <> ''
+           GROUP BY l.source_ip ORDER BY n DESC LIMIT 1`);
+        sourceIp = (top.rows ?? top)[0]?.ip ?? null;
+      } catch { /* evidence lookup is best-effort */ }
+      res.json({ ...offense, sourceIp });
     } catch (error: any) {
       routeLog.error(`Error fetching offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offense" });
@@ -23661,59 +23704,13 @@ ${briefCtx}
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
         return res.status(404).json({ error: "Rule not found" });
       }
-      const days = Math.min(Math.max(parseInt(req.body?.days ?? "7", 10) || 7, 1), 90);
-      const since = new Date(Date.now() - days * 86400000);
-      const rr = await db.execute(sql`SELECT * FROM correlation_rules WHERE id = ${req.params.id} AND tenant_id = ${tenantId} LIMIT 1`);
-      if (!rr.rows.length) return res.status(404).json({ error: "Rule not found" });
-      const rule = rr.rows[0] as any;
-      let conditions: any[] = [];
-      let ruleLogic2: any = {};
-      try {
-        conditions = (typeof rule.conditions === "string" ? JSON.parse(rule.conditions) : rule.conditions) ?? [];
-        ruleLogic2 = (typeof rule.rule_logic === "string" ? JSON.parse(rule.rule_logic) : rule.rule_logic) ?? {};
-      } catch { /* malformed JSON in rule — use defaults */ }
-      const threshold2 = ruleLogic2.threshold ?? 1;
-      let matchCount = 0; let sampleMatches2: any[] = [];
-      if (conditions.length > 0) {
-        const c = conditions[0];
-        const fm: Record<string, string> = { message: "message", sourceIp: "source_ip", level: "level", category: "category" };
-        // Own-property lookup: fm["constructor"] is Object.prototype.constructor (not
-        // nullish, so ?? never fires) and sql.raw() of a Function is a syntax error the
-        // catch below swallows into "No matches" — a silently wrong backtest.
-        const df = (Object.prototype.hasOwnProperty.call(fm, String(c.field)) ? fm[String(c.field)] : undefined) ?? "message"; // whitelisted column name — safe as raw SQL
-        const val = c.value ?? "";
-        const colSql = sql.raw(df);
-        try {
-          let cntSql: ReturnType<typeof sql>;
-          let rowSql: ReturnType<typeof sql>;
-          if (c.operator === "regex" || c.operator === "matches") {
-            let validRegex = true;
-            try { new RegExp(val); } catch { validRegex = false; }
-            if (!validRegex) throw new Error("Invalid regex pattern");
-            // Guard the Postgres ~* sink the same way the sibling backtest/hunt
-            // paths do. A syntactically-valid but catastrophic pattern handed to
-            // ~* over a full security_logs scan can pin DB CPU (PG's regex engine
-            // backtracks too). isSafeRegex + a length cap bound that.
-            if (!isSafeRegex(val) || val.length > 500) throw new Error("Unsafe or oversized regex pattern");
-            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val}`;
-            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val} ORDER BY timestamp DESC LIMIT 5`;
-          } else if (c.operator === "contains") {
-            const likeVal = `%${val}%`;
-            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ILIKE ${likeVal}`;
-            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ILIKE ${likeVal} ORDER BY timestamp DESC LIMIT 5`;
-          } else {
-            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} = ${val}`;
-            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} = ${val} ORDER BY timestamp DESC LIMIT 5`;
-          }
-          const cr = await db.execute(cntSql);
-          matchCount = parseInt((cr.rows[0] as any)?.cnt ?? 0);
-          const sr = await db.execute(rowSql);
-          sampleMatches2 = (sr.rows as any[]).map((r: any) => ({ timestamp: r.timestamp, source: r.source, messageSnippet: String(r.message ?? "").slice(0,150) }));
-        } catch { /* pattern error — skip */ }
-      }
-      const apd = matchCount / days; const whf = threshold2 > 0 ? Math.floor(matchCount / threshold2) : matchCount;
-      const rec2 = matchCount === 0 ? "No matches — tune conditions or add more data" : apd > 100 ? `Too noisy (${apd.toFixed(0)}/day) — raise threshold` : apd > 20 ? `High volume (${apd.toFixed(1)}/day) — consider raising threshold` : whf > 0 ? `Good coverage — ~${whf} alert(s) over ${days} days` : `Low activity — reduce threshold from ${threshold2}`;
-      res.json({ ruleId: req.params.id, ruleName: rule.name, period: `${days}d`, since: since.toISOString(), totalMatchingEvents: matchCount, avgEventsPerDay: parseFloat(apd.toFixed(2)), wouldHaveFired: whf, threshold: threshold2, sampleMatches: sampleMatches2, recommendation: rec2 });
+      // Shared with /api/siem/correlation-rules/:id/backtest (server/ruleBacktest.ts).
+      // This route used to push only the FIRST condition into a SQL count and
+      // divide by the threshold, so it disagreed with the UI's backtest of the
+      // same rule.
+      const result = await backtestCorrelationRule(tenantId, req.params.id, backtestDays(req.body?.days));
+      if (!result) return res.status(404).json({ error: "Rule not found" });
+      res.json(result);
     } catch (error: any) { routeLog.error(`Backtest error: ${error?.message ?? String(error)}`, { stack: error?.stack }); return res.status(500).json({ error: "Backtest failed" }); }
   });
 
@@ -23724,9 +23721,21 @@ ${briefCtx}
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
         return res.status(404).json({ error: "Alert not found" });
       }
-      const { isFalsePositive, reason } = req.body;
-      await db.execute(sql`UPDATE alerts SET metadata = jsonb_set(COALESCE(metadata, '{}' ::jsonb), '{feedback}', ${JSON.stringify({ isFalsePositive, reason, submittedAt: new Date(), submittedBy: (req as any).user?.email })}::jsonb) WHERE id = ${req.params.id} AND tenant_id = ${tenantId}`);
-      res.json({ success: true });
+      const { isFalsePositive, reason } = req.body ?? {};
+      if (typeof isFalsePositive !== "boolean") {
+        return res.status(400).json({ error: "isFalsePositive (boolean) is required" });
+      }
+      // Shared with /api/siem/alerts/:id/feedback (server/alertFeedback.ts). This
+      // route used to write metadata.feedback only, so the alert stayed open and
+      // the rule's FP counter never moved.
+      const r = await recordAlertFeedback({
+        tenantId, alertId: req.params.id, isFalsePositive,
+        reason: typeof reason === "string" ? reason : null,
+        userId: req.user?.id ?? req.user?.claims?.sub ?? null,
+        userEmail: req.user?.email ?? req.user?.claims?.email ?? null,
+      });
+      if (!r.found) return res.status(404).json({ error: "Alert not found" });
+      res.json({ success: true, status: r.status, isFalsePositive });
     } catch (error: any) {
       routeLog.error(`POST /api/alerts/:id/feedback failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to record feedback" });
@@ -23740,13 +23749,10 @@ ${briefCtx}
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
         return res.status(404).json({ error: "Rule not found" });
       }
-      const [aS, fS] = await Promise.all([
-        db.execute(sql`SELECT COUNT(*) as total, MAX(created_at) as last_fired, COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours') as last_24h, COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days') as last_7d FROM alerts WHERE tenant_id = ${tenantId} AND correlation_rule_id = ${req.params.id}`),
-        db.execute(sql`SELECT COUNT(*) FILTER (WHERE (metadata->'feedback'->>'isFalsePositive')::boolean = true) as fp_count, COUNT(*) FILTER (WHERE metadata->'feedback' IS NOT NULL) as feedback_count FROM alerts WHERE tenant_id = ${tenantId} AND correlation_rule_id = ${req.params.id}`),
-      ]);
-      const a3 = aS.rows[0] as any; const f3 = fS.rows[0] as any;
-      const tot3 = parseInt(a3?.total ?? 0); const fp3 = parseInt(f3?.fp_count ?? 0); const fb3 = parseInt(f3?.feedback_count ?? 0);
-      res.json({ ruleId: req.params.id, totalAlerts: tot3, last24h: parseInt(a3?.last_24h ?? 0), last7d: parseInt(a3?.last_7d ?? 0), lastFired: a3?.last_fired, falsePositives: fp3, truePositives: fb3 - fp3, fpRate: fb3 > 0 ? parseFloat((fp3/fb3).toFixed(3)) : null });
+      // Shared with /api/siem/correlation-rules/:id/stats (server/alertFeedback.ts).
+      const stats = await correlationRuleStats(tenantId, req.params.id);
+      if (!stats) return res.status(404).json({ error: "Rule not found" });
+      res.json(stats);
     } catch (error: any) {
       routeLog.error(`GET /api/correlation-rules/:id/stats failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to get rule stats" });
@@ -23790,6 +23796,18 @@ ${briefCtx}
   });
 
   // POST /api/scheduled-reports — create a new schedule
+  // The scheduled-report run attaches the full executive PDF to the mail. An
+  // analyst-chosen recipient list was checked for SYNTAX only, which left an
+  // exfiltration channel to any mailbox. Analysts may address the tenant's own
+  // users; sending outside that set takes an admin (on the effective role).
+  async function recipientsOutsideTenant(req: any, tenantId: string, list: string[]): Promise<string[]> {
+    if (roleAtLeast(effectiveRoleFor(req), "admin")) return [];
+    if (list.length === 0) return [];
+    const rows: any = await db.execute(sql`SELECT lower(email) AS email FROM users WHERE tenant_id = ${tenantId} AND email IS NOT NULL`);
+    const members = new Set(((rows.rows ?? rows) as any[]).map((r) => String(r.email)));
+    return list.filter((r) => !members.has(String(r).toLowerCase()));
+  }
+
   app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -23814,6 +23832,10 @@ ${briefCtx}
       const recipCheck = validateReportRecipients(recipients);
       if (!recipCheck.ok) return res.status(400).json({ error: recipCheck.error });
       const recipientList = recipCheck.recipients!;
+      const outside = await recipientsOutsideTenant(req, tenantId, recipientList);
+      if (outside.length > 0) {
+        return res.status(403).json({ error: `Only an admin may send reports outside the tenant's own users (${outside.slice(0, 3).join(", ")}${outside.length > 3 ? ", …" : ""})` });
+      }
       const recipientPg = `{${recipientList.map(r => `"${r}"`).join(',')}}`;
       const result = await db.execute(
         sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
@@ -23877,6 +23899,10 @@ ${briefCtx}
       if (recipients !== undefined) {
         const recipCheck = validateReportRecipients(recipients);
         if (!recipCheck.ok) return res.status(400).json({ error: recipCheck.error });
+        const outside = await recipientsOutsideTenant(req, tenantId, recipCheck.recipients!);
+        if (outside.length > 0) {
+          return res.status(403).json({ error: `Only an admin may send reports outside the tenant's own users (${outside.slice(0, 3).join(", ")}${outside.length > 3 ? ", …" : ""})` });
+        }
         recipientPg = `{${recipCheck.recipients!.map(r => `"${r}"`).join(',')}}`;
       }
       const result = await db.execute(

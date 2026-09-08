@@ -40,6 +40,7 @@ import { sql } from "drizzle-orm";
 import { offenses } from "@shared/schema";
 import { offenseCreationAllowed } from "./offenseStormBreaker";
 import { createChildLogger } from "./logger";
+import { invalidateOffenseListCache } from "./cacheService";
 
 const slog = createChildLogger("title-stitch");
 
@@ -123,6 +124,7 @@ export async function findOrCreateOffenseByTitle(
       // Storm backstop: only the INSERT of a NEW offense is gated.
       if (!offenseCreationAllowed(tenantId, opts?.breakerSource ?? String((row as any).source ?? "unknown"))) return null;
       const [inserted] = await tx.insert(offenses).values(row as any).returning();
+      invalidateOffenseListCache(tenantId);
       return inserted ? { id: inserted.id as string, created: true } : null;
     });
   } catch (e: any) {

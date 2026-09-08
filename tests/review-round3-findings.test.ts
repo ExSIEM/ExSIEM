@@ -167,7 +167,7 @@ async function main() {
       "relative, traversing, /tmp, /etc and / base paths are refused");
     ok((routes.match(/localStoragePathProblem\(basePath\)/g) ?? []).length === 3, "all three basePath write sites validate it");
     const te = strip(read("server/storageTieringEngine.ts")); const ls = strip(read("server/logStorageService.ts"));
-    ok((te.match(/mode: 0o700/g) ?? []).length >= 2 && (te.match(/mode: 0o600/g) ?? []).length >= 2 && (ls.match(/mode: 0o700/g) ?? []).length === 2 && (ls.match(/mode: 0o600/g) ?? []).length === 2,
+    ok((te.match(/mode: 0o700/g) ?? []).length >= 2 && /fs\.open\(tmp, "wx", 0o600\)/.test(te) && (te.match(/await writeLocalVerified\(fullPath, /g) ?? []).length === 2 && (ls.match(/mode: 0o700/g) ?? []).length === 2 && (ls.match(/mode: 0o600/g) ?? []).length === 2,
       "cold-tier exports are written 0700/0600 on every local path");
   }
 

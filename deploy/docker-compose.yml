@@ -49,6 +49,12 @@ services:
       - FIELD_ENCRYPTION_KEY=${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY in .env (openssl rand -base64 32)}
       - PORT=5000
       - HOST=0.0.0.0
+      # First-run settings this block must pass through explicitly (no env_file):
+      # a value set in deploy/.env was otherwise silently ignored.
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - BACKUP_DIR=${BACKUP_DIR:-/var/lib/exsiem/backups}
+      - TRUSTED_PROXY_HOPS=${TRUSTED_PROXY_HOPS:-0}
+      - EXSIEM_COLD_MASTER_KEY=${EXSIEM_COLD_MASTER_KEY:-}
       # ClickHouse cold/warm tier for high-volume raw log storage + analytics
       # (500k+ EPS). The app auto-creates its schema on boot and falls back to
       # Postgres for all tiers if CLICKHOUSE_URL is unset.

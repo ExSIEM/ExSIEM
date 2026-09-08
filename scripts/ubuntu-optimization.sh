@@ -155,17 +155,23 @@ optimize_performance() {
     print_info "Optimizing system performance..."
 
     # Increase file descriptor limits
-    cat >> /etc/security/limits.conf << 'EOF'
+    # Idempotent (every run used to stack another block), and the ExSIEM service
+    # user only: a wildcard `hard nproc 4096` capped every other account on the host.
+    if ! grep -q '^# ExSIEM optimizations' /etc/security/limits.conf 2>/dev/null; then
+        cat >> /etc/security/limits.conf << 'LIMITS'
 
 # ExSIEM optimizations
-* soft nofile 65536
-* hard nofile 65536
-* soft nproc 4096
-* hard nproc 4096
-EOF
+exsiem soft nofile 65536
+exsiem hard nofile 65536
+exsiem soft nproc 65536
+exsiem hard nproc 65536
+LIMITS
+    fi
 
     # Optimize network settings
-    cat > /etc/sysctl.d/99-exsiem.conf << 'EOF'
+    # 98-, not 99-: install.sh owns /etc/sysctl.d/99-exsiem.conf with larger
+    # values; two scripts writing the same file meant whichever ran last won.
+    cat > /etc/sysctl.d/98-exsiem-optimization.conf << 'EOF'
 # Network performance optimizations
 net.core.somaxconn = 32768
 net.core.netdev_max_backlog = 5000
@@ -337,7 +343,10 @@ create_mssp_structure() {
 
     # Set appropriate permissions
     chown -R exsiem:exsiem /opt/exsiem /var/log/exsiem /home/exsiem
-    chmod -R 755 /opt/exsiem
+    # NOT -R 755: that made .env, .pgpass, tls-staging and the cluster node key
+    # world-readable (DATABASE_URL, SESSION_SECRET, FIELD_ENCRYPTION_KEY, ...).
+    chmod 750 /opt/exsiem
+    for _secret in /opt/exsiem/.env /opt/exsiem/.pgpass; do [[ -f "$_secret" ]] && chmod 600 "$_secret"; done
     chmod -R 750 /var/log/exsiem
 
     print_success "MSSP directory structure created"

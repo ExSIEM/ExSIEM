@@ -720,7 +720,7 @@ export default function Cases() {
   const totalCases = casesResult?.total ?? 0;
   const totalCasePages = Math.max(1, Math.ceil(totalCases / CASES_PAGE_SIZE));
 
-  const { data: stats } = useQuery<CaseStats>({
+  const { data: stats, isError: statsError } = useQuery<CaseStats>({
     queryKey: ["/api/cases/stats/summary"],
     queryFn: () => apiJson<CaseStats>("/api/cases/stats/summary"),
     refetchInterval: 30000,
@@ -783,7 +783,7 @@ export default function Cases() {
                 <FolderOpen className="h-8 w-8 text-blue-500" />
                 <div>
                   <p className="text-xs text-muted-foreground">Total Cases</p>
-                  <p className="text-2xl font-bold">{stats?.total ?? 0}</p>
+                  <p className="text-2xl font-bold">{statsError && !stats ? "—" : (stats?.total ?? 0)}</p>
                 </div>
               </CardContent>
             </Card>
@@ -792,7 +792,7 @@ export default function Cases() {
                 <AlertTriangle className="h-8 w-8 text-blue-400" />
                 <div>
                   <p className="text-xs text-muted-foreground">Open</p>
-                  <p className="text-2xl font-bold">{stats?.byStatus?.open ?? 0}</p>
+                  <p className="text-2xl font-bold">{statsError && !stats ? "—" : (stats?.byStatus?.open ?? 0)}</p>
                 </div>
               </CardContent>
             </Card>
@@ -801,7 +801,7 @@ export default function Cases() {
                 <Loader2 className="h-8 w-8 text-purple-500" />
                 <div>
                   <p className="text-xs text-muted-foreground">In Progress</p>
-                  <p className="text-2xl font-bold">{stats?.byStatus?.in_progress ?? 0}</p>
+                  <p className="text-2xl font-bold">{statsError && !stats ? "—" : (stats?.byStatus?.in_progress ?? 0)}</p>
                 </div>
               </CardContent>
             </Card>
@@ -810,7 +810,7 @@ export default function Cases() {
                 <Clock className="h-8 w-8 text-red-500" />
                 <div>
                   <p className="text-xs text-muted-foreground">SLA Breached</p>
-                  <p className="text-2xl font-bold text-red-600">{stats?.slaBreached ?? 0}</p>
+                  <p className="text-2xl font-bold text-red-600">{statsError && !stats ? "—" : (stats?.slaBreached ?? 0)}</p>
                 </div>
               </CardContent>
             </Card>

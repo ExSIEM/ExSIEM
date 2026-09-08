@@ -37,6 +37,17 @@ type Config struct {
 	// chain, so tenant custom parsers apply on this lane too. Set to "" to
 	// disable (CUSTOM_PARSERS_TOPIC=off also disables).
 	CustomParsersTopic string
+	// Transport security for the Kafka lane — the same env names the Node
+	// client honours (KAFKA_SSL, KAFKA_SASL_USERNAME/PASSWORD/MECHANISM). With
+	// none set both readers and the producer are plaintext and unauthenticated.
+	KafkaSSL           bool
+	KafkaSASLMechanism string
+	KafkaSASLUser      string
+	KafkaSASLPassword  string
+	// KafkaStartOffset is where a consumer group with NO committed offset starts:
+	// "earliest" (default — a first deploy or an expired group processes the
+	// backlog) or "latest" (skip it, the pre-round-five behaviour).
+	KafkaStartOffset string
 }
 
 func Load() *Config {
@@ -67,22 +78,27 @@ func Load() *Config {
 	aiSampleRate, _ := strconv.ParseFloat(getEnvDefault("AI_SAMPLE_RATE", "0.05"), 64)
 
 	return &Config{
-		KafkaBrokers:   strings.Split(brokers, ","),
-		KafkaGroupID:   getEnvDefault("KAFKA_GROUP_ID", "exsiem-processor"),
-		ClickHouseURL:  getEnvDefault("CLICKHOUSE_URL", "clickhouse://localhost:9000"),
-		ClickHouseUser: getEnvDefault("CLICKHOUSE_USER", "default"),
-		ClickHousePass: getEnvDefault("CLICKHOUSE_PASSWORD", ""),
-		ClickHouseDB:   getEnvDefault("CLICKHOUSE_DB", "exsiem"),
-		OllamaURL:      getEnvDefault("OLLAMA_BASE_URL", "http://localhost:11434"),
-		OllamaModel:    getEnvDefault("OLLAMA_CLASSIFIER_MODEL", "llama3.2:3b"),
-		WorkerCount:    workerCount,
-		BatchSize:      batchSize,
-		BatchFlushMs:   batchFlushMs,
-		Flushers:       flushers,
-		AIBatchSize:    aiBatchSize,
-		AISampleRate:   aiSampleRate,
-		LogLevel:       getEnvDefault("LOG_LEVEL", "info"),
-		PuntTopic:      os.Getenv("PUNT_TOPIC"),
+		KafkaBrokers:       strings.Split(brokers, ","),
+		KafkaGroupID:       getEnvDefault("KAFKA_GROUP_ID", "exsiem-processor"),
+		ClickHouseURL:      getEnvDefault("CLICKHOUSE_URL", "clickhouse://localhost:9000"),
+		ClickHouseUser:     getEnvDefault("CLICKHOUSE_USER", "default"),
+		ClickHousePass:     getEnvDefault("CLICKHOUSE_PASSWORD", ""),
+		ClickHouseDB:       getEnvDefault("CLICKHOUSE_DB", "exsiem"),
+		OllamaURL:          getEnvDefault("OLLAMA_BASE_URL", "http://localhost:11434"),
+		OllamaModel:        getEnvDefault("OLLAMA_CLASSIFIER_MODEL", "llama3.2:3b"),
+		WorkerCount:        workerCount,
+		BatchSize:          batchSize,
+		BatchFlushMs:       batchFlushMs,
+		Flushers:           flushers,
+		AIBatchSize:        aiBatchSize,
+		AISampleRate:       aiSampleRate,
+		LogLevel:           getEnvDefault("LOG_LEVEL", "info"),
+		PuntTopic:          os.Getenv("PUNT_TOPIC"),
+		KafkaSSL:           strings.EqualFold(os.Getenv("KAFKA_SSL"), "true"),
+		KafkaSASLMechanism: strings.ToLower(getEnvDefault("KAFKA_SASL_MECHANISM", "scram-sha-256")),
+		KafkaSASLUser:      os.Getenv("KAFKA_SASL_USERNAME"),
+		KafkaSASLPassword:  os.Getenv("KAFKA_SASL_PASSWORD"),
+		KafkaStartOffset:   strings.ToLower(getEnvDefault("KAFKA_START_OFFSET", "earliest")),
 		CustomParsersTopic: func() string {
 			t := getEnvDefault("CUSTOM_PARSERS_TOPIC", "exsiem.custom-parsers")
 			if strings.EqualFold(t, "off") {
