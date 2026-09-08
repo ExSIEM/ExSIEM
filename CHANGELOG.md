@@ -3,6 +3,42 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1257.0] - 2026-09-08
+
+### Fixed
+
+- **File logs were not recognised once syslog-framed.** An Apache `error_log`, a Postgres csvlog, an Exchange message-tracking CSV, a containerd logfmt line and an exim mainlog all reach a SIEM wrapped by rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's 565 file-shaped records stopped being recognised that way and fell through to the generic parser — not an exotic transport, but the ordinary way file logs are shipped. If nothing claims a line and it carries a frame, the parse is now retried on the unframed body and accepted only if a real vendor parser claims it: purely additive, and the original line is still what gets stored as `rawLine`.
+- **An amavis virus quarantine was filed as an Exchange message-trace row.** The message-trace guard reduced to "has an `@`, six commas and a Deliver/Fail-ish word", which `{DiscardedInbound,Quarantined}` plus two addresses satisfies. A real trace row always carries a Received timestamp column; that is now required.
+
+The four records still affected are not losses — each parses via a sibling parser of the same product.
+
+## [2.1256.0] - 2026-09-08
+
+### Fixed
+
+- **The AnyConnect guard claimed every ASA syslog message.** `%ASA-6-611102` is a plain AAA authentication failure with no VPN in it, and `%ASA-5-111008` is someone running `write mem`; both matched. AnyConnect and WebVPN messages are a specific set of IDs — 113xxx, 716xxx, 722xxx — which are now named instead of the whole appliance. 17 corpus records belonging to other Cisco parsers matched here against 0 of its own.
+
+### Changed
+
+- **The canonical-slot ratchet drops from 7 to 0.** Its seven tolerated gaps had already been adjudicated in the gate's own header — a placeholder username, an `http.hostname` that is really a Host header, a threat-actor name, and guard-derived fixtures whose values are `"x"`/`"v1"`. Those judgements are now encoded structurally rather than left to a numeric allowance, which matters because a ceiling of 7 tolerates seven *new* real gaps appearing as old ones are fixed. Verified by injecting a genuine gap and watching the gate fail on it.
+
+Two sweeps returned nothing and are recorded rather than acted on: every parser regex was checked for the empty-alternative defect found last round (the MikroTik one was unique), and 3681 sites that take the first key *present* rather than the first key *valid* were measured but left alone — no corpus record demonstrates the failure on a real vendor payload.
+
+## [2.1255.0] - 2026-09-08
+
+### Fixed
+
+- **Automated response playbooks were bound to alert titles that no longer exist.** A playbook starts itself when an alert's title matches one of the names it lists. Detection rules have been renamed steadily across releases and the playbooks were never updated, so 59 of 88 bindings matched nothing. Four playbooks had no working binding at all and could never start: Phishing Email Response, Account Takeover Response, Impossible Travel Response, and the IOC Campaign Sweep hunt. Only two of the twenty-four were fully wired.
+
+  This fails more quietly than a broken detection rule. The rule still fires, the alert still appears on the dashboard, and nothing indicates that the isolation, password reset or mail quarantine that should have followed never ran.
+
+  All 88 bindings now resolve and all 24 playbooks are fully wired. Most point at a distinctive fragment of the title rather than one exact string — "Impossible Travel" covers all three impossible-travel alerts, "Malicious Email Attachment" covers both the blocked and the executed variants — which is also what keeps them working through the next rename.
+
+### Notes
+
+- A check now fails the build if any playbook names a title nothing produces, or if a playbook is left with no working trigger. It also pins the matching behaviour the check depends on, so a change to how playbooks are matched cannot silently invalidate it.
+- Detection efficacy 1,206 of 1,206 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 over 1,099 detections. 702 rules proven against real vendor lines, none noisy.
+
 ## [2.1253.0] - 2026-09-07
 
 ### Fixed

@@ -47,6 +47,7 @@ import { parseClarotyDragosSyslog } from "../server/parsers/pack17-batch-15-json
 import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall";
 import { parseVPCFlowLog, parseIptables, parseAuditd } from "../server/parsers/pack01-cef";
 import { parseMikrotik } from "../server/parsers/pack03-apache-tomcat";
+import { parseCiscoAnyConnectB228Syslog } from "../server/parsers/pack20-batch-228-extended-vpn-remote-access-cisco-a";
 import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose } from "../server/parsers/common";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -4302,7 +4303,13 @@ const covered = new Set<string>();
     const arr = Array.isArray(j) ? j : (j.cases || j.lines || []);
     for (const c of arr) {
       const l = typeof c === "string" ? c : c?.line;
-      if (typeof l === "string" && l.trim().startsWith("{")) corpus.push(l);
+      if (typeof l !== "string" || !l.trim().startsWith("{")) continue;
+      // Guard-derived fixtures fill every string field with "x"/"v1" and then
+      // append one realistic value, so they manufacture a "gap" out of a
+      // parser correctly preferring its primary key. Every other sweep in this
+      // file already skips them; this one counted them.
+      if (/"v1"|=v1\b|X1"|:\s*"x"/.test(l) || /^gen-/.test(String((c as any)?.label ?? ""))) continue;
+      corpus.push(l);
     }
   }
   const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)$/;
@@ -4318,8 +4325,12 @@ const covered = new Set<string>();
     // New Relic actually complied, and every alert from it answered "who
     // triggered this" with the company. A product that means a person spells it
     // user / username / login / principal / actor / upn, all of which remain.
+    // A vendor placeholder is not a principal — `username: "N/A"` is the record
+    // saying it does not know, and a parser that declines it is right. Same
+    // vocabulary normalizeAction already refuses to file as a verdict.
     { slot: "user", key: /^(user|username|user_?name|userPrincipalName|upn|actor|login|principal)$/i,
-      usable: (v) => typeof v === "string" && v.length > 1 && v.length < 128 && !GUIDISH.test(v) },
+      usable: (v) => typeof v === "string" && v.length > 1 && v.length < 128 && !GUIDISH.test(v)
+        && !/^(?:n\/?a|unknown|unspecified|none|null|nil|-{1,3}|\?+)$/i.test(v.trim()) },
     { slot: "port", key: /^(dst_?port|dest_?port|destination_?port|server_?port|dport)$/i,
       usable: (v) => (typeof v === "number" || /^\d+$/.test(String(v))) && Number(v) > 0 && Number(v) <= 65535 },
     { slot: "hostname", key: /^(hostname|host_?name|computer|computer_?name|device_?name|machine_?name|endpoint_?hostname)$/i,
@@ -4350,6 +4361,17 @@ const covered = new Set<string>();
       for (const [p, v] of flat) {
         const leaf = p.split(".").pop() || "";
         if (!s.key.test(leaf) || !s.usable(v)) continue;
+        // `http.hostname` is the HOST HEADER — the site that was requested —
+        // not the machine that emitted the record. Suricata carries both and
+        // is right to keep them apart; the leaf name alone cannot tell.
+        if (s.slot === "hostname" && /^(?:http|https|request|url|uri|tls|dns)\./i.test(p)) continue;
+        // `actor` on a THREAT-INTEL record names a botnet or campaign, not a
+        // principal: GreyNoise's `actor: "Mirai"` is the family attributed to a
+        // scanning IP. That parser already files it as `fields.threat_actor`,
+        // which is where it belongs — filing "Mirai" as a user would be the
+        // same type confusion as the tenant-name-as-principal fixed earlier.
+        if (s.slot === "user" && leaf.toLowerCase() === "actor"
+            && (r as any)?.fields?.threat_actor !== undefined) continue;
         candidates++;
         const got = (r as any)[s.slot];
         if (got !== undefined && got !== null && String(got) !== "") break;
@@ -4376,7 +4398,7 @@ const covered = new Set<string>();
   }
   ok(candidates > 300,
     `3au: the sweep found slot candidates to check (${candidates}) — a sweep over nothing passes vacuously`);
-  const SLOT_GAP_CEILING = 7;   // may only shrink; see the adjudication above
+  const SLOT_GAP_CEILING = 0;   // may only shrink; see the adjudication above
   ok(gaps.length <= SLOT_GAP_CEILING,
     `3au: parsers leaving a canonical slot empty ${gaps.length} <= ceiling ${SLOT_GAP_CEILING} ` +
     `(new: ${gaps.slice(0, 4).join(", ")})`);
@@ -4687,7 +4709,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 437;    // may only grow
+  const FIXED_FLOOR = 442;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -10954,6 +10976,88 @@ const covered = new Set<string>();
     ok(offenders.length === 0,
       `3ea: no tightened guard claims more foreign records than its own (${offenders.join(", ")})`);
   }
+
+  // A fourth of the same shape, one tier down. `line.includes("ASA-")` claimed
+  // EVERY ASA syslog message, and AnyConnect is one function of an ASA among
+  // many — %ASA-6-611102 is a plain AAA authentication failure with no VPN in
+  // it. AnyConnect/WebVPN messages are a specific set of IDs: 113xxx (AAA for
+  // tunnel groups), 716xxx (WebVPN session), 722xxx (SVC tunnel).
+  const asa = (l: string) => parseCiscoAnyConnectB228Syslog(l);
+  ok(asa("<166>Aug 23 2026 10:30:00 fw-01 : %ASA-6-611102: User authentication failed: "
+      + "IP address: 203.0.113.5, Uname: jdoe") === null,
+    `3ea: a plain ASA auth message is not an AnyConnect record`);
+  ok(asa("<166>Aug 23 2026 10:30:00 fw-01 : %ASA-5-111008: User 'admin' executed the "
+      + "'write mem' command") === null,
+    `3ea: …nor is an ASA config message`);
+  for (const [name, line] of [
+    ["SVC 722051", "<164>Aug 23 2026 10:31:00 fw-01 : %ASA-4-722051: Group <SSL> User <jdoe> "
+      + "IP <203.0.113.5> IPv4 Address <10.10.1.5> assigned to session"],
+    ["WebVPN 716002", "<166>Aug 23 2026 10:32:00 fw-01 : %ASA-6-716002: Group <SSL> User <jdoe> "
+      + "IP <203.0.113.5> WebVPN session terminated"],
+    ["AAA 113012", "<166>Aug 23 2026 10:33:00 fw-01 : %ASA-6-113012: AAA user authentication "
+      + "Successful : local database : user = jdoe"],
+    ["named", "Aug 23 10:34:00 fw-01 anyconnect: session established user=jdoe src=203.0.113.5"],
+  ] as Array<[string, string]>) {
+    ok(asa(line) !== null, `3ea: …while a real AnyConnect ${name} record still parses`);
+  }
+}
+
+// ── 3eb. The same event, shipped by syslog ──────────────────────────────────
+// The inverse of every guard fix so far: a guard that is too NARROW misses real
+// records. A FILE-based log — an Apache error_log, a Postgres csvlog, an
+// Exchange message-tracking CSV, a containerd logfmt line — reaches a SIEM
+// wrapped by rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's
+// 565 file-shaped records stopped being recognised once framed that way. That
+// is not an exotic transport; it is the ordinary way file logs are shipped, so
+// the parser silently did not cover that deployment.
+{
+  const frame = (l: string) => `<134>Sep  8 14:22:31 relay-01 forwarder: ${l}`;
+  const cases: Array<[string, string]> = [
+    ["apache error_log",
+     "[Wed Oct 11 14:32:52.123456 2023] [core:error] [pid 35708:tid 4328] [client 198.51.100.7:52310] "
+     + "AH00124: Request exceeded the limit of 10 internal redirects"],
+    ["postgres csvlog",
+     '2026-08-23 10:23:44.555 UTC,"app_rw","acmedb",44231,"10.4.9.5:52344",68a1b2c3.acd7,3,"authentication",'
+     + '2026-08-23 10:23:44 UTC,5/12,0,FATAL,28P01,"password authentication failed for user ""app_rw""",,,,,,,,,""'],
+    ["containerd logfmt",
+     'time="2026-08-08T14:22:31.847382919Z" level=error msg="Failed to pull image" '
+     + 'image="registry.internal/payments/api:1.24.3" error="unauthorized"'],
+    ["exim mainlog",
+     "2026-08-10 14:22:31 1sK9f3-0008e7-Ac <= billing@vendor-invoices.example "
+     + "H=mail99.vendor-invoices.example [203.0.113.99] P=esmtps S=812048"],
+  ];
+  for (const [name, line] of cases) {
+    const bare: any = parseLogLine(line);
+    const framed: any = parseLogLine(frame(line));
+    ok(!/^(?:raw|kv-generic|kv|json|unknown)$/i.test(String(bare?.parserUsed)),
+      `3eb: ${name} — the bare line is claimed by a vendor parser (got ${bare?.parserUsed})`);
+    ok(String(framed?.parserUsed) === String(bare?.parserUsed),
+      `3eb: ${name} — …and so is the syslog-framed one ` +
+      `(bare=${bare?.parserUsed} framed=${framed?.parserUsed})`);
+    // What was received must remain what is stored.
+    ok(String(framed?.rawLine) === frame(line),
+      `3eb: ${name} — …with the original line kept as rawLine`);
+  }
+
+  // The retry is accepted only when it reaches a REAL vendor parser, so a line
+  // that is genuinely nothing but syslog stays syslog rather than being forced
+  // into some vendor's shape.
+  const plain: any = parseLogLine("<134>Sep  8 14:22:31 relay-01 sshd[42]: Server listening on 0.0.0.0 port 22.");
+  ok(plain?.parserUsed !== undefined && plain?.parserUsed !== "raw",
+    `3eb: an ordinary syslog line still parses (got ${plain?.parserUsed})`);
+
+  // An amavis virus quarantine was filed as an Exchange message-trace row once a
+  // syslog sub-dispatch handed over the message BODY: by then there is no frame
+  // left to decline, and "has an @, six commas and a Deliver/Fail-ish word" is
+  // satisfied by "{DiscardedInbound,Quarantined}" plus two addresses. A real
+  // trace row always carries a Received timestamp column; that is now required.
+  const amavis: any = parseLogLine(frame(
+    "Aug 10 14:22:31 mx-01 amavis[48213]: (48213-01) Blocked INFECTED (Trojan.GenericKD.9f3c1b2d) "
+    + "{DiscardedInbound,Quarantined}, [203.0.113.99]:51820 [203.0.113.99] "
+    + "<billing@vendor-invoices.example> -> <amcguire@acme.example>, quarantine: virus-9f3c1b2d, "
+    + "Message-ID: <9f3c1b2d@vendor-invoices.example>, mail_id: 9f3c1b2d, Hits: -, size: 812048, 412 ms"));
+  ok(amavis?.parserUsed === "amavis",
+    `3eb: an amavis quarantine is not an Exchange message-trace row (got ${amavis?.parserUsed})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

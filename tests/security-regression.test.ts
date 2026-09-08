@@ -19223,6 +19223,68 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 868. A playbook bound to an alert title nothing produces never runs ────
+{
+  // The SOAR playbooks auto-trigger by matching `conditions.ruleNames` against
+  // the ALERT TITLE — soarEngine does `entityTitleLc.includes(nl)`, a substring
+  // test, or an exact rule-id match. Rules get renamed over releases; the
+  // playbooks did not follow. Fifty-nine of eighty-eight bindings matched no
+  // shipped alert title, and FOUR playbooks — phishing response, account
+  // takeover, impossible travel, and the IOC campaign sweep — had no working
+  // binding at all, so they could never auto-trigger under any circumstances.
+  //
+  // This is worse than a dead detection rule. A dead rule shows up as a gap in
+  // the ledger; a dead binding leaves the rule firing normally while the
+  // containment that is supposed to follow it silently never happens.
+  //
+  // ASKED THE WAY THE ENGINE ASKS IT, and the first version of this check did
+  // not. It compared bindings against rule NAMES and reported 83 failures — but
+  // the engine reads titles, and a rule's name and its alertTitle are different
+  // strings. Compare the wrong field and you invent 24 defects that are not
+  // there. Substring, case-insensitive, against alertTitle: that is the test.
+  const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const titles: string[] = [];
+  for (const f of files) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    for (const m of src.matchAll(/alertTitle: "((?:[^"\\]|\\.)*)"/g)) {
+      titles.push((JSON.parse('"' + m[1] + '"') as string).toLowerCase());
+    }
+  }
+  ok(titles.length > 1000, `868: the shipped alert titles were actually read  [${titles.length}]`);
+  // The engine's own matcher, quoted rather than paraphrased.
+  const engine = read("server/soarEngine.ts");
+  ok(/entityTitleLc\.includes\(nl\)/.test(engine),
+    "868: …and the engine still matches ruleNames against the alert title as a substring, which is what this gate assumes");
+
+  const pbSrc = read("server/outOfBoxPlaybooks.ts");
+  const dead: string[] = [];
+  const zero: string[] = [];
+  let bindings = 0;
+  for (const m of pbSrc.matchAll(/name:\s*"((?:[^"\\]|\\.)*)"/g)) {
+    const at = m.index!;
+    const nxt = pbSrc.indexOf("\n  {", at);
+    const blk = pbSrc.slice(at, nxt < 0 ? pbSrc.length : nxt);
+    const rn = /ruleNames:\s*\[([^\]]*)\]/.exec(blk);
+    if (!rn) continue;
+    const names = [...rn[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => JSON.parse('"' + x[1] + '"') as string);
+    if (!names.length) continue;
+    bindings += names.length;
+    const live = names.filter((n) => titles.some((t) => t.includes(n.toLowerCase())));
+    for (const n of names) if (!live.includes(n)) dead.push(`${JSON.parse('"' + m[1] + '"')} → "${n}"`);
+    if (live.length === 0) zero.push(JSON.parse('"' + m[1] + '"') as string);
+  }
+  ok(bindings > 50, `868: the playbook bindings were actually read  [${bindings}]`);
+  // A playbook with NO working binding is the severe case: the whole response is
+  // unreachable, not just one of its triggers.
+  ok(zero.length === 0,
+    `868: every playbook has at least one binding that can match a shipped alert  [${zero.join("; ") || "all wired"}]`);
+  ok(dead.length === 0,
+    `868: …and no binding names a title nothing produces, which would silently never fire  [${dead.slice(0, 6).join("; ") || "none"}]`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
