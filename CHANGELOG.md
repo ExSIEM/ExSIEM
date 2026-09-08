@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1256.0] - 2026-09-08
+
+### Fixed
+
+- **The AnyConnect guard claimed every ASA syslog message.** `%ASA-6-611102` is a plain AAA authentication failure with no VPN in it, and `%ASA-5-111008` is someone running `write mem`; both matched. AnyConnect and WebVPN messages are a specific set of IDs — 113xxx, 716xxx, 722xxx — which are now named instead of the whole appliance. 17 corpus records belonging to other Cisco parsers matched here against 0 of its own.
+
+### Changed
+
+- **The canonical-slot ratchet drops from 7 to 0.** Its seven tolerated gaps had already been adjudicated in the gate's own header — a placeholder username, an `http.hostname` that is really a Host header, a threat-actor name, and guard-derived fixtures whose values are `"x"`/`"v1"`. Those judgements are now encoded structurally rather than left to a numeric allowance, which matters because a ceiling of 7 tolerates seven *new* real gaps appearing as old ones are fixed. Verified by injecting a genuine gap and watching the gate fail on it.
+
+Two sweeps returned nothing and are recorded rather than acted on: every parser regex was checked for the empty-alternative defect found last round (the MikroTik one was unique), and 3681 sites that take the first key *present* rather than the first key *valid* were measured but left alone — no corpus record demonstrates the failure on a real vendor payload.
+
 ## [2.1255.0] - 2026-09-08
 
 ### Fixed

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1255.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1256.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -188,7 +188,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1255.0):** The automated response playbooks were mostly unwired. They start themselves by matching an alert's title, and detection rules have been renamed steadily over many releases while the playbooks kept the old names — so 59 of 88 triggers matched nothing at all, and four playbooks, including phishing response and account takeover, could never start under any circumstances. This is quieter than a broken detection rule: the rule still fires and the alert still appears, but the containment that is supposed to follow it simply never happens. All 88 triggers now resolve and all 24 playbooks are wired.
+> **Latest (v2.1256.0):** The AnyConnect parser's guard was `line.includes("ASA-")`, so it claimed every ASA syslog message — including a plain AAA failure and a `write mem` command. The canonical-slot ratchet also drops from 7 to 0: its seven tolerated gaps were adjudicated in prose long ago, and are now encoded, so a new one fails immediately.
+
+> **2.1255.0**: The automated response playbooks were mostly unwired. They start themselves by matching an alert's title, and detection rules have been renamed steadily over many releases while the playbooks kept the old names — so 59 of 88 triggers matched nothing at all, and four playbooks, including phishing response and account takeover, could never start under any circumstances. This is quieter than a broken detection rule: the rule still fires and the alert still appears, but the containment that is supposed to follow it simply never happens. All 88 triggers now resolve and all 24 playbooks are wired.
 
 > **2.1253.0**: Correcting the previous release. The pivot audit it introduced reported seventeen rules as unable to fire; it was checking against a partial picture of how logs are processed, and every one of those rules works. Three rules edited on that finding are restored, the audit now checks both processing paths and reports leads rather than failing a build, and test coverage was added for the five vendor formats it was missing. Closing that gap then exposed the real defect underneath: four rules that count repositories, files, hosts and patients could not match a single event from the product they target — including one that demanded a total in the log line, which is the very total the rule itself is there to compute.
 
