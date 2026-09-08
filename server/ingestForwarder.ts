@@ -510,10 +510,22 @@ function flushBufferToSpool(): void {
  * Forward a batch of logs to the manager node.
  * On failure, buffers logs in memory and retries every 30 seconds.
  */
+/** Whether a failed forward is held on disk (INGEST_SPOOL_ENABLED) or only in memory. */
+export function forwardSpoolEnabled(): boolean {
+  return FWD_SPOOL_ENABLED;
+}
+
 export async function forwardLogsToManager(
   logs: any[],
-  tenantId: string
-): Promise<{ forwarded: number; error?: string }> {
+  tenantId: string,
+  // bufferOnFailure=false: the CALLER holds the events (a shipper with an ACK
+  // contract, e.g. Beats, that will replay what we refuse to acknowledge), so a
+  // failed forward must NOT also be buffered here — that would deliver the
+  // batch twice once the buffer drained. Default true for surfaces with no
+  // replay (syslog, HEC, HTTP ingest), where the buffer is the only copy.
+  opts: { bufferOnFailure?: boolean } = {},
+): Promise<{ forwarded: number; error?: string; held?: boolean }> {
+  const bufferOnFailure = opts.bufferOnFailure !== false;
   const managerUrl = getManagerUrl();
   if (!managerUrl) {
     return { forwarded: 0, error: "EXSIEM_MANAGER_URL not configured" };
@@ -526,12 +538,13 @@ export async function forwardLogsToManager(
     // Concat instead of `buf.push(...logs)` — push-spread stack-overflows
     // once logs is in the ~100 k range, which a single forwarded batch
     // absolutely can reach during a write-amplification spike.
+    if (!bufferOnFailure) return { forwarded: 0, error: "not yet registered with manager", held: false };
     const buf = logBufferByTenant.get(tenantId) ?? [];
     // Displaced events spill to the durable spool rather than over the side; only
     // what disk cannot hold is counted as a drop. (This is the not-yet-registered
     // path, i.e. exactly the enrollment outage EX25-001 described.)
     capBuffer(tenantId, buf.concat(logs), "Forward buffer overflow (unregistered)");
-    return { forwarded: 0, error: "not yet registered with manager — buffered" };
+    return { forwarded: 0, error: "not yet registered with manager — buffered", held: true };
   }
 
   try {
@@ -548,6 +561,10 @@ export async function forwardLogsToManager(
     return { forwarded: logs.length };
   } catch (error: any) {
     const message = error?.message ?? "Unknown error";
+    if (!bufferOnFailure) {
+      fwdLog.error(`Failed to forward logs to manager: ${message} — not buffered; the shipper keeps them (ACK refused)`);
+      return { forwarded: 0, error: message, held: false };
+    }
     fwdLog.error(`Failed to forward logs to manager, buffering: ${message}`);
 
     // Buffer logs per-tenant; cap to MAX_BUFFER, spilling the oldest to the
@@ -599,7 +616,7 @@ export async function forwardLogsToManager(
       retryInterval.unref();
     }
 
-    return { forwarded: 0, error: message };
+    return { forwarded: 0, error: message, held: true };
   }
 }
 

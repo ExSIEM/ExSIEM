@@ -78,6 +78,27 @@ export async function isAllowedWebhookUrlSafe(raw: string): Promise<boolean> {
   return isPublicFetchUrlSafe(raw);
 }
 
+/**
+ * Why a NEW webhook/API destination is refused on scheme grounds, or null.
+ *
+ * Slack/Discord/Teams webhook URLs embed their bearer token in the path and
+ * Splunk HEC sends `Authorization: Splunk <token>`, so an `http:` destination
+ * puts the credential on the wire in cleartext. Applied at create/update only —
+ * a destination already stored keeps working (with the send-time warning) so an
+ * upgrade cannot silently mute an existing internal collector. Opt in with
+ * EXSIEM_WEBHOOK_ALLOW_HTTP=true, the precedent set by EXSIEM_EXPORT_ALLOW_HTTP.
+ */
+export function webhookSchemeProblem(raw: string): string | null {
+  let url: URL;
+  try { url = new URL(String(raw)); } catch { return "URL is not valid"; }
+  if (url.protocol === "https:") return null;
+  if (url.protocol === "http:") {
+    if (String(process.env.EXSIEM_WEBHOOK_ALLOW_HTTP ?? "").trim().toLowerCase() === "true") return null;
+    return "destination must use https (an http webhook sends its token in cleartext); set EXSIEM_WEBHOOK_ALLOW_HTTP=true to permit http";
+  }
+  return "URL must be http(s)";
+}
+
 // Block SSRF: reject loopback, private ranges, link-local, and non-http(s) schemes
 export function isAllowedWebhookUrl(raw: string): boolean {
   let url: URL;

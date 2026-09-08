@@ -552,7 +552,12 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
       if (existing) {
         // Merge and update existing chain
         const mergedTactics = [...new Set([...(existing.observedTactics as string[]), ...observedTactics])];
-        const mergedAlertIds = [...new Set([...(existing.alertIds as string[]), ...group.alertIds])];
+        // Newest MAX_CHAIN_ALERT_IDS only: the union was unbounded, and a
+        // persistent scanner added up to 500 ids a day to a jsonb array that
+        // is rewritten every 5-minute cycle and unnested by every other group's
+        // find-existing query. Ids beyond the 24 h alert window are never
+        // needed for matching (fetchRecentAlerts bounds the candidates).
+        const mergedAlertIds = [...new Set([...(existing.alertIds as string[]), ...group.alertIds])].slice(-MAX_CHAIN_ALERT_IDS);
         const mergedSourceIps = [...new Set([...(existing.sourceIps as string[]), ...sourceIps])];
         const mergedTargets = [...new Set([...(existing.targetAssets as string[]), ...targetAssets])];
 
@@ -765,6 +770,10 @@ export async function getAllChainsForTenant(tenantId: string): Promise<AttackCha
 // ── Background Scheduler ──────────────────────────────────────────────────────
 
 const ANALYSIS_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+/** An active chain with no new alert for this long is auto-resolved. */
+const CHAIN_INACTIVITY_DAYS = 14;
+/** Upper bound on alert ids retained per chain (newest kept). */
+const MAX_CHAIN_ALERT_IDS = 2000;
 let analyzerTimer: NodeJS.Timeout | null = null;
 // Guards the self-reschedule against a leader demotion landing mid-cycle: the timer
 // has already fired (so stop()'s clearTimeout is a no-op) and the running cycle would
@@ -822,6 +831,21 @@ export function startAttackChainAnalyzer(): void {
     try {
       // Create the table if it doesn't exist yet
       await ensureAttackChainsTable();
+
+      // Age out chains nothing has touched. Only the manual status route ever
+      // left `active`, so every chain the analyzer opened stayed active (and in
+      // every find-existing scan, and on the UI's first page) forever.
+      try {
+        const aged: any = await db.execute(sql`
+          UPDATE attack_chains SET status = 'resolved', resolved_at = now(), updated_at = now()
+          WHERE status IN ('active', 'monitoring')
+            AND last_activity_at < now() - make_interval(days => ${CHAIN_INACTIVITY_DAYS})
+        `);
+        const n = Number(aged?.rowCount ?? 0);
+        if (n > 0) log.info(`[attack-chain] auto-resolved ${n} chain(s) with no activity for ${CHAIN_INACTIVITY_DAYS} days`);
+      } catch (err: any) {
+        log.warn(`[attack-chain] age-out failed: ${err?.message ?? String(err)}`);
+      }
 
       // Paginate over ALL tenants: a single .limit(100) silently dropped every
       // tenant beyond the cap from attack-chain analysis, so their chain features

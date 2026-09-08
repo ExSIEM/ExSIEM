@@ -525,7 +525,7 @@ router.delete("/custom-parsers/:id", isAuthenticated, requireContentDev, enforce
 // it must not be reachable by every authenticated user (a crafted regex could
 // otherwise stall the event loop). isSafeRegex (see customParserEngine) rejects
 // catastrophic patterns, and lines are length-capped below.
-router.post("/custom-parsers/test", apiLimiter, isAuthenticated, requireContentDev, async (req: Request, res: Response) => {
+router.post("/custom-parsers/test", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { config, sampleLines } = req.body;
     if (!config || !sampleLines || !Array.isArray(sampleLines)) {

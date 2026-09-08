@@ -330,6 +330,10 @@ jobs:
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/review-round3-findings.test.ts
+      - name: Route scope ratchet — every unauthenticated or non-tenant-isolated route is allowlisted with a reason; no duplicate registrations
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/route-scope-ratchet.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)

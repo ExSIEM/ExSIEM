@@ -86,7 +86,7 @@ function rejectGlobalWildcardPermissions(permissions: unknown): string | null {
   return bad ? `permission '${bad}' (grant-all) is not allowed on a custom role — grant specific permissions instead` : null;
 }
 
-router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/roles", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // Role from the DB-backed session only — never the raw IdP claim (a
     // user-influenceable claims.role must not grant RBAC-role creation). Sibling
@@ -400,7 +400,7 @@ router.get("/billing/tenant-count", isAuthenticated, enforceTenantIsolation, asy
   }
 });
 
-router.get("/billing/invoices", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/billing/invoices", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   // ExSIEM is free — return empty invoices
   res.json([]);
 });

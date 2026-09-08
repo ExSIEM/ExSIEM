@@ -3656,6 +3656,11 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
     const periodEnd = validation.data.periodEnd
       ? new Date(validation.data.periodEnd)
       : new Date();
+    // The schema only says "string": an unparseable period reached the run as
+    // Invalid Date and failed inside the generator instead of at the request.
+    if (isNaN(periodStart.getTime()) || isNaN(periodEnd.getTime()) || periodEnd <= periodStart) {
+      return res.status(400).json({ error: "periodStart/periodEnd must be valid dates with periodEnd after periodStart" });
+    }
 
     const run = await createComplianceRun(req.params.id, tenantId, userId, periodStart, periodEnd);
 

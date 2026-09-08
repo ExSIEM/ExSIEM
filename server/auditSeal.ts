@@ -513,6 +513,10 @@ export interface AuditVerification {
   enabled: boolean;
   checkpoints: number;
   eventsVerified: number;
+  /** True when only the newest `maxCheckpoints` were re-derived (see verifyAuditLog). */
+  partial: boolean;
+  /** First checkpoint seq that was re-derived (the one before it is the trusted anchor). */
+  verifiedFromSeq: number | null;
   /** First divergence found, in checkpoint order. Empty when ok. */
   failures: { seq: number; reason: string }[];
   /**
@@ -562,26 +566,62 @@ export interface AuditVerification {
  * whose `format_version` column has been edited therefore verifies exactly as it
  * did before the edit — the column is a hint for the sealer and nothing else.
  */
-export async function verifyAuditLog(): Promise<AuditVerification> {
+/** Checkpoints re-derived by GET /api/admin/audit/verify unless `?full=true`. */
+export const AUDIT_VERIFY_DEFAULT_CHECKPOINTS = 2000;
+
+export async function verifyAuditLog(opts: { maxCheckpoints?: number } = {}): Promise<AuditVerification> {
   const out: AuditVerification = {
     ok: true, enabled: !!SIGN_KEY, checkpoints: 0, eventsVerified: 0,
+    partial: false, verifiedFromSeq: null,
     failures: [], lateArrivals: [], lateArrivalsTruncated: false,
     unprovableLateArrivals: 0,
   };
   if (!SIGN_KEY) return out;
 
-  const cpRes: any = await db.execute(sql`
-    SELECT seq, to_char(from_created_at, ${TS_FMT}) AS from_txt, from_id,
-           to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id,
-           row_count, chain_root, prev_hash, signature, format_version, seal_xid, backdated_count,
-           to_char(oldest_open_xact, ${TS_FMT}) AS oldest_open_xact_txt
-    FROM audit_checkpoints ORDER BY seq ASC
-  `);
-  const checkpoints: any[] = cpRes.rows ?? cpRes;
-  out.checkpoints = checkpoints.length;
+  // Bounded by default. The full pass loads every checkpoint and re-hashes every
+  // row each of them sealed — at one seal per five minutes that is ~100k
+  // checkpoints after a year, run inline in one HTTP request holding a pool
+  // connection for minutes. A window of the newest N still proves everything
+  // that matters about recent history: each checkpoint's signature is
+  // re-checked against its rows, and the chain is anchored on the signature of
+  // the checkpoint just before the window (prev_hash linkage), so the window
+  // cannot be spliced onto a different past. The one thing a window cannot
+  // detect is an edit to a row sealed BEFORE it — run ?full=true for that,
+  // ideally as a scheduled job rather than on a dashboard refresh.
+  const max = Number.isFinite(opts.maxCheckpoints) && (opts.maxCheckpoints as number) > 0
+    ? Math.floor(opts.maxCheckpoints as number) : null;
+  const cpRes: any = max === null
+    ? await db.execute(sql`
+        SELECT seq, to_char(from_created_at, ${TS_FMT}) AS from_txt, from_id,
+               to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id,
+               row_count, chain_root, prev_hash, signature, format_version, seal_xid, backdated_count,
+               to_char(oldest_open_xact, ${TS_FMT}) AS oldest_open_xact_txt
+        FROM audit_checkpoints ORDER BY seq ASC
+      `)
+    : await db.execute(sql`
+        SELECT * FROM (
+          SELECT seq, to_char(from_created_at, ${TS_FMT}) AS from_txt, from_id,
+                 to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id,
+                 row_count, chain_root, prev_hash, signature, format_version, seal_xid, backdated_count,
+                 to_char(oldest_open_xact, ${TS_FMT}) AS oldest_open_xact_txt
+          FROM audit_checkpoints ORDER BY seq DESC LIMIT ${max + 1}
+        ) newest ORDER BY seq ASC
+      `);
+  let checkpoints: any[] = cpRes.rows ?? cpRes;
 
   let expectedPrev = GENESIS;
   let expectedSeq = 1;
+  if (max !== null && checkpoints.length > max) {
+    // The oldest row fetched is the anchor, not part of the window: its
+    // signature is what the first windowed checkpoint's prev_hash must equal.
+    const anchor = checkpoints[0];
+    checkpoints = checkpoints.slice(1);
+    expectedPrev = sha256(String(anchor.signature));
+    expectedSeq = Number(anchor.seq) + 1;
+    out.partial = true;
+  }
+  out.checkpoints = checkpoints.length;
+  out.verifiedFromSeq = checkpoints.length > 0 ? Number(checkpoints[0].seq) : null;
   for (const c of checkpoints) {
     const seq = Number(c.seq);
     const from = String(c.from_txt);

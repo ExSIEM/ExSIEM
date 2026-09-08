@@ -512,7 +512,11 @@ derived from that would be the sealer's own transaction — far too new, turning
 every honest late arrival into a tamper alarm. So when the sealer cannot observe
 backends it records **no bound**, and verification **reports** those rows
 (`unprovableLateArrivals` in `GET /api/admin/audit/verify`) instead of judging
-them. Everything else still verifies exactly as before: modifying a sealed row,
+them. `GET /api/admin/audit/verify` re-derives the newest 2,000 checkpoints by
+default, anchored on the signature of the checkpoint just before that window
+(`partial: true`, `verifiedFromSeq` in the response); `?full=true` re-derives
+the entire history, which on a year-old trail takes minutes and should run as a
+scheduled check rather than from a dashboard. Everything else still verifies exactly as before: modifying a sealed row,
 deleting one, clearing its seal mark, and removing, reordering or forging a
 checkpoint are all detected without this grant. What the grant adds is the
 ability to *convict* a back-dated write rather than merely report it.
@@ -531,6 +535,13 @@ never failed.
 | `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per window per IP |
 | `AUTH_RATE_LIMIT_MAX` | `10` | Max auth attempts per 15-minute window |
 
+Every HTTP rate limit (login, API, AI search, ExQL, upload) is **fleet-wide**:
+the limiters count through the same cluster limiter the offense storm breaker
+and tenant quotas use (workers report to the primary, the fleet total is folded
+back), so "5 login attempts per 15 minutes" means 5 across every worker on the
+host, not 5 × the core count. Windows are aligned to the clock (a limit resets
+at the top of each window) rather than rolling per key.
+
 ---
 
 ## Outbound Integration Targets (SSRF policy)
@@ -543,6 +554,7 @@ exactly one thing.
 |---|---|---|
 | `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | Permit RFC1918 / loopback outbound targets, for an on-prem Splunk, Elasticsearch or webhook receiver. **Cloud metadata addresses stay blocked in both modes** — `169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254` and the rest — and connect-time DNS re-checking stays on, so a public name that rebinds to metadata is still refused at the socket. |
 | `WEBHOOK_ALLOW_PRIVATE` | `false` | Compatibility alias for the same policy. Prefer the name above; either being `true` enables private targets. |
+| `EXSIEM_WEBHOOK_ALLOW_HTTP` | `false` | Permit a **new** notification/integration destination on plain `http:`. Slack/Discord/Teams webhook URLs embed their token in the path and Splunk HEC sends it in a header, so an `http:` destination puts the credential on the wire in cleartext. Applied when a destination is created or edited; destinations stored before this setting existed keep working (with the send-time warning). Same precedent as `EXSIEM_EXPORT_ALLOW_HTTP`. |
 
 The decision is the same at every point of an integration's life: creating it,
 editing it, running its connectivity test, and actually sending or polling. It
@@ -638,6 +650,13 @@ dependency actually answered — a configured-but-unreachable Redis reads
 | `BEATS_MAX_TOTAL_BUFFER_MB` | `512` | Cap on un-parsed frame bytes held across all connections; the connection that crosses it is closed un-acked and replays. |
 | `BEATS_MAX_RAW_PAYLOAD_KB` | `256` | Largest document kept verbatim as `rawPayload`. A larger document keeps its first-class fields (timestamp, host, message, level, category) plus a size marker under `@metadata`; the full tree is dropped. The wire cap on a single frame is 16 MiB, and without this bound a shipper could enqueue multi-megabyte documents faster than the writer drained them until the process ran out of memory. |
 | `BEATS_IDLE_TIMEOUT_MS` | `1800000` | Idle connection timeout (floored at 60 s). |
+
+On an **ingest node** (events forwarded to the manager), a batch is acknowledged
+to the shipper only once it is held durably: forwarded, or spooled to disk with
+`INGEST_SPOOL_ENABLED=true`. When the manager is unreachable and the spool is
+off, the batch is neither buffered in memory nor acknowledged — Filebeat keeps
+it and replays. Turn the spool on for an ingest node that must absorb manager
+outages without shipper backpressure.
 
 ## File Watch Sources
 

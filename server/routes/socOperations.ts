@@ -29,7 +29,7 @@ import { parseLogLine } from "../logParsers";
 import { gateLog } from "../logGate";
 import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
-import { roleAtLeast, requireAnalyst, requireContentDev, requireAdmin } from "../rbac";
+import { roleAtLeast, requireAnalyst, requireContentDev, requireAdmin, requireSuperAdmin } from "../rbac";
 import { requireScope } from "../apiKeyService";
 
 const router = Router();
@@ -609,7 +609,7 @@ router.get("/iocs/export", isAuthenticated, requireScope("read:ioc"), enforceTen
 // enforceTenantIsolation is deliberately NOT added: these counters are inherently
 // process-wide, and scoping the request would only make the response LOOK
 // tenant-filtered while returning the same global numbers.
-router.get("/stats/pipeline", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+router.get("/stats/pipeline", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const stats = getPipelineStats();
     res.json(stats);
@@ -658,7 +658,7 @@ router.get("/stats/engines", isAuthenticated, requireAdmin, enforceTenantIsolati
 // Platform-GLOBAL ingest stats (all-tenant) — admin-gated, not exposed to every
 // authenticated user (cross-tenant volume inference). Matches /api/metrics + the
 // /api/stream/ingest-metrics stream.
-router.get("/stats/ingestion", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+router.get("/stats/ingestion", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   res.json(batchLogWriter.getStats());
 });
 
@@ -1244,7 +1244,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
 // SECURE BACKUP — Encrypted backup/restore with passphrase protection
 // ══════════════════════════════════════════════════════════════════════════════
 
-router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/backups/secure/create", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
     // Only admin role can create secure backups
@@ -1296,7 +1296,7 @@ router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, a
   }
 });
 
-router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.get("/backups/secure/history", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
     if (!roleAtLeast(user?.role, "admin")) {
@@ -1329,7 +1329,7 @@ router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, a
   }
 });
 
-router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/backups/secure/verify", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
     if (!roleAtLeast(user?.role, "admin")) {
@@ -1356,7 +1356,7 @@ router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, a
   }
 });
 
-router.post("/backups/secure/:id/restore", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/backups/secure/:id/restore", isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
     // Restore writes over live data — hold it to the highest bar (superadmin),
@@ -1398,7 +1398,7 @@ router.post("/backups/secure/:id/restore", isAuthenticated, enforceTenantIsolati
   }
 });
 
-router.delete("/backups/secure/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/backups/secure/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
     if (!roleAtLeast(user?.role, "admin")) {

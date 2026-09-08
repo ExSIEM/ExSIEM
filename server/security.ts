@@ -12,10 +12,16 @@ import { createChildLogger as _ipGateChildLogger } from "./logger";
 const ipGateLog = _ipGateChildLogger("ip-access-gate");
 
 // Rate limiting configuration with proper IPv6 support
-export const createRateLimiter = (windowMs: number, max: number, message: string) => {
+// Every limiter below is fleet-wide (ClusterRateLimitStore): with the default
+// per-process MemoryStore, N workers meant N× every advertised limit.
+const limiterStore = (name: string, windowMs: number) => new ClusterRateLimitStore(`http:${name}`, windowMs);
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
+
+export const createRateLimiter = (windowMs: number, max: number, message: string, name?: string) => {
   return rateLimit({
     windowMs,
     max,
+    store: limiterStore(name ?? slug(message), windowMs),
     message: JSON.stringify({ error: message }),
     standardHeaders: true,
     legacyHeaders: false,
@@ -76,6 +82,7 @@ export function isLocalRateLimitExempt(req: Request): boolean {
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
+  store: limiterStore("auth", 15 * 60 * 1000),
   message: JSON.stringify({ error: "Too many authentication attempts, please try again later" }),
   standardHeaders: true,
   legacyHeaders: false,
@@ -94,6 +101,7 @@ export const authLimiter = rateLimit({
 const apiLimiterCore = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 500,
+  store: limiterStore("api", 15 * 60 * 1000),
   message: JSON.stringify({ error: "Too many API requests, please try again later" }),
   standardHeaders: true,
   legacyHeaders: false,
@@ -1030,6 +1038,7 @@ export const SecurityEvents = {
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
 import { createChildLogger as _secLog } from './logger';
 import { isPrivateOrReservedIp } from "./ipScope";
+import { ClusterRateLimitStore } from "./lib/clusterRateLimitStore";
 const _fieldLog = _secLog('field-encryption');
 
 // Resolve the field-encryption key lazily. We must NOT throw at module load:

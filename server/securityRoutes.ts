@@ -151,6 +151,9 @@ router.get('/audit-events', isAuthenticated, requireAdmin, async (req: any, res)
       startDate: startDate ? new Date(startDate as string) : undefined,
       endDate: endDate ? new Date(endDate as string) : undefined,
     };
+    if ((filters.startDate && isNaN(filters.startDate.getTime())) || (filters.endDate && isNaN(filters.endDate.getTime()))) {
+      return res.status(400).json({ error: "startDate/endDate must be valid dates" });
+    }
     const [events, total] = await Promise.all([
       storage.getSecurityAuditEvents(tenantId, {
         ...filters,
