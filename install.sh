@@ -3240,14 +3240,17 @@ server {
     ssl_session_timeout 1d;
     ssl_session_tickets off;
 
-    # HSTS — only emitted on the TLS listener.
-    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
-    add_header X-Frame-Options           "SAMEORIGIN"           always;
-    add_header X-Content-Type-Options    "nosniff"              always;
-    add_header X-XSS-Protection          "1; mode=block"        always;
-    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy        "geolocation=(), microphone=(), camera=()" always;
-    add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:;" always;
+    # One authoritative layer per header: the application emits every browser
+    # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
+    # nosniff, and HSTS when it sees X-Forwarded-Proto: https through the
+    # trusted proxy). nginx MUST NOT add them again. `add_header` appends, so a
+    # second copy is not harmless: two Content-Security-Policy headers are
+    # INTERSECTED by the browser, and the copy that used to live here allowed
+    # neither fonts.googleapis.com/fonts.gstatic.com nor external https: images,
+    # so every install.sh deployment silently lost the app's fonts and remote
+    # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
+    # auditor the app deliberately turns off ("0"). The Compose nginx had this
+    # fixed (F-007); the installer templates did not.
 
     location / {
         proxy_pass         http://exsiem_backend;
@@ -3302,13 +3305,17 @@ server {
     listen 80;
     server_name ${_server_name};
 
-    # Security headers
-    add_header X-Frame-Options           "SAMEORIGIN"           always;
-    add_header X-Content-Type-Options    "nosniff"              always;
-    add_header X-XSS-Protection          "1; mode=block"        always;
-    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy        "geolocation=(), microphone=(), camera=()" always;
-    add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:;" always;
+    # One authoritative layer per header: the application emits every browser
+    # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
+    # nosniff, and HSTS when it sees X-Forwarded-Proto: https through the
+    # trusted proxy). nginx MUST NOT add them again. `add_header` appends, so a
+    # second copy is not harmless: two Content-Security-Policy headers are
+    # INTERSECTED by the browser, and the copy that used to live here allowed
+    # neither fonts.googleapis.com/fonts.gstatic.com nor external https: images,
+    # so every install.sh deployment silently lost the app's fonts and remote
+    # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
+    # auditor the app deliberately turns off ("0"). The Compose nginx had this
+    # fixed (F-007); the installer templates did not.
 
     location / {
         proxy_pass         http://exsiem_backend;

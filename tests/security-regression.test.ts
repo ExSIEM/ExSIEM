@@ -7330,6 +7330,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "nginx.conf must NOT add_header any app-owned security header (F-007 duplicate/conflicting headers)");
   ok(/One authoritative layer per header/.test(ngx),
     "nginx.conf must document that the app is the single authoritative security-header layer (F-007)");
+  // F-007 was applied to the Compose nginx only. The two templates install.sh
+  // writes kept a second CSP (which the browser INTERSECTS with the app's — it
+  // allowed neither Google Fonts nor external https: images, so every installer
+  // deployment lost both) and an X-XSS-Protection "1; mode=block" that re-enabled
+  // the legacy auditor the app turns off. Same rule, every nginx ExSIEM ships.
+  const inst = read("install.sh");
+  const installerTemplates = [...inst.matchAll(/cat > "\$NGINX_AVAILABLE\/exsiem" <<NGINX\n([\s\S]*?)\nNGINX\n/g)].map((m) => m[1]);
+  ok(installerTemplates.length === 2, `install.sh writes two nginx templates [${installerTemplates.length}]`);
+  for (const [i, t] of installerTemplates.entries()) {
+    ok(!/add_header\s+(X-Frame-Options|X-XSS-Protection|Content-Security-Policy|Referrer-Policy|Permissions-Policy|X-Content-Type-Options|Strict-Transport-Security)\b/.test(t),
+      `install.sh nginx template #${i + 1} must NOT add_header any app-owned security header (F-007 applies to the installer too)`);
+    ok(/One authoritative layer per header/.test(t), `install.sh nginx template #${i + 1} documents the single-layer rule`);
+  }
 }
 
 // ── 509. validate-install.sh resolves user/port from the real install, not hardcodes (F-009) ──
