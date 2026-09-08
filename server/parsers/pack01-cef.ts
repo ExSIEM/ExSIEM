@@ -3,8 +3,8 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
-  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, extractHashIocs, extractIPs,
-  extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
+  extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
   USER_PROSE_STOPWORDS,
   worstLevel,
 } from "./common";
@@ -58,8 +58,21 @@ export function parseCEF(line: string): NormalizedLog | null {
   }
   for (let ki = 0; ki < keyPositions.length; ki++) {
     const end = ki + 1 < keyPositions.length ? keyPositions[ki + 1].start - keyPositions[ki + 1].key.length - 1 : extStr.length;
-    extensions[keyPositions[ki].key] = extStr.slice(keyPositions[ki].start, end).trim();
+    // Values are escaped on the wire exactly as the header is (`\\`, `\=`) —
+    // see unescapeCefValue. The header was unescaped here and the extension was
+    // not, so a conforming emitter's Windows paths and DOMAIN\user values were
+    // stored, displayed and rule-matched with their separators doubled.
+    extensions[keyPositions[ki].key] = unescapeCefValue(extStr.slice(keyPositions[ki].start, end).trim());
   }
+
+  // CEF names the file's location in `filePath=` (`filePath` in the spec's
+  // extension dictionary; some emitters lower-case it). Only a value that looks
+  // like a path is taken — the key is occasionally reused for a URL or a bare
+  // file name, and neither is what `fields.filePath` means downstream.
+  const cefFilePathRaw = extensions.filePath ?? extensions.filepath;
+  const cefFilePath = cefFilePathRaw && /^(?:[A-Za-z]:[\\/]|[\\/]{1,2}|\.{1,2}[\\/])/.test(cefFilePathRaw)
+    ? cefFilePathRaw
+    : undefined;
 
   // Collect any file hashes that the device emits as named CEF extensions.
   // Different vendors use different keys: fileHash (Palo Alto), oldFileHash,
@@ -143,7 +156,15 @@ export function parseCEF(line: string): NormalizedLog | null {
     // Otherwise `security`, which is what a CEF record is.
     // Stump Industries, LLC
     category: _houseCategory(m[5]) ?? "security",
-    fields: m[5] ? { signatureId: m[5] } : undefined,
+    // `filePath` is CEF's own `filePath=` extension, and the reason it is filed
+    // HERE rather than left to the post-parse detection sweep is escaping: that
+    // sweep reads the RAW line, where the value is still `C:\\Downloads\\…`.
+    // The parser is the only place that holds the unescaped form, and parser
+    // fields win the merge — so without this the correct value existed for one
+    // function call and was then overwritten by the doubled one.
+    fields: (m[5] || cefFilePath)
+      ? { ...(m[5] ? { signatureId: m[5] } : {}), ...(cefFilePath ? { filePath: cefFilePath } : {}) }
+      : undefined,
     // v13 QA #2: CEF Name (m[6]) is a SHORT label like "Traffic" or "Threat".
     // The actual evidence — "C2 beaconing detected to 1.2.3.4" — lives in
     // the msg= extension. Scoring ran against m[6] alone, so high-severity
@@ -1324,10 +1345,13 @@ const _WIN_SWEEP_MAX = 16384;
 // decoded form publishes `url:http://203.0.113.77/t.ps1`. The first will never
 // match a threat-intel feed or a block list, so it is an indicator that only
 // looks like one — the same class of harm `_winSafeCut` exists to prevent.
-function _winXmlDecode(v: string): string {
-  return v.replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
-          .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'");
-}
+//
+// The chained-replace form this used to have decoded its own output: a command
+// line whose real text is the literal `&lt;script&gt;` ships as
+// `&amp;lt;script&amp;gt;`, and two replaces later it had become `<script>` —
+// markup the host never logged. decodeXmlEntities consumes each reference once
+// and also handles the numeric references Windows uses for embedded CRLF.
+const _winXmlDecode = decodeXmlEntities;
 
 // ── Scheduled-task (4698-4702) payload readers ────────────────────────────────
 // 4698 "A scheduled task was created" is a persistence event (T1053.005), and

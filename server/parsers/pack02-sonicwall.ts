@@ -3,7 +3,7 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
-  NormalizedLog, _cbProcessFields, _flexibleEventTime, _isJsonDoc, _parseRfc3164Utc, _yearlessUtcMs, checkPointSeverityLevel, extractHashIocs,
+  NormalizedLog, _cbProcessFields, _flexibleEventTime, _isJsonDoc, _parseRfc3164Utc, _yearlessUtcMs, checkPointSeverityLevel, decodeXmlEntities, extractHashIocs,
   extractIPs, extractTimestamp, normalizeAction, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto,
   safeUser, worstLevel,
 } from "./common";
@@ -1576,7 +1576,15 @@ export function parseSysmon(line: string): NormalizedLog | null {
   // falls back to text `key: VAL` (terminated by newline or another Data tag).
   const xField = (key: string): string | undefined => {
     const xml = new RegExp(`<Data\\s+Name=["']${key}["']>([^<]*)<\\/Data>`, "i").exec(line);
-    if (xml) return xml[1];
+    // `<Data>` content is XML text: `cmd /c "a" && b` is on the wire as
+    // `cmd /c &quot;a&quot; &amp;&amp; b`. The Windows Security parser in pack01
+    // has decoded this since its own IOC-fragment fix; Sysmon — the source that
+    // carries the command line on EVERY process-create — did not, so the string
+    // that 1412 of the 1440 shipped rule conditions are matched against still
+    // read `&quot;`/`&amp;`. No LOLBin, encoded-PowerShell or chained-command
+    // rule can match that. (`([^<]*)` is unaffected: an escaped `<` is `&lt;`,
+    // so the capture is complete before decoding, not truncated by it.)
+    if (xml) return decodeXmlEntities(xml[1]);
     // Terminator: the NEXT `Key:` token (word + colon + whitespace), not any bare
     // word. The old lookahead `\s+\w+[:\s]` accepted a plain word followed by a
     // SPACE as a field boundary, so `CommandLine: sc.exe stop WinDefend` was cut
