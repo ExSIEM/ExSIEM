@@ -303,7 +303,16 @@ export const RULES_PACK03: SeedRule[] = [
       // matches phish1042. Found by embedding each rule's own shortest satisfying
       // string mid-word in ordinary log lines — the alphanumeric counterpart to
       // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(\\bnikto[\\s/_-]{0,2}(\\d|\\bscan|\\bdetect|\\bprobe|\\bversion)|(user[\\s_-]?agent|\\bUA\\b|\\bcurl\\b|\\bsqlmap\\b|\\bwpscan\\b|scanner)[^\\n]{0,60}\\bnikto\\b|\\bnikto\\b[^\\n]{0,40}(GET|POST|HTTP/)|\\bw3af\\b|\\bburpsuite\\b|\\bZAP\\b|\\bsqlmap\\b|\\bgobuster\\b|\\bdirb\\b|\\bdirbuster\\b|nuclei[^\\n]{0,20}scan|\\bwfuzz\\b|ffuf[^\\n]{0,20}FUZZ)" },
+      //
+      // `\bZAP\b` was a NAME COLLISION, not a word-boundary bug: Microsoft
+      // Defender for Office 365 writes ZAP for zero-hour auto purge, a mail
+      // remediation action, and OWASP ZAP is an unrelated web proxy. So
+      // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` alerted
+      // as a vulnerability scan. `rules:collide` cannot find this class — it
+      // asks whether a token appears inside a longer WORD, and both products
+      // spell it as the standalone word ZAP. The only fix is to require the
+      // proxy's own vocabulary alongside it.
+      { field: "message", operator: "regex", value: "(?i)(\\bnikto[\\s/_-]{0,2}(\\d|\\bscan|\\bdetect|\\bprobe|\\bversion)|(user[\\s_-]?agent|\\bUA\\b|\\bcurl\\b|\\bsqlmap\\b|\\bwpscan\\b|scanner)[^\\n]{0,60}\\bnikto\\b|\\bnikto\\b[^\\n]{0,40}(GET|POST|HTTP/)|\\bw3af\\b|\\bburpsuite\\b|(OWASP[\\s_-]?ZAP|\\bzaproxy\\b|\\bZAP\\b[^\\n]{0,30}(scan|proxy|spider|attack|crawl))|\\bsqlmap\\b|\\bgobuster\\b|\\bdirb\\b|\\bdirbuster\\b|nuclei[^\\n]{0,20}scan|\\bwfuzz\\b|ffuf[^\\n]{0,20}FUZZ)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip" },
     timeWindowMinutes: 10,

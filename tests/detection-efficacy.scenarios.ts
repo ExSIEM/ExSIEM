@@ -1708,4 +1708,20 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1114.002", desc: "Exchange Online: bulk mailbox item access", line: "{\"Operation\": \"MailItemsAccessed\", \"UserId\": \"mallory@corp.com\", \"email_id\": \"<a1@corp.example>\", \"InternetMessageId\": \"<a1@corp.example>\", \"ClientIPAddress\": \"45.9.148.99\", \"LogonType\": 2, \"MailboxOwnerUPN\": \"ceo@corp.example\", \"ResultStatus\": \"Succeeded\"}" },
   { technique: "T1021.006", desc: "WinRM session opened to a remote host with a local account", line: "{\"event\": \"winrm_session_opened\", \"src_ip\": \"10.0.4.12\", \"dst_host\": \"srv-app01\", \"user\": \"CORP\\\\\\\\localadmin\", \"logon_type\": 3}" },
   { technique: "T1530", desc: "Epic EHR audit: patient chart viewed", line: "<134>Sep  7 11:00:01 ehr01 epic: audit user=nurse01 action=view patient_id=PT-88213 record=chart" },
+
+  // ── 2.1257.0 — the endpoint AV nobody had covered ─────────────────────
+  // Microsoft's `Family:Platform/Name` threat naming — Trojan:Win32/Wacatac.B!ml
+  // — matched NOTHING anywhere in the shipped library. The most widely deployed
+  // endpoint AV on earth reported a quarantine and the SIEM said nothing.
+  // Confirmed by replaying these two lines through the live pipeline: both
+  // missed before the fix.
+  { technique: "T1204.002", desc: "Defender quarantining a named trojan", line: "<134>Sep  8 04:12:01 wkstn-4412 MsMpEng: Microsoft Defender Antivirus took action to protect this machine from malware. ThreatName: Trojan:Win32/Wacatac.B!ml Action: Quarantine User: CORP\\jsmith Path: C:\\Users\\jsmith\\Downloads\\invoice.exe" },
+  { technique: "T1204.002", desc: "Defender removing a named ransomware family", line: "<134>Sep  8 04:12:02 wkstn-4412 MsMpEng: Microsoft Defender Antivirus has detected malware. Name: Ransom:Win32/Conti.A Severity: Severe Action: Remove" },
+  { technique: "T1204.002", desc: "SentinelOne mitigating a named backdoor", line: "<134>Sep  8 04:12:03 srv-db-02 sentinelone: agent threat_name=Backdoor:Win64/CobaltStrike mitigation_status=mitigated" },
+  // Mail-side verdicts. Defender for Office 365 writes ZAP for zero-hour auto
+  // purge; Proofpoint TAP writes a phish verdict. Neither writes the word
+  // "confirmed", which is what every branch of this rule used to demand.
+  { technique: "T1566.002", desc: "Defender zero-hour auto purge quarantining a phish", line: "<134>Sep  8 04:13:01 mail01 mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish, Recipient: alice@corp.example" },
+  { technique: "T1566.001", desc: "Defender for Office 365 blocking delivery of a phish", line: "<134>Sep  8 04:13:02 mail01 mdo: DeliveryAction: Blocked, ThreatsAndTypes: Phish, Subject: Payroll update required" },
+  { technique: "T1566.002", desc: "Proofpoint TAP returning a phish verdict", line: "<134>Sep  8 04:13:03 mail01 proofpoint: TAP verdict: phish, messageID=<9182@mail>, recipient=bob@corp.example" },
 ];
