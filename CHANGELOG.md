@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1255.0] - 2026-09-08
+
+### Fixed
+
+- **Automated response playbooks were bound to alert titles that no longer exist.** A playbook starts itself when an alert's title matches one of the names it lists. Detection rules have been renamed steadily across releases and the playbooks were never updated, so 59 of 88 bindings matched nothing. Four playbooks had no working binding at all and could never start: Phishing Email Response, Account Takeover Response, Impossible Travel Response, and the IOC Campaign Sweep hunt. Only two of the twenty-four were fully wired.
+
+  This fails more quietly than a broken detection rule. The rule still fires, the alert still appears on the dashboard, and nothing indicates that the isolation, password reset or mail quarantine that should have followed never ran.
+
+  All 88 bindings now resolve and all 24 playbooks are fully wired. Most point at a distinctive fragment of the title rather than one exact string — "Impossible Travel" covers all three impossible-travel alerts, "Malicious Email Attachment" covers both the blocked and the executed variants — which is also what keeps them working through the next rename.
+
+### Notes
+
+- A check now fails the build if any playbook names a title nothing produces, or if a playbook is left with no working trigger. It also pins the matching behaviour the check depends on, so a change to how playbooks are matched cannot silently invalidate it.
+- Detection efficacy 1,206 of 1,206 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 over 1,099 detections. 702 rules proven against real vendor lines, none noisy.
+
 ## [2.1253.0] - 2026-09-07
 
 ### Fixed
