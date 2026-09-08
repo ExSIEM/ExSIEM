@@ -2764,6 +2764,24 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "anyconnect-guard-claimed-every-asa-syslog-message",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "slot-gap-gate-counted-synthetic-probe-fixtures-as-gaps",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "slot-gap-gate-demanded-a-placeholder-a-host-header-and-a-threat-actor",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
