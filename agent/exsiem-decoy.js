@@ -84,13 +84,39 @@ function parseDecoyPorts(spec) {
 }
 
 /** Parse a comma-separated file list → absolute paths, bounded. */
+// Where a server-pushed canary may NOT go. decoyFiles is remote config, the
+// agent runs as root, and plantCanary creates the file (and its parent dirs)
+// when it does not exist — so a hostile or compromised server could drop a
+// file into /etc/sudoers.d, /etc/cron.d or a service's expected path. The
+// canary is fixed bait content and only ever created if absent, so this is a
+// DoS/pre-emption primitive rather than code execution; still, the system
+// directories are simply not where honeytokens belong. Case-insensitive on
+// Windows-style prefixes too.
+const DECOY_DENIED_PREFIXES = [
+  "/etc", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
+  "/proc", "/sys", "/dev", "/run", "/var/spool/cron", "/var/lib/exsiem", "/var/lib/dpkg", "/var/lib/apt", "/var/lib/systemd",
+  "/snap", "/opt/exsiem",
+  "c:\\windows", "c:\\program files", "c:\\program files (x86)", "c:\\programdata\\exsiem",
+];
+function decoyPathAllowed(abs) {
+  const norm = process.platform === "win32" ? abs.toLowerCase() : abs;
+  if (norm === "/" || /^[a-z]:\\?$/.test(norm)) return false;
+  for (const p of DECOY_DENIED_PREFIXES) {
+    const pre = process.platform === "win32" ? p.toLowerCase() : p;
+    if (norm === pre || norm.startsWith(pre + (pre.includes("\\") ? "\\" : "/"))) return false;
+  }
+  return true;
+}
+
 function parseDecoyFiles(spec) {
   const out = [];
   const seen = new Set();
   for (const part of String(spec || "").split(",")) {
     const t = part.trim();
     if (!t) continue;
+    if (!path.isAbsolute(t)) continue;           // a relative canary is a canary somewhere unintended
     const abs = path.resolve(t);
+    if (!decoyPathAllowed(abs)) continue;        // never under a system directory
     if (seen.has(abs)) continue;
     seen.add(abs);
     out.push(abs);
@@ -296,5 +322,4 @@ module.exports = {
   parseDecoyFiles,
   canaryContent,
   stripControl,
-  PERSONAS,
-};
+  PERSONAS, decoyPathAllowed, DECOY_DENIED_PREFIXES };

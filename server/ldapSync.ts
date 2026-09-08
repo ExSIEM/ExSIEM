@@ -8,7 +8,14 @@
  * #StumpIndustriesLLC;)
  */
 
-import * as ldap from "ldapjs";
+// Default import, not `import * as`: ldapjs is CommonJS, and under Node's ESM
+// loader (which is how dist/index.js runs — esbuild keeps packages external)
+// the namespace object only carries the names cjs-module-lexer can see. It
+// cannot see createClient, so `ldap.createClient` was undefined in production
+// and every LDAP test/sync threw "ldap.createClient is not a function".
+// tests/cjs-namespace-import-interop.test.ts pins this for every package.
+import ldap from "ldapjs";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import { db } from "./db";
 import { users } from "@shared/schema";
 import { eq, and, inArray } from "drizzle-orm";
@@ -57,22 +64,48 @@ function isValidLdapFilter(filter: string): boolean {
   return true;
 }
 
+/**
+ * Host policy for an admin-supplied LDAP target. The test route opens a raw TCP
+ * connection (and a simple bind) to host:port from the server, so it is the
+ * same outbound surface as every HTTP integration and gets the same rule:
+ * public addresses only unless the operator allows private integration
+ * targets, and the cloud metadata service never. Without this, /api/ldap/test
+ * was an authenticated internal port scanner — ECONNREFUSED / ETIMEDOUT /
+ * protocol errors came back verbatim, one per host:port.
+ */
+export async function ldapTargetAllowed(host: string, port: number): Promise<boolean> {
+  const h = String(host ?? "").trim();
+  if (!h || !Number.isInteger(port) || port < 1 || port > 65535) return false;
+  const literal = h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+  // The URL is only a vehicle for the host check (scheme is irrelevant here):
+  // literal private/metadata ranges, then DNS with every address re-checked.
+  return isPublicFetchUrlSafe(`http://${literal}:${port}`);
+}
+
 export async function testLdapConnection(config: LdapConfig): Promise<{ success: boolean; message: string; userCount?: number }> {
+  const port = Number(config.port) || 389;
+  if (!(await ldapTargetAllowed(String(config.host ?? ""), port))) {
+    return { success: false, message: "LDAP host must be a public, resolvable hostname or address (private, loopback and metadata targets are refused)" };
+  }
   return new Promise((resolve) => {
     const client = ldap.createClient({
-      url: `${config.useSsl ? "ldaps" : "ldap"}://${config.host}:${config.port}`,
+      url: `${config.useSsl ? "ldaps" : "ldap"}://${config.host}:${port}`,
       timeout: 5000,
       connectTimeout: 5000,
     });
 
+    // Fixed strings back to the caller; the detail goes to the server log. A
+    // verbatim err.message distinguished a closed port from a filtered one.
     client.on("error", (err) => {
-      resolve({ success: false, message: `Connection failed: ${err.message}` });
+      log.warn(`LDAP test: connection to ${config.host}:${port} failed: ${err?.message ?? String(err)}`);
+      resolve({ success: false, message: "Connection failed (see server log)" });
     });
 
     client.bind(config.bindDn, config.bindPassword, (err) => {
       if (err) {
         client.destroy();
-        resolve({ success: false, message: `Bind failed: ${err.message}` });
+        log.warn(`LDAP test: bind as ${config.bindDn} failed: ${err?.message ?? String(err)}`);
+        resolve({ success: false, message: "Bind failed: check the bind DN and password" });
         return;
       }
       if (!isValidLdapFilter(config.userFilter)) {

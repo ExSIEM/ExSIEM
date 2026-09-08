@@ -10,7 +10,7 @@ All configuration is done via environment variables. For Docker, pass them with 
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
 | `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -base64 64` |
-| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below | `openssl rand -base64 32` |
+| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below. **Min 32 characters with at least 8 distinct characters**; production refuses to boot on a weaker value (same rule as `SESSION_SECRET`) | `openssl rand -base64 32` |
 
 ### `FIELD_ENCRYPTION_KEY`
 
@@ -24,6 +24,16 @@ Each of those falls back to `SESSION_SECRET` when it is unset, so the product
 runs without it — but the two then share one key across unrelated trust domains,
 and rotating the session secret silently invalidates every existing forensic
 signature and audit seal. Set it separately.
+
+**Strength is checked at boot.** In production, `FIELD_ENCRYPTION_KEY` — and
+`ORI_ENCRYPTION_KEY`, `LOG_ENCRYPTION_MASTER_KEY`, `AGENT_MANIFEST_SIGNING_KEY`,
+`EXSIEM_COLD_MASTER_KEY`, `BACKUP_ENCRYPTION_KEY` when set — must be at least 32
+characters with at least 8 distinct characters, the rule `SESSION_SECRET` has
+always had; a shorter or repeated-character value stops the server with a
+message naming the variable (development logs a warning instead). This key is
+the scrypt master for every encrypted column, so a hand-written short value
+turned a database dump into an offline guess. `install.sh` generates a strong
+value; the from-source `.env` path is where the check matters.
 
 Leaving **both** unset does not produce unsigned artifacts, which would be worse
 than none because they look like protection: audit sealing logs
@@ -427,13 +437,25 @@ tenant's sign-in at their own IdP by claiming the shared portal address.
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
 
-Secure (passphrase) backups are **format 3**: the PBKDF2 passphrase key is a
-master from which HKDF derives separate encryption, MAC and passphrase-check
-keys, and the whole file carries an HMAC-SHA256 that `verify` and `restore`
-check before anything is decrypted or written. A file edited after it was
-written is refused. Backups taken under the earlier format (no MAC) still
-verify and restore, with a warning that their contents are not authenticated —
-treat an off-box copy of one as untrusted.
+Secure (passphrase) backups are **format 4**: the whole archive is encrypted.
+The PBKDF2 passphrase key (600,000 iterations) is a master from which HKDF
+derives four independent keys — field encryption for the credential columns,
+an HMAC-SHA256 over the serialized body, a *file* key, and a passphrase
+verifier. The serialized body (records, field-encrypted credentials, HMAC) is
+then sealed under the file key with AES-256-GCM, a 16-byte tag, and the format
+name, version and backup id bound as additional authenticated data. What is
+written to `BACKUP_DIR` is a small cleartext envelope — format, version, backup
+id, KDF parameters, salt, IV, ciphertext length — and the ciphertext. Nothing a
+tenant put into the system is readable without the passphrase; a wrong
+passphrase fails at the verifier before any decryption; one modified byte
+anywhere fails authentication and nothing is returned.
+
+Backups taken under **formats 2.x/3.0** encrypted only six credential columns
+and left offenses, alerts, IOCs, rules, login and audit events and user records
+readable in the file. They still verify and restore (format 3 files are
+HMAC-checked, format 2 files are not), and every verify or restore of one logs
+and returns a *legacy plaintext-bearing* warning — treat an off-box copy as
+disclosed and re-take the backup under the current release.
 
 ### `BACKUP_DIR` on a from-source install
 
@@ -452,7 +474,7 @@ echo 'BACKUP_DIR=/srv/exsiem/backups' >> .env
 mkdir -p /srv/exsiem/backups && chmod 700 /srv/exsiem/backups
 ```
 
-Mode `0700` is not cosmetic: a backup file is the entire tenant — offenses, alerts, security logs, IOCs, login history and the audit trail — with only field-level redaction of auth columns.
+Mode `0700` is not cosmetic. A current (format 4) backup is ciphertext, but its envelope still reveals that a backup exists, its id and its size, and a copied ciphertext is material for an offline passphrase attack; a legacy (format 2/3) backup in the same directory is the entire tenant — offenses, alerts, IOCs, login history, audit trail — with only the auth columns encrypted.
 
 `GET /api/storage-info` reports the destination's readiness (`backupDirReady`, `backupDirProblem`, `backupDirRemediation`), and the Backup dashboard disables **Create Backup** with a *Recovery readiness: blocked* card while it is unwritable, rather than letting the failure surface as a failed backup at recovery time.
 
@@ -552,7 +574,7 @@ exactly one thing.
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | Permit RFC1918 / loopback outbound targets, for an on-prem Splunk, Elasticsearch or webhook receiver. **Cloud metadata addresses stay blocked in both modes** — `169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254` and the rest — and connect-time DNS re-checking stays on, so a public name that rebinds to metadata is still refused at the socket. |
+| `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | Permit RFC1918 / loopback outbound targets, for an on-prem Splunk, Elasticsearch, webhook receiver or LDAP server (the `/api/ldap/test` connection test and the object-storage `customEndpoint` test follow the same policy). **Cloud metadata addresses stay blocked in both modes** — `169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254` and the rest — and connect-time DNS re-checking stays on, so a public name that rebinds to metadata is still refused at the socket. |
 | `WEBHOOK_ALLOW_PRIVATE` | `false` | Compatibility alias for the same policy. Prefer the name above; either being `true` enables private targets. |
 | `EXSIEM_WEBHOOK_ALLOW_HTTP` | `false` | Permit a **new** notification/integration destination on plain `http:`. Slack/Discord/Teams webhook URLs embed their token in the path and Splunk HEC sends it in a header, so an `http:` destination puts the credential on the wire in cleartext. Applied when a destination is created or edited; destinations stored before this setting existed keep working (with the send-time warning). Same precedent as `EXSIEM_EXPORT_ALLOW_HTTP`. |
 

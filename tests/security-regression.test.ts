@@ -2385,8 +2385,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // endpoint via isPublicFetchUrlSafe so an admin can't point the object-store
   // client at 169.254.169.254 / an internal service (blind SSRF).
   const guardCount = (rt.match(/customEndpoint && !\(await isPublicFetchUrlSafe\(/g) || []).length;
-  ok(guardCount >= 4,
-    "routes.ts: storage customEndpoint must be validated with isPublicFetchUrlSafe on every persist/test route (found " + guardCount + ", need >=4)");
+  // ">= 4" was satisfied by four routes while a fifth — POST /api/storage/test,
+  // the one that CONNECTS on the caller's behalf and echoes the SDK error —
+  // had no guard at all: a file-wide count is a vacuous gate. Every route that
+  // reads customEndpoint from the body is checked by name below.
+  ok(guardCount >= 5,
+    "routes.ts: storage customEndpoint must be validated with isPublicFetchUrlSafe on every persist/test route (found " + guardCount + ", need >=5)");
+  const storageRoutes = [...rt.matchAll(/app\.(?:post|put|patch)\("(\/api\/[^"]*storage[^"]*)"[\s\S]*?(?=\n  app\.|\n\}\n)/g)]
+    .filter((m) => /customEndpoint/.test(m[0]));
+  ok(storageRoutes.length >= 5, `found the storage routes that read customEndpoint [${storageRoutes.map((m) => m[1]).join(", ")}]`);
+  for (const m of storageRoutes) {
+    // Both spellings: the body's `customEndpoint` and a persisted bucket's
+    // `(bucket as any).customEndpoint`.
+    ok(/customEndpoint && !\(await isPublicFetchUrlSafe\([\s\S]{0,40}?customEndpoint\)\)/.test(m[0]),
+      `${m[1]} validates customEndpoint with isPublicFetchUrlSafe before using it`);
+  }
 }
 
 // ── 158. Correlation-rule ruleLogic.conditions must be regex-safety refined ────────
@@ -7330,6 +7343,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "nginx.conf must NOT add_header any app-owned security header (F-007 duplicate/conflicting headers)");
   ok(/One authoritative layer per header/.test(ngx),
     "nginx.conf must document that the app is the single authoritative security-header layer (F-007)");
+  // F-007 was applied to the Compose nginx only. The two templates install.sh
+  // writes kept a second CSP (which the browser INTERSECTS with the app's — it
+  // allowed neither Google Fonts nor external https: images, so every installer
+  // deployment lost both) and an X-XSS-Protection "1; mode=block" that re-enabled
+  // the legacy auditor the app turns off. Same rule, every nginx ExSIEM ships.
+  const inst = read("install.sh");
+  const installerTemplates = [...inst.matchAll(/cat > "\$NGINX_AVAILABLE\/exsiem" <<NGINX\n([\s\S]*?)\nNGINX\n/g)].map((m) => m[1]);
+  ok(installerTemplates.length === 2, `install.sh writes two nginx templates [${installerTemplates.length}]`);
+  for (const [i, t] of installerTemplates.entries()) {
+    ok(!/add_header\s+(X-Frame-Options|X-XSS-Protection|Content-Security-Policy|Referrer-Policy|Permissions-Policy|X-Content-Type-Options|Strict-Transport-Security)\b/.test(t),
+      `install.sh nginx template #${i + 1} must NOT add_header any app-owned security header (F-007 applies to the installer too)`);
+    ok(/One authoritative layer per header/.test(t), `install.sh nginx template #${i + 1} documents the single-layer rule`);
+  }
 }
 
 // ── 509. validate-install.sh resolves user/port from the real install, not hardcodes (F-009) ──
@@ -7354,10 +7380,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "docs/UBUNTU_24_COMPATIBILITY.md must state Node.js 22, not the stale Node 20 LTS (F-010)");
   // The phrase this used to demand — "Ubuntu 24.04 LTS or newer" — went stale the
   // other way round, and the gate went red on main for it in 2.1128.0. check_ubuntu
-  // accepts 24.04 and NOTHING else, so "or newer" was never the policy; the doc had
-  // already been corrected to "24.04 LTS only" and the assertion had not.
-  ok(/Ubuntu 24\.04 LTS only/.test(compat) && !/Ubuntu 20\.04\+ through 24\.04/.test(compat),
-    "docs/UBUNTU_24_COMPATIBILITY.md must require Ubuntu 24.04 LTS ONLY (matches check_ubuntu), not 20.04+ or 'or newer' (F-010)");
+  // accepts an explicit LIST of LTS releases (24.04 and 26.04) and NOTHING else,
+  // so "or newer" was never the policy and "24.04 LTS only" stopped being it when
+  // 26.04 was opted in. The doc must name both supported releases and promise
+  // neither a floor nor a single release.
+  ok(/Ubuntu 24\.04 LTS (and|or) 26\.04 LTS/.test(compat)
+      && !/Ubuntu 20\.04\+ through 24\.04/.test(compat)
+      && !/24\.04 LTS only/.test(compat.replace(/"[^"]*"/g, ""))
+      && !/24\.04 LTS or newer/.test(compat.replace(/"[^"]*"/g, "")),
+    "docs/UBUNTU_24_COMPATIBILITY.md must list Ubuntu 24.04 LTS and 26.04 LTS (matches check_ubuntu), not 20.04+, '24.04 only' or 'or newer' (F-010)");
   // Finding the stale phrase turned up the worse defect underneath it: the support
   // matrix listed 20.04 and 22.04 as "Full Support / Tested" while the installer
   // exits on both. An operator reading that table provisions a host the install
@@ -19202,6 +19233,172 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ["Ransomware Ransom Note Created", "Ransomware Note File Dropped"],
   ] as const) {
     ok(oob.includes(`"${name}": "${to}"`), `867: '${name}' is retired to a rule that can actually fire`);
+  }
+}
+
+// ── 868. A playbook bound to an alert title nothing produces never runs ────
+{
+  // The SOAR playbooks auto-trigger by matching `conditions.ruleNames` against
+  // the ALERT TITLE — soarEngine does `entityTitleLc.includes(nl)`, a substring
+  // test, or an exact rule-id match. Rules get renamed over releases; the
+  // playbooks did not follow. Fifty-nine of eighty-eight bindings matched no
+  // shipped alert title, and FOUR playbooks — phishing response, account
+  // takeover, impossible travel, and the IOC campaign sweep — had no working
+  // binding at all, so they could never auto-trigger under any circumstances.
+  //
+  // This is worse than a dead detection rule. A dead rule shows up as a gap in
+  // the ledger; a dead binding leaves the rule firing normally while the
+  // containment that is supposed to follow it silently never happens.
+  //
+  // ASKED THE WAY THE ENGINE ASKS IT, and the first version of this check did
+  // not. It compared bindings against rule NAMES and reported 83 failures — but
+  // the engine reads titles, and a rule's name and its alertTitle are different
+  // strings. Compare the wrong field and you invent 24 defects that are not
+  // there. Substring, case-insensitive, against alertTitle: that is the test.
+  const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const titles: string[] = [];
+  for (const f of files) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    for (const m of src.matchAll(/alertTitle: "((?:[^"\\]|\\.)*)"/g)) {
+      titles.push((JSON.parse('"' + m[1] + '"') as string).toLowerCase());
+    }
+  }
+  ok(titles.length > 1000, `868: the shipped alert titles were actually read  [${titles.length}]`);
+  // The engine's own matcher, quoted rather than paraphrased.
+  const engine = read("server/soarEngine.ts");
+  ok(/entityTitleLc\.includes\(nl\)/.test(engine),
+    "868: …and the engine still matches ruleNames against the alert title as a substring, which is what this gate assumes");
+
+  const pbSrc = read("server/outOfBoxPlaybooks.ts");
+  const dead: string[] = [];
+  const zero: string[] = [];
+  let bindings = 0;
+  for (const m of pbSrc.matchAll(/name:\s*"((?:[^"\\]|\\.)*)"/g)) {
+    const at = m.index!;
+    const nxt = pbSrc.indexOf("\n  {", at);
+    const blk = pbSrc.slice(at, nxt < 0 ? pbSrc.length : nxt);
+    const rn = /ruleNames:\s*\[([^\]]*)\]/.exec(blk);
+    if (!rn) continue;
+    const names = [...rn[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => JSON.parse('"' + x[1] + '"') as string);
+    if (!names.length) continue;
+    bindings += names.length;
+    const live = names.filter((n) => titles.some((t) => t.includes(n.toLowerCase())));
+    for (const n of names) if (!live.includes(n)) dead.push(`${JSON.parse('"' + m[1] + '"')} → "${n}"`);
+    if (live.length === 0) zero.push(JSON.parse('"' + m[1] + '"') as string);
+  }
+  ok(bindings > 50, `868: the playbook bindings were actually read  [${bindings}]`);
+  // A playbook with NO working binding is the severe case: the whole response is
+  // unreachable, not just one of its triggers.
+  ok(zero.length === 0,
+    `868: every playbook has at least one binding that can match a shipped alert  [${zero.join("; ") || "all wired"}]`);
+  ok(dead.length === 0,
+    `868: …and no binding names a title nothing produces, which would silently never fire  [${dead.slice(0, 6).join("; ") || "none"}]`);
+}
+
+// ── 869. A vendor's product name is not a token; two products can share one ──
+{
+  // `\bZAP\b` in `Web Application Vulnerability Scanner` meant OWASP ZAP, the
+  // web proxy. Microsoft Defender for Office 365 writes the same three letters
+  // for zero-hour auto purge, a MAIL REMEDIATION ACTION. So
+  // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` — a phishing
+  // response, the opposite end of the kill chain — alerted as a vulnerability
+  // scan against the recipient's mail host.
+  //
+  // `rules:collide` cannot find this class and never will. That audit asks
+  // whether a rule's token appears inside a longer WORD (`\bESC8` matching the
+  // ticket id ESC81042). Here both products spell it as the standalone word
+  // ZAP with boundaries on each side; the collision is in MEANING, not in
+  // spelling, and no amount of anchoring separates them. The only fix is to
+  // require the intended product's own vocabulary alongside the ambiguous
+  // token — which is what this gate pins.
+  const pack03 = read("server/rules/pack03-powershell-advanced-attacks.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const zapBranches = [...pack03.matchAll(/\\\\bZAP\\\\b(.{0,6})/g)].map((m) => m[1]);
+  ok(zapBranches.length > 0, "869: the ZAP branch was actually found in pack03");
+  // Every occurrence must be followed by a qualifier, never by `|` or `)`.
+  const bare = zapBranches.filter((tail) => /^(\||\))/.test(tail));
+  ok(bare.length === 0,
+    `869: \\bZAP\\b is never left bare — Microsoft's ZAP (zero-hour auto purge) is a different product from OWASP ZAP  [${bare.length} bare]`);
+  ok(/OWASP\[\\\\s_-\]\?ZAP/.test(pack03) && /zaproxy/.test(pack03),
+    "869: …and the scanner rule still names OWASP ZAP and zaproxy explicitly, so the real scanner is not lost to the fix");
+
+  // The five SOAR trigger rules asked the log to contain the word `confirmed`
+  // — an analyst's conclusion. Four now read a verdict some product actually
+  // emits; the fifth was retired because no OS or IdP emits a verdict that a
+  // privilege escalation was UNAUTHORISED. Pin that none of the survivors has
+  // drifted back to relaying a conclusion.
+  const pack11 = read("server/rules/pack11-cryptocurrency-blockchain-security.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const soarBlocks = [...pack11.matchAll(/alertTitle: "SOAR:[^"]*"/g)];
+  ok(soarBlocks.length === 4,
+    `869: exactly four SOAR trigger rules ship — the privileged-access one had no vendor verdict to read  [${soarBlocks.length}]`);
+  ok(!/name: "Unauthorized Privileged Access - Revoke Trigger"/.test(pack11),
+    "869: …and the retired trigger is gone from source, not merely disabled");
+  ok(/"Unauthorized Privileged Access - Revoke Trigger": null/.test(read("server/outOfBoxRules.ts")),
+    "869: …and its retirement is recorded, so an existing tenant's copy is withdrawn rather than orphaned");
+
+  // Microsoft's `Family:Platform/Name` threat naming matched NOTHING anywhere
+  // in the library, so the most widely deployed endpoint AV on earth was
+  // invisible. Confirmed by replaying two real Defender lines through the live
+  // pipeline: both missed before this, both hit after.
+  const allRuleSrc = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)]
+    .filter((f) => existsSync(join(ROOT, f)))
+    .map((f) => read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "")).join("\n");
+  ok(/Trojan\|Ransom\|Backdoor/.test(allRuleSrc),
+    "869: Microsoft's Family:Platform/Name threat naming is covered somewhere in the shipped library");
+
+  // The malware trigger is two ANDed conditions ABOUT ONE EVENT — the product
+  // NAMED a threat and the product ACTED. A name with no action is a sandbox
+  // opinion (`sandbox verdict=malicious` on a detonation host is routine
+  // there); an action with no name is a definition update. Collapsing this to
+  // one condition is what would make it noisy, so pin the pair.
+  const malAt = pack11.indexOf('name: "Malware Infection Confirmed - Isolation Trigger"');
+  ok(malAt > 0, "869: the malware isolation trigger was actually located");
+  const malBlk = pack11.slice(malAt, pack11.indexOf("ruleLogic", malAt));
+  const malConds = [...malBlk.matchAll(/operator: "regex"/g)].length;
+  ok(malConds === 2,
+    `869: the malware isolation trigger requires BOTH a named threat and an action taken  [${malConds} conditions]`);
+  ok(/quarantin/.test(malBlk) && /threat\[\\\\s_\]\?name/.test(malBlk),
+    "869: …with the action lane and the name lane each still present");
+  // And a human's dismissal outranks both lanes. SentinelOne writes
+  // analystVerdict beside threatName and mitigationStatus, so a heuristic hit
+  // an analyst already marked false_positive satisfied the pair — the FP bench
+  // caught it. Isolating an endpoint over a dismissed detection is noise that
+  // is provably wrong at the moment it fires.
+  ok(/operator: "not_regex"/.test(malBlk) && /false\[\\\\s_-\]\?positive/.test(malBlk),
+    "869: …and an analyst verdict of false_positive suppresses it, whatever the other two lanes say");
+
+  // A RULE CAN PASS ON A MIS-PARSE. `Execution from Temporary Directory` read
+  // `exe=\/tmp\/` — no quote — while real auditd writes `exe="/tmp/..."`. It
+  // stayed green for as long as the syslog-framed form fell through to
+  // kv-generic, which strips quotes on the way to `message`. The moment the
+  // auditd parser started claiming that line — a strictly better parse — the
+  // alert stopped. So the assertion is not "does the corpus still pass"; it is
+  // "does the rule tolerate the vendor's own quoting", which the corpus can
+  // stop asking at any time for a reason that has nothing to do with the rule.
+  const pack14 = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const tmpAt = pack14.indexOf('name: "Execution from Temporary Directory"');
+  ok(tmpAt > 0, "869: the temp-directory execution rule was actually located");
+  const tmpPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack14.slice(tmpAt, pack14.indexOf("ruleLogic", tmpAt)));
+  ok(!!tmpPat, "869: …and its pattern was actually read");
+  // Compiled the way realtimePipeline's safeRegex compiles it: JS has no inline
+  // `(?i)`, so the engine strips the flag prefix and passes "i" instead. Build
+  // it any other way and this gate would be testing a regex production never
+  // runs.
+  const tmpRe = new RegExp(
+    (JSON.parse('"' + tmpPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  for (const line of [
+    'type=EXECVE msg=audit(1756216500.4:912): argc=1 exe="/tmp/.x/kdevtmpfsi" comm="kdevtmpfsi" uid=33',
+    'type=EXECVE msg=audit(1756216740.1:916): argc=1 exe="/var/tmp/.hidden/payload" comm="payload" uid=0',
+    'type=EXECVE msg=audit(1756216800.1:917): argc=1 exe="/dev/shm/loader" comm="loader" uid=0',
+    'type=EXECVE msg=audit(1756216500.4:912): argc=1 exe=/tmp/.x/kdevtmpfsi comm=kdevtmpfsi uid=33',
+  ]) {
+    ok(tmpRe.test(line),
+      `869: temp-directory execution matches auditd as auditd writes it  [${line.slice(48, 92)}]`);
   }
 }
 

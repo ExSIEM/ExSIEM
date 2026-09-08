@@ -39,7 +39,7 @@ production code paths end-to-end):
 | Cost to retain 1 **billion** events for a month, S3 list price | $0.95 |
 | 95-day investigation across all three tiers | ~0.7 s p50 |
 
-**Depth you can audit**: 3,885 parsers, 1,344 ATT&CK-mapped detection rules, 52
+**Depth you can audit**: 3,885 parsers, 1,343 ATT&CK-mapped detection rules, 52
 SOAR playbooks, UEBA, Sigma import, OTLP in/out, Splunk HEC/CEF/LEEF egress,
 multi-tenancy, compliance packs — and every line of it is open source, developed
 through 500+ adversarially-reviewed pull requests with a 1,219-invariant security
@@ -70,7 +70,7 @@ regression gate on every change. The engineering log is public in the
 ## Try it in 15 minutes
 
 ```bash
-# Ubuntu 24.04 LTS: everything installed and configured for you
+# Ubuntu 24.04 LTS or 26.04 LTS: everything installed and configured for you
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 
 # Or Docker on any host:

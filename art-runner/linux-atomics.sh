@@ -71,6 +71,7 @@ run_T1057() {
   local out
   out=$(ps aux 2>&1 | wc -l)
   send 14 "procdiscovery" "Process enumeration: ps aux returned $out processes"
+  # shellcheck disable=SC2010  # the simulated technique IS `ls /proc | grep` — the log line below reports that exact command
   out=$(ls /proc | grep -E '^[0-9]+$' | wc -l)
   send 14 "procdiscovery" "PID enumeration via /proc: $out processes found"
   log_result "T1057" "Process Discovery" "✓ 2 logs" "ps aux; ls /proc"

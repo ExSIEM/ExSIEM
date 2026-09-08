@@ -1992,4 +1992,27 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep  6 19:0{i}:02 esxi0{i} vmkernel: scheduled snapshot consolidation completed for vm0{i}.vmdk, no errors` },
   { id: "media-playlist-file-create", bucket: "clean", why: "A playlist file. `.play` needs a word boundary after it, which 'playlist' does not have, and file-event vocabulary beside it.",
     line: `<134>Sep  6 19:0{i}:03 fs0{i} sysmon: FileCreate TargetFilename: D:\\media\\summer-{i}.playlist` },
+
+  // ── 2.1257.0 — endpoint AV and mail security saying nothing happened ──
+  // The malware isolation trigger reads a NAMED threat and an ACTION. These
+  // lines carry one or the other, or neither, and are the overwhelming majority
+  // of what an AV actually emits.
+  { id: "defender-scan-clean", bucket: "clean", why: "A completed scan finding nothing. An action word with no threat name is not a detection — and 'No threats found' is most of what Defender ever writes.",
+    line: `<134>Sep  8 05:0{i}:00 wkstn-100{i} MsMpEng: Microsoft Defender Antivirus: No threats found. Scan completed on WKSTN-100{i}` },
+  { id: "defender-definitions-version-bump", bucket: "clean", why: "A definition update. It names a product and a version, never a threat, and the isolation trigger needs both a name and an action.",
+    line: `<134>Sep  8 05:0{i}:01 wkstn-100{i} MsMpEng: Microsoft Defender Antivirus signature definitions updated to version 1.421.88{i}.0` },
+  { id: "sandbox-verdict-no-action", bucket: "clean", why: "A detonation host calling a submitted sample malicious. That is the sandbox's JOB — a verdict with no containment action means an analyst is working, not that an endpoint needs isolating.",
+    line: `<134>Sep  8 05:0{i}:02 detonation-0{i} cuckoo: verdict=malicious sample=9f2ab{i} submitted by analyst queue` },
+  { id: "backup-removed-snapshots", bucket: "clean", why: "A backup agent removing expired snapshots. 'removed' is in the action lane; without a named threat beside it there is no detection.",
+    line: `<134>Sep  8 05:0{i}:03 bkp0{i} veeam: backup agent removed 41{i} expired snapshots from vault prod-0{i}` },
+  { id: "mail-delivered-no-threat", bucket: "clean", why: "A delivered message classified as nothing. ThreatsAndTypes is the field the phishing trigger reads, and 'None' is its usual value.",
+    line: `<134>Sep  8 05:0{i}:04 mail0{i} mdo: message delivered, ThreatsAndTypes: None, Recipient: dave@corp.example` },
+  { id: "phishing-awareness-training", bucket: "clean", why: "A training completion. The word 'phishing' in a sentence about learning is not a verdict; the rule needs a vendor verdict field or a purge action.",
+    line: `<134>Sep  8 05:0{i}:05 lms0{i} moodle: user erin completed the phishing awareness training module, score 9{i}%` },
+  // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
+  // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
+  // phishing event, so alerting on it is correct and this bench — which counts
+  // ANY alert on a clean line — would call the right answer a false positive.
+  // What was wrong was alerting as a VULNERABILITY SCAN, which is a question
+  // about which rule fires, not whether one does. Gate 869 asks it that way.
 ];

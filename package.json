@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1253.0",
+  "version": "2.1258.0",
   "engines": {
     "node": ">=22.9.0",
     "pnpm": ">=10.33.0"
@@ -71,7 +71,8 @@
     "agent:collect": "node agent/exsiem-agent-collect.js",
     "rules:names": "tsx --env-file-if-exists=.env tools/rule-name-collision-audit.mjs",
     "rules:evidence": "tsx tools/rule-evidence-overlap-audit.mjs",
-    "rules:pivots": "tsx tools/rule-pivot-audit.mjs"
+    "rules:pivots": "tsx tools/rule-pivot-audit.mjs",
+    "rules:probe": "tsx --env-file-if-exists=.env tools/rule-firing-probe.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.97.1",
@@ -252,6 +253,7 @@
     },
     "axios": "^1.18.1",
     "body-parser": "^1.20.6",
+    "qs": "^6.16.0",
     "read-cache": "1.0.0",
     "is-unsafe": "2.0.0",
     "electron-to-chromium": "1.5.405",

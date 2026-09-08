@@ -125,7 +125,8 @@ fi
 
 # ── 4. PostgreSQL extensions ────────────────────────────────────
 section "4. PostgreSQL extensions"
-for ext in pg_trgm; do
+REQUIRED_EXTENSIONS=(pg_trgm)   # drizzle-kit push creates gin_trgm_ops indexes
+for ext in "${REQUIRED_EXTENSIONS[@]}"; do
   if sudo -u postgres psql -d "$DB_NAME" -tA -c "SELECT 1 FROM pg_extension WHERE extname='$ext'" 2>/dev/null | grep -q 1; then
     pass "$ext extension enabled"
   else
@@ -372,7 +373,7 @@ section "16. Service log error scan (since last start)"
 # exists on the legacy non-systemd nohup start path. Check all three.
 SCANLOG=$(mktemp)
 LOG_SRC=""
-WINSTON_LATEST=$(ls -t /var/log/exsiem/ExSIEM-*.log 2>/dev/null | grep -v -- '-error-' | head -1)
+WINSTON_LATEST=$(find /var/log/exsiem -maxdepth 1 -name 'ExSIEM-*.log' ! -name '*-error-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
 if [[ -f /var/log/exsiem/exsiem.log ]]; then
   LOG_SRC="/var/log/exsiem/exsiem.log"
   cat "$LOG_SRC" > "$SCANLOG" 2>/dev/null || true

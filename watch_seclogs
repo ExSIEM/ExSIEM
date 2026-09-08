@@ -248,7 +248,6 @@ bar() {  # $1 = value, $2 = max -> 24-cell bar
 START_EPOCH=$(date +%s)
 PEAK_EPS=0
 FIRST_TOTAL=""
-DB_OK=true
 
 on_exit() {
     [[ "$JSON" == true ]] && exit 0
@@ -264,7 +263,6 @@ while true; do
     err_file="${TMPDIR:-/tmp}/watch_seclogs.$$.err"
     row=$(run_psql -tAF'|' -c "$SCALAR_SQL" 2>"$err_file" | tail -1)
     if [[ -z "$row" || "$row" != *"|"* ]]; then
-        DB_OK=false
         err_txt=$(tr -d '\r' < "$err_file" 2>/dev/null | grep -v '^SET$' | head -3)
         # A statement timeout is NOT an unreachable database. Saying so sent
         # operators hunting a dead PostgreSQL when the real answer was "this
@@ -294,7 +292,6 @@ while true; do
         sleep "$INTERVAL"; continue
     fi
     rm -f "$err_file"
-    DB_OK=true
 
     IFS='|' read -r c10 c60 total est reltuples alerts alerts5 offs offs5 iocs lastts <<<"$row"
 

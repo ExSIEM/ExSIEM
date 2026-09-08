@@ -3,6 +3,108 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1258.0] - 2026-09-08
+
+### Rules that read vendor output instead of an analyst's conclusion
+
+**Microsoft Defender was undetected.** Its `Family:Platform/Name` threat naming —
+`Trojan:Win32/Wacatac.B!ml`, `Ransom:Win32/Conti.A` — matched nothing anywhere in the
+shipped library. Both real Defender formats were replayed through the live pipeline
+before the change and both missed.
+
+- **`Malware Infection Confirmed - Isolation Trigger`** required the literal word
+  `confirmed` in every branch — a conclusion an analyst reaches, not a string any AV
+  writes. It now reads two conditions about one event: the product NAMED a threat, and
+  the product ACTED. A name with no action is a sandbox opinion (`verdict=malicious` on
+  a detonation host is routine there); an action with no name is a definition update.
+  A third condition suppresses it outright when a human has already ruled — SentinelOne
+  carries `analystVerdict` beside `threatName` and `mitigationStatus`, and isolating an
+  endpoint over a dismissed detection is noise that is provably wrong the moment it
+  fires. The coverage could not be folded into `Named Malware Family Reported by
+  Endpoint Security`: that pattern is already 425 of the 500 characters the regex shape
+  gate allows.
+
+- **`Phishing Email Confirmed - Auto-Remediation Trigger`** had the same defect, plus
+  `.*` chains that made it an ordering assertion no vendor honours. It now reads
+  Defender for Office 365's ZAP purge and `DeliveryAction`, `ThreatsAndTypes`, and
+  Proofpoint TAP verdicts.
+
+- **`Unauthorized Privileged Access - Revoke Trigger` retired.** The other four SOAR
+  triggers each read a verdict some product genuinely emits. No OS or IdP emits a
+  verdict that a privilege escalation was *unauthorised* — that judgement needs context
+  the log line does not carry. `Sudo Privilege Escalation Attempt` and `User Added to
+  Admin Group` fire on the evidence itself, and no playbook loses a binding: none
+  referenced a `SOAR:` title.
+
+**A product name is not a token.** `\bZAP\b` in `Web Application Vulnerability Scanner`
+meant OWASP ZAP, the web proxy. Microsoft Defender for Office 365 writes the same three
+letters for zero-hour auto purge, a mail remediation action — so
+`mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` alerted as a
+vulnerability scan against the recipient's mail host. The `rules:collide` audit cannot
+find this class and never will: it asks whether a token appears inside a longer *word*,
+and both products spell it as the standalone word ZAP. The collision is in meaning, not
+spelling.
+
+**A rule was passing on a mis-parse.** `Execution from Temporary Directory` matched
+`exe=\/tmp\/` — with no quote — while real auditd writes `exe="/tmp/.x/kdevtmpfsi"`.
+It stayed green only because the syslog-framed form fell through to kv-generic, which
+strips quotes on the way to `message`. When the auditd parser began claiming that line
+(a strictly better parse: right vendor, right category, `processName` populated), the
+alert stopped. The `/dev/shm` branch beside it had allowed for the quote all along; the
+`/tmp` branches never had. Its unbounded `.*` runs are bounded at the same time. The
+three sibling `key=` rules were checked against real quoted auditd records and each
+already fires through another branch — stated as verified, not assumed.
+
+**`Virtual Machine Mass Snapshot Deletion` counted every backup product's nightly
+retention.** Its exclusion named one vendor's scheduler (AWS DLM), but Veeam, Azure
+Backup and vSphere all expire restore points on a timer, and
+`veeam: backup agent removed 411 expired snapshots` satisfied the Veeam branch and
+started a counter that runs every night in every environment that has a backup product.
+Retention has its own vocabulary and destruction does not borrow it — an attacker wiping
+restore points does not call them *expired*.
+
+Verification ledger: PROVEN 702 → **704**, UNTESTED 620 → **617** (critical 29 → **27**),
+threshold rules counting benign traffic 15 → **14**. Detection efficacy **1,212/1,212**.
+False-positive rate **0.00%**. Alert multiplicity **1.41** across **1,105** detected
+scenarios. Gate 869 pins all six fixes and every one was shown to fail by reintroducing
+the defect.
+
+## [2.1257.0] - 2026-09-08
+
+### Fixed
+
+- **File logs were not recognised once syslog-framed.** An Apache `error_log`, a Postgres csvlog, an Exchange message-tracking CSV, a containerd logfmt line and an exim mainlog all reach a SIEM wrapped by rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's 565 file-shaped records stopped being recognised that way and fell through to the generic parser — not an exotic transport, but the ordinary way file logs are shipped. If nothing claims a line and it carries a frame, the parse is now retried on the unframed body and accepted only if a real vendor parser claims it: purely additive, and the original line is still what gets stored as `rawLine`.
+- **An amavis virus quarantine was filed as an Exchange message-trace row.** The message-trace guard reduced to "has an `@`, six commas and a Deliver/Fail-ish word", which `{DiscardedInbound,Quarantined}` plus two addresses satisfies. A real trace row always carries a Received timestamp column; that is now required.
+
+The four records still affected are not losses — each parses via a sibling parser of the same product.
+
+## [2.1256.0] - 2026-09-08
+
+### Fixed
+
+- **The AnyConnect guard claimed every ASA syslog message.** `%ASA-6-611102` is a plain AAA authentication failure with no VPN in it, and `%ASA-5-111008` is someone running `write mem`; both matched. AnyConnect and WebVPN messages are a specific set of IDs — 113xxx, 716xxx, 722xxx — which are now named instead of the whole appliance. 17 corpus records belonging to other Cisco parsers matched here against 0 of its own.
+
+### Changed
+
+- **The canonical-slot ratchet drops from 7 to 0.** Its seven tolerated gaps had already been adjudicated in the gate's own header — a placeholder username, an `http.hostname` that is really a Host header, a threat-actor name, and guard-derived fixtures whose values are `"x"`/`"v1"`. Those judgements are now encoded structurally rather than left to a numeric allowance, which matters because a ceiling of 7 tolerates seven *new* real gaps appearing as old ones are fixed. Verified by injecting a genuine gap and watching the gate fail on it.
+
+Two sweeps returned nothing and are recorded rather than acted on: every parser regex was checked for the empty-alternative defect found last round (the MikroTik one was unique), and 3681 sites that take the first key *present* rather than the first key *valid* were measured but left alone — no corpus record demonstrates the failure on a real vendor payload.
+
+## [2.1255.0] - 2026-09-08
+
+### Fixed
+
+- **Automated response playbooks were bound to alert titles that no longer exist.** A playbook starts itself when an alert's title matches one of the names it lists. Detection rules have been renamed steadily across releases and the playbooks were never updated, so 59 of 88 bindings matched nothing. Four playbooks had no working binding at all and could never start: Phishing Email Response, Account Takeover Response, Impossible Travel Response, and the IOC Campaign Sweep hunt. Only two of the twenty-four were fully wired.
+
+  This fails more quietly than a broken detection rule. The rule still fires, the alert still appears on the dashboard, and nothing indicates that the isolation, password reset or mail quarantine that should have followed never ran.
+
+  All 88 bindings now resolve and all 24 playbooks are fully wired. Most point at a distinctive fragment of the title rather than one exact string — "Impossible Travel" covers all three impossible-travel alerts, "Malicious Email Attachment" covers both the blocked and the executed variants — which is also what keeps them working through the next rename.
+
+### Notes
+
+- A check now fails the build if any playbook names a title nothing produces, or if a playbook is left with no working trigger. It also pins the matching behaviour the check depends on, so a change to how playbooks are matched cannot silently invalidate it.
+- Detection efficacy 1,206 of 1,206 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 over 1,099 detections. 702 rules proven against real vendor lines, none noisy.
+
 ## [2.1253.0] - 2026-09-07
 
 ### Fixed

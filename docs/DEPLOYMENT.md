@@ -4,7 +4,7 @@
 
 ## Hardware Requirements
 
-Choose the tier that matches your expected ingestion volume. All tiers require a 64-bit x86_64 (AMD64) or ARM64 CPU running Ubuntu 24.04 LTS — the only release the installer accepts.
+Choose the tier that matches your expected ingestion volume. All tiers require a 64-bit x86_64 (AMD64) or ARM64 CPU running Ubuntu 24.04 LTS or 26.04 LTS — the only releases the installer accepts.
 
 ### Quick Reference
 
@@ -30,7 +30,7 @@ Suitable for evaluation, local testing, and single-analyst use. Not recommended 
 | RAM | 4 GB |
 | Storage | 20 GB (any disk type) |
 | Network | Any — localhost or LAN only |
-| OS | Ubuntu 24.04 LTS |
+| OS | Ubuntu 24.04 LTS or 26.04 LTS |
 | AI | Cloud models only (OpenAI / Anthropic) |
 
 ---
@@ -45,7 +45,7 @@ Suitable for MSSPs with up to 5 clients and moderate log volumes. Covers typical
 | RAM | 8 GB | 16 GB |
 | Storage | 250 GB NVMe SSD | 500 GB NVMe SSD |
 | Network | 1 Gbps | 1 Gbps |
-| OS | Ubuntu 24.04 LTS | Ubuntu 24.04 LTS |
+| OS | Ubuntu 24.04 LTS or 26.04 LTS | Ubuntu 24.04 LTS or 26.04 LTS |
 | AI | Cloud models (no GPU needed) | Ollama CPU (llama3.2:3b) |
 
 **Storage estimate:** ~3–4 GB per day of raw logs at 10K EPS, approximately 120 GB/month before compression. PostgreSQL compresses well — expect 30–40% reduction.
@@ -62,7 +62,7 @@ Suitable for MSSPs with up to 25 clients. Covers enterprise networks with severa
 | RAM | 32 GB | 64 GB |
 | Storage | 1 TB NVMe SSD | 2 TB NVMe SSD |
 | Network | 1 Gbps | 10 Gbps |
-| OS | Ubuntu 24.04 LTS | Ubuntu 24.04 LTS |
+| OS | Ubuntu 24.04 LTS or 26.04 LTS | Ubuntu 24.04 LTS or 26.04 LTS |
 | AI | Cloud models | Ollama with NVIDIA GPU (8 GB+ VRAM) |
 
 **Storage estimate:** ~30–40 GB per day at 100K EPS, approximately 1–1.2 TB/month. Plan for 3–6 months of hot storage.
@@ -82,7 +82,7 @@ Suitable for MSSPs with up to 100 clients or enterprises with high-density log s
 | Storage (OS + app) | 200 GB NVMe | 500 GB NVMe (mirrored) |
 | Storage (PostgreSQL data) | 4 TB NVMe | 8 TB NVMe RAID 0 (2×4 TB) |
 | Network | 10 Gbps | 25 Gbps (dual NIC bonded) |
-| OS | Ubuntu 24.04 LTS | Ubuntu 24.04 LTS |
+| OS | Ubuntu 24.04 LTS or 26.04 LTS | Ubuntu 24.04 LTS or 26.04 LTS |
 | AI GPU | NVIDIA RTX 3090 (24 GB VRAM) | NVIDIA A100 40 GB or 2× RTX 4090 |
 
 **Storage estimate:** ~150–200 GB per day at 500K EPS. Plan for dedicated fast NVMe RAID for PostgreSQL data directory. OS and application can share a separate smaller drive.
@@ -140,7 +140,7 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 
 ---
 
-## Ubuntu 24.04 — Automated Install
+## Ubuntu 24.04 / 26.04 — Automated Install
 
 ```bash
 # Download and run the install script as root (install.sh lives at the repo root)

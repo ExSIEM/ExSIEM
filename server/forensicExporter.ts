@@ -257,14 +257,19 @@ const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
 // Conservative full-name pattern: two or more capitalised words separated by a space
 const NAME_RE = /\b([A-Z][a-z]{1,30})(?: [A-Z][a-z]{1,30}){1,3}\b/g;
 
-function redactPii(value: unknown): unknown {
+export const REDACT_MAX_DEPTH = 64;
+export function redactPii(value: unknown, depth = 0): unknown {
+  // rawPayload is ingest-originated JSON whose nesting is bounded only by V8's
+  // parser, not by the 10-deep request sanitizer; an unbounded walk here turned
+  // a hostile log into a RangeError → 500 on the offense's forensic export.
+  if (depth > REDACT_MAX_DEPTH) return "[REDACTED:depth]";
   if (typeof value === "string") {
     return value
       .replace(EMAIL_RE, (m) => `[REDACTED:${sha256(m).slice(0, 8)}]`)
       .replace(NAME_RE, (m) => `[REDACTED:${sha256(m).slice(0, 8)}]`);
   }
   if (Array.isArray(value)) {
-    return value.map(redactPii);
+    return value.map((v) => redactPii(v, depth + 1));
   }
   // Preserve Date instances: Object.entries(date) is [] so the generic object
   // branch below would turn every timestamp into {}, destroying createdAt /
@@ -274,7 +279,7 @@ function redactPii(value: unknown): unknown {
   }
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactPii(v)])
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactPii(v, depth + 1)])
     );
   }
   return value;

@@ -1,12 +1,15 @@
 # ExSIEM Linux eBPF telemetry sidecar — build.
 #
-# Requires: clang (BPF target), Go 1.24+, and libbpf headers (bpf_helpers.h).
+# Requires: clang (BPF target), Go 1.25.0+ (see go.mod), and libbpf headers (bpf_helpers.h).
 #   Debian/Ubuntu: apt-get install -y clang libbpf-dev golang
 #   RHEL/Fedora:   dnf install -y clang libbpf-devel golang
 #
 #   make            → compile the BPF object, then build the static-ish Go binary
 #   make bpf        → compile just bpf/exsiem_ktel.bpf.o (embedded via go:embed)
-#   make test       → run the Go unit tests (pure decode logic; no kernel needed)
+#   make test       → run the Go unit tests (pure decode logic; no kernel needed).
+#                     Builds the BPF object first: main.go go:embed's it, so a
+#                     clean checkout cannot even compile the test binary without it.
+#   make verify     → what CI runs on a clean checkout: bpf + binary + tests
 #   make probe      → build then probe eBPF support on this host (0 = supported)
 #   make clean
 
@@ -17,7 +20,7 @@ CLANG    ?= clang
 ARCH     := $(shell uname -m | sed 's/x86_64/x86/;s/aarch64/arm64/')
 CFLAGS   := -O2 -g -target bpf -D__TARGET_ARCH_$(ARCH) -I/usr/include -I/usr/include/$(shell uname -m)-linux-gnu
 
-.PHONY: all bpf test probe clean
+.PHONY: all bpf test verify probe clean
 
 all: $(BINARY)
 
@@ -29,8 +32,10 @@ bpf: $(BPF_OBJ)
 $(BINARY): $(BPF_OBJ) main.go go.mod
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BINARY) .
 
-test:
+test: $(BPF_OBJ)
 	go test ./...
+
+verify: $(BPF_OBJ) $(BINARY) test
 
 probe: $(BINARY)
 	./$(BINARY) --probe

@@ -163,7 +163,10 @@ function getEncryptionKey(): Buffer {
 }
 
 function gcmDecrypt(key: Buffer, iv: Buffer, tag: Buffer, ciphertext: Buffer): string {
-  const decipher = createDecipheriv(AES_ALG, key, iv);
+  if (iv.length !== IV_LEN || tag.length !== TAG_LEN) {
+    throw new Error(`malformed federated key blob (iv ${iv.length}B, tag ${tag.length}B)`);
+  }
+  const decipher = createDecipheriv(AES_ALG, key, iv, { authTagLength: TAG_LEN });
   decipher.setAuthTag(tag);
   // .final() throws on any auth-tag mismatch (tampering / wrong key). We let it
   // propagate for magic-tagged blobs — an AEAD failure MUST NOT produce output.

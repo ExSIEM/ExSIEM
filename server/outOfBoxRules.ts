@@ -1985,6 +1985,19 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Lateral Movement Followed by Privilege Escalation": null,
   "Spear Phishing → Execution → Persistence Chain": null,
 
+  // The fifth SOAR trigger, retired for a reason the other four escape: they
+  // each read a verdict some product actually emits (Azure AD's riskState
+  // confirmedCompromised, a DLP's action beside its policy, Defender's
+  // ThreatName beside its Action), and no OS or IdP emits a verdict that a
+  // privilege escalation was UNAUTHORISED — that judgement needs context the
+  // log line does not carry. All five branches demanded the literal word
+  // `confirmed`, so the rule asked the log to have already reached the
+  // conclusion the rule exists to reach. `Sudo Privilege Escalation Attempt`
+  // and `User Added to Admin Group` fire on the evidence itself; no playbook
+  // loses a binding, because no playbook's ruleNames referenced any `SOAR:`
+  // title.
+  "Unauthorized Privileged Access - Revoke Trigger": null,
+
   // Same technique (T1048), same severity, same category as the rule it maps
   // to, and prose where that one is bounded. Two of its branches did real work
   // and were carried across rather than retired with it — high-side to low-side,

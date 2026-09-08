@@ -1,4 +1,5 @@
 import type { Express } from "express";
+import { customCssProblem } from "./brandingCss";
 import { maskModel, maskModelHeaders, unmaskModelHeadersInto } from "./lib/aiModelMask";
 import { localStoragePathProblem } from "./lib/localStoragePath";
 import { validatePasswordStrength } from "./passwordPolicy";
@@ -168,7 +169,7 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, o
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { selectOffenseSummary } from './offenseSummarySelection';
-import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets } from './soarEngine';
+import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, playbookStepsBudgetProblem } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
 // token in a playbook step is never returned in cleartext to a tenant user.
@@ -278,6 +279,14 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 10 * 1024 * 1024, // 10MB limit
+    // busboy's defaults for everything except fileSize are Infinity: a
+    // multipart body may carry any number of 1 MB text parts, each buffered
+    // into req.body, so one request could hold gigabytes of heap. One file,
+    // a handful of small fields, nothing else.
+    files: 1,
+    fields: 20,
+    parts: 25,
+    fieldSize: 64 * 1024,
   },
   fileFilter: (req, file, cb) => {
     const mime = (file.mimetype || '').toLowerCase().split(';')[0].trim();
@@ -7030,10 +7039,24 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // buffering the file, and a multer fileFilter/limit rejection surfaces as a
   // clean 400 — previously it escaped to the express error handler as a 500
   // (Build 47 audit, AGENT-05).
-  app.post("/api/bindplane/logs/:agentId", apiLimiter, (req, res, next) => {
+  app.post("/api/bindplane/logs/:agentId", apiLimiter, async (req, res, next) => {
     // Require full UUID format — prevents brute-force and path traversal
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.agentId)) {
       return res.status(400).json({ message: "Invalid agent ID format" });
+    }
+    // Identify AND authenticate BEFORE multer touches the body. The forwarder
+    // credential is a header, so nothing about auth needs the body — yet the
+    // multipart parse used to run first, buffering up to fileSize plus every
+    // text part into memory for a caller that had only guessed a UUID shape.
+    try {
+      const tenant = await storage.getTenantByBindplaneAgentId(req.params.agentId);
+      if (!tenant) return res.status(404).json({ message: "Invalid BindPlane agent ID" });
+      const auth = authenticateForwarder(req, tenant as any, "bindplane");
+      if (!auth.ok) return res.status(auth.status).json({ message: auth.message });
+      (req as any).__bindplaneTenant = tenant;
+    } catch (error: any) {
+      routeLog.error(`BindPlane auth error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      return res.status(503).json({ message: "Forwarder authentication unavailable" });
     }
     upload.single('logFile')(req, res, (err: any) => {
       if (err) return res.status(400).json({ message: err?.message || "Invalid upload" });
@@ -7048,15 +7071,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         return res.status(400).json({ message: "No file uploaded" });
       }
 
-      // Resolve the tenant from the path IDENTIFIER — lookup, not authentication.
-      const tenant = await storage.getTenantByBindplaneAgentId(agentId);
+      // Tenant resolved and forwarder AUTHENTICATED in the pre-handler above
+      // (audit F-003; see server/forwarderAuth.ts).
+      const tenant = (req as any).__bindplaneTenant as Awaited<ReturnType<typeof storage.getTenantByBindplaneAgentId>>;
       if (!tenant) {
         return res.status(404).json({ message: "Invalid BindPlane agent ID" });
-      }
-      // AUTHENTICATE (audit F-003). See server/forwarderAuth.ts.
-      {
-        const auth = authenticateForwarder(req, tenant as any, "bindplane");
-        if (!auth.ok) return res.status(auth.status).json({ message: auth.message });
       }
 
       const fileData = {
@@ -8560,6 +8579,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         minioAccessKey,
         minioSecretKey,
       } = req.body;
+      // SSRF: customEndpoint is handed straight to the S3 client as the endpoint
+      // host (probeObjectStore → HeadBucket), with the SDK doing its own DNS. The
+      // four sibling routes that persist/test it already refuse a private,
+      // loopback or metadata address; this one did not, and the error text it
+      // returned (SDK message + HTTP status + code) told the caller exactly what
+      // answered at that host:port — an authenticated internal port/service oracle.
+      if (customEndpoint && !(await isPublicFetchUrlSafe(customEndpoint))) {
+        return res.status(400).json({ success: false, message: "customEndpoint must be a public HTTP(S) URL, not a private/loopback/metadata address" });
+      }
 
       let testResult = { success: false, message: '', details: {} as any };
 
@@ -12936,6 +12964,14 @@ Be specific, actionable, and concise. Use security terminology.`;
     storage: multer.memoryStorage(),
     limits: {
       fileSize: 25 * 1024 * 1024, // 25MB limit for screenshots and documents
+      // busboy's defaults for everything except fileSize are Infinity: a
+      // multipart body may carry any number of 1 MB text parts, each buffered
+      // into req.body, so one request could hold gigabytes of heap. One file,
+      // a handful of small fields, nothing else.
+      files: 1,
+      fields: 20,
+      parts: 25,
+      fieldSize: 64 * 1024,
     },
     fileFilter: (req, file, cb) => {
       const allowedTypes = [
@@ -18294,6 +18330,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         _bodyIn.platformName = _bodyIn.companyName;
       }
       const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(_bodyIn);
+      { const problem = customCssProblem((brandingFields as any).customCss); if (problem) return res.status(400).json({ message: problem }); }
       let branding;
       if (existing) {
         branding = await storage.updateBrandingConfiguration(tenantId, brandingFields);
@@ -19700,6 +19737,8 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
+      // Step count and secret-encryption budget BEFORE the schema parse and any scrypt.
+      { const problem = playbookStepsBudgetProblem(req.body?.steps); if (problem) return res.status(400).json({ message: problem }); }
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
       const userRole = req.user?.role;
@@ -20597,6 +20636,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userRole = req.user?.role;
       const { playbook: pbData, steps: stepsData } = req.body;
       if (!pbData?.name) return res.status(400).json({ message: "Invalid import: playbook.name required" });
+      // Step count and secret-encryption budget, BEFORE any scrypt runs.
+      { const problem = playbookStepsBudgetProblem(stepsData); if (problem) return res.status(400).json({ message: `Invalid import: ${problem}` }); }
       // Same gate as POST /api/soar/playbooks: imports carrying run_script
       // steps require admin to execute host commands.
       if (Array.isArray(stepsData) && stepsData.some((s: any) => s?.actionType === 'run_script')) {
@@ -22217,9 +22258,32 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Authenticates by agent token (Bearer) or X-API-Key, flattens resourceLogs/
   // scopeLogs/logRecords, and runs them through the same gate→write→AI pipeline.
   // Returns the OTLP ExportLogsServiceResponse shape so exporters report success.
+  // Auth runs from headers BEFORE the 16 MB body is buffered or the protobuf
+  // decoded: an unauthenticated sender could otherwise make the server hold
+  // and parse the full payload before its 401.
+  const otlpAuthGate = async (req: any, res: any, next: any) => {
+    try {
+      // Verdict-aware auth: policy failures carry their real status and a DB
+      // failure during lookup is 503 — see resolveIngestAuth.
+      const otlpAuth = await resolveIngestAuth(req);
+      if (otlpAuth && "status" in otlpAuth) {
+        if (otlpAuth.status === 503) res.set("Retry-After", "2");
+        return res.status(otlpAuth.status).json({ message: otlpAuth.message });
+      }
+      if (!otlpAuth?.tenantId) {
+        return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
+      }
+      req.__otlpAuth = otlpAuth;
+      next();
+    } catch (e: any) {
+      res.set("Retry-After", "2");
+      return res.status(503).json({ message: "Ingest authentication unavailable" });
+    }
+  };
   app.post(
     ["/v1/logs", "/api/v1/logs", "/api/otlp/v1/logs"],
     apiLimiter,
+    otlpAuthGate,
     express.raw({ type: OTLP_PROTOBUF_TYPES, limit: "16mb" }),
     express.json({ limit: "16mb" }),
     async (req: any, res) => {
@@ -22231,13 +22295,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           try { body = decodeOtlpLogs(body); }
           catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf logs payload: ${e?.message ?? String(e)}` }); }
         }
-        // Verdict-aware auth: policy failures carry their real status and a DB
-        // failure during lookup is 503 — see resolveIngestAuth.
-        const otlpAuth = await resolveIngestAuth(req);
-        if (otlpAuth && "status" in otlpAuth) {
-          if (otlpAuth.status === 503) res.set("Retry-After", "2");
-          return res.status(otlpAuth.status).json({ message: otlpAuth.message });
-        }
+        const otlpAuth = req.__otlpAuth as { tenantId: string };
         const tenantId = otlpAuth?.tenantId;
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
@@ -23619,7 +23677,10 @@ ${briefCtx}
       if (conditions.length > 0) {
         const c = conditions[0];
         const fm: Record<string, string> = { message: "message", sourceIp: "source_ip", level: "level", category: "category" };
-        const df = fm[c.field] ?? "message"; // whitelisted column name — safe as raw SQL
+        // Own-property lookup: fm["constructor"] is Object.prototype.constructor (not
+        // nullish, so ?? never fires) and sql.raw() of a Function is a syntax error the
+        // catch below swallows into "No matches" — a silently wrong backtest.
+        const df = (Object.prototype.hasOwnProperty.call(fm, String(c.field)) ? fm[String(c.field)] : undefined) ?? "message"; // whitelisted column name — safe as raw SQL
         const val = c.value ?? "";
         const colSql = sql.raw(df);
         try {

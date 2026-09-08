@@ -10,6 +10,21 @@ import { storage } from './storage';
 import { db } from './db';
 import { users, tenants, DEFAULT_TENANT_ID } from '../shared/schema';
 import { eq, ne, count, sql } from 'drizzle-orm';
+
+/**
+ * Remove ONE backup code from the user's array only if it is still there, in a
+ * single statement, and report whether this call was the one that removed it.
+ * Two concurrent callers with the same code: exactly one gets true.
+ */
+export async function consumeBackupCode(userId: string, storedValue: string): Promise<boolean> {
+  const res = await db.execute(sql`
+    UPDATE users
+       SET backup_codes = array_remove(backup_codes, ${storedValue})
+     WHERE id = ${userId}
+       AND ${storedValue} = ANY(backup_codes)
+    RETURNING id`);
+  return ((res as any).rowCount ?? (res as any).rows?.length ?? 0) > 0;
+}
 import { authLimiter as authRateLimiter, decryptMfaSecret, encryptField, isEncrypted } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
@@ -553,11 +568,18 @@ export function setupLocalAuth(app: Express) {
             return stored.length === trimmed.length && timingSafeEqual(a, t);
           } catch { return false; }
         });
-        if (idx !== -1) {
+        // Consume ATOMICALLY. The old read-modify-write (findIndex → splice →
+        // updateUser) was a check-then-mark: N parallel verifies holding the same
+        // one-shot code all passed the check before any of them marked it, and
+        // across workers the last write won. TOTP was moved to claimOnce() for
+        // exactly this reason; backup codes kept the old shape. One UPDATE that
+        // both tests membership and removes the element is the claim.
+        if (idx !== -1 && (await consumeBackupCode(user.id, backupCodes[idx]))) {
           backupCodeUsed = true;
-          const newCodes = [...backupCodes];
-          newCodes.splice(idx, 1);
-          await storage.updateUser(user.id, { backupCodes: newCodes });
+        } else if (idx !== -1) {
+          await registerMfaFailure();
+          mfaAudit('failure', 'backup_code_replayed', 'high');
+          return res.status(401).json({ message: 'Backup code already used' });
         } else {
           await registerMfaFailure();
           mfaAudit('failure', 'invalid_code', 'high');

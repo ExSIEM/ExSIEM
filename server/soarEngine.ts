@@ -78,6 +78,41 @@ export function encryptActionConfigSecrets(cfg: any): any {
   if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, (v) => (v && v !== SOAR_MASK && !isEncrypted(v)) ? encryptField(v) : v);
   return out;
 }
+/**
+ * How many encryptField() calls a set of playbook steps would cost. Each is a
+ * synchronous scrypt (~40 ms here) with a fresh salt, so the field-key cache
+ * never hits; a 10 MB import with thousands of steps × twelve secret keys could
+ * block the event loop for minutes. Routes refuse a write whose budget exceeds
+ * MAX_PLAYBOOK_SECRET_FIELDS before encrypting anything.
+ */
+export const MAX_PLAYBOOK_STEPS = 50;
+export const MAX_PLAYBOOK_SECRET_FIELDS = 100;
+export function countActionConfigSecrets(steps: unknown): number {
+  if (!Array.isArray(steps)) return 0;
+  let n = 0;
+  for (const s of steps) {
+    const cfg = (s as any)?.actionConfig;
+    if (!cfg || typeof cfg !== "object") continue;
+    for (const k of SOAR_SECRET_KEYS) {
+      const v = cfg[k];
+      if (typeof v === "string" && v && v !== SOAR_MASK && !isEncrypted(v)) n++;
+    }
+    if (cfg.headers && typeof cfg.headers === "object") {
+      for (const [hk, hv] of Object.entries(cfg.headers)) {
+        if (typeof hv === "string" && hv && hv !== SOAR_MASK && !isEncrypted(hv) && isSensitiveHeaderName(hk)) n++;
+      }
+    }
+  }
+  return n;
+}
+export function playbookStepsBudgetProblem(steps: unknown): string | null {
+  if (steps == null) return null;
+  if (!Array.isArray(steps)) return "steps must be an array";
+  if (steps.length > MAX_PLAYBOOK_STEPS) return `too many steps (${steps.length}); a playbook may have at most ${MAX_PLAYBOOK_STEPS}`;
+  const secrets = countActionConfigSecrets(steps);
+  if (secrets > MAX_PLAYBOOK_SECRET_FIELDS) return `too many secret fields to encrypt in one request (${secrets}); the cap is ${MAX_PLAYBOOK_SECRET_FIELDS}`;
+  return null;
+}
 export function decryptActionConfigSecrets(cfg: any): any {
   if (!cfg || typeof cfg !== "object") return cfg;
   const out: Record<string, any> = { ...cfg };
