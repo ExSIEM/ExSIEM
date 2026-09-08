@@ -2782,6 +2782,18 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "file-logs-stopped-being-recognised-once-syslog-framed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "message-trace-guard-lacked-a-received-column-so-amavis-matched",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

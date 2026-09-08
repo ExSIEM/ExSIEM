@@ -13627,8 +13627,38 @@ function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | nu
 
 // ── Public entry point — applies action normalization across all parsers ──────
 
+/** Parsers that mean "nobody claimed this" — reaching one is a fallthrough, not
+ *  a vendor identification. */
+const _GENERIC_PARSER = /^(?:raw|kv-generic|kv|json|unknown|generic|fallback|syslog3164|syslog3164-bsd|syslog5424)$/i;
+/** `<PRI>Mon DD HH:MM:SS host tag[pid]: ` — what rsyslog/syslog-ng puts in front
+ *  of a line when a FILE log is forwarded. */
+const _RFC3164_FRAME =
+  /^<\d{1,3}>(?:\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s+\S+\s+)(?:[\w.\/-]{1,64}(?:\[\d+\])?:\s+)?/;
+
 export function parseLogLine(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {
-  const result = parseLogLineInternal(line, tenantId, sourceKey);
+  let result = parseLogLineInternal(line, tenantId, sourceKey);
+  // A file-based log — an Apache error_log, a Postgres csvlog, an Exchange
+  // message-tracking CSV, a containerd logfmt line — reaches a SIEM wrapped by
+  // rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's 565
+  // file-shaped records stopped being recognised once framed that way: the
+  // vendor parser matches on a prefix the frame now hides, and the record fell
+  // through to kv-generic. That is not an exotic transport, it is the ordinary
+  // way file logs are shipped, so the parser silently did not cover it.
+  //
+  // Retried only when nothing claimed the line, and accepted only when the
+  // retry reaches a real vendor parser — so this can turn a fallthrough into a
+  // vendor parse and can never change a line that already parsed. The ORIGINAL
+  // line stays as rawLine: what was stored must remain what was received.
+  if (_GENERIC_PARSER.test(String(result?.parserUsed ?? "")) && _RFC3164_FRAME.test(line)) {
+    const unframed = line.replace(_RFC3164_FRAME, "");
+    if (unframed && unframed !== line) {
+      let retry: NormalizedLog | undefined;
+      try { retry = parseLogLineInternal(unframed, tenantId, sourceKey); } catch { retry = undefined; }
+      if (retry && !_GENERIC_PARSER.test(String(retry.parserUsed ?? ""))) {
+        result = { ...retry, rawLine: line };
+      }
+    }
+  }
   if (result.action != null) result.action = normalizeAction(result.action);
   // ── Identity hygiene ──────────────────────────────────────────────────────
   // Vendors wrap the principal in punctuation — "(user=svc_backup)",

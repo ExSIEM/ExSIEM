@@ -1205,7 +1205,11 @@ export function parseMessageTraceCSV(line: string): NormalizedLog | null {
   // A BSD-syslog-framed line (amavis, postfix) can carry an '@' and six commas,
   // and the column sniffer then stuffed half the line into `user`. Real trace
   // CSV rows never start with a syslog timestamp.
-  if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s/.test(line)) return null;
+  // …and the same line arrives with a `<PRI>` and a relay header in front of it
+  // once a forwarder is in the path, which anchoring at position 0 missed. A
+  // trace CSV row never carries a syslog frame at all, so decline either form.
+  if (/^(?:<\d{1,3}>)?(?:\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s)/.test(line)) return null;
+  if (/^<\d{1,3}>/.test(line)) return null;
   // Skip header row
   if (/^Organization,MessageId|^"Organization","MessageId"|^SenderAddress,RecipientAddress/i.test(line)) return null;
   // On-premises Exchange message tracking (MSGTRK) is a DIFFERENT, positional
@@ -1235,6 +1239,14 @@ export function parseMessageTraceCSV(line: string): NormalizedLog | null {
   }
 
   if (!sender && !recipient) return null;
+  // …and a real trace row always carries a RECEIVED timestamp column. Without
+  // that requirement the guard was "has an @, six commas, and a Deliver/Fail-ish
+  // word somewhere", which an amavis line satisfies once a syslog sub-dispatch
+  // has handed over the message BODY — by then the frame this parser declines
+  // above is gone, so the frame test cannot help. The body carries
+  // "{DiscardedInbound,Quarantined}", two addresses and plenty of commas, and
+  // an amavis virus quarantine was filed as an Exchange message-trace row.
+  if (!received) return null;
 
   const isFailed = /fail|quarantine|filter|spam|malware|phish/i.test(status || "");
 

@@ -4709,7 +4709,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 440;    // may only grow
+  const FIXED_FLOOR = 442;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -11000,6 +11000,64 @@ const covered = new Set<string>();
   ] as Array<[string, string]>) {
     ok(asa(line) !== null, `3ea: …while a real AnyConnect ${name} record still parses`);
   }
+}
+
+// ── 3eb. The same event, shipped by syslog ──────────────────────────────────
+// The inverse of every guard fix so far: a guard that is too NARROW misses real
+// records. A FILE-based log — an Apache error_log, a Postgres csvlog, an
+// Exchange message-tracking CSV, a containerd logfmt line — reaches a SIEM
+// wrapped by rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's
+// 565 file-shaped records stopped being recognised once framed that way. That
+// is not an exotic transport; it is the ordinary way file logs are shipped, so
+// the parser silently did not cover that deployment.
+{
+  const frame = (l: string) => `<134>Sep  8 14:22:31 relay-01 forwarder: ${l}`;
+  const cases: Array<[string, string]> = [
+    ["apache error_log",
+     "[Wed Oct 11 14:32:52.123456 2023] [core:error] [pid 35708:tid 4328] [client 198.51.100.7:52310] "
+     + "AH00124: Request exceeded the limit of 10 internal redirects"],
+    ["postgres csvlog",
+     '2026-08-23 10:23:44.555 UTC,"app_rw","acmedb",44231,"10.4.9.5:52344",68a1b2c3.acd7,3,"authentication",'
+     + '2026-08-23 10:23:44 UTC,5/12,0,FATAL,28P01,"password authentication failed for user ""app_rw""",,,,,,,,,""'],
+    ["containerd logfmt",
+     'time="2026-08-08T14:22:31.847382919Z" level=error msg="Failed to pull image" '
+     + 'image="registry.internal/payments/api:1.24.3" error="unauthorized"'],
+    ["exim mainlog",
+     "2026-08-10 14:22:31 1sK9f3-0008e7-Ac <= billing@vendor-invoices.example "
+     + "H=mail99.vendor-invoices.example [203.0.113.99] P=esmtps S=812048"],
+  ];
+  for (const [name, line] of cases) {
+    const bare: any = parseLogLine(line);
+    const framed: any = parseLogLine(frame(line));
+    ok(!/^(?:raw|kv-generic|kv|json|unknown)$/i.test(String(bare?.parserUsed)),
+      `3eb: ${name} — the bare line is claimed by a vendor parser (got ${bare?.parserUsed})`);
+    ok(String(framed?.parserUsed) === String(bare?.parserUsed),
+      `3eb: ${name} — …and so is the syslog-framed one ` +
+      `(bare=${bare?.parserUsed} framed=${framed?.parserUsed})`);
+    // What was received must remain what is stored.
+    ok(String(framed?.rawLine) === frame(line),
+      `3eb: ${name} — …with the original line kept as rawLine`);
+  }
+
+  // The retry is accepted only when it reaches a REAL vendor parser, so a line
+  // that is genuinely nothing but syslog stays syslog rather than being forced
+  // into some vendor's shape.
+  const plain: any = parseLogLine("<134>Sep  8 14:22:31 relay-01 sshd[42]: Server listening on 0.0.0.0 port 22.");
+  ok(plain?.parserUsed !== undefined && plain?.parserUsed !== "raw",
+    `3eb: an ordinary syslog line still parses (got ${plain?.parserUsed})`);
+
+  // An amavis virus quarantine was filed as an Exchange message-trace row once a
+  // syslog sub-dispatch handed over the message BODY: by then there is no frame
+  // left to decline, and "has an @, six commas and a Deliver/Fail-ish word" is
+  // satisfied by "{DiscardedInbound,Quarantined}" plus two addresses. A real
+  // trace row always carries a Received timestamp column; that is now required.
+  const amavis: any = parseLogLine(frame(
+    "Aug 10 14:22:31 mx-01 amavis[48213]: (48213-01) Blocked INFECTED (Trojan.GenericKD.9f3c1b2d) "
+    + "{DiscardedInbound,Quarantined}, [203.0.113.99]:51820 [203.0.113.99] "
+    + "<billing@vendor-invoices.example> -> <amcguire@acme.example>, quarantine: virus-9f3c1b2d, "
+    + "Message-ID: <9f3c1b2d@vendor-invoices.example>, mail_id: 9f3c1b2d, Hits: -, size: 812048, 412 ms"));
+  ok(amavis?.parserUsed === "amavis",
+    `3eb: an amavis quarantine is not an Exchange message-trace row (got ${amavis?.parserUsed})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
