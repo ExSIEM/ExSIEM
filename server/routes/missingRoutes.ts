@@ -721,7 +721,9 @@ router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req
     const [countRow] = await db
       .select({ c: sql<number>`count(*)::int` })
       .from(securityLogs)
-      .where(tenantId ? eq(securityLogs.tenantId, tenantId) : sql`1=1`);
+      // A superadmin in the "all tenants" view has tenantId null and may see the
+      // platform-wide breakdown; everyone else is scoped.
+      .where(tenantId ? eq(securityLogs.tenantId, tenantId) : ((req as any).isSuperAdmin ? sql`1=1` : sql`1=0`));
 
     const totalInDb = countRow?.c ?? 0;
 
@@ -871,7 +873,10 @@ router.get("/metrics/eps", isAuthenticated, requireAdmin, async (_req: Request, 
   }
 });
 
-router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Response) => {
+// enforceTenantIsolation is what sets req.tenantId; without it the tenant
+// predicate below silently became `1=1` and every authenticated user — viewer
+// included — read per-source log counts for EVERY tenant.
+router.get("/metrics/sources", isAuthenticated, enforceTenantIsolation, async (_req: Request, res: Response) => {
   try {
     // Was advertised as a PER-SOURCE breakdown but synthesised a single row
     // labelled source:"all" from process-wide aggregates — a consumer charting
@@ -884,7 +889,9 @@ router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Respo
     const rows = await db
       .select({ source: securityLogs.source, totalLogs: sql<number>`count(*)::int` })
       .from(securityLogs)
-      .where(tenantId ? eq(securityLogs.tenantId, tenantId) : sql`1=1`)
+      // A superadmin in the "all tenants" view has tenantId null and may see the
+      // platform-wide breakdown; everyone else is scoped.
+      .where(tenantId ? eq(securityLogs.tenantId, tenantId) : ((_req as any).isSuperAdmin ? sql`1=1` : sql`1=0`))
       .groupBy(securityLogs.source)
       .orderBy(sql`count(*) DESC`)
       .limit(50);

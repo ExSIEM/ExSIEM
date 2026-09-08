@@ -30,6 +30,7 @@ import { guardedFetch } from "./lib/ssrfGuard";
 import ipaddr from "ipaddr.js";
 import { probe, takeCapped } from "./sweepCoverage";
 import { FEED_CATALOGUE, catalogueFeedByUrl, defaultCatalogueFeeds } from "./threatFeedCatalogue";
+import { isUnsafeIocValue } from "./mispService";
 
 // Every canonical textual form of an IP, so an IPv6 IOC matches a log regardless of
 // how the log stored the address — compressed (`2001:db8::1`), expanded
@@ -92,9 +93,20 @@ export interface NormalizedIOC {
 
 // ── IOC Type Detection ───────────────────────────────────────────────────────
 
+const IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const IPV4_RE = new RegExp(`^${IPV4_OCTET}(?:\\.${IPV4_OCTET}){3}$`);
+const IPV4_CIDR_RE = new RegExp(`^${IPV4_OCTET}(?:\\.${IPV4_OCTET}){3}\\/(?:3[0-2]|[12]?\\d)$`);
+
 function detectIOCType(value: string): NormalizedIOC["type"] | null {
-  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value)) return "ip";
-  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/.test(value)) return "cidr";
+  // Bounded octets (999.1.1.1 used to classify as an IP), and IPv6 — every feed
+  // format dropped IPv6 indicators because this function had no branch for
+  // them, while the cache and the backfill matcher already handle every
+  // IPv6 spelling. A /32 is a single address, not a prefix.
+  if (IPV4_RE.test(value)) return "ip";
+  if (/\/32$/.test(value) && IPV4_RE.test(value.slice(0, -3))) return "ip";
+  if (IPV4_CIDR_RE.test(value)) return "cidr";
+  if (value.includes(":") && !/[\s/]/.test(value) && ipaddr.IPv6.isValid(value)) return "ip";
+  if (/^[0-9a-f:]+\/(?:12[0-8]|1[01]\d|[1-9]?\d)$/i.test(value) && ipaddr.IPv6.isValid(value.split("/")[0])) return "cidr";
   if (/^[a-f0-9]{64}$/i.test(value)) return "hash_sha256";
   if (/^[a-f0-9]{40}$/i.test(value)) return "hash_sha1";
   if (/^[a-f0-9]{32}$/i.test(value)) return "hash_md5";
@@ -266,8 +278,17 @@ export function parsePlainList(
       .replace(/\s+(?:#|;|\/\/).*$/, "")       // a trailing comment after whitespace
       .trim();
     if (!line) continue;
-    const value = line.split(/[\s,]+/)[0]?.trim();
+    const cols = line.split(/[\s,]+/);
+    let value = cols[0]?.trim();
     if (!value) continue;
+    // Hosts-file convention (URLhaus hostfile export, StevenBlack, MalwareDomainList):
+    // `0.0.0.0 evil.example` / `127.0.0.1 evil.example`. Column 0 is the sinkhole,
+    // column 1 is the indicator. Taking column 0 ingested 0.0.0.0 and 127.0.0.1
+    // as "high" IP indicators — an IOC alert on every loopback event — and
+    // dropped every domain the feed actually published.
+    if ((value === "0.0.0.0" || value === "127.0.0.1" || value === "::1") && cols[1] && detectIOCType(cols[1].trim()) === "domain") {
+      value = cols[1].trim();
+    }
     // A header row ("ip_address", "# url") classifies as nothing and is dropped
     // by detectIOCType; only fall back to the feed's declared kind for values
     // that at least look like data.
@@ -500,9 +521,20 @@ async function upsertIOCs(iocs: NormalizedIOC[], tenantId: string): Promise<numb
   let inserted = 0;
   const seen = new Set<string>();
   const rows: any[] = [];
-  for (const i of iocs) {
+  let poison = 0;
+  for (let i of iocs) {
     const dbType = IOC_TYPE_TO_DB[i.type];
     if (!dbType || !i.value) continue;
+    // A single-address prefix is that address: stored as `1.2.3.4/32` under type
+    // IP it could never match a log (the hot path is an exact lookup on the
+    // bare address).
+    if (i.type === "cidr" && /\/32$/.test(i.value)) i = { ...i, value: i.value.slice(0, -3) };
+    if (i.type === "cidr" && /\/128$/.test(i.value)) i = { ...i, value: i.value.slice(0, -4) };
+    // Poison filter on EVERY feed path, not only MISP: private, loopback and
+    // unspecified addresses, and the big benign apex domains. Without it a
+    // hosts-format or misparsed feed put 0.0.0.0 / 127.0.0.1 / RFC1918 into
+    // the cache and fireIocAlert raised "IOC Match: high" on internal traffic.
+    if (isUnsafeIocValue(dbType, i.value)) { poison++; continue; }
     const k = `${dbType}|${i.value}`;
     if (seen.has(k)) continue;          // dedupe within the batch — ON CONFLICT
     seen.add(k);                         // cannot arbitrate twice in one statement
@@ -519,6 +551,7 @@ async function upsertIOCs(iocs: NormalizedIOC[], tenantId: string): Promise<numb
     });
     if (rows.length >= FEED_MAX_IOCS) break;
   }
+  if (poison > 0) log.warn(`Dropped ${poison} private/reserved/benign indicator value(s) from a feed batch (tenant ${tenantId})`);
 
   for (let i = 0; i < rows.length; i += IOC_UPSERT_CHUNK) {
     const chunk = rows.slice(i, i + IOC_UPSERT_CHUNK);

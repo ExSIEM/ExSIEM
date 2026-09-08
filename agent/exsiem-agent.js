@@ -68,7 +68,10 @@ function loadConfig() {
   const configPath = path.join(process.cwd(), "agent-config.json");
   if (fs.existsSync(configPath)) {
     try {
-      fileConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      // Tolerate a UTF-8 BOM: Windows PowerShell 5.1's `Set-Content -Encoding
+      // UTF8` writes one, JSON.parse refuses it, and the agent then exited
+      // "EXSIEM_URL is required" on every Windows host the installer set up.
+      fileConfig = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^﻿/, ""));
     } catch (e) {
       console.warn("[config] Failed to parse agent-config.json:", e.message);
     }
@@ -617,7 +620,7 @@ let lastConfigUpdatedAt = null;
 function loadRuntimeConfigOverlay() {
   try {
     if (!fs.existsSync(RUNTIME_CONFIG_PATH)) return;
-    const overlay = JSON.parse(fs.readFileSync(RUNTIME_CONFIG_PATH, "utf8"));
+    const overlay = JSON.parse(fs.readFileSync(RUNTIME_CONFIG_PATH, "utf8").replace(/^﻿/, ""));
     for (const key of REMOTE_CONFIG_KEYS) {
       if (overlay.config && overlay.config[key] !== undefined) config[key] = overlay.config[key];
     }
@@ -691,6 +694,17 @@ function inventoryIntervalMs() {
 function safePort(value, defaultPort) {
   const n = parseInt(value, 10);
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : defaultPort;
+}
+
+// List-valued keys (logSources, fimPaths, scaPolicies, …) arrive over the same
+// unvalidated push/overlay paths. `for (const p of config.logSources)` on a
+// pushed `{}` threw "is not iterable" out of main() → exit 1, and because the
+// overlay is re-applied on every boot the agent crash-looped until an
+// operator deleted agent-runtime-config.json. Coerce at the use site like
+// safePort: an array of non-empty strings, or nothing.
+function safeStringList(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v) => typeof v === "string" && v.trim().length > 0);
 }
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────────
@@ -2471,9 +2485,37 @@ function saveFimBaseline() {
   }
 }
 
-function hashFile(filePath) {
-  const buf = fs.readFileSync(filePath);
-  return crypto.createHash("sha256").update(buf).digest("hex");
+// Hash in 1 MB chunks through a file descriptor opened O_NOFOLLOW, bounded by
+// FIM_MAX_HASH_BYTES. `readFileSync` pulled the whole file into memory: a
+// 1.5 GB (sparse) file under a watched directory stalled the event loop for
+// ~12 s and grew RSS by 1.5 GB per cycle; one larger than free memory
+// OOM-killed the root agent. Above the cap the caller records size/mtime only
+// (returns null) and says so once. O_NOFOLLOW closes the walk-then-open race
+// where a file is swapped for a symlink to a root-only target between the
+// lstat in collectFimTargets and the read here.
+const FIM_MAX_HASH_BYTES = Math.max(1, parseInt(process.env.FIM_MAX_HASH_MB || "64", 10) || 64) * 1024 * 1024;
+const FIM_HASH_CHUNK = 1024 * 1024;
+function hashFile(filePath, knownSize) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(filePath, flags);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (st.size > FIM_MAX_HASH_BYTES || (knownSize != null && knownSize > FIM_MAX_HASH_BYTES)) return null;
+    const hash = crypto.createHash("sha256");
+    const buf = Buffer.allocUnsafe(Math.min(FIM_HASH_CHUNK, Math.max(1, st.size)));
+    let pos = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+      pos += n;
+      if (pos > FIM_MAX_HASH_BYTES) return null; // grew under us
+    }
+    return hash.digest("hex");
+  } finally {
+    try { fs.closeSync(fd); } catch {}
+  }
 }
 
 // ── FIM who-data (Linux attribution via auditd) ──────────────────────────────
@@ -2945,13 +2987,21 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
 function restartAgent() {
   const supervised = !!process.env.INVOCATION_ID || process.env.EXSIEM_SERVICE_MANAGED === "1";
   if (supervised) {
-    console.log("[upgrade] New version installed — exiting cleanly for the service manager to restart.");
+    console.log("[upgrade] New version installed — exiting with EX_TEMPFAIL (75) so the service manager restarts the agent.");
   } else {
     console.log("[upgrade] New version installed — please restart the agent (no service manager detected).");
   }
   // flushQueue best-effort, then exit. shutdown() would also work but we want a
   // non-zero-delay hard restart here.
-  setTimeout(() => process.exit(0), 250);
+  //
+  // NON-ZERO exit on purpose. The units the installers shipped for years say
+  // Restart=on-failure and the Windows task uses -RestartCount, both of which
+  // restart only a FAILED process — a clean exit 0 after a fleet-wide
+  // auto-upgrade left every systemd and Windows host stopped until someone
+  // logged in. New installers say Restart=always, but the exit code is what
+  // makes the restart happen on the units already in the field (launchd
+  // KeepAlive restarts either way). 75 = EX_TEMPFAIL: "try again".
+  setTimeout(() => process.exit(supervised ? 75 : 0), 250);
 }
 
 const selfUpdate = createSelfUpdate({
@@ -3104,6 +3154,15 @@ async function scanRegistry() {
 // FIM cycle walk the whole filesystem. Matches the spirit of the rootcheck caps.
 const FIM_MAX_DEPTH = 12;
 const FIM_MAX_FILES = 10000;
+const fimOversizedNoted = new Set();
+// Set by collectFimTargets when a walk stopped at FIM_MAX_FILES. While a root
+// is truncated, the deletion sweep must not run: a file merely EVICTED from
+// this cycle's window is not deleted, and reporting it as "removed" then
+// re-"added" with its current hash lets a modification made while evicted go
+// unreported — an attacker who can create 10 000 files under a watched tree
+// could hide a change that way. Truncation is stated instead.
+let fimWalkTruncated = false;
+let fimTruncationWarned = false;
 
 // Expand a configured FIM path into the concrete files to hash. A file yields
 // itself; a directory is walked recursively (bounded) so watching a directory
@@ -3122,6 +3181,7 @@ function collectFimTargets(rootPath, out) {
 
   const stack = [{ dir: rootPath, depth: 0 }];
   while (stack.length && out.length < FIM_MAX_FILES) {
+    if (out.length >= FIM_MAX_FILES - 1) fimWalkTruncated = true;
     const { dir, depth } = stack.pop();
     let entries;
     try {
@@ -3130,7 +3190,7 @@ function collectFimTargets(rootPath, out) {
       continue; // unreadable subdir — skip, don't abort the whole walk
     }
     for (const ent of entries) {
-      if (out.length >= FIM_MAX_FILES) break;
+      if (out.length >= FIM_MAX_FILES) { fimWalkTruncated = true; break; }
       const full = path.join(dir, ent.name);
       if (ent.isSymbolicLink()) continue;
       if (ent.isDirectory()) {
@@ -3176,9 +3236,18 @@ function attributeChanges(prior, next) {
 function processFimFile(filePath, stat, isInitial) {
   let hash;
   try {
-    hash = hashFile(filePath);
+    hash = hashFile(filePath, stat.size);
   } catch {
     return; // Unreadable (permissions) — skip rather than spam errors
+  }
+  if (hash === null) {
+    // Over the hash cap: track by size+mtime so a change is still noticed,
+    // never by content. Sentinel keeps the baseline shape.
+    hash = `oversized:${stat.size}:${Math.floor(stat.mtimeMs || 0)}`;
+    if (!fimOversizedNoted.has(filePath)) {
+      fimOversizedNoted.add(filePath);
+      console.warn(`[fim] ${filePath} is larger than ${Math.round(FIM_MAX_HASH_BYTES / 1048576)} MB — tracked by size/mtime only (FIM_MAX_HASH_MB)`);
+    }
   }
 
   const prior = fimBaseline[filePath];
@@ -3263,7 +3332,7 @@ async function scanFim(isInitial) {
   // Expand configured paths (files kept as-is, directories walked) into the
   // concrete file set for this cycle.
   const targets = [];
-  for (const rawPath of config.fimPaths) {
+  for (const rawPath of safeStringList(config.fimPaths)) {
     const root = path.isAbsolute(rawPath) ? rawPath : path.join(process.cwd(), rawPath);
     collectFimTargets(root, targets);
   }
@@ -3282,9 +3351,28 @@ async function scanFim(isInitial) {
   }
 
   // Anything in the baseline we didn't see this cycle was removed (a deleted
-  // file, or a path dropped from config). Report deletions for tracked files.
+  // file, or a path dropped from config). Report deletions for tracked files —
+  // unless the walk was truncated (see fimWalkTruncated), and only after
+  // confirming with lstat that the path is really gone.
+  if (fimWalkTruncated) {
+    if (!fimTruncationWarned) {
+      fimTruncationWarned = true;
+      enqueue({
+        message: `File integrity: watched tree exceeds ${FIM_MAX_FILES} files — coverage is truncated and deletion tracking is paused until the tree shrinks`,
+        source: "file-integrity",
+        level: "warn",
+        category: "file-integrity",
+        metadata: { action: "truncated", maxFiles: FIM_MAX_FILES },
+      });
+    }
+    fimWalkTruncated = false;
+    saveFimBaseline();
+    return;
+  }
+  fimTruncationWarned = false;
   for (const knownPath of Object.keys(fimBaseline)) {
     if (seen.has(knownPath)) continue;
+    try { fs.lstatSync(knownPath); continue; } catch { /* really gone */ }
     const who = whodata.attributionFor(knownPath);
     enqueue({
       message: `File integrity: watched file removed — ${knownPath}`,

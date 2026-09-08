@@ -212,15 +212,26 @@ export function safeProto(val: unknown): string | undefined {
 
 export function safeIp(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
-  const s = val.trim();
+  let s = val.trim();
   if (!s) return undefined;
+  // IPv4-mapped IPv6 (`::ffff:10.0.0.1`, also `::ffff:0a00:0001`): what a
+  // dual-stack Node/Java/Go/Kubernetes/Windows listener writes for a plain
+  // IPv4 peer. The dotted tail failed the hex-only IPv6 test below, so CEF
+  // `dst=`, Suricata `src_ip`, CloudTrail `sourceIPAddress`, VPC Flow and the
+  // Windows JSON 4625 all lost the address — on exactly the sources that emit
+  // it. Normalise to the bare IPv4 so IP-keyed thresholds, IOC matching,
+  // GeoIP and UEBA see one address, whichever form the log used.
+  const mapped = s.match(/^(?:\[)?::ffff:(\d{1,3}(?:\.\d{1,3}){3})(?:\])?(\/\d{1,2})?$/i);
+  if (mapped) s = mapped[1] + (mapped[2] ?? "");
   const bare = s.split("/")[0];
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bare)) {
     return bare.split(".").every((o) => Number(o) <= 255) ? s : undefined;
   }
   if (bare.includes(":")) {
     if (/^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$/.test(bare)) return s;
-    if (bare.includes("::") && /^[0-9a-fA-F:]+$/.test(bare)) return s;
+    if (bare.includes("::") && /^[0-9a-fA-F:]+$/.test(bare) && bare !== "::::" && !/:{3,}/.test(bare)) return s;
+    // IPv6 with a dotted-quad tail other than the ::ffff: form (rare, valid).
+    if (/^[0-9a-fA-F:]+:\d{1,3}(\.\d{1,3}){3}$/.test(bare) && bare.includes("::")) return s;
   }
   return undefined;
 }

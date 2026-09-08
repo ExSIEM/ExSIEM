@@ -91,7 +91,14 @@ interface EvidencePayload {
 const GENESIS = crypto.createHash("sha256").update("EXSIEM-FORENSIC-GENESIS").digest("hex");
 const _rawSignKey = process.env.FIELD_ENCRYPTION_KEY ?? process.env.SESSION_SECRET;
 if (!_rawSignKey) throw new Error("FIELD_ENCRYPTION_KEY or SESSION_SECRET must be configured for forensic HMAC signing");
-const SIGN_KEY: string = _rawSignKey;
+// A DERIVED key, never the master. The bundle used FIELD_ENCRYPTION_KEY itself as
+// the HMAC key, and the verification procedure printed in every report told the
+// recipient to obtain it — so anyone who could verify a bundle could decrypt
+// every field-encrypted secret in the database (and forge bundles), and anyone
+// who could not be handed the master key could not verify. HKDF with a fixed
+// label gives a verify-only key that is safe to share with a third party.
+export const FORENSIC_SIGNING_KEY_INFO = "exsiem-forensic-bundle-v1";
+const SIGN_KEY: Buffer = Buffer.from(crypto.hkdfSync("sha256", _rawSignKey, "", FORENSIC_SIGNING_KEY_INFO, 32));
 
 function sha256(data: string): string {
   return crypto.createHash("sha256").update(data, "utf8").digest("hex");
@@ -686,14 +693,18 @@ Evidence Hash (SHA-256):  ${esc(bundle.evidenceHash)}
 HMAC-SHA256 Signature:    ${esc(bundle.signatureB64)}
 Manifest Countersignature: field manifestSignatureB64 in the accompanying bundle JSON
 Algorithm:                HMAC-SHA256 over SHA-256(canonical envelope)
-Key Source:               FIELD_ENCRYPTION_KEY (or SESSION_SECRET if unset)
+Key Source:               HKDF-SHA256(master, info="${FORENSIC_SIGNING_KEY_INFO}", 32 bytes),
+                          master = FIELD_ENCRYPTION_KEY (or SESSION_SECRET if unset).
+                          Ask the ExSIEM operator for the DERIVED key; the master
+                          key is never needed to verify a bundle.
 Genesis:                  SHA-256("EXSIEM-FORENSIC-GENESIS")
 
 The signature binds the FULL evidence envelope (evidence hash + custody chain +
 attribution + scope + bundle id + host), not the evidence hash alone.
 To verify (Node.js), using the fields from the accompanying signed bundle manifest:
   const crypto = require('crypto');
-  // SIGNING_KEY = the ExSIEM install's FIELD_ENCRYPTION_KEY (or SESSION_SECRET if unset)
+  // SIGNING_KEY = the derived verify key the operator hands you, i.e. on the ExSIEM host:
+  //   Buffer.from(crypto.hkdfSync('sha256', FIELD_ENCRYPTION_KEY, '', '${FORENSIC_SIGNING_KEY_INFO}', 32))
   const envelope = JSON.stringify({
     evidenceHash, hashChain, createdBy, createdAt,
     offenseId, tenantId, bundleId, generatedOnHost,

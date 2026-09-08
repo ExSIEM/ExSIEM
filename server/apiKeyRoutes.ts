@@ -272,6 +272,10 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         keyHash, keyPrefix,
         scopes: row.scopes ?? [], allowedIps: row.allowedIps ?? [],
         rateLimitPerMin: row.rateLimitPerMin, expiresAt: row.expiresAt,
+        // The role ceiling the key was minted under is part of its lineage: a key
+        // issued to an analyst must not authenticate as an admin after rotation
+        // just because the owner (or a tenant admin rotating it) is one now.
+        issuedRole: (row as any).issuedRole ?? null,
         isActive: true, rotatedFromId: row.id, rotatedAt: new Date(),
       } as any).returning();
 

@@ -214,6 +214,60 @@ func splitKVDelim(s, delim string) map[string]string {
 
 // ── Parser Implementations ───────────────────────────────────────────────────
 
+// deviceTime returns the event time a CEF/LEEF record carries in its own
+// extension — `rt` / `end` (CEF, epoch milliseconds or a date string) or
+// `devTime` (LEEF) — falling back to receive time only when none parses. The
+// Node lane has read these since the beginning; this lane stamped time.Now()
+// on every record, so a forwarder lag of N minutes put every ArcSight/PAN/
+// QRadar event N minutes late in the Kafka lane and time-window rules and
+// searches disagreed between the two lanes.
+func deviceTime(kv map[string]string) time.Time {
+	now := time.Now().UTC()
+	for _, key := range []string{"rt", "end", "devTime", "start"} {
+		v := strings.TrimSpace(kv[key])
+		if v == "" {
+			continue
+		}
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			var t time.Time
+			switch {
+			case n > 1e12: // epoch milliseconds
+				t = time.UnixMilli(n).UTC()
+			case n > 1e9: // epoch seconds
+				t = time.Unix(n, 0).UTC()
+			default:
+				continue
+			}
+			if plausibleEventTime(t, now) {
+				return t
+			}
+			continue
+		}
+		for _, layout := range []string{
+			time.RFC3339Nano, time.RFC3339,
+			"2006-01-02 15:04:05.000", "2006-01-02 15:04:05",
+			"Jan 02 2006 15:04:05.000 MST", "Jan 02 2006 15:04:05 MST",
+			"Jan 02 2006 15:04:05.000", "Jan 02 2006 15:04:05",
+			"Jan 2 2006 15:04:05", "02/Jan/2006:15:04:05 -0700",
+		} {
+			if t, err := time.Parse(layout, v); err == nil {
+				t = t.UTC()
+				if plausibleEventTime(t, now) {
+					return t
+				}
+				break
+			}
+		}
+	}
+	return now
+}
+
+// plausibleEventTime mirrors the Node clamp: at most a year ahead, at most
+// fifty years back — anything else is a parse of the wrong field.
+func plausibleEventTime(t, now time.Time) bool {
+	return !t.After(now.Add(365*24*time.Hour)) && !t.Before(now.Add(-50*365*24*time.Hour))
+}
+
 func parseCEF(line string) *ParsedLog {
 	m := reCEF.FindStringSubmatch(line)
 	if m == nil {
@@ -230,7 +284,7 @@ func parseCEF(line string) *ParsedLog {
 		level = cefSeverityToLevel(sev)
 	}
 	return &ParsedLog{
-		Timestamp:  time.Now().UTC(),
+		Timestamp:  deviceTime(kv),
 		Source:     m[1] + "/" + m[2],
 		Level:      level,
 		Category:   "security",
@@ -320,7 +374,7 @@ func parseLEEF(line string) *ParsedLog {
 		msg = eventID
 	}
 	return &ParsedLog{
-		Timestamp:  time.Now().UTC(),
+		Timestamp:  deviceTime(kv),
 		Source:     vendor + "/" + product,
 		Level:      kvLevel(kv),
 		Category:   "security",

@@ -36,6 +36,36 @@ const TENANT_SWEEP_CAP = Math.max(100, parseInt(process.env.RETENTION_TENANT_CAP
 
 const BATCH_SIZE = 5000; // Delete in batches to avoid long locks
 
+// Tables the batched purge may touch. The name is spliced in with sql.raw, so it
+// is confined to this constant set — never a caller-supplied string.
+const BATCHED_PURGE_TABLES = new Set([
+  "alerts", "ai_insights", "login_events", "ueba_anomalies", "soar_playbook_executions",
+]);
+
+/**
+ * Delete matching rows from `table` BATCH_SIZE ids at a time, so no single
+ * statement runs long enough to hit the pool's statement_timeout or hold a
+ * lock across a large backlog. Returns the total deleted. Exported for tests.
+ */
+export async function batchedDelete(table: string, predicate: ReturnType<typeof sql>): Promise<number> {
+  if (!BATCHED_PURGE_TABLES.has(table)) throw new Error(`batchedDelete: table not allow-listed: ${table}`);
+  let total = 0;
+  let batch = BATCH_SIZE;
+  while (batch >= BATCH_SIZE) {
+    const result = await db.execute(sql`
+      DELETE FROM ${sql.raw(table)}
+      WHERE id IN (
+        SELECT id FROM ${sql.raw(table)}
+        WHERE ${predicate}
+        LIMIT ${BATCH_SIZE}
+      )
+    `);
+    batch = Number((result as any).rowCount ?? 0);
+    total += batch;
+  }
+  return total;
+}
+
 interface RetentionResult {
   table: string;
   deletedCount: number;
@@ -297,51 +327,36 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
     rlog.error(`Archived-object retention purge failed for tenant ${tenantId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
+  // The five secondary tables below used to be single-statement DELETEs on the
+  // main pool, whose statement_timeout is 30 s. A tenant that enabled
+  // autoDelete with a year of closed alerts had that DELETE cancelled after
+  // 30 s on every hourly run, and because the throw is caught per tenant,
+  // nothing after it — ai_insights, login_events, the purge audit event — ever
+  // ran for that tenant again. Same id-batched loop security_logs and offenses
+  // already use; each statement is small enough to finish inside the timeout.
+
   // alerts — only delete resolved/closed/false_positive
-  const alertResult = await db.execute(sql`
-    DELETE FROM alerts
-    WHERE tenant_id = ${tenantId}
-      AND created_at < ${alertCutoff}
-      AND status IN ('resolved', 'closed', 'false_positive')
-  `);
-  const alertCount = (alertResult as any).rowCount || 0;
+  const alertCount = await batchedDelete("alerts",
+    sql`tenant_id = ${tenantId} AND created_at < ${alertCutoff} AND status IN ('resolved', 'closed', 'false_positive')`);
   if (alertCount > 0) results.push({ table: "alerts", deletedCount: alertCount });
 
   // ai_insights
-  const aiResult = await db.execute(sql`
-    DELETE FROM ai_insights
-    WHERE tenant_id = ${tenantId} AND created_at < ${aiCutoff}
-  `);
-  const aiCount = (aiResult as any).rowCount || 0;
+  const aiCount = await batchedDelete("ai_insights", sql`tenant_id = ${tenantId} AND created_at < ${aiCutoff}`);
   if (aiCount > 0) results.push({ table: "ai_insights", deletedCount: aiCount });
 
   // login_events — keep shorter (retentionDays / 2, min 30 days)
   const loginCutoff = new Date(Date.now() - Math.max(30, ret.logDays / 2) * DAY_MS);
-  const loginResult = await db.execute(sql`
-    DELETE FROM login_events 
-    WHERE tenant_id = ${tenantId} AND created_at < ${loginCutoff}
-  `);
-  const loginCount = (loginResult as any).rowCount || 0;
+  const loginCount = await batchedDelete("login_events", sql`tenant_id = ${tenantId} AND created_at < ${loginCutoff}`);
   if (loginCount > 0) results.push({ table: "login_events", deletedCount: loginCount });
 
   // ueba_anomalies — only delete resolved
-  const uebaResult = await db.execute(sql`
-    DELETE FROM ueba_anomalies 
-    WHERE tenant_id = ${tenantId} 
-      AND created_at < ${cutoff}
-      AND status IN ('resolved', 'false_positive')
-  `);
-  const uebaCount = (uebaResult as any).rowCount || 0;
+  const uebaCount = await batchedDelete("ueba_anomalies",
+    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('resolved', 'false_positive')`);
   if (uebaCount > 0) results.push({ table: "ueba_anomalies", deletedCount: uebaCount });
 
   // soar_playbook_executions — delete completed/failed
-  const soarResult = await db.execute(sql`
-    DELETE FROM soar_playbook_executions 
-    WHERE tenant_id = ${tenantId} 
-      AND created_at < ${cutoff}
-      AND status IN ('completed', 'failed', 'cancelled')
-  `);
-  const soarCount = (soarResult as any).rowCount || 0;
+  const soarCount = await batchedDelete("soar_playbook_executions",
+    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('completed', 'failed', 'cancelled')`);
   if (soarCount > 0) results.push({ table: "soar_playbook_executions", deletedCount: soarCount });
 
   // offenses — only CLOSED-out offenses (resolved/closed/false_positive), never an

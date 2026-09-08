@@ -190,12 +190,23 @@ function compilableRegex(src) {
       || /\([^)]*\|[^)]*\)\s*[+*{]/.test(src)) {   // alternation-group quantifier, e.g. (a|a)+
     return "regex risks catastrophic backtracking (nested quantifier)";
   }
-  // Adjacent SAME-set unbounded quantifiers with no separating literal (\d+\d+,
-  // \w+\w+, \S+\S+, .*.*) — polynomial backtracking the checks above miss because
-  // an atom sits between the two quantifiers. Kept in lockstep with the server's
-  // stronger isSafeRegex guard (server/customParserEngine.ts).
-  if (/(\\[dwsSDW])[+*]\1[+*]/.test(src) || /\.[*+]\.[*+]/.test(src)
-      || /(\[[^\]]*\])[+*]\1[+*]/.test(src)) {   // identical adjacent class, e.g. [a-z]+[a-z]+
+  // Adjacent OVERLAPPING unbounded quantifiers with no separating literal
+  // (\d+\d+, \w+\w+, \S+\S+, .*.*, \d+\w+, [^x]+[^y]+) — polynomial backtracking
+  // the checks above miss because an atom sits between the two quantifiers.
+  // Evaluated on a copy with group syntax REMOVED: `\d+(?:\d+)x` backtracks
+  // exactly like `\d+\d+x`, and the group-aware server guard (customParserEngine
+  // isSafeRegex) was bypassed by that spelling until it learned the same — this
+  // copy had the same hole (measured 1 020 ms on a 2 KB message). Kept in
+  // lockstep with the server guard.
+  const flat = src.replace(/\((?:\?[:=!<]?)?/g, "").replace(/\)/g, "");
+  const WIDE = String.raw`(?:\\[dwsSDW]|\.|\[[^\]]*\])`;
+  const same = new RegExp(String.raw`(\\[dwsSDW]|\[[^\]]*\])[+*]\1[+*]`);
+  const dotdot = /\.[*+]\.[*+]/;
+  // Two wide atoms whose sets cannot be disjoint: any negated class / \S / \D / \W /
+  // `.` against any other wide atom, and \d or \w against \d, \w or a positive class.
+  const broadPair = new RegExp(String.raw`(?:\[\^[^\]]*\]|\\[SDW]|\.)[+*]${WIDE}[+*]|${WIDE}[+*](?:\[\^[^\]]*\]|\\[SDW]|\.)[+*]`);
+  const wordDigit = /\\[dw][+*](?:\\[dw]|\[[^\]^][^\]]*\])[+*]|\[[^\]^][^\]]*\][+*]\\[dw][+*]/;
+  if (same.test(flat) || dotdot.test(flat) || broadPair.test(flat) || wordDigit.test(flat)) {
     return "regex risks catastrophic backtracking (adjacent overlapping quantifiers)";
   }
   // Polynomial degree >=3: three or more broad greedy runs (.* .+ \S* \S+ [^..]*)

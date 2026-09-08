@@ -12,6 +12,7 @@
  */
 
 import { Request, Response, NextFunction } from "express";
+import { shouldEmitHsts, HSTS_VALUE } from "./hsts";
 
 /**
  * A credential value that is a template placeholder, not a secret.
@@ -70,9 +71,11 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   // Permissions policy
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 
-  // HSTS (only in production over HTTPS)
-  if (process.env.NODE_ENV === "production") {
-    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  // HSTS — production AND a TLS request (req.secure honours X-Forwarded-Proto
+  // behind the configured trusted proxy). See server/hsts.ts for why not
+  // "every production response".
+  if (shouldEmitHsts(req)) {
+    res.setHeader("Strict-Transport-Security", HSTS_VALUE);
   }
 
   // Hide server identity

@@ -45,6 +45,21 @@ import {
 } from "@shared/schema";
 import { gte, lt, avg, count, lte } from "drizzle-orm";
 
+/**
+ * Page offset for the ExQL endpoints. It reached Postgres as whatever
+ * Number(req.body.offset) produced: 1e12 forced an ordered scan of the whole
+ * tenant before discarding the rows, "Infinity" became `OFFSET Infinity` (a raw
+ * PG error echoed to the client), and "abc" (NaN) silently dropped the clause.
+ * An integer within a bounded window, or a 400.
+ */
+const EXQL_MAX_OFFSET = 100_000;
+function exqlOffset(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return 0;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > EXQL_MAX_OFFSET) return null;
+  return n;
+}
+
 const router = Router();
 
 // Apply rate limiting to all feature routes
@@ -704,7 +719,44 @@ function enrichExQLQuery(query: string, timeRange?: string, limit?: number): str
 // while performing zero inference and analysts hit 429 after ~20 queries.
 // The structured limiter (300/min) is the one sized — and documented in
 // security.ts — for exactly this deterministic query traffic.
+// In-flight caps for ExQL. The rate limiter bounds queries per MINUTE; nothing
+// bounded how many ran at ONCE. A pooled query (eventstats, multistats, dedup,
+// a where on a computed field) materialises up to 50 000 full rows — both
+// JSONB payloads — in this worker's heap, and any authenticated role may
+// submit 300 a minute, so twenty in parallel from one viewer account was a
+// multi-GB allocation and an OOM kill of the worker serving every tenant. The
+// cap is per user AND per worker; an over-cap query is refused with 429 and a
+// Retry-After rather than queued, so a client cannot pile up latent work.
+const EXQL_MAX_INFLIGHT_PER_USER = Math.max(1, parseInt(process.env.EXQL_MAX_INFLIGHT_PER_USER ?? "3", 10) || 3);
+const EXQL_MAX_INFLIGHT = Math.max(EXQL_MAX_INFLIGHT_PER_USER, parseInt(process.env.EXQL_MAX_INFLIGHT ?? "12", 10) || 12);
+const _exqlInflightByUser = new Map<string, number>();
+let _exqlInflight = 0;
+/** Exported for the gate test. Returns a release function, or null when at capacity. */
+export function acquireExqlSlot(userKey: string): (() => void) | null {
+  const mine = _exqlInflightByUser.get(userKey) ?? 0;
+  if (_exqlInflight >= EXQL_MAX_INFLIGHT || mine >= EXQL_MAX_INFLIGHT_PER_USER) return null;
+  _exqlInflight++;
+  _exqlInflightByUser.set(userKey, mine + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    _exqlInflight = Math.max(0, _exqlInflight - 1);
+    const left = (_exqlInflightByUser.get(userKey) ?? 1) - 1;
+    if (left <= 0) _exqlInflightByUser.delete(userKey); else _exqlInflightByUser.set(userKey, left);
+  };
+}
+export function exqlInflightStats() {
+  return { inflight: _exqlInflight, max: EXQL_MAX_INFLIGHT, maxPerUser: EXQL_MAX_INFLIGHT_PER_USER, users: _exqlInflightByUser.size };
+}
+
 router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const userKey = String((req as any).user?.id ?? (req as any).user?.claims?.sub ?? req.ip ?? "anon");
+  const release = acquireExqlSlot(userKey);
+  if (!release) {
+    res.set("Retry-After", "2");
+    return res.status(429).json({ error: "Too many queries in flight — wait for a running query to finish and retry" });
+  }
   try {
     // tenantId is null for superadmins (cross-tenant) and a string for regular users
     const tenantId: string | null = (req as any).tenantId ?? null;
@@ -718,12 +770,16 @@ router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, enforceTenantIs
     // time/head pipes are covered too.
     const rejected = structuredExQLPreflight(enriched);
     if (rejected) return res.status(rejected.status).json(rejected.body);
-    const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    const pageOffset = exqlOffset(offset);
+    if (pageOffset === null) return res.status(400).json({ error: `offset must be an integer between 0 and ${EXQL_MAX_OFFSET}` });
+    const result = await executeExQL(enriched, tenantId, pageOffset);
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
     featureLog.error(`ExQL execute error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Query execution failed" });
+  } finally {
+    release();
   }
 });
 
@@ -757,7 +813,9 @@ router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, enforceTenantIsola
     // Same fail-fast preflight as /exql/execute — the alias must never drift.
     const rejected = structuredExQLPreflight(enriched);
     if (rejected) return res.status(rejected.status).json(rejected.body);
-    const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    const pageOffset = exqlOffset(offset);
+    if (pageOffset === null) return res.status(400).json({ error: `offset must be an integer between 0 and ${EXQL_MAX_OFFSET}` });
+    const result = await executeExQL(enriched, tenantId, pageOffset);
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {

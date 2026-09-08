@@ -24,8 +24,16 @@ import { _houseCategory } from "./pack18-pingone";
 
 export function parseCEF(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  const m = line.match(/CEF:(\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
+  // Header fields may contain an ESCAPED pipe (`\|`) and backslash (`\\`) per
+  // the CEF spec; ArcSight-family emitters put product names and event Names
+  // with pipes there. Matching `[^|]*` per field split on the escaped pipe, so
+  // every following header field shifted by one and the extension block became
+  // `5|src=…` — no sourceIp, severity lost, action wrong.
+  const H = "((?:[^|\\\\]|\\\\.)*)";
+  const m = line.match(new RegExp(`CEF:(\\d+)\\|${H}\\|${H}\\|${H}\\|${H}\\|${H}\\|${H}\\|(.*)`));
   if (!m) return null;
+  const unescapeHeader = (s: string) => s.replace(/\\([|\\])/g, "$1");
+  for (let hi = 2; hi <= 7; hi++) m[hi] = unescapeHeader(m[hi]);
 
   const extensions: Record<string, string> = {};
   const extStr = m[8];

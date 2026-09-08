@@ -508,8 +508,12 @@ export function probeLogs(logDir = resolveLogDir()) {
 // last one, and a rotation (file shrank) resets the cursor instead of replaying
 // the whole file as if it were fresh.
 
+// Ubuntu 26.04 ships PostgreSQL 18 and 24.04 ships 16; the others are for
+// hosts that were upgraded in place and kept their older cluster.
 const PG_LOG_CANDIDATES = [
   process.env.HEALTH_PG_LOG,
+  "/var/log/postgresql/postgresql-18-main.log",
+  "/var/log/postgresql/postgresql-17-main.log",
   "/var/log/postgresql/postgresql-16-main.log",
   "/var/log/postgresql/postgresql-15-main.log",
   "/var/log/postgresql/postgresql-14-main.log",

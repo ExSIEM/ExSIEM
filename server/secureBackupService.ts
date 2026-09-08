@@ -4,41 +4,43 @@
  * Creates encrypted backups of the database with special protection for
  * sensitive authentication data (password hashes, MFA secrets, backup codes).
  *
- * Security model:
- *   - Sensitive fields are encrypted with AES-256-GCM BEFORE being written
- *   - Encryption key is derived from a separate "backup passphrase" via PBKDF2
- *     (600,000 iterations, SHA-256, per OWASP 2024 recommendations)
- *   - The passphrase is provided at backup time and is NEVER stored
- *   - Restoring requires the exact passphrase — there is no recovery
+ * Security model (format 4.0):
+ *   - The WHOLE archive is encrypted. The tenant export is serialized exactly as
+ *     before (field-level AES-256-GCM on the credential columns, whole-body
+ *     HMAC-SHA256), then that entire byte stream is sealed with AES-256-GCM
+ *     under a file key of its own. What reaches disk is a small cleartext
+ *     envelope — format name/version, backup id, KDF parameters, salt, IV,
+ *     ciphertext length — plus the ciphertext with its 16-byte tag.
+ *   - Every key is derived from a separate "backup passphrase" via PBKDF2
+ *     (600,000 iterations, SHA-256, per OWASP 2024 recommendations) and an
+ *     HKDF key schedule (one key per job: fields, MAC, file, verifier).
+ *   - The passphrase is provided at backup time and is NEVER stored.
+ *   - Restoring requires the exact passphrase — there is no recovery.
+ *   - Any byte modified anywhere in the archive fails GCM authentication and
+ *     nothing is decrypted or returned; a wrong passphrase fails the verifier
+ *     before any decryption work; the format name, version and backup id are
+ *     bound as AAD so an envelope cannot be re-labelled.
  *
- * What's protected (sensitive AUTHENTICATION fields, field-level AES-256-GCM):
- *   - users.passwordHash    → AES-256-GCM encrypted
- *   - users.mfaSecret       → AES-256-GCM encrypted
- *   - users.backupCodes     → AES-256-GCM encrypted (array)
- *   - apiKeys.keyHash       → AES-256-GCM encrypted
- *   - integrationConnectors.config            → AES-256-GCM encrypted (may embed provider secrets)
- *   - integrationConnectors.credentialSecretId → AES-256-GCM encrypted (external secret-store reference)
+ * Why the whole file, and not just the credential columns as before (formats
+ * 2.x/3.0): this is a SIEM. Offenses, alerts, login history, audit events, IOCs
+ * and the rules themselves reveal usernames, IPs, hostnames, incident
+ * narratives, defensive controls and customer topology — a backup of them is
+ * at least as sensitive as a password hash. Mode 0600 protected the original
+ * file on its own host and nothing else: a copied archive, an object-store
+ * replica, a support transfer or a stolen disk carried all of it in the clear,
+ * while the passphrase prompt reasonably read as "this file is confidential".
+ * An external scan (EX-SEC-001) called that out; the field-only design was
+ * documented here as the planned hardening and it is now done.
  *
- * ⚠️  WHAT IS NOT ENCRYPTED — the bulk of the backup is PLAINTEXT:
- *   - Offenses, alerts, security_logs, detection rules, IOCs, login/audit
- *     events, and user records (email, role) are written as-is.
- *   This is a SIEM: that operational data (login history, audit trail, source
- *   IPs, alerts) is itself highly sensitive. Only the five credential fields
- *   above are encrypted — the file as a whole is NOT confidential.
- *
- *   Therefore: a backup file MUST be treated as sensitive and stored in an
- *   access-controlled location. Do NOT ship it to untrusted storage (a public
- *   S3 bucket, a shared drive, a USB stick) assuming the passphrase protects it —
- *   it only protects the credential fields, not the telemetry. The local file is
- *   written chmod 600, but that guarantee does not travel with the file. A full
- *   whole-file envelope-encryption mode is the planned hardening; until then the
- *   operator is responsible for at-rest protection of the backup file.
+ * Legacy files (formats 2.x/3.0) remain restorable. They are recognised by the
+ * absence of the envelope, verified exactly as before, and every verify/restore
+ * of one logs that it is PLAINTEXT-BEARING so the operator knows to re-take it.
  *
  * #StumpIndustriesLLC;)
  */
 
 import { db } from './db';
-import { randomBytes, pbkdf2, createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "crypto";
+import { randomBytes, pbkdf2, createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { createChildLogger } from "./logger";
 const secureLog = createChildLogger("secure-backup");
@@ -60,7 +62,9 @@ const IV_LENGTH = 12;                // 96 bits (GCM standard)
 const AUTH_TAG_LENGTH = 16;          // 128 bits
 const PBKDF2_ITERATIONS = 600_000;   // OWASP 2024 minimum for SHA-256
 const SALT_LENGTH = 32;              // 256 bits
-const BACKUP_FORMAT_VERSION = "2.0"; // v2.0 introduces encryption
+const BACKUP_FORMAT_VERSION = "4.0"; // v2.0 introduced field encryption; v3.0 the whole-file HMAC + HKDF key schedule; v4.0 encrypts the WHOLE file
+const BACKUP_FILE_FORMAT = "exsiem-secure-backup"; // cleartext envelope marker
+const LEGACY_PLAINTEXT_WARNING = "legacy plaintext-bearing backup format (only credential fields are encrypted): offenses, alerts, IOCs, login and audit events in this file are readable by anyone holding it — re-take the backup with the current release";
 
 /**
  * Sensitive fields keyed by table name. During backup these are encrypted.
@@ -93,7 +97,7 @@ export interface SecureBackupMetadata {
   tenantId?: string;
   // Cryptographic material (stored in metadata so restore can verify)
   salt: string;              // hex — PBKDF2 salt
-  verificationHash: string;  // SHA-256(key) — for checking passphrase without decrypting
+  verificationHash: string;  // passphrase check value (v3: HKDF verifier; v2: SHA-256(key)) — never the AES key
   // Truncation surfacing (additive, item #235) — mirrors backupService.ts:
   // true when any table hit the per-table row cap, with per-table detail.
   truncated?: boolean;
@@ -150,15 +154,171 @@ async function persistSecureBackup(m: SecureBackupMetadata): Promise<void> {
 // form runs in libuv's threadpool with identical parameters and output.
 const pbkdf2Async = promisify(pbkdf2);
 
-async function deriveKey(passphrase: string, salt: Buffer): Promise<Buffer> {
+export async function deriveKey(passphrase: string, salt: Buffer): Promise<Buffer> {
   if (passphrase.length < 12) {
     throw new Error("Backup passphrase must be at least 12 characters");
   }
   return pbkdf2Async(passphrase, salt, PBKDF2_ITERATIONS, KEY_LENGTH, "sha256");
 }
 
+/** Legacy (format 2.x) passphrase check: SHA-256 of the AES key itself. */
 function verificationHashOf(key: Buffer): string {
   return createHash("sha256").update(key).digest("hex");
+}
+
+/**
+ * Format 3 key schedule. The PBKDF2 output is a MASTER from which three
+ * independent keys are derived with HKDF, so no key does two jobs:
+ *   enc      — AES-256-GCM for the flagged fields (as before)
+ *   mac      — HMAC-SHA256 over the WHOLE file body
+ *   verifier — the stored passphrase check
+ *
+ * Two defects this closes. (1) Nothing authenticated the file: the passphrase
+ * check was SHA-256(enc key) read from the file itself, and every non-encrypted
+ * value (users.role, a plaintext passwordHash, ...) restored verbatim — so a
+ * backup edited off-box passed /verify and restore applied it. (2) The check
+ * value was a key-check of the actual AES key, an offline oracle for the
+ * passphrase that needed no ciphertext.
+ */
+export interface BackupKeys { enc: Buffer; mac: Buffer; file: Buffer; verifier: string }
+export function deriveBackupKeys(master: Buffer): BackupKeys {
+  const hk = (info: string) => Buffer.from(hkdfSync("sha256", master, "", info, KEY_LENGTH));
+  return {
+    enc: hk("exsiem-backup-enc-v3"),
+    mac: hk("exsiem-backup-mac-v3"),
+    // v4: the key the whole serialized body is sealed under. Independent of
+    // `enc` so the field-level layer and the file layer never share a key.
+    file: hk("exsiem-backup-file-v4"),
+    verifier: hk("exsiem-backup-verify-v3").toString("hex"),
+  };
+}
+function zeroKeys(k: Partial<BackupKeys> | undefined): void {
+  k?.enc?.fill(0); k?.mac?.fill(0); k?.file?.fill(0);
+}
+const BACKUP_MAC_VERSION = 3;
+/** HMAC over the canonical (compact) JSON of everything except the mac itself. */
+function backupMac(macKey: Buffer, body: { metadata: unknown; data: unknown }): string {
+  return createHmac("sha256", macKey).update(JSON.stringify({ metadata: body.metadata, data: body.data })).digest("hex");
+}
+function hexEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(String(a ?? "")), bb = Buffer.from(String(b ?? ""));
+  return ab.length === bb.length && ab.length > 0 && timingSafeEqual(ab, bb);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WHOLE-FILE ENVELOPE (format 4.0)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The cleartext part of a format-4 backup file. Nothing here is tenant data. */
+export interface SealedBackupEnvelope {
+  format: typeof BACKUP_FILE_FORMAT;
+  formatVersion: "4.0";
+  backupId: string;
+  encryption: {
+    algorithm: "aes-256-gcm";
+    keyDerivation: "PBKDF2-SHA256+HKDF-SHA256";
+    iterations: number;
+    salt: string;              // hex — PBKDF2 salt (same master as the inner body)
+    iv: string;                // hex — 12 bytes
+    tagLength: 16;
+    verificationHash: string;  // HKDF verifier, so a wrong passphrase fails before any decryption
+    aad: string;               // the additional authenticated data, spelled out
+  };
+  ciphertextLength: number;    // bytes of ciphertext, excluding the tag
+  ciphertext: string;          // base64( ciphertext || 16-byte tag )
+}
+
+function envelopeAad(backupId: string): string {
+  return `${BACKUP_FILE_FORMAT}:${BACKUP_FORMAT_VERSION}:${backupId}`;
+}
+
+/**
+ * Seal the serialized inner body. Exported for the gate: the crypto is testable
+ * without a database.
+ */
+export function sealBackupEnvelope(innerJson: string, keys: BackupKeys, salt: Buffer, backupId: string): string {
+  const iv = randomBytes(IV_LENGTH);
+  const aad = envelopeAad(backupId);
+  const cipher = createCipheriv(ALGORITHM, keys.file, iv, { authTagLength: AUTH_TAG_LENGTH });
+  cipher.setAAD(Buffer.from(aad, "utf8"));
+  const ct = Buffer.concat([cipher.update(innerJson, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const env: SealedBackupEnvelope = {
+    format: BACKUP_FILE_FORMAT,
+    formatVersion: "4.0",
+    backupId,
+    encryption: {
+      algorithm: "aes-256-gcm",
+      keyDerivation: "PBKDF2-SHA256+HKDF-SHA256",
+      iterations: PBKDF2_ITERATIONS,
+      salt: salt.toString("hex"),
+      iv: iv.toString("hex"),
+      tagLength: AUTH_TAG_LENGTH,
+      verificationHash: keys.verifier,
+      aad,
+    },
+    ciphertextLength: ct.length,
+    ciphertext: Buffer.concat([ct, tag]).toString("base64"),
+  };
+  return JSON.stringify(env, null, 2);
+}
+
+export function isSealedBackupEnvelope(parsed: any): parsed is SealedBackupEnvelope {
+  return !!parsed && parsed.format === BACKUP_FILE_FORMAT && parsed.formatVersion === "4.0"
+    && typeof parsed.ciphertext === "string" && typeof parsed.encryption?.salt === "string";
+}
+
+/**
+ * Open a sealed envelope: derive the keys from the passphrase, check the
+ * verifier (wrong passphrase fails here, with no decryption), then decrypt with
+ * the full 16-byte tag and the AAD. Any modification anywhere — ciphertext,
+ * tag, IV, salt, backup id, or the format label — fails closed with no output.
+ * Returns the derived keys so the caller can verify the inner body without a
+ * second 600k-iteration PBKDF2.
+ */
+export async function openBackupEnvelope(
+  env: SealedBackupEnvelope,
+  passphrase: string,
+): Promise<{ ok: true; inner: any; keys: BackupKeys } | { ok: false; error: string }> {
+  const e = env.encryption ?? ({} as any);
+  const salt = Buffer.from(String(e.salt ?? ""), "hex");
+  const iv = Buffer.from(String(e.iv ?? ""), "hex");
+  const blob = Buffer.from(String(env.ciphertext ?? ""), "base64");
+  if (salt.length !== SALT_LENGTH || iv.length !== IV_LENGTH || e.tagLength !== AUTH_TAG_LENGTH
+      || blob.length < AUTH_TAG_LENGTH + 1 || e.algorithm !== ALGORITHM
+      || Number(env.ciphertextLength) !== blob.length - AUTH_TAG_LENGTH) {
+    return { ok: false, error: "Backup envelope is malformed (salt/iv/tag/length mismatch) — the file was modified or truncated" };
+  }
+  const master = await deriveKey(passphrase, salt);
+  const keys = deriveBackupKeys(master);
+  master.fill(0);
+  if (!hexEqual(keys.verifier, String(e.verificationHash ?? ""))) {
+    zeroKeys(keys);
+    return { ok: false, error: "Incorrect passphrase" };
+  }
+  const aad = envelopeAad(String(env.backupId ?? ""));
+  if (e.aad !== aad) {
+    zeroKeys(keys);
+    return { ok: false, error: "Backup integrity check failed: the envelope's format, version or backup id was altered" };
+  }
+  try {
+    const ct = blob.subarray(0, blob.length - AUTH_TAG_LENGTH);
+    const tag = blob.subarray(blob.length - AUTH_TAG_LENGTH);
+    const decipher = createDecipheriv(ALGORITHM, keys.file, iv, { authTagLength: AUTH_TAG_LENGTH });
+    decipher.setAAD(Buffer.from(aad, "utf8"));
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+    const inner = JSON.parse(plain);
+    // The inner body must be the one sealed under this envelope: same master.
+    if (String(inner?.metadata?.encryption?.salt ?? "") !== e.salt) {
+      zeroKeys(keys);
+      return { ok: false, error: "Backup integrity check failed: inner body does not belong to this envelope" };
+    }
+    return { ok: true, inner, keys };
+  } catch {
+    zeroKeys(keys);
+    return { ok: false, error: "Backup integrity check failed: the file was modified after it was written (authentication failed)" };
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -180,10 +340,15 @@ function encryptValue(plaintext: any, key: Buffer): string {
 function decryptValue(encrypted: string, key: Buffer): any {
   if (!encrypted) return null;
   const buf = Buffer.from(encrypted, "base64");
+  // A blob shorter than iv + tag + 1 byte would yield a short tag from
+  // subarray(), which Node accepts (4–16 bytes) unless told otherwise.
+  if (buf.length < IV_LENGTH + AUTH_TAG_LENGTH + 1) {
+    throw new Error(`malformed encrypted field (${buf.length} bytes)`);
+  }
   const iv = buf.subarray(0, IV_LENGTH);
   const tag = buf.subarray(IV_LENGTH, IV_LENGTH + AUTH_TAG_LENGTH);
   const ciphertext = buf.subarray(IV_LENGTH + AUTH_TAG_LENGTH);
-  const decipher = createDecipheriv(ALGORITHM, key, iv);
+  const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
   decipher.setAuthTag(tag);
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
   return JSON.parse(plaintext);
@@ -236,8 +401,11 @@ export async function createSecureBackup(
 
   // Derive encryption key from passphrase
   const salt = randomBytes(SALT_LENGTH);
-  const key = await deriveKey(passphrase, salt);
-  const verificationHash = verificationHashOf(key);
+  const master = await deriveKey(passphrase, salt);
+  const keys = deriveBackupKeys(master);
+  master.fill(0);
+  const key = keys.enc;
+  const verificationHash = keys.verifier;
 
   const metadata: SecureBackupMetadata = {
     id: backupId,
@@ -384,22 +552,30 @@ export async function createSecureBackup(
         truncation: truncatedTables,
         encryption: {
           algorithm: ALGORITHM,
-          keyDerivation: "PBKDF2-SHA256",
+          keyDerivation: "PBKDF2-SHA256+HKDF-SHA256",
+          version: BACKUP_MAC_VERSION,
           iterations: PBKDF2_ITERATIONS,
           salt: salt.toString("hex"),
           verificationHash,
           protectedFields: SENSITIVE_FIELDS,
+          mac: "HMAC-SHA256 over JSON.stringify({metadata,data}); see top-level `mac`",
         },
       },
       data: tableExports,
     };
 
-    const jsonData = JSON.stringify(backupData, null, 2);
+    const mac = backupMac(keys.mac, backupData);
+    const innerJson = JSON.stringify({ ...backupData, mac });
+    // Seal the WHOLE body (field-encrypted credentials, HMAC and every
+    // operational record alike) under the file key. Only the envelope header
+    // is readable without the passphrase.
+    const jsonData = sealBackupEnvelope(innerJson, keys, salt, backupId);
     metadata.sizeBytes = Buffer.byteLength(jsonData, "utf8");
 
     const storagePath = path.join(backupDir, `${backupId}.json`);
-    // Restrictive permissions — this file still contains encrypted secrets plus
-    // a large amount of UNENCRYPTED operational data.
+    // Restrictive permissions still — the file is ciphertext, but the envelope
+    // reveals that a backup exists, its id and its size, and a leaked ciphertext
+    // is still material for an offline passphrase attack.
     //
     // This used to write with the default mode and chmod 0600 afterwards, which
     // left the file world-readable for the entire duration of the write — for a
@@ -409,9 +585,7 @@ export async function createSecureBackup(
     // which was left world-listable and leaked backup ids, sizes and timing.
     await writeBackupFile(storagePath, jsonData);
 
-    // Remind the operator that only credential fields are encrypted — the bulk
-    // telemetry in this file is plaintext and the file must be protected at rest.
-    secureLog.warn(`Backup ${metadata.id} written to ${storagePath}: only credential fields are encrypted; offenses/alerts/logs/audit/user records are PLAINTEXT. Store this file in access-controlled storage — do NOT ship it to untrusted locations.`);
+    secureLog.info(`Backup ${metadata.id} written to ${storagePath}: whole archive sealed with AES-256-GCM (format ${BACKUP_FORMAT_VERSION}); nothing in it is readable without the passphrase.`);
 
     metadata.storagePath = storagePath;
     metadata.status = "completed";
@@ -427,8 +601,8 @@ export async function createSecureBackup(
       `${metadata.sizeBytes} bytes`
     );
 
-    // Clear key from memory (best-effort; JS GC will handle it)
-    key.fill(0);
+    // Clear keys from memory (best-effort; JS GC will handle it)
+    zeroKeys(keys);
 
     return metadata;
   } catch (error: any) {
@@ -436,7 +610,7 @@ export async function createSecureBackup(
     metadata.error = error instanceof Error ? error.message : String(error);
     await persistSecureBackup(metadata).catch(() => {});
     secureLog.error(`Secure backup ${backupId} failed: ${error instanceof Error ? error.message : String(error)}`, { stack: error instanceof Error ? error.stack : undefined });
-    key.fill(0);
+    zeroKeys(keys);
     return metadata;
   }
 }
@@ -445,30 +619,96 @@ export async function createSecureBackup(
 // BACKUP VERIFICATION (check passphrase without restoring)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Shared by verify and restore: derive, check the passphrase, and for format 3
+ * files check the HMAC over the whole body. Legacy (2.x) files have no MAC and
+ * are accepted with a warning — refusing them would strand every backup taken
+ * before this format existed — but nothing they contain is authenticated.
+ */
+async function checkBackupAuthenticity(
+  parsed: any,
+  passphrase: string,
+  preDerived?: BackupKeys,
+): Promise<{ ok: boolean; encKey?: Buffer; error?: string; warning?: string }> {
+  const enc = parsed?.metadata?.encryption;
+  if (!enc?.salt) return { ok: false, error: "Not an encrypted backup" };
+  const salt = Buffer.from(String(enc.salt), "hex");
+  if (Number(enc.version) >= BACKUP_MAC_VERSION) {
+    let keys: BackupKeys;
+    if (preDerived) {
+      keys = preDerived;   // opened from a sealed envelope: same master, already checked
+    } else {
+      const master = await deriveKey(passphrase, salt);
+      keys = deriveBackupKeys(master);
+      master.fill(0);
+    }
+    if (!hexEqual(keys.verifier, String(enc.verificationHash ?? ""))) {
+      zeroKeys(keys);
+      return { ok: false, error: "Incorrect passphrase" };
+    }
+    const expected = backupMac(keys.mac, { metadata: parsed.metadata, data: parsed.data });
+    keys.mac.fill(0); keys.file.fill(0);
+    if (!hexEqual(expected, String(parsed.mac ?? ""))) {
+      keys.enc.fill(0);
+      return { ok: false, error: "Backup integrity check failed: the file was modified after it was written (HMAC mismatch)" };
+    }
+    return { ok: true, encKey: keys.enc };
+  }
+  // Legacy format: SHA-256(enc key) is the only check and nothing is authenticated.
+  const master = await deriveKey(passphrase, salt);
+  const hash = verificationHashOf(master);
+  if (!hexEqual(hash, String(enc.verificationHash ?? ""))) {
+    master.fill(0);
+    return { ok: false, error: "Incorrect passphrase" };
+  }
+  return {
+    ok: true, encKey: master,
+    warning: "legacy backup format (no whole-file MAC): the passphrase is verified but the file contents are NOT authenticated — treat an off-box copy as untrusted",
+  };
+}
+
+/**
+ * Read a backup file of ANY supported format and return its authenticated inner
+ * body plus the field key. Format 4.0: open the envelope, then verify the inner
+ * HMAC with the keys already derived. Formats 2.x/3.0: the body IS the file;
+ * verify as before and warn that it is plaintext-bearing.
+ */
+async function openBackupFile(
+  content: string,
+  passphrase: string,
+): Promise<{ ok: true; parsed: any; encKey: Buffer; warning?: string } | { ok: false; error: string }> {
+  const outer = JSON.parse(content);
+  if (isSealedBackupEnvelope(outer)) {
+    const opened = await openBackupEnvelope(outer, passphrase);
+    if (!opened.ok) return { ok: false, error: opened.error };
+    const check = await checkBackupAuthenticity(opened.inner, passphrase, opened.keys);
+    if (!check.ok || !check.encKey) return { ok: false, error: check.error ?? "backup authentication failed" };
+    return { ok: true, parsed: opened.inner, encKey: check.encKey, warning: check.warning };
+  }
+  if (!outer?.metadata?.encryption?.salt) {
+    return { ok: false, error: "Not an encrypted backup (pre-v2.0 format)" };
+  }
+  const check = await checkBackupAuthenticity(outer, passphrase);
+  if (!check.ok || !check.encKey) return { ok: false, error: check.error ?? "backup authentication failed" };
+  const warning = [LEGACY_PLAINTEXT_WARNING, check.warning].filter(Boolean).join("; ");
+  return { ok: true, parsed: outer, encKey: check.encKey, warning };
+}
+
 export async function verifyBackupPassphrase(
   backupPath: string,
   passphrase: string,
-): Promise<{ valid: boolean; metadata?: any; error?: string }> {
+): Promise<{ valid: boolean; metadata?: any; error?: string; warning?: string }> {
   try {
     const content = await fs.readFile(backupPath, "utf8");
-    const parsed = JSON.parse(content);
-
-    if (!parsed.metadata?.encryption?.salt) {
-      return { valid: false, error: "Not an encrypted backup (pre-v2.0 format)" };
-    }
-
-    const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = await deriveKey(passphrase, salt);
-    const hash = verificationHashOf(key);
-    key.fill(0);
-
-    const stored = parsed.metadata.encryption.verificationHash as string;
-    if (!timingSafeEqual(Buffer.from(hash), Buffer.from(stored))) {
-      return { valid: false, error: "Incorrect passphrase" };
-    }
+    const opened = await openBackupFile(content, passphrase);
+    if (!opened.ok) return { valid: false, error: opened.error };
+    const { parsed } = opened;
+    opened.encKey.fill(0);
+    if (opened.warning) secureLog.warn(`Backup ${backupPath}: ${opened.warning}`);
 
     return {
       valid: true,
+      ...(opened.warning ? { warning: opened.warning } : {}),
       metadata: {
         backupId: parsed.metadata.backupId,
         timestamp: parsed.metadata.timestamp,
@@ -495,22 +735,14 @@ export async function decryptBackup(
 } | null> {
   try {
     const content = await fs.readFile(backupPath, "utf8");
-    const parsed = JSON.parse(content);
-
-    if (!parsed.metadata?.encryption?.salt) {
-      throw new Error("Not an encrypted backup");
-    }
-
-    const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = await deriveKey(passphrase, salt);
-
-    // Verify passphrase before doing work (timing-safe comparison)
-    const computedHash = verificationHashOf(key);
-    const storedHash = parsed.metadata.encryption.verificationHash as string;
-    if (!timingSafeEqual(Buffer.from(computedHash), Buffer.from(storedHash))) {
-      key.fill(0);
-      throw new Error("Incorrect passphrase");
-    }
+    // Envelope (format 4) → passphrase verifier → GCM over the whole body →
+    // inner HMAC, all before any field is decrypted. Legacy files skip the
+    // envelope and are flagged as plaintext-bearing.
+    const opened = await openBackupFile(content, passphrase);
+    if (!opened.ok) throw new Error(opened.error);
+    if (opened.warning) secureLog.warn(`Backup ${backupPath}: ${opened.warning}`);
+    const { parsed } = opened;
+    const key = opened.encKey;
 
     const decryptedTables: Record<string, any[]> = {};
     for (const [tableName, records] of Object.entries(parsed.data) as any) {
@@ -684,10 +916,10 @@ export async function deleteSecureBackup(backupId: string, tenantId?: string): P
   if (row.storage_path) {
     // Erase the bytes BEFORE dropping the DB row, and gate the row delete on the
     // file actually being gone — the same object-then-reference ordering the tiering
-    // purge uses so a deletion attestation is never faked. A secure backup holds
-    // PLAINTEXT offenses/alerts/logs/audit/user records (only credential fields are
-    // encrypted), so a swallowed unlink error that still deletes the row would leave
-    // an ORPHANED plaintext-PII file on disk — unreachable by history or any later
+    // purge uses so a deletion attestation is never faked. A format-4 backup is
+    // ciphertext, but a legacy one holds PLAINTEXT offenses/alerts/logs/audit/user
+    // records, and either way a swallowed unlink error that still deletes the row
+    // would leave an ORPHANED file on disk — unreachable by history or any later
     // cleanup — while the operator is told the backup (e.g. a right-to-erasure
     // request) was erased. Treat only ENOENT as already-gone; on any other error keep
     // the row and report failure so the file stays reachable for a retry.

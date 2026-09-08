@@ -44,6 +44,7 @@ SCRIPT_DIR="$SRC"; OLDPWD=""; out="$(cd /tmp && resolve_source_root)"
 [[ "$out" == "$(cd "$SRC" && pwd)" ]] && ok "resolve_source_root: finds source via SCRIPT_DIR" || no "resolve_source_root via SCRIPT_DIR (got '$out')"
 
 # 3. resolve_source_root via $PWD (the curl|bash-from-source-dir case — the bug)
+# shellcheck disable=SC2034  # read by resolve_source_root, extracted from install.sh above
 SCRIPT_DIR=""; out="$(cd "$SRC" && resolve_source_root)"
 [[ "$out" == "$(cd "$SRC" && pwd)" ]] && ok "resolve_source_root: finds source via \$PWD when SCRIPT_DIR is empty (piped install)" || no "resolve_source_root via PWD (got '$out')"
 

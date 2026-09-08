@@ -138,6 +138,21 @@ async function tryAcquire(): Promise<void> {
     if (r.rows?.[0]?.ok === true) {
       _client = client;        // PIN — never release while leader; the session holds the lock
       _leader = true;
+      // pg-pool removes its idle 'error' listener when a client is checked out,
+      // and pg emits 'error' on the CLIENT when the backend goes away between
+      // queries (a Postgres restart, failover, PgBouncer reset — "Connection
+      // terminated unexpectedly" / 57P01). With no listener that is an
+      // EventEmitter throw → uncaughtException → the leader WORKER died on
+      // every `systemctl restart postgresql`, instead of the designed
+      // "Leader session lost" demotion below. Same handling, event-driven.
+      client.on("error", (err: any) => {
+        if (_client !== client) return;
+        llog.warn(`Leader session errored (${err?.message ?? String(err)}) — relinquishing leadership and stopping singleton engines`);
+        _leader = false;
+        try { client.release(true); } catch {}
+        _client = null;
+        fireLost();
+      });
       llog.info("Acquired cluster leadership (advisory lock held)");
       fireElected();
     } else {

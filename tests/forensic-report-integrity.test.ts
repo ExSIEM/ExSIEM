@@ -359,7 +359,11 @@ async function main() {
   // countersignature are format-independent, only the manifest's filenames and the
   // report's rendered text moved.
   console.log("\n=== bundles from earlier builds verify (backward compatibility) ===");
-  const SIGN_KEY = process.env.FIELD_ENCRYPTION_KEY ?? process.env.SESSION_SECRET!;
+  // Round three: the bundle key is HKDF-derived from the master (a recipient
+  // verifying a bundle must never need FIELD_ENCRYPTION_KEY itself), so the
+  // stand-in "older build" signs with the same derived key.
+  const { hkdfSync } = await import("crypto");
+  const SIGN_KEY = Buffer.from(hkdfSync("sha256", process.env.FIELD_ENCRYPTION_KEY ?? process.env.SESSION_SECRET!, "", "exsiem-forensic-bundle-v1", 32));
   const countersign = (signatureB64: string, manifest: unknown) =>
     createHmac("sha256", SIGN_KEY)
       .update(sha256(JSON.stringify({ signatureB64, manifest })), "utf8")

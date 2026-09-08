@@ -49,7 +49,7 @@ docker compose logs -f exsiem   # watch startup
 
 ---
 
-## Option 2: Direct Install (Ubuntu 20.04+)
+## Option 2: Direct Install (Ubuntu 24.04 LTS or 26.04 LTS)
 
 ```bash
 # 1. Install Node.js 22 (the npm scripts use --env-file-if-exists, added in Node 22.9;
@@ -60,7 +60,7 @@ less /tmp/nodesource_setup.sh   # read it first
 sudo -E bash /tmp/nodesource_setup.sh
 sudo apt-get install -y nodejs
 
-# 2. Install and configure PostgreSQL
+# 2. Install and configure PostgreSQL (16 on Ubuntu 24.04, 18 on 26.04 — either works)
 sudo apt-get install -y postgresql
 sudo -u postgres psql << 'SQL'
 CREATE USER exsiem WITH PASSWORD 'changeme_strong_password';
@@ -87,8 +87,9 @@ nano .env
 # 3b. Provision the backup destination (from-source installs only — install.sh
 #     does this for you). Without it, Backup & Recovery blocks Create Backup
 #     with "Recovery readiness: blocked" because the service user cannot write
-#     the default /var/lib/exsiem/backups. 0700: a backup file is the whole
-#     tenant with only field-level redaction.
+#     the default /var/lib/exsiem/backups. 0700: current backups are sealed
+#     ciphertext, but older (format 2/3) ones hold the whole tenant with only
+#     the auth columns encrypted, and even a sealed one is offline-attack material.
 sudo mkdir -p /var/lib/exsiem/backups
 sudo chown "$(id -u):$(id -g)" /var/lib/exsiem/backups
 sudo chmod 700 /var/lib/exsiem/backups

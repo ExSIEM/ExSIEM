@@ -253,7 +253,8 @@ console.log("\n=== a local /api/chat endpoint is tested with Ollama's own protoc
   const branchCode = branch.replace(/\/\/.*$/gm, "");
   ok(!/v1\/chat\/completions/.test(branchCode),
     "…never appending the OpenAI path to an endpoint that already names its own");
-  ok(/if \(!\/\\\/api\\\/chat\$\/i\.test\(testEndpoint\)\)/.test(branch),
+  // (Decided on the URL's PATH — `?x=/api/chat` in a query string no longer counts.)
+  ok(/if \(!\/\\\/api\\\/chat\$\/i\.test\(ollamaPath\)\)/.test(branch),
     "an endpoint already ending in /api/chat is used as given, so the test reports the endpoint the operator typed");
 
   // The SSRF pre-flight runs on the endpoint as configured, and this branch only

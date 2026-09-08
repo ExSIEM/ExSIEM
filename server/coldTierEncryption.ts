@@ -172,15 +172,33 @@ export function decryptColdBlob(
   if (!Buffer.isBuffer(authTag) || authTag.length !== 16) {
     throw new Error(`invalid cold-tier GCM auth tag length: ${authTag?.length ?? "none"} (expected 16)`);
   }
-  const decipher = crypto.createDecipheriv(ALGO, key, iv);
-  decipher.setAuthTag(authTag);
-  // AAD-marked blobs (new) must be decrypted with the same tenant/object AAD;
-  // legacy ALGO blobs predate AAD and decrypt without it (backward compatible).
-  if (algorithm === ALGO_AAD) {
-    if (!aad) throw new Error("cold-tier blob requires AAD context but none was supplied");
-    decipher.setAAD(Buffer.from(aad, "utf8"));
+  if (algorithm === ALGO_AAD && !aad) throw new Error("cold-tier blob requires AAD context but none was supplied");
+  // Try the primary key, then every retired key in the ring. Direct blobs are
+  // the default write mode, yet after a documented rotation (new primary, old
+  // key in EXSIEM_COLD_MASTER_KEY_RING) only envelope-wrapped DEKs consulted
+  // the ring — every direct blob failed GCM authentication until the old
+  // primary was reinstated. The tag says which key is right; a wrong key
+  // fails closed exactly as before.
+  if (!Buffer.isBuffer(authTag) || authTag.length !== 16) {
+    throw new Error(`invalid cold-tier GCM auth tag length: ${authTag?.length ?? "none"} (expected 16)`);
   }
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const candidates: Buffer[] = [key];
+  const ring = getColdKeyring();
+  if (ring) for (const k of ring.keys.values()) if (!k.equals(key)) candidates.push(k);
+  let lastErr: unknown;
+  for (const k of candidates) {
+    try {
+      const decipher = crypto.createDecipheriv(ALGO, k, iv, { authTagLength: 16 });
+      decipher.setAuthTag(authTag);
+      // AAD-marked blobs (new) must be decrypted with the same tenant/object AAD;
+      // legacy ALGO blobs predate AAD and decrypt without it (backward compatible).
+      if (algorithm === ALGO_AAD) decipher.setAAD(Buffer.from(aad!, "utf8"));
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("cold-tier decrypt failed");
 }
 
 /**
@@ -297,7 +315,7 @@ function unwrapDek(wrappedKey: string): Buffer {
   const kek = keyring.keys.get(w.kekId);
   if (!kek) throw new Error(`cold-tier KEK '${w.kekId}' not in the keyring — add it to EXSIEM_COLD_MASTER_KEY_RING to read this object`);
   if (!Buffer.isBuffer(w.tag) || w.tag.length !== 16) throw new Error(`invalid wrapped-DEK tag length: ${w.tag?.length ?? "none"}`);
-  const decipher = crypto.createDecipheriv(ALGO, kek, w.iv);
+  const decipher = crypto.createDecipheriv(ALGO, kek, w.iv, { authTagLength: 16 });
   decipher.setAuthTag(w.tag);
   const dek = Buffer.concat([decipher.update(w.wrapped), decipher.final()]);
   if (dek.length !== 32) throw new Error(`unwrapped cold-tier DEK is not 32 bytes (got ${dek.length})`);
@@ -342,7 +360,7 @@ export function decryptColdBlobEnvelope(
     throw new Error(`invalid cold-tier GCM auth tag length: ${authTag?.length ?? "none"} (expected 16)`);
   }
   const dek = unwrapDek(wrappedKey);
-  const decipher = crypto.createDecipheriv(ALGO, dek, iv);
+  const decipher = crypto.createDecipheriv(ALGO, dek, iv, { authTagLength: 16 });
   decipher.setAuthTag(authTag);
   if (aad) decipher.setAAD(Buffer.from(aad, "utf8"));
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]);

@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 import { execFile } from 'child_process';
@@ -230,8 +231,16 @@ export class LogManager {
     const cutoffDate = new Date(Date.now() - (olderThanDays * 24 * 60 * 60 * 1000));
 
     try {
-      // Ensure archive directory exists
-      await fs.mkdir(archivePath, { recursive: true });
+      // Ensure archive directory exists — owner-only. These are the process-wide
+      // audit/security logs; a default-mode directory made every tenant's audit
+      // history readable by every local account.
+      await fs.mkdir(archivePath, { recursive: true, mode: 0o700 });
+      const real = await fs.realpath(archivePath);
+      const lst = await fs.lstat(archivePath);
+      if (lst.isSymbolicLink() || path.resolve(archivePath) !== real) {
+        throw new Error(`archive path ${archivePath} resolves elsewhere (${real}); refusing to follow a symlink`);
+      }
+      await fs.chmod(archivePath, 0o700).catch(() => {});
 
       // Archive audit and security logs (compliance requirement)
       const criticalLogTypes = ['audit', 'security'];
@@ -246,7 +255,9 @@ export class LogManager {
 
           if (stat.mtime < cutoffDate) {
             const archiveFilePath = path.join(archivePath, file);
-            await fs.copyFile(filePath, archiveFilePath);
+            // COPYFILE_EXCL: never write through a pre-planted file or symlink.
+            await fs.copyFile(filePath, archiveFilePath, fsConstants.COPYFILE_EXCL);
+            await fs.chmod(archiveFilePath, 0o600);
             archivedFiles.push(file);
             
             logger.info('Archived log file', {
@@ -269,7 +280,8 @@ export class LogManager {
 
       await fs.writeFile(
         path.join(archivePath, `archive-manifest-${new Date().toISOString().split('T')[0]}.json`),
-        JSON.stringify(manifest, null, 2)
+        JSON.stringify(manifest, null, 2),
+        { mode: 0o600 }
       );
 
     } catch (error) {

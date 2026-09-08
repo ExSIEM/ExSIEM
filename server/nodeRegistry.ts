@@ -375,9 +375,24 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // every fleet node card sat at zero. Auth: shared CLUSTER_KEY over the
   // cluster transport — the same trust level as heartbeat/forward, and this is
   // aggregate telemetry, not per-tenant row data.
+  // Both key-only readers below are served by INGEST nodes to the manager that
+  // polls them. On the manager itself they answered the same shared key — held
+  // by every collector, including tenant-bound customer-site ones — with
+  // platform-wide counts and every tenant's recent alert titles. A manager
+  // reads its own stats in-process (fleetMonitor: isManager → local call), so
+  // it never needs to serve them over the wire.
+  const servedOnIngestNodesOnly = (req: any, res: any): boolean => {
+    const mode = process.env.EXSIEM_MODE || "standalone";
+    if (mode === "ingest") return true;
+    log.warn(`Refusing key-only cluster read on a ${mode} node: ${req.method} ${req.path} from ${req.ip}`);
+    res.status(403).json({ error: "This endpoint is served by ingest nodes only" });
+    return false;
+  };
+
   app.get("/api/cluster/node-stats", apiLimiter, enforceClusterTransport, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
+      if (!servedOnIngestNodesOnly(req, res)) return;
       return res.json(await collectLocalNodeStats());
     } catch (error: any) {
       log.error(`Error collecting node stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -395,6 +410,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   app.get("/api/cluster/alerts", apiLimiter, enforceClusterTransport, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
+      if (!servedOnIngestNodesOnly(req, res)) return;
       const severities = String(req.query?.severity ?? "critical,high")
         .split(",").map((s: string) => s.trim()).filter(Boolean);
       const limit = parseInt(String(req.query?.limit ?? "20"), 10);
@@ -498,11 +514,19 @@ export function registerNodeRegistryRoutes(app: Express): void {
       }
       const { id } = req.params as { id: string };
 
+      // REVOKE, not "mark offline". Setting status='offline' alone was undone by
+      // the node's next heartbeat (30 s later, status back to 'online'), and
+      // /logs/forward never read status at all — so a collector a superadmin
+      // had removed in the Fleet UI as decommissioned or compromised kept
+      // forwarding into its tenant indefinitely. Nulling the per-node secret
+      // is what heartbeat / forward / re-register all key on ("Unknown node");
+      // a genuinely returning node re-enrols with a fresh enrollment token.
       await db.execute(sql`
-        UPDATE cluster_nodes SET status = 'offline' WHERE id = ${id}
+        UPDATE cluster_nodes SET status = 'revoked', node_secret = NULL WHERE id = ${id}
       `);
+      log.warn(`Cluster node ${id} revoked by ${req.user?.id ?? "superadmin"}: secret cleared, further heartbeats/forwards will be refused`);
 
-      return res.json({ ok: true });
+      return res.json({ ok: true, revoked: true });
     } catch (error: any) {
       log.error(`Error deleting node: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });

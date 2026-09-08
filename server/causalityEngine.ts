@@ -459,11 +459,15 @@ async function persistChain(chain: CausalityChain, tenantId: string): Promise<st
       // from inserting duplicate chains between the outer dedup check and this insert.
       const chainName = `Chain: ${chain.rootCause.title}`;
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId || ""} || ':' || ${chainName}))`);
+      // 24 hours, not 1: collectEvents reads a 24-hour window and the chain name
+      // is the (stable) root event's title, so a 1-hour dedup re-inserted the
+      // same chain — rows, nodes, edges and a WebSocket event — every cycle
+      // after the first hour for as long as the root stayed in the window.
       const recentDup = await tx.select({ id: attackPaths.id }).from(attackPaths)
         .where(and(
           eq(attackPaths.tenantId, tenantId),
           eq(attackPaths.name, chainName),
-          sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
+          sql`${attackPaths.createdAt} >= NOW() - interval '24 hours'`,
         )).limit(1);
       if (recentDup.length > 0) return; // concurrent worker beat us to it
 
@@ -627,7 +631,7 @@ export async function runCausalityAnalysis(tenantId?: string): Promise<{
               .where(and(
                 eq(attackPaths.tenantId, tenant.id),
                 inArray(attackPaths.name, candidateNames),
-                sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
+                sql`${attackPaths.createdAt} >= NOW() - interval '24 hours'`,
               ))
           : [];
         const existingNameSet = new Set(existingNames.map((r: { name: string | null }) => r.name));

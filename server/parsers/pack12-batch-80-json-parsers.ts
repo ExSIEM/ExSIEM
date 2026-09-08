@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { _kvq, NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel } from "./common";
+import { _kvq, NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel, _flexibleEventTime } from "./common";
 
 
 // ── Batch 80 JSON parsers ─────────────────────────────────────────────────────────────────────────
@@ -1848,7 +1848,10 @@ export function parseZeekJson(obj: any): NormalizedLog | null {
       ? `Zeek dns query=${query}${obj.qtype_name ? ` type=${obj.qtype_name}` : ""}${obj.rcode_name ? ` rcode=${obj.rcode_name}` : ""} src=${origH}`
       : `Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort} proto=${proto} state=${action}`;
   return {
-    timestamp: ts ? new Date(Number(ts) * 1000) : new Date(),
+    // Zeek's default `ts` is epoch seconds, but the Elastic/Filebeat module
+    // default (LogAscii::json_timestamps=JSON::TS_ISO8601) writes ISO-8601;
+    // Number("2024-08-02T…") is NaN and the event was stamped with ingest time.
+    timestamp: _flexibleEventTime(ts) ?? (ts && Number.isFinite(Number(ts)) ? new Date(Number(ts) * 1000) : new Date()),
     source: "zeek",
     level: lvl,
     category: isNotice ? "ids" : "network",

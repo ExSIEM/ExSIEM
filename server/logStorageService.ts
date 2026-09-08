@@ -219,9 +219,15 @@ export class LogStorageService {
     const iv = Buffer.from(encryptedData.iv, "hex");
     const authTag = Buffer.from(encryptedData.authTag, "hex");
     const ciphertext = Buffer.from(encryptedData.ciphertext, "base64");
+    // The tag is stored as its own field, so a record edit could shorten it
+    // independently of the ciphertext; require the full 128-bit tag and tell
+    // the decipher so (Node otherwise accepts 4–16 bytes at setAuthTag()).
+    if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16) {
+      throw new Error(`malformed encrypted key record (salt ${salt.length}B, iv ${iv.length}B, tag ${authTag.length}B)`);
+    }
 
     const derivedKey = crypto.scryptSync(key, salt, 32);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", derivedKey, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", derivedKey, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
 
     return Buffer.concat([
@@ -496,8 +502,8 @@ export class LogStorageService {
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
     }
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, data);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
+    await fs.writeFile(fullPath, data, { mode: 0o600 });
   }
 
   private async writeToGCS(config: LogStorageConfig, objectKey: string, data: Buffer): Promise<void> {
@@ -833,8 +839,8 @@ export class LogStorageService {
     if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
       throw new Error("Path traversal detected in objectKey");
     }
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, data);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
+    await fs.writeFile(fullPath, data, { mode: 0o600 });
   }
 
   private async writeToGCSBucket(

@@ -1664,9 +1664,36 @@ function normalizeInput(input: SsoConfigInput): SsoConfigInput {
  * The message never names the other tenant: which customers exist in an MSSP
  * deployment is not something one customer's admin gets to enumerate.
  */
+/**
+ * Hostnames no tenant may claim as a host_hint: the platform's own public
+ * hostname (PUBLIC_BASE_URL) and its first DNS label. resolveSsoForRequest
+ * matches host_hint against both, and every login on the shared portal resolves
+ * through it — so a tenant admin who stored the portal hostname re-pointed
+ * /api/auth/saml and the login page's IdP button for EVERY tenant at their IdP
+ * (a login outage for the others and a phishing-shaped IdP swap).
+ */
+export function reservedSsoHostHints(): Set<string> {
+  const out = new Set<string>();
+  const base = (process.env.PUBLIC_BASE_URL || "").trim();
+  if (!base) return out;
+  try {
+    const host = new URL(base).hostname.toLowerCase();
+    if (host) {
+      out.add(host);
+      if (host.includes(".")) out.add(host.split(".")[0]);
+    }
+  } catch { /* not a URL — nothing to reserve */ }
+  return out;
+}
+
 async function assertHostHintAvailable(hostHint: string, tenantId: string): Promise<void> {
   const host = String(hostHint).trim().toLowerCase();
   if (!host) return;
+  if (reservedSsoHostHints().has(host)) {
+    throw new SsoConfigConflictError(
+      "That hostname is the platform's own portal address (PUBLIC_BASE_URL) and cannot be claimed by a tenant — host-based login routing on it would capture every tenant's sign-in. Use a tenant-specific hostname.",
+    );
+  }
   const taken = rowsOf(await db.execute(sql`
     SELECT 1 FROM sso_configs
     WHERE lower(host_hint) = ${host} AND tenant_id <> ${tenantId}

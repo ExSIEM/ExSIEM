@@ -32,6 +32,11 @@ import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
 import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encryptPollCredentials, decryptPollCredentials, mergePollCredentialSecrets } from "../cloudApiPoller";
 import { guardedFetch } from "../lib/ssrfGuard";
+import { maskModel } from "../lib/aiModelMask";
+import { storage, escapeLike } from "../storage";
+
+/** Upper bound on the count(*) behind paginated log lists — see /logs. */
+const LOG_COUNT_CAP = 100_000;
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
@@ -1400,20 +1405,28 @@ router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIso
     const conditions: any[] = scopeTenant ? [eq(securityLogs.tenantId, scopeTenant)] : [];
 
     if (level && level !== "all") conditions.push(eq(securityLogs.level, level as any));
-    if (source) conditions.push(ilike(securityLogs.source, `%${source}%`));
-    if (category) conditions.push(ilike(securityLogs.category, `%${category}%`));
+    // escapeLike: the values are bound parameters (no injection) but LIKE's own
+    // metacharacters were live — `search=%` matched every row and forced a
+    // whole-tenant count, and `search=\` matched a literal "%" instead of the
+    // backslash the analyst typed. threatHuntingRoutes fixed this; this route
+    // and /ai-log-search had not.
+    if (source) conditions.push(ilike(securityLogs.source, `%${escapeLike(String(source))}%`));
+    if (category) conditions.push(ilike(securityLogs.category, `%${escapeLike(String(category))}%`));
     if (sourceIp) conditions.push(eq(securityLogs.sourceIp, sourceIp));
     if (startDate) conditions.push(sql`${securityLogs.timestamp} >= ${startDate}`);
     if (endDate) conditions.push(sql`${securityLogs.timestamp} <= ${endDate}`);
     if (search) {
-      const term = `%${search}%`;
+      const term = `%${escapeLike(String(search))}%`;
       conditions.push(or(ilike(securityLogs.message, term), ilike(securityLogs.source, term), ilike(securityLogs.category, term)));
     }
 
     const where = conditions.length > 1 ? and(...conditions) : conditions[0];
 
+    // Bounded count: an exact count(*) over an unfiltered tenant is a seq scan of
+    // its whole history on EVERY page. Count up to the cap and report the cap;
+    // the pager only needs "more than this page" past a few thousand rows.
     const [countResult] = await db.select({ count: sql<number>`count(*)::int` })
-      .from(securityLogs).where(where);
+      .from(db.select({ one: sql`1` }).from(securityLogs).where(where).limit(LOG_COUNT_CAP).as("bounded_count"));
 
     const logs = await db.select().from(securityLogs)
       .where(where)
@@ -4981,7 +4994,11 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     }
     
     for (const token of tokens) {
-      const [field, value] = token.split(":");
+      // Split on the FIRST colon only: `ip:2001:db8::1` destructured to
+      // ["ip","2001"] and silently searched for source_ip = "2001".
+      const colon = token.indexOf(":");
+      const field = token.slice(0, colon);
+      const value = token.slice(colon + 1);
       freeText = freeText.replace(token, "").trim();
       
       switch (field.toLowerCase()) {
@@ -4990,7 +5007,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
           conditions.push(eq(securityLogs.level, (value.toLowerCase() === "critical" ? "error" : value.toLowerCase()) as any));
           break;
         case "source":
-          conditions.push(ilike(securityLogs.source, `%${value}%`));
+          conditions.push(ilike(securityLogs.source, `%${escapeLike(value)}%`));
           break;
         case "ip":
         case "src":
@@ -4998,7 +5015,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
           break;
         case "category":
         case "cat":
-          conditions.push(ilike(securityLogs.category, `%${value}%`));
+          conditions.push(ilike(securityLogs.category, `%${escapeLike(value)}%`));
           break;
         case "after": {
           // Guard the parse: `new Date("notadate").toISOString()` throws
@@ -5019,7 +5036,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
     
     // Free text search across message, source, category
     if (freeText.trim()) {
-      const searchTerm = "%" + freeText.trim() + "%";
+      const searchTerm = "%" + escapeLike(freeText.trim()) + "%";
       conditions.push(
         sql`(${securityLogs.message} ILIKE ${searchTerm} OR ${securityLogs.source} ILIKE ${searchTerm} OR ${securityLogs.category} ILIKE ${searchTerm})`
       );
@@ -5039,8 +5056,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
         .orderBy(desc(securityLogs.timestamp))
         .limit(maxResults || 100);
       const [countResult] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(securityLogs)
-        .where(whereClause);
+        .from(db.select({ one: sql`1` }).from(securityLogs).where(whereClause).limit(LOG_COUNT_CAP).as("bounded_count"));
       totalCount = countResult?.count || logs.length;
     }
 
@@ -5380,14 +5396,11 @@ router.get("/ai-models", isAuthenticated, enforceTenantIsolation, async (req: Re
   try {
     const tenantId = (req as any).tenantId;
     const models = await aiModelProvider.getAvailableModels(tenantId);
-    // Mask stored API keys — never expose them to the browser. Matches
-    // the masking in /api/ai-models (routes.ts) and /api/siem/ai-models
-    // (featureRoutes.ts duplicate).
-    const masked = (models as any[]).map((m) => ({
-      ...m,
-      apiKey: m.apiKey ? "***hidden***" : null,
-    }));
-    res.json(masked);
+    // Mask stored API keys AND custom header values — never expose either to the
+    // browser. This route masked apiKey only while /api/ai-models (routes.ts)
+    // masked headers too; `headers` is where gateway/proxy tokens live, and this
+    // GET is not admin-gated and includes platform-wide (tenantId IS NULL) rows.
+    res.json((models as any[]).map(maskModel));
   } catch (error: any) {
     siemLog.error(`Error fetching AI models: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch AI models" });
@@ -5399,16 +5412,20 @@ router.post("/ai-models/:id/test", isAuthenticated, requireAdmin, enforceTenantI
   try {
     const { id } = req.params;
     const tenantId = (req as any).tenantId;
-    
-    // Simple test to verify model is accessible
-    const testResult = await aiModelProvider.chat([
-      { role: 'user', content: 'Reply with OK if you can read this message.' }
-    ], { tenantId, taskType: 'log_search' });
-    
+
+    // Test THE MODEL IN THE URL. This used to call aiModelProvider.chat() with the
+    // tenant's log_search assignment, so "test model X" reported whichever model
+    // that assignment resolved to — a broken X tested green off a different row.
+    const model = await storage.getAiModel(id);
+    if (!model || (model.tenantId != null && model.tenantId !== tenantId)) {
+      return res.status(404).json({ error: "Model not found" });
+    }
+    const testResult = await aiModelProvider.testModel(model);
     res.json({
-      success: !!testResult?.content,
-      modelUsed: testResult?.modelUsed,
-      message: testResult?.content ? 'Model responding correctly' : 'No response from model'
+      success: testResult.success,
+      modelUsed: model.name,
+      latency: testResult.latency,
+      message: testResult.success ? 'Model responding correctly' : (testResult.error ?? 'No response from model'),
     });
   } catch (error: any) {
     siemLog.error(`Error testing AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5587,13 +5604,19 @@ router.post("/data-fields", isAuthenticated, requireContentDev, enforceTenantIso
     }
     const validatedData = parsed.data;
     
-    // Verify tenant exists, otherwise use null for global scope
-    let tenantId = null;
+    // The caller's tenant must exist as a row. The old fallback for a missing
+    // row was to insert the field with tenantId NULL — GLOBAL scope, visible to
+    // every tenant — which is the wrong direction for a content_developer's
+    // write. Refuse instead; only a superadmin in the platform view writes global.
+    let tenantId: string | null = null;
     if (tenantIdFromMiddleware) {
       const [existingTenant] = await db.select().from(tenants).where(eq(tenants.id, tenantIdFromMiddleware)).limit(1);
-      if (existingTenant) {
-        tenantId = tenantIdFromMiddleware;
+      if (!existingTenant) {
+        return res.status(400).json({ error: "Tenant context does not resolve to a tenant" });
       }
+      tenantId = tenantIdFromMiddleware;
+    } else if (!(req as any).isSuperAdmin) {
+      return res.status(400).json({ error: "No tenant context" });
     }
     
     const [newField] = await db.insert(dataFields)
@@ -5679,13 +5702,17 @@ router.delete("/data-fields/:id", isAuthenticated, requireContentDev, enforceTen
 });
 
 // Get field categories summary
-router.get("/data-fields/categories/summary", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/data-fields/categories/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId as string | null;
     const categories = await db.select({
       category: dataFields.category,
       count: sql<number>`count(*)::int`
     })
     .from(dataFields)
+    // Own + global fields, like every other data-fields read; this one had no
+    // tenant predicate and summed every tenant's custom fields.
+    .where(tenantId ? or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId)) : ((req as any).isSuperAdmin ? sql`1=1` : isNull(dataFields.tenantId)))
     .groupBy(dataFields.category)
     .orderBy(dataFields.category);
     
@@ -5703,14 +5730,22 @@ router.get("/data-fields/categories/summary", isAuthenticated, async (req: Reque
 // "already seeded" fast-path (which is exactly what the old check did).
 router.post("/data-fields/seed", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.session as any).user?.tenantId || null;
+    // `req.session.user` is set nowhere — auth populates req.user, and
+    // enforceTenantIsolation sets req.tenantId — so this was always null and every
+    // seeded row landed in GLOBAL scope (tenantId NULL, visible to every tenant),
+    // installable by a content_developer of any tenant. Seed into the caller's
+    // tenant; only a superadmin in the platform-wide view seeds the global catalog.
+    const tenantId: string | null = (req as any).tenantId ?? null;
+    if (!tenantId && !(req as any).isSuperAdmin) {
+      return res.status(400).json({ error: "No tenant context" });
+    }
 
     // Existing built-in names visible to this tenant (its own + global scope).
     const existing = await db.select({ fieldName: dataFields.fieldName })
       .from(dataFields)
       .where(and(
         eq(dataFields.isBuiltIn, true),
-        or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId))
+        tenantId ? or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId)) : isNull(dataFields.tenantId)
       ));
     const existingNames = new Set(existing.map((f: { fieldName: string }) => f.fieldName));
 

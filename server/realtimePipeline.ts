@@ -52,6 +52,7 @@ import { safeFetchJson } from "./lib/ssrfGuard";
 import { isSafeRegexShape } from "./customParserEngine";
 import { regexTest } from "./lib/regexPrefilter";
 import { canonicalIpVariants } from "./threatIntelHub";
+import ipaddr from "ipaddr.js";
 
 const plog = createChildLogger("pipeline");
 
@@ -419,6 +420,14 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
       isMsg ? (lc[SEARCHABLE_KEY] ?? lcVal(log, lc)) : lcValWide(log, lc);
     switch (c.operator) {
       case "contains":
+        // An empty needle is true for every string: `contains ""` was a rule
+        // that fired on ALL traffic (a Sigma `Field: ''` import produced
+        // exactly that). Fail closed and say so, like the suppression engine.
+        if (cLower === "") {
+          plog.warn(`Rule "${(r as any).name ?? r.id}" has a 'contains' condition on '${field}' with an EMPTY value — it would match every event; treating it as never-matching`);
+          checks.push(() => false);
+          break;
+        }
         checks.push((log, lc) => lcSearch(log, lc).includes(cLower));
         break;
       case "not_contains":
@@ -704,6 +713,14 @@ export async function ensureRulesLoaded(timeoutMs = 60_000): Promise<boolean> {
 export interface CachedIOC { value: string; severity: string; description: string | null; tenantId: string; }
 let iocCacheByTenant: Map<string, Map<string, CachedIOC>> = new Map();
 let iocCacheGlobal: Map<string, CachedIOC> = new Map(); // tenantId === '' rows (shared/global IOCs)
+// Prefix indicators (Spamhaus DROP, FireHOL level1, any `a.b.c.0/24`). They were
+// stored under type IP with the `/nn` suffix and could never hit the exact
+// Map.get above — two catalogue feeds were 100 % dead content. Kept as parsed
+// ranges and consulted only after an exact miss, only when any exist.
+type CachedCidr = { range: [any, number]; kind: "ipv4" | "ipv6"; entry: CachedIOC };
+let iocCidrByTenant: Map<string, CachedCidr[]> = new Map();
+let iocCidrGlobal: CachedCidr[] = [];
+const MAX_CIDR_PER_SCOPE = 20_000;
 let iocCacheSize = 0;
 let iocCacheRefreshed = 0;
 let iocCacheHasDomains = false; // any Domain-typed IOC loaded? gates domain extraction cost
@@ -713,7 +730,26 @@ const IOC_CACHE_TTL = 5 * 60_000;
 function lookupIoc(tenantId: string, val: string): CachedIOC | undefined {
   if (!val) return undefined;
   const t = iocCacheByTenant.get(tenantId);
-  return t?.get(val) ?? iocCacheGlobal.get(val);
+  const exact = t?.get(val) ?? iocCacheGlobal.get(val);
+  if (exact) return exact;
+  const tenantCidrs = iocCidrByTenant.get(tenantId);
+  if ((!tenantCidrs || tenantCidrs.length === 0) && iocCidrGlobal.length === 0) return undefined;
+  return lookupCidr(val, tenantCidrs) ?? lookupCidr(val, iocCidrGlobal);
+}
+
+function lookupCidr(val: string, list: CachedCidr[] | undefined): CachedIOC | undefined {
+  if (!list || list.length === 0) return undefined;
+  let addr: any;
+  try {
+    if (!ipaddr.isValid(val)) return undefined;
+    addr = ipaddr.process(val); // ::ffff:a.b.c.d → IPv4
+  } catch { return undefined; }
+  const kind = addr.kind();
+  for (const c of list) {
+    if (c.kind !== kind) continue;
+    try { if (addr.match(c.range)) return c.entry; } catch { /* mismatched kinds */ }
+  }
+  return undefined;
 }
 
 // Resolve which IP-side IOC hits to fire for ONE log. A single log can hit an
@@ -1015,12 +1051,16 @@ export function _iocBumpQueueSize(): number { return _iocBumps.size; }
 export function buildIocCache(rows: Array<{ value: string | null; type: string | null; threatLevel: string | null; description: string | null; tenantId: string | null }>): {
   byTenant: Map<string, Map<string, CachedIOC>>;
   global: Map<string, CachedIOC>;
+  cidrByTenant: Map<string, CachedCidr[]>;
+  cidrGlobal: CachedCidr[];
   size: number;
   hasDomains: boolean;
   hasHashes: boolean;
 } {
   const byTenant = new Map<string, Map<string, CachedIOC>>();
   const global = new Map<string, CachedIOC>();
+  const cidrByTenant = new Map<string, CachedCidr[]>();
+  const cidrGlobal: CachedCidr[] = [];
   let hasDomains = false;
   let hasHashes = false;
   for (const r of rows as any[]) {
@@ -1034,6 +1074,18 @@ export function buildIocCache(rows: Array<{ value: string | null; type: string |
       description: r.description,
       tenantId: r.tenantId || "",
     };
+    if (r.type === "IP" && v.includes("/")) {
+      // A prefix indicator: parse once, match by range on an exact miss.
+      try {
+        const [addr, bits] = ipaddr.parseCIDR(v);
+        const kind = addr.kind() as "ipv4" | "ipv6";
+        const list = entry.tenantId
+          ? (cidrByTenant.get(entry.tenantId) ?? cidrByTenant.set(entry.tenantId, []).get(entry.tenantId)!)
+          : cidrGlobal;
+        if (list.length < MAX_CIDR_PER_SCOPE) list.push({ range: [addr, bits], kind, entry });
+      } catch { /* not a parseable prefix — leave it unmatched */ }
+      continue;
+    }
     // Index IP IOCs under EVERY canonical textual form (compressed / expanded /
     // fixed-length) so an IPv6 IOC matches a log regardless of how the log stored
     // the address — the hot-path lookup is a byte-exact Map.get, and IPv6 has many
@@ -1050,7 +1102,7 @@ export function buildIocCache(rows: Array<{ value: string | null; type: string |
       : global;
     for (const k of (keys.length ? keys : [v])) target.set(k.toLowerCase(), entry);
   }
-  return { byTenant, global, size: rows.length, hasDomains, hasHashes };
+  return { byTenant, global, cidrByTenant, cidrGlobal, size: rows.length, hasDomains, hasHashes };
 }
 
 /** Test hook: load the live IOC cache from the DATABASE via the real refresh —
@@ -1066,6 +1118,8 @@ export function __setIocCacheForTests(rows: Parameters<typeof buildIocCache>[0])
   const built = buildIocCache(rows);
   iocCacheByTenant = built.byTenant;
   iocCacheGlobal = built.global;
+  iocCidrByTenant = built.cidrByTenant;
+  iocCidrGlobal = built.cidrGlobal;
   iocCacheSize = built.size;
   iocCacheHasDomains = built.hasDomains;
   iocCacheHasHashes = built.hasHashes;
@@ -1122,6 +1176,8 @@ export async function refreshIocCache(): Promise<void> {
     const built = buildIocCache(rows as any[]);
     iocCacheByTenant = built.byTenant;
     iocCacheGlobal = built.global;
+    iocCidrByTenant = built.cidrByTenant;
+    iocCidrGlobal = built.cidrGlobal;
     iocCacheSize = built.size;
     iocCacheHasDomains = built.hasDomains;
     iocCacheHasHashes = built.hasHashes;
@@ -2391,7 +2447,16 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   if (!skipCountGate) {
     const rows = await fetchThresholdCandidates(tenantId, countWindowStart, evtEnd, groupByClause);
     const capHit = rows.length >= THRESHOLD_CANDIDATE_CAP;
-    const survivors = rows.map(hydrateThresholdRow).filter((c) => evaluateRule(c, rule));
+    // Evaluate in slices. Up to THRESHOLD_CANDIDATE_CAP (20 000) hydrated rows —
+    // two JSONB payloads each — through every condition of the rule is tens of
+    // milliseconds to seconds of synchronous work, and this is the thread that
+    // serves HTTP. The `i & 63` guard keeps the clock read off the hot path.
+    const survivors: ReturnType<typeof hydrateThresholdRow>[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      if ((i & 63) === 0) await yieldIfSliceExpired();
+      const c = hydrateThresholdRow(rows[i]);
+      if (evaluateRule(c, rule)) survivors.push(c);
+    }
     const inScope = rule.groupByField
       ? survivors.filter((c) => resolveGroupKey(c, rule.groupByField!) === groupVal)
       : survivors;

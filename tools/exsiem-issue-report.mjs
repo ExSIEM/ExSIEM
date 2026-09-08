@@ -82,7 +82,10 @@ export const URL_NAME_PATTERN = /(_URL$|^DATABASE_URL$|^REDIS_URL$|ENDPOINT$|_BA
 
 const SHAPE_RULES = [
   // credentials embedded in a URL — keep scheme/user/host, drop the password
-  [/\b([a-z][a-z0-9+.-]*:\/\/)([^:/@\s]+):([^@/\s]+)@/gi, "$1$2:***@"],
+  // The username may be EMPTY: `redis://:hunter2@redis:6379` is exactly the
+  // shape deploy/docker-compose.yml builds for REDIS_URL, and a rule that
+  // required one or more user characters left that password standing.
+  [/\b([a-z][a-z0-9+.-]*:\/\/)([^:/@\s]*):([^@/\s]+)@/gi, "$1$2:***@"],
   // Bearer/Basic FIRST. The generic header rule below stops at whitespace, so
   // running it first on "authorization: Bearer <token>" would mask the word
   // "Bearer" and leave the token standing — which is exactly what it did until
@@ -93,7 +96,11 @@ const SHAPE_RULES = [
   // quote or end of line, never just the first whitespace-delimited word.
   [/\b(authorization|proxy-authorization)(["']?\s*[:=]\s*)(["']?)([^"'\n,}]+)/gi, "$1$2$3***"],
   // JSON/KV fields whose KEY says secret, whatever the value looks like
-  [/(["']?(?:password|passwd|secret|token|api_?key|access_?key|private_?key|client_?secret|credential|signature|session_?secret)["']?\s*[:=]\s*)(["']?)([^"'\s,;}&]{3,})\2/gi, "$1$2***$2"],
+  [/(["']?(?:password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|credential|signature|session[-_]?secret)["']?\s*[:=]\s*)(["']?)([^"'\s,;}&]{3,})\2/gi, "$1$2***$2"],
+  // ExSIEM's own API keys: `exs_` / `exsiem_` + 64 hex. `_` is a word
+  // character, so the bare-hex rule below never saw a `\b` in front of the hex
+  // and `x-api-key: exs_<64 hex>` passed through a bundle untouched.
+  [/\bexs(?:iem)?_[0-9a-f]{32,}/gi, (m) => `${m.slice(0, m.indexOf("_") + 1)}***`],
   // NAME=value where the NAME is secret-bearing — this is layer 1's knowledge
   // applied to free text, and it is not optional.
   //
@@ -141,7 +148,10 @@ const SHAPE_RULES = [
   //
   // UUIDs are unaffected: their hyphens break every run below 32 characters,
   // and a lowercase UUID fails the mixed-case requirement of the base64 rule.
-  [/\b[0-9a-f]{32,}\b/gi, (m) => `<${m.length}-char hex redacted>`],
+  // Lookarounds instead of \b so a hex run that follows a `_` or `-` (a
+  // vendor prefix) is still caught; a letter or digit on either side still
+  // means "part of a longer token" and is left alone.
+  [/(?<![0-9A-Za-z])[0-9a-f]{32,}(?![0-9A-Za-z])/gi, (m) => `<${m.length}-char hex redacted>`],
   [/\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])[A-Za-z0-9+/_-]{32,}={0,2}\b/g, (m) => `<${m.length}-char blob redacted>`],
   // email addresses — useful to know one was involved, not whose
   [/\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g, "$1***$2"],

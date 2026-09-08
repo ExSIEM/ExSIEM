@@ -1,4 +1,6 @@
 import type { Express } from "express";
+import { maskModel, maskModelHeaders, unmaskModelHeadersInto } from "./lib/aiModelMask";
+import { localStoragePathProblem } from "./lib/localStoragePath";
 import { validatePasswordStrength } from "./passwordPolicy";
 import { probeObjectStore } from "./objectStoreProbe";
 import express from "express";
@@ -3429,7 +3431,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const q = req.query as Record<string, string | undefined>;
       const hasFilters = !!(q.search || q.level || q.from || q.to || q.sourceIp || q.user);
       if (hasFilters) {
-        const page = Math.max(1, parseInt(q.page as string) || 1);
+        // Clamp the page and default the window, as the management handler
+        // (/api/management/security-logs) already does. Unclamped, any role
+        // could send ?search=a&limit=2000&page=1000000 — OFFSET 2×10⁹ on an
+        // ILIKE scan of the tenant's whole history, per request.
+        const page = Math.min(1000, Math.max(1, parseInt(q.page as string) || 1));
         const result = await storage.getSecurityLogsPaginated({
           // This handler returns result.logs only — the count would be computed
           // and discarded, doubling the work of every filtered search.
@@ -3439,7 +3445,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           limit,
           level: q.level,
           search: q.search,
-          startDate: q.from ? new Date(q.from) : undefined,
+          startDate: q.from ? new Date(q.from) : new Date(Date.now() - 24 * 60 * 60 * 1000),
           endDate: q.to ? new Date(q.to) : undefined,
           userFilter: q.user,
           sourceIp: q.sourceIp,
@@ -3746,7 +3752,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Strip sensitive fields before sending to browser
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
-      return res.json(safeUser);
+      // The role this REQUEST may act with. `role` is the stored home role;
+      // when a non-superadmin has switched into a granted tenant
+      // (X-Selected-Tenant) the server clamps them to analyst (rbac.ts
+      // effectiveRoleFor), but the client only ever saw `role`, so a switched
+      // admin got a full admin sidebar whose every page then 403'd. The
+      // tenant switcher clears the query cache, so this refetches per switch.
+      return res.json({ ...safeUser, effectiveRole: effectiveRoleFor(req) });
     } catch (error: any) {
       routeLog.error(`Error fetching user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch user" });
@@ -8438,6 +8450,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       // Prepare masked credential identifiers for storage (never store actual secrets)
+      if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
+        const problem = localStoragePathProblem(basePath);
+        if (problem) return res.status(400).json({ message: problem });
+      }
       const configData: any = {
         tenantId,
         storageBackend: storageBackend || 'local',
@@ -8931,6 +8947,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       const _storageFormat = _allowedFormats.has(storageFormat) ? storageFormat : "ndjson";
 
       // Prepare bucket data with encrypted credentials
+      if ((storageBackend || 'local') === 'local' && basePath !== undefined && basePath !== null && basePath !== '') {
+        const problem = localStoragePathProblem(basePath);
+        if (problem) return res.status(400).json({ message: problem });
+      }
       const bucketData: any = {
         tenantId,
         name,
@@ -9066,7 +9086,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (description !== undefined) updateData.description = description;
       if (bucketName !== undefined) updateData.bucketName = bucketName;
       if (bucketRegion !== undefined) updateData.bucketRegion = bucketRegion;
-      if (basePath !== undefined) updateData.basePath = basePath;
+      if (basePath !== undefined) {
+        const problem = localStoragePathProblem(basePath);
+        if (problem) return res.status(400).json({ message: problem });
+        updateData.basePath = basePath;
+      }
       if (customEndpoint !== undefined) updateData.customEndpoint = customEndpoint;
       if (role !== undefined) updateData.role = role;
       if (storageFormat !== undefined && new Set(["ndjson","parquet"]).has(storageFormat)) {
@@ -9403,24 +9427,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // every header value for display; PATCH restores untouched values from the
   // stored row (unmaskModelHeadersInto) so a round-tripped placeholder can't
   // overwrite the real secret. Mirrors the webhook maskWebhook/unmask pattern.
-  const AI_MODEL_MASK = "***hidden***";
-  const maskModelHeaders = (h: any) =>
-    h && typeof h === "object" && !Array.isArray(h)
-      ? Object.fromEntries(Object.entries(h).map(([k, v]) => [k, v != null && v !== "" ? AI_MODEL_MASK : v]))
-      : h;
-  const maskModel = (m: any) => ({
-    ...m,
-    apiKey: m?.apiKey ? AI_MODEL_MASK : (m?.apiKey ?? null),
-    headers: m?.headers ? maskModelHeaders(m.headers) : m?.headers,
-  });
-  const unmaskModelHeadersInto = (incoming: any, stored: any) => {
-    if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
-      const s = stored && typeof stored === "object" ? stored : {};
-      for (const k of Object.keys(incoming)) {
-        if (incoming[k] === AI_MODEL_MASK) incoming[k] = s[k];
-      }
-    }
-  };
+  // Shared with /api/siem/ai-models (productionSiem.ts) — see server/lib/aiModelMask.ts.
 
   app.get("/api/ai-models", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
@@ -14175,6 +14182,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updateData: Record<string, any> = {};
       if (name         !== undefined) updateData.name         = name;
       if (description  !== undefined) updateData.description  = description;
+      let urlChanged = false;
       if (url          !== undefined) {
         // Same write-time SSRF guard as create (lexical isAllowedFetchUrl) — the
         // MispService refuses a private/loopback/metadata host at fetch time, so
@@ -14183,12 +14191,22 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(400).json({ message: "MISP url must be a public HTTP(S) endpoint (private, loopback, and cloud-metadata addresses are blocked)" });
         }
         updateData.url = url;
+        urlChanged = String(url) !== String((existingConfig as any).url ?? "");
       }
       // GET masks apiKey as "***hidden***"; a UI that round-trips the whole
       // config back would otherwise write that placeholder over the real
       // key and break MISP auth. Only accept a genuine new key. (Matches the
       // webhook / notification-channel PATCH handlers.)
-      if (apiKey       !== undefined && apiKey !== "***hidden***") updateData.apiKey = apiKey;
+      const newKeySupplied = apiKey !== undefined && apiKey !== "***hidden***";
+      if (newKeySupplied) updateData.apiKey = apiKey;
+      // A stored key never follows a NEW host. This route is content_developer,
+      // and /:id/test and /:id/sync send `Authorization: <apiKey>` to whatever
+      // url is stored — so "PATCH url only, then test" read the admin-entered
+      // MISP key off the attacker's server log. Repointing without supplying a
+      // key clears the key; the editor re-enters it for the new host.
+      if (urlChanged && !newKeySupplied && (existingConfig as any).apiKey) {
+        updateData.apiKey = null;
+      }
       if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
       // Validate the enum/numeric fields like create does (insertMispConfigurationSchema
       // rejects both on POST). syncDirection is a text-enum column with no DB CHECK,
@@ -15891,7 +15909,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/auth/mfa-generate', authLimiter, isAuthenticated, async (req: any, res) => {
+  // MFA enrolment is an OWNER action on the human's second factor. The API-key
+  // branch of isAuthenticated sets req.user.claims.sub to the key's owner, and
+  // no WRITE_PATH_RULES entry covers /api/auth/mfa-*, so a leaked key holding any
+  // write scope (e.g. an ingest key with write:logs) could enrol TOTP bound to the
+  // attacker's authenticator, collect the backup codes, and lock the owner out.
+  // Require an interactive session (native/OIDC/SAML), never a bearer key.
+  const requireInteractiveSession = (req: any, res: any, next: any) => {
+    if (req.authMethod === "api_key") {
+      return res.status(403).json({ message: "MFA settings cannot be changed with an API key; sign in interactively." });
+    }
+    next();
+  };
+  app.post('/api/auth/mfa-generate', authLimiter, isAuthenticated, requireInteractiveSession, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -15940,7 +15970,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/auth/mfa-enable', authLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-enable', authLimiter, isAuthenticated, requireInteractiveSession, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -16005,7 +16035,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/auth/mfa-disable', authLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-disable', authLimiter, isAuthenticated, requireInteractiveSession, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -16064,7 +16094,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/auth/mfa-backup-codes', authLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-backup-codes', authLimiter, isAuthenticated, requireInteractiveSession, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -16136,7 +16166,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/auth/mfa-enterprise-setup', apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.post('/api/auth/mfa-enterprise-setup', apiLimiter, isAuthenticated, requireInteractiveSession, requireAdmin, async (req: any, res) => {
     try {
       const { provider, clientId, clientSecret, tenantId, domain, integrationKey, secretKey } = req.body;
       
@@ -16520,13 +16550,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       // sends empty host/baseDn/bindDn expecting the server to source them — so
       // fall back to the LDAP_* env before the required-field guard, otherwise
       // "Sync Users" 400'd on every click.
+      // The env bind password is used ONLY when the bind TARGET also comes from
+      // the env. Merging a caller-supplied host/port/bindDn over the env while
+      // still falling back to LDAP_BIND_PASSWORD made this route bind — a simple
+      // bind, password on the wire — to any host a tenant admin named, handing
+      // them the directory service account (and, with LDAP_USE_SSL unset, in
+      // plaintext). A caller who chooses the server supplies the credential.
+      const targetFromEnv = !req.body.host && !req.body.port && !req.body.bindDn && req.body.useSsl === undefined;
       const config = {
         ...req.body,
         tenantId: (req as any).tenantId,
         host: req.body.host || process.env.LDAP_HOST || "",
         baseDn: req.body.baseDn || process.env.LDAP_BASE_DN || "",
         bindDn: req.body.bindDn || process.env.LDAP_BIND_DN || "",
-        bindPassword: req.body.bindPassword || process.env.LDAP_BIND_PASSWORD || "",
+        bindPassword: req.body.bindPassword || (targetFromEnv ? process.env.LDAP_BIND_PASSWORD : "") || "",
         port: req.body.port || parseInt(process.env.LDAP_PORT || "389", 10),
         userFilter: req.body.userFilter || process.env.LDAP_USER_FILTER || "(objectClass=user)",
         emailAttr: req.body.emailAttr || process.env.LDAP_EMAIL_ATTR || "mail",
@@ -16539,6 +16576,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       };
       if (!config.host || !config.baseDn || !config.bindDn) {
         return res.status(400).json({ message: "host, baseDn, and bindDn are required (set them in the request or the LDAP_* env vars)" });
+      }
+      if (!targetFromEnv && !req.body.bindPassword) {
+        return res.status(400).json({ message: "bindPassword is required when host, port, bindDn or useSsl are supplied in the request (the configured LDAP_BIND_PASSWORD is only used against the configured LDAP_HOST)" });
       }
       const result = await syncLdapUsers(config);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: "ldap_sync", ...result }, req);
@@ -18079,8 +18119,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/logs/archive", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
-        return res.status(403).json({ message: "Admin access required" });
+      // The files this copies are the PROCESS-WIDE audit and security logs — every
+      // tenant's events in one file. A tenant admin choosing where they land on the
+      // host's disk is a cross-tenant read, so this is platform (superadmin) work.
+      if (effectiveRoleFor(req) !== "superadmin") {
+        return res.status(403).json({ message: "Superadmin access required" });
       }
 
       
@@ -18090,12 +18133,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Archive path is required" });
       }
 
-      // Sanitize path: resolve to absolute, reject traversal outside /var/log and /tmp
-      
+      // Sanitize path: resolve to absolute, reject traversal outside the archive roots.
+      // /tmp is deliberately NOT one of them: it is world-writable, so a local user
+      // could pre-plant the target as a symlink and the copies would follow it, and
+      // anything archived there is readable by every local account.
       const resolvedPath = pathResolve(String(archivePath));
-      const ALLOWED_PREFIXES = ['/var/log', '/tmp', '/app/logs', '/var/backups'];
+      const ALLOWED_PREFIXES = ['/var/log', '/app/logs', '/var/backups'];
       if (!ALLOWED_PREFIXES.some(p => resolvedPath.startsWith(p + '/') || resolvedPath === p)) {
-        return res.status(400).json({ message: "Archive path must be under /var/log, /tmp, /app/logs, or /var/backups" });
+        return res.status(400).json({ message: "Archive path must be under /var/log, /app/logs, or /var/backups" });
       }
 
       const archived = await logManager.archiveLogs(resolvedPath, olderThanDays || 180);
@@ -22919,6 +22964,23 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (typeof reason !== "string" || reason.trim().length < 3) {
         return res.status(400).json({ error: "reason is required — containment must be explainable after the fact" });
       }
+      // Revocation keys are a GLOBAL namespace (aiAgentRevocation.isRevoked has no
+      // tenant segment): an agent_type stop halts every tenant's investigator and a
+      // principal stop follows the user id wherever it acts. So a tenant admin may
+      // only stop what is theirs — a principal who is a member of the tenant they
+      // are acting in — and the platform-wide emergency stop takes the platform role.
+      if (effectiveRoleFor(req) !== "superadmin") {
+        if (scope === "agent_type") {
+          return res.status(403).json({ error: "agent_type revocation halts every tenant's investigator; superadmin access required" });
+        }
+        if (scope === "principal") {
+          const principal = await storage.getUser(value.trim());
+          if (!principal || principal.tenantId !== (req as any).tenantId) {
+            // Uniform 404: don't confirm a user id from another tenant exists.
+            return res.status(404).json({ error: "principal not found in this tenant" });
+          }
+        }
+      }
       const row = await revokeAgent({
         scope, value: value.trim(), reason: reason.trim(),
         revokedBy: req.user?.claims?.sub ?? req.user?.id ?? null,
@@ -23014,8 +23076,19 @@ Be specific, actionable, and concise. Use security terminology.`;
   // and the previous one stays in force, because a partly-applied policy is a
   // policy nobody wrote. Changing it also changes the policy hash, which
   // invalidates every outstanding attestation token — that is the point.
+  //
+  // The active rule set is PROCESS-WIDE: setActivePolicyRules writes two module
+  // variables, rules with tenantId:null govern every tenant, and the hash change
+  // invalidates every tenant's outstanding attestation tokens on this worker. A
+  // tenant admin therefore must not be able to install it — that let tenant A
+  // remove the escalate-to-human rules tenant B's investigator runs under. It is
+  // platform configuration, so it takes the platform role (on the EFFECTIVE role:
+  // a superadmin switched into a tenant is that tenant's admin here).
   app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
+      if (effectiveRoleFor(req) !== "superadmin") {
+        return res.status(403).json({ error: "The AI agent policy is platform-wide; superadmin access required" });
+      }
       const rules = req.body?.rules;
       if (!Array.isArray(rules)) return res.status(400).json({ error: "rules must be an array" });
       const before = getActivePolicyHash();

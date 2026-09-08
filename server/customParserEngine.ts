@@ -1016,6 +1016,15 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
 // compiled set on the next refresh.
 const CUSTOM_PARSER_BUDGET_MS = Math.max(0.5, parseFloat(process.env.CUSTOM_PARSER_BUDGET_MS ?? "") || 5);
 const BUDGET_MIN_SAMPLES = 200;
+// A per-EVALUATION ceiling alongside the windowed average. The average alone is
+// evadable: a parser that is cheap on ordinary traffic and pathological only on
+// lines the attacker chooses keeps its 200-sample mean under budget while each
+// chosen line still costs hundreds of milliseconds on the ingest thread. One
+// evaluation this far over budget (default 50× → 250 ms) is disabling on its own.
+const CUSTOM_PARSER_HARD_MS = Math.max(
+  CUSTOM_PARSER_BUDGET_MS,
+  parseFloat(process.env.CUSTOM_PARSER_HARD_MS ?? "") || CUSTOM_PARSER_BUDGET_MS * 50,
+);
 const _parserCpu = new Map<string, { totalMs: number; evals: number; windowStart: number }>();
 const BUDGET_WINDOW_MS = 5 * 60 * 1000;
 const _budgetDisabled = new Set<string>();
@@ -1030,13 +1039,18 @@ function _noteParserCpu(parser: CompiledParser, elapsedMs: number): void {
   }
   s.totalMs += elapsedMs;
   s.evals++;
-  if (s.evals >= BUDGET_MIN_SAMPLES && s.totalMs / s.evals > CUSTOM_PARSER_BUDGET_MS && !_budgetDisabled.has(parser.id)) {
+  const overAverage = s.evals >= BUDGET_MIN_SAMPLES && s.totalMs / s.evals > CUSTOM_PARSER_BUDGET_MS;
+  const overCeiling = elapsedMs > CUSTOM_PARSER_HARD_MS;
+  if ((overAverage || overCeiling) && !_budgetDisabled.has(parser.id)) {
     _budgetDisabled.add(parser.id);
     const avg = (s.totalMs / s.evals).toFixed(2);
-    log.warn(`Custom parser "${parser.name}" auto-disabled: ${avg}ms/line average over ${s.evals} evaluations exceeds the ${CUSTOM_PARSER_BUDGET_MS}ms budget`);
+    const why = overCeiling
+      ? `one evaluation took ${elapsedMs.toFixed(1)}ms (ceiling ${CUSTOM_PARSER_HARD_MS}ms)`
+      : `${avg}ms/line average over ${s.evals} evaluations exceeds the ${CUSTOM_PARSER_BUDGET_MS}ms budget`;
+    log.warn(`Custom parser "${parser.name}" auto-disabled: ${why}`);
     db.update(customParsers).set({
       isEnabled: false,
-      lastError: `Auto-disabled: averaged ${avg}ms/line over ${s.evals} evaluations (budget ${CUSTOM_PARSER_BUDGET_MS}ms). The detect/field regexes are too expensive for the ingest hot path — simplify and re-enable.`,
+      lastError: `Auto-disabled: ${why}. The detect/field regexes are too expensive for the ingest hot path — simplify and re-enable.`,
     }).where(eq(customParsers.id, parser.id)).catch((e: any) => log.debug(`Background task failed: ${e?.message ?? String(e)}`));
     // Drop it from the live compiled buckets immediately (refresh would take 60s).
     for (const bucket of parsersByTenant.values()) {
@@ -1051,6 +1065,7 @@ function _noteParserCpu(parser: CompiledParser, elapsedMs: number): void {
 export function getCustomParserBudgetStats() {
   return {
     budgetMsPerLine: CUSTOM_PARSER_BUDGET_MS,
+    hardCeilingMs: CUSTOM_PARSER_HARD_MS,
     autoDisabled: [..._budgetDisabled],
     tracked: _parserCpu.size,
   };

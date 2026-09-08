@@ -13,6 +13,7 @@ import { useRole } from "@/hooks/useRole";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest } from "@/lib/queryClient";
+import { localInputToIso } from "@/lib/dates";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles, Building2, Globe } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -693,8 +694,8 @@ export default function LogSearchPage() {
     searchMutation.mutate({
       query: effectiveQuery,
       timeRange,
-      startDate: timeRange === "custom" && customStartDate ? customStartDate : undefined,
-      endDate:   timeRange === "custom" && customEndDate   ? customEndDate   : undefined,
+      startDate: timeRange === "custom" ? localInputToIso(customStartDate) : undefined,
+      endDate:   timeRange === "custom" ? localInputToIso(customEndDate)   : undefined,
       logLevel: logLevel === "all" ? "" : logLevel,
       category: categoryFilter === "all" ? undefined : categoryFilter,
       source: sourceFilter === "all" ? undefined : sourceFilter,

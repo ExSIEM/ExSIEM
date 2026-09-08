@@ -1152,7 +1152,12 @@ export class DatabaseStorage implements IStorage {
           target: users.id,
           set: {
             ...userData,
-            tenantId: resolvedTenant,
+            // Only an EXPLICIT tenantId moves an existing user. The per-user
+            // fallback (resolvedTenant = userData.id) is a provisioning default
+            // for a brand-new SSO account; applying it on the conflict branch
+            // rewrote an admin-provisioned user's tenant to a fresh per-user
+            // tenant on their second OIDC login, silently undoing the assignment.
+            ...((userData as any).tenantId ? { tenantId: resolvedTenant } : {}),
             updatedAt: new Date(),
           } as any,
         })
@@ -4226,6 +4231,15 @@ export class DatabaseStorage implements IStorage {
   }
 
   async unlockAccount(userId: string, unlockedBy: string): Promise<AccountLockout | undefined> {
+    // The login path enforces the lock from users.locked_until (registerAuthFailure
+    // writes it; localAuth reads it). account_lockouts is a reporting table that
+    // nothing on the login path writes — so an unlock that touched only
+    // account_lockouts returned success and left the user locked for the full
+    // 30 minutes. Clear the column the lock is actually read from, too.
+    await db.execute(sql`
+      UPDATE users SET locked_until = NULL, login_attempts = 0, updated_at = NOW()
+      WHERE id = ${userId}
+    `);
     const rows = await db.execute(sql`
       UPDATE account_lockouts SET locked_until = NULL, unlocked_by = ${unlockedBy},
         unlocked_at = NOW(), failed_attempts = 0
@@ -5024,13 +5038,21 @@ export class DatabaseStorage implements IStorage {
   async deleteSoarPlaybook(id: string, tenantId?: string): Promise<void> {
     // soar_playbook_executions FKs the playbook without ON DELETE CASCADE,
     // so a plain DELETE fails with 23503 the moment a user has ever
-    // executed the playbook. Drop dependent executions first.
+    // executed the playbook. Drop dependent executions first — but only
+    // once ownership is established, inside one transaction: the execution
+    // delete used to run unconditionally BEFORE the tenant-scoped playbook
+    // delete, so called with a foreign id the playbook survived while its
+    // history vanished (the shape deleteOffense already fixed).
     // soar_playbook_steps already cascades via its own FK definition.
-    await db.delete(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, id));
-    const whereClause = tenantId
-      ? and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId))
-      : eq(soarPlaybooks.id, id);
-    await db.delete(soarPlaybooks).where(whereClause);
+    await db.transaction(async (tx: any) => {
+      const whereClause = tenantId
+        ? and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId))
+        : eq(soarPlaybooks.id, id);
+      const owned = await tx.select({ id: soarPlaybooks.id }).from(soarPlaybooks).where(whereClause).limit(1);
+      if (owned.length === 0) return;
+      await tx.delete(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, id));
+      await tx.delete(soarPlaybooks).where(whereClause);
+    });
   }
 
 

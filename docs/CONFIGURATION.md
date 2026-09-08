@@ -410,6 +410,12 @@ Without it, each surface guesses from the current request. On a first-run self-h
 
 Prefer an HTTPS value: phone browsers withhold service workers, "Add to Home Screen" and push notifications outside a secure context, so **Enable Offense Alerts** cannot work from a plain-HTTP address no matter how reachable it is.
 
+It also names the hostname no tenant may claim. Per-tenant SSO configs carry a
+`hostHint` that routes `/api/auth/saml` and the login page's IdP button by the
+hostname the browser used; the hostname in `PUBLIC_BASE_URL` (and its first DNS
+label) is reserved for the platform, so a tenant admin cannot re-point every
+tenant's sign-in at their own IdP by claiming the shared portal address.
+
 ---
 
 ## Backups
@@ -420,6 +426,26 @@ Prefer an HTTPS value: phone browsers withhold service workers, "Add to Home Scr
 | `OBJECT_STORAGE_ENDPOINT` | (none) | Object storage endpoint URL for cloud backups (local filesystem used if unset) |
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
+
+Secure (passphrase) backups are **format 4**: the whole archive is encrypted.
+The PBKDF2 passphrase key (600,000 iterations) is a master from which HKDF
+derives four independent keys — field encryption for the credential columns,
+an HMAC-SHA256 over the serialized body, a *file* key, and a passphrase
+verifier. The serialized body (records, field-encrypted credentials, HMAC) is
+then sealed under the file key with AES-256-GCM, a 16-byte tag, and the format
+name, version and backup id bound as additional authenticated data. What is
+written to `BACKUP_DIR` is a small cleartext envelope — format, version, backup
+id, KDF parameters, salt, IV, ciphertext length — and the ciphertext. Nothing a
+tenant put into the system is readable without the passphrase; a wrong
+passphrase fails at the verifier before any decryption; one modified byte
+anywhere fails authentication and nothing is returned.
+
+Backups taken under **formats 2.x/3.0** encrypted only six credential columns
+and left offenses, alerts, IOCs, rules, login and audit events and user records
+readable in the file. They still verify and restore (format 3 files are
+HMAC-checked, format 2 files are not), and every verify or restore of one logs
+and returns a *legacy plaintext-bearing* warning — treat an off-box copy as
+disclosed and re-take the backup under the current release.
 
 ### `BACKUP_DIR` on a from-source install
 
@@ -438,7 +464,7 @@ echo 'BACKUP_DIR=/srv/exsiem/backups' >> .env
 mkdir -p /srv/exsiem/backups && chmod 700 /srv/exsiem/backups
 ```
 
-Mode `0700` is not cosmetic: a backup file is the entire tenant — offenses, alerts, security logs, IOCs, login history and the audit trail — with only field-level redaction of auth columns.
+Mode `0700` is not cosmetic. A current (format 4) backup is ciphertext, but its envelope still reveals that a backup exists, its id and its size, and a copied ciphertext is material for an offline passphrase attack; a legacy (format 2/3) backup in the same directory is the entire tenant — offenses, alerts, IOCs, login history, audit trail — with only the auth columns encrypted.
 
 `GET /api/storage-info` reports the destination's readiness (`backupDirReady`, `backupDirProblem`, `backupDirRemediation`), and the Backup dashboard disables **Create Backup** with a *Recovery readiness: blocked* card while it is unwritable, rather than letting the failure surface as a failed backup at recovery time.
 
@@ -459,6 +485,14 @@ than none, because it looks like protection.
 | `AUDIT_SEAL_INTERVAL_MS` | `300000` (5 min) | How often a checkpoint is cut. Floored at 60 s. |
 | `AUDIT_SEAL_SETTLE_MS` | `60000` (60 s) | Only rows at least this old are sealed. Sealing right up to "now" is unsound: a row written a moment later can sort *inside* a range that was just closed. The unsealed tail is at least this long. |
 | `AUDIT_SEAL_MAX_ROWS` | `10000` | Rows per checkpoint. Floored at 100. Bounds memory and keeps one checkpoint verifiable in a single pass. |
+
+Re-sealing after the checkpoint table is truncated or restored is deliberate
+(a restore must not read as tampering forever), which also means someone with
+database write access can delete the trailing checkpoints and have the chain
+heal. What cannot be made to disappear is the record of that: every truncation
+writes an `audit_chain_truncated` (critical) row into `security_audit_events`
+**before** the next checkpoint, so it is sealed by the chain that replaced the
+missing one. Alert on that event type.
 
 ### `pg_read_all_stats` on the application role
 
@@ -604,6 +638,30 @@ dependency actually answered — a configured-but-unreachable Redis reads
 > `/ai/*`, so anyone who could reach the host could spend the operator's provider
 > quota and choose the model it was spent on. The proxy is gone, but "not routed
 > publicly" is a property of one config file, and config files get edited.
+
+## Beats (Lumberjack) Receiver
+
+| Variable | Default | Description |
+|---|---|---|
+| `BEATS_ENABLED` | `true` | Listen for Filebeat/Winlogbeat (Lumberjack v1/v2). |
+| `BEATS_PORT` / `BEATS_BIND` | `5044` / `0.0.0.0` | Listener address. |
+| `BEATS_SHARED_TOKEN` / `BEATS_TOKEN_FIELD` | (none) / `exsiem_token` | Optional per-event token the shipper must carry (`fields.exsiem_token`). Unset, the listener is unauthenticated — bind it to a trusted network. |
+| `BEATS_MAX_CONNS` / `BEATS_MAX_CONNS_PER_IP` | `2000` / `64` | Connection caps. |
+| `BEATS_MAX_TOTAL_BUFFER_MB` | `512` | Cap on un-parsed frame bytes held across all connections; the connection that crosses it is closed un-acked and replays. |
+| `BEATS_MAX_RAW_PAYLOAD_KB` | `256` | Largest document kept verbatim as `rawPayload`. A larger document keeps its first-class fields (timestamp, host, message, level, category) plus a size marker under `@metadata`; the full tree is dropped. The wire cap on a single frame is 16 MiB, and without this bound a shipper could enqueue multi-megabyte documents faster than the writer drained them until the process ran out of memory. |
+| `BEATS_IDLE_TIMEOUT_MS` | `1800000` | Idle connection timeout (floored at 60 s). |
+
+## File Watch Sources
+
+| Variable | Default | Description |
+|---|---|---|
+| `FILE_WATCH_ALLOWED_ROOTS` | `/var/log` | Colon-separated directories a `file_watch` log source may tail. Paths are resolved (symlinks followed) and re-checked before every open. `*` allows any path. |
+
+Whatever the roots say, ExSIEM's **own** log directory (`/var/log/exsiem`,
+`./logs`, or `EXSIEM_LOG_DIR`) is never tailable. The audit and security logs
+there are process-wide — every tenant's events in one file — so a tenant admin
+creating a source under it would index every other tenant's audit trail into
+their own search. Read your own audit events through the audit API instead.
 
 ## Storage Directories
 

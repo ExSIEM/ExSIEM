@@ -135,7 +135,7 @@ either: the receipts are all in this repo.
 
 ## Quick Start
 
-**Ubuntu 24.04 LTS, one command** (installs and configures everything, including PostgreSQL):
+**Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
@@ -5829,12 +5829,12 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 ## Install on Ubuntu
 
 **Prerequisites — you do NOT need to install PostgreSQL (or Node.js) yourself.** The only things required up front are:
-- **Ubuntu 24.04 LTS**, with `sudo`/root. This is the only release the installer accepts — see the note below.
+- **Ubuntu 24.04 LTS or 26.04 LTS**, with `sudo`/root. These two releases are the whole supported set — no interim releases, no "or newer" — see the note below.
 - **Internet access** so the installer can `apt-get` its dependencies (or a configured local APT mirror on air-gapped hosts).
 
-The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL 16 installed and running first.)
+The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL installed and running first — 16 on 24.04, 18 on 26.04, whichever the release ships.)
 
-**Ubuntu 24.04 LTS — one command, fully automated:**
+**Ubuntu 24.04 LTS / 26.04 LTS — one command, fully automated:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
@@ -5847,11 +5847,11 @@ cd ExSIEM-fixed-main
 sudo bash install.sh
 ```
 
-The installer automatically sets up everything: **Node.js 22**, **PostgreSQL 16** (+ optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
+The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
 
 For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
-> **Ubuntu 24.04 LTS required — and only 24.04 LTS.** 22.04 is not supported (it ran into too many TimescaleDB / glibc / Node version mismatches), and neither are the interim releases (24.10, 25.04, 25.10) or a future LTS. The installer matches 24.04 exactly rather than accepting "24.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every 24.04 point release (24.04.1 … 24.04.4) is the same release and is accepted. Widening this is a deliberate decision to test and support another release. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
+> **Ubuntu 24.04 LTS or 26.04 LTS required — and nothing else.** 22.04 is not supported (it ran into too many TimescaleDB / glibc / Node version mismatches), and neither are the interim releases (24.10, 25.04, 25.10, 26.10) or a future LTS. The installer matches an explicit list of releases rather than accepting "24.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every point release (24.04.1 … 24.04.4, 26.04.x) is the same release and is accepted. 26.04 was added deliberately: it ships **PostgreSQL 18** (24.04 ships 16), and the schema push, the SQL migrations, the fresh-database smoke test and a server boot were exercised against PostgreSQL 18.3 from the 26.04 archive before the release was accepted — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. TimescaleDB is optional: when Timescale has not yet published an apt channel for the host's release the installer tries the previous LTS channel (same PostgreSQL builds) and warns that it did; when no channel or package exists it says so and continues on plain PostgreSQL; and after preloading the library it proves PostgreSQL came back, restoring `postgresql.conf` if it did not. `EXSIEM_SKIP_TIMESCALEDB=1` skips the step and `EXSIEM_TSDB_CODENAME=<codename>` pins the channel (see [CONTRIBUTING.md](CONTRIBUTING.md#installer-environment-overrides)). A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
 > **Minimal images work — there is nothing to install first.** The installer identifies the host from `/etc/os-release`, which every Ubuntu image carries. It previously relied on `lsb_release`, an *optional* package that cloud, container and debootstrap images leave out, so a genuine Ubuntu 24.04 host was refused with "Ubuntu 24.04 LTS or newer required" and pointed at an `EXSIEM_ALLOW_UNSUPPORTED_OS` override — on a fully supported OS. You do **not** need to `apt install lsb-release` before running `install.sh`.
 
@@ -5948,11 +5948,11 @@ sudo bash install.sh --mode database \
 
 ### What the Installer Does
 
-1. Checks the Ubuntu version (24.04 LTS exactly) and root access
+1. Checks the Ubuntu version (24.04 LTS or 26.04 LTS, nothing else) and root access
 2. Installs system packages: `curl`, `git`, `jq`, `ufw`, `certbot`, `nginx`
 3. Installs **Node.js 22** via NodeSource APT, falls back to Snap, then binary download for air-gapped
 4. Installs **PM2** globally for process management
-5. Installs **PostgreSQL 16** and attempts **TimescaleDB** (non-fatal if unavailable)
+5. Installs **PostgreSQL** (the release's own major: 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for that major — non-fatal: if Timescale has not published a channel for the release yet it tries the previous LTS channel and says so, and if the library will not load it restores `postgresql.conf` and restarts PostgreSQL rather than leaving it down
 6. Creates PostgreSQL user and database; applies performance tuning to `postgresql.conf`
 7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
 8. Copies app files, runs `npm install --production`, runs `npm run db:push`
@@ -6330,7 +6330,7 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 > repo/zip, so install and start it **before** `npm run db:push` (which connects to the DB to create the tables), then point
 > `DATABASE_URL` at it. On Ubuntu:
 > ```bash
-> sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib   # PostgreSQL 16 on 24.04
+> sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib   # PostgreSQL 16 on 24.04, 18 on 26.04
 > sudo systemctl enable --now postgresql
 > sudo -u postgres psql -c "CREATE USER exsiem WITH PASSWORD 'exsiem';"
 > sudo -u postgres psql -c "CREATE DATABASE exsiem OWNER exsiem;"
@@ -8917,6 +8917,8 @@ Agent package inventory is correlated against the [OSV.dev](https://osv.dev) fee
 | `POST` | `/api/backups` | Trigger manual backup |
 | `GET` | `/api/backups/:id/download` | Download backup archive |
 | `GET` | `/api/exports/:tableName` | Export table as CSV (e.g. `/api/exports/security_logs`) |
+
+**Secure (passphrase) backups are encrypted as a whole.** The archive on disk is a small cleartext envelope (format, version, backup id, KDF parameters, salt, IV) plus one AES-256-GCM ciphertext covering every record — offenses, alerts, IOCs, rules, login and audit events, users — with the credential columns additionally field-encrypted and the body HMAC'd inside it. A wrong passphrase fails before anything is decrypted; a single modified byte fails authentication with no output. Earlier backups (formats 2.x/3.0) encrypted only six credential columns and left the operational records readable: they still verify and restore, and every verify or restore of one now warns that it is *plaintext-bearing* — re-take them. Details in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#backups).
 
 ---
 

@@ -93,7 +93,10 @@ var (
 	statDetected  atomic.Int64
 	statErrors    atomic.Int64
 	statPunted    atomic.Int64
-	startTime     = time.Now()
+	// Kafka ReadMessage failures. Printed before, never counted — a broker the
+	// consumer could not reach looked identical to an idle topic in /health.
+	statKafkaErrors atomic.Int64
+	startTime       = time.Now()
 )
 
 // ── Processor goroutine ───────────────────────────────────────────────────────
@@ -354,6 +357,7 @@ func main() {
 					if ctx.Err() != nil {
 						return // shutdown
 					}
+					statKafkaErrors.Add(1)
 					fmt.Printf("[worker-%d] Kafka read error: %v\n", workerID, err)
 					time.Sleep(time.Second)
 					continue
@@ -436,18 +440,45 @@ func main() {
 	// leaves the process "healthy" with no health server).
 	go func() {
 		mux := http.NewServeMux()
+		// Liveness that reflects the pipeline, not just the process. The old
+		// handler returned a literal "ok": with ClickHouse down for an hour every
+		// batch was dropped after its retry ladder, Kafka offsets advanced, and
+		// the probe stayed green — no restart, no alert, an hour of logs gone.
+		// Degraded (HTTP 503) when rows were dropped in the last five minutes,
+		// or when the writer has inserted nothing for five minutes while it has
+		// processed records; Kafka read errors are counted and reported.
+		var healthMu sync.Mutex
+		var prevDropped int64
+		var lastDropAt time.Time
 		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 			uptime := time.Since(startTime).Seconds()
 			stats := chWriter.Stats()
 			cpLoaded, cpSkipped, cpVersion := parser.CustomParserStats()
+			now := time.Now()
+			healthMu.Lock()
+			if d := stats["dropped"]; d > prevDropped {
+				prevDropped = d
+				lastDropAt = now
+			}
+			recentDrop := !lastDropAt.IsZero() && now.Sub(lastDropAt) < 5*time.Minute
+			healthMu.Unlock()
+			stalled := statProcessed.Load() > 0 && stats["last_flush_unix"] > 0 &&
+				now.Sub(time.Unix(stats["last_flush_unix"], 0)) > 5*time.Minute
+			status := "ok"
+			if recentDrop || stalled {
+				status = "degraded"
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
 			json.NewEncoder(w).Encode(map[string]any{
-				"status":      "ok",
-				"uptime_sec":  uptime,
-				"processed":   statProcessed.Load(),
-				"detected":    statDetected.Load(),
-				"errors":      statErrors.Load(),
-				"ch_inserted": stats["inserted"],
-				"ch_dropped":  stats["dropped"],
+				"status":            status,
+				"degraded_reason":   map[string]bool{"recent_drops": recentDrop, "writer_stalled": stalled},
+				"kafka_read_errors": statKafkaErrors.Load(),
+				"uptime_sec":        uptime,
+				"processed":         statProcessed.Load(),
+				"detected":          statDetected.Load(),
+				"errors":            statErrors.Load(),
+				"ch_inserted":       stats["inserted"],
+				"ch_dropped":        stats["dropped"],
 				"custom_parsers": map[string]any{
 					"loaded":  cpLoaded,
 					"skipped": cpSkipped,

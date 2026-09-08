@@ -48,7 +48,11 @@ async function main() {
     process.exit(0);
   }
 
-  // Isolate from any concurrent drain/insert: work in a clean table.
+  // Isolate from any concurrent drain/insert: work in a clean table. TRUNCATE
+  // discards every undrained event on an INGEST_QUEUE_MODE=pg deployment, so
+  // this must never run against a database that is not disposable.
+  const { requireDisposableDatabase } = await import("./_destructive-guard");
+  requireDisposableDatabase("ingest-queue-resend-charge", "ingest_queue");
   await copyPool.query("TRUNCATE ingest_queue");
 
   const mkRow = (id: string, i: number) => ({

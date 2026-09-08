@@ -85,7 +85,9 @@ const writes: Array<[string, number]> = [
   ["$nodePath = Ensure-Node", ps1.indexOf("$nodePath = Ensure-Node")],
   ["New-Item … sca-policies", ps1.indexOf('New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies"')],
   ["Invoke-WebRequest -OutFile into $InstallDir", ps1.indexOf('-OutFile "$InstallDir\\$f"')],
-  ["Set-Content agent-config.json", ps1.indexOf('Set-Content -Path "$InstallDir\\agent-config.json"')],
+  // Written BOM-less via [IO.File]::WriteAllText (Windows PowerShell 5.1's
+  // Set-Content -Encoding UTF8 emitted a BOM the agent's JSON.parse refused).
+  ["WriteAllText agent-config.json", ps1.indexOf('[System.IO.File]::WriteAllText("$InstallDir\\agent-config.json"')],
   ["Register-ScheduledTask", ps1.indexOf("Register-ScheduledTask")],
 ];
 for (const [label, idx] of writes) {

@@ -1073,12 +1073,14 @@ function coldLocalPath(objectKey: string): string {
 
 async function writeToLocalColdStorage(tenantId: string, objectKey: string, data: string, gzipLevel = 6): Promise<number> {
   const fullPath = coldLocalPath(objectKey);
-  await fs.mkdir(path.dirname(fullPath), { recursive: true });
+  // Owner-only: this is exported raw log data (plaintext when the tenant's
+  // encryption is off). Default modes left it 0644 in a 0755 tree.
+  await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
 
   // Compress with gzip at the tenant's configured level
   const { writeFile } = await import("fs/promises");
   const compressed = await gzipAsync(Buffer.from(data), { level: gzipLevel });
-  await writeFile(fullPath, compressed);
+  await writeFile(fullPath, compressed, { mode: 0o600 });
   return compressed.length; // actual on-disk size for accurate fileSizeBytes metadata
 }
 
@@ -1091,8 +1093,8 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
     if (!fullPath.startsWith(basePath + path.sep)) {
       throw new Error("Path traversal detected in objectKey");
     }
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, data);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
+    await fs.writeFile(fullPath, data, { mode: 0o600 });
     return;
   }
 

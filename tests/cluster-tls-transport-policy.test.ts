@@ -107,7 +107,8 @@ const mkReq = (o: any = {}) => ({ method: "POST", path: "/api/system/update", ip
 // The node path must NOT have been weakened: cluster-key callers still need mTLS.
 {
   const upd = readFileSync(new URL("../server/updateService.ts", import.meta.url), "utf8");
-  ok(/hasValidClusterKey\)\s*\{[\s\S]{0,400}?clusterMtlsSatisfied\(req\)/.test(upd),
+  // (The window admits the ingest-node-only check that now precedes the mTLS one.)
+  ok(/hasValidClusterKey\)\s*\{[\s\S]{0,1200}?clusterMtlsSatisfied\(req\)/.test(upd),
      "the cluster-key branch still requires clusterMtlsSatisfied (node path keeps full mTLS)");
   ok(/enforceClusterTlsOnly/.test(upd), "the route uses the TLS-only transport floor");
 }

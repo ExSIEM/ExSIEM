@@ -265,6 +265,20 @@ export function getClusterServerTlsOptions(): https.ServerOptions | null {
     return null;
   }
   loadMaterial();
+  // Mutual TLS is only mutual against a PINNED CA. With EXSIEM_CLUSTER_MTLS=true
+  // and no EXSIEM_CLUSTER_CA, `ca` was simply omitted below, so Node validated
+  // client certificates against the operating-system trust store and
+  // socket.authorized was true for any publicly-issued certificate carrying
+  // the clientAuth EKU — "mTLS" that any CA customer could satisfy. The
+  // installer always writes all three; a hand-built deployment that sets the
+  // flag alone is refused at boot rather than silently downgraded.
+  if (clusterMtlsRequired() && !_caCache) {
+    throw new Error(
+      "EXSIEM_CLUSTER_MTLS=true but no cluster CA is configured (EXSIEM_CLUSTER_CA / EXSIEM_CLUSTER_CA_PEM). " +
+      "Client certificates would be validated against the system trust store, not the cluster CA. " +
+      "Pin the cluster CA or unset the mTLS requirement.",
+    );
+  }
   const opts: https.ServerOptions = {
     cert,
     key,

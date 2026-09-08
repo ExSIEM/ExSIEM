@@ -259,11 +259,18 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
             for (const p of toUpdate) {
               try {
                 const existing: any = existingByEmail.get(p.email)!;
+                // A directory sync can assign at most `admin` (the group map's
+                // ceiling) and must never LOWER a superadmin: the sync is
+                // triggered by a tenant admin against a directory they may
+                // control, so writing p.role unconditionally let that admin
+                // demote a colocated superadmin to viewer — a change the user
+                // routes forbid them. Everything else follows the directory.
+                const nextRole = existing.role === "superadmin" ? existing.role : p.role;
                 await db.update(users)
                   .set({
                     firstName: p.firstName || existing.firstName || "",
                     lastName: p.lastName || existing.lastName || "",
-                    role: p.role,
+                    role: nextRole,
                     updatedAt: new Date(),
                   })
                   .where(eq(users.id, existing.id));

@@ -277,6 +277,16 @@ function parseFieldModifier(
       }
       conditions.push({ field: exsiemField, operator: 'regex', value: rx });
     } else {
+      // Sigma `Field: ''` means "the field is exactly empty" and `Field: null`
+      // means "the field is absent". Stringified, both became `contains ""` /
+      // `contains "null"` — and an empty needle is true for EVERY event, so an
+      // imported (and enabled-by-default) rule alerted on all traffic. The
+      // engine has no exact-empty / absent operator for message-flattened
+      // fields, so fail loud like |cidr rather than import a rule that fires
+      // on everything or on the literal word "null".
+      if (v === null || v === undefined || strVal.trim() === "") {
+        throw new Error(`Sigma value for field '${fieldName}' is ${v === null || v === undefined ? "null (field absent)" : "empty"}: the correlation engine cannot express that, and a substring match on '' would fire on every event. Rewrite the selection before importing.`);
+      }
       // Plain literal equality → substring match (recall-favoring for message-flattened
       // fields). EventID and other non-glob values land here unchanged.
       conditions.push({ field: exsiemField, operator: 'contains', value: strVal });

@@ -16,6 +16,57 @@
  */
 const { spawnSync } = require("node:child_process");
 
+/** Non-constraint indexes in `public`, name → CREATE INDEX definition. */
+async function snapshotIndexes(url) {
+  const { Client } = require("pg");
+  const client = new Client({ connectionString: url });
+  const out = new Map();
+  try {
+    await client.connect();
+    const r = await client.query(`
+      SELECT i.indexname, i.indexdef
+      FROM pg_indexes i
+      WHERE i.schemaname = 'public'
+        AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conname = i.indexname)
+    `);
+    for (const row of r.rows) out.set(row.indexname, row.indexdef);
+  } catch (err) {
+    console.warn(`[db:push] could not snapshot indexes (${err && err.message ? err.message : String(err)}) — dropped indexes will not be restored`);
+  } finally {
+    await client.end().catch(() => {});
+  }
+  return out;
+}
+
+/** Re-create every snapshotted index that the push removed. Exported for the gate test. */
+async function restoreDroppedIndexes(url, before) {
+  if (!before || before.size === 0) return 0;
+  const after = await snapshotIndexes(url);
+  const missing = [...before.entries()].filter(([name]) => !after.has(name));
+  if (missing.length === 0) return 0;
+  const { Client } = require("pg");
+  const client = new Client({ connectionString: url });
+  let restored = 0;
+  try {
+    await client.connect();
+    for (const [name, def] of missing) {
+      const stmt = def.replace(/^CREATE (UNIQUE )?INDEX /i, (m, u) => `CREATE ${u || ""}INDEX IF NOT EXISTS `);
+      try {
+        await client.query(stmt);
+        restored++;
+        console.log(`[db:push] restored index dropped by push: ${name}`);
+      } catch (err) {
+        console.warn(`[db:push] could not restore index ${name}: ${err && err.message ? err.message : String(err)}`);
+      }
+    }
+  } finally {
+    await client.end().catch(() => {});
+  }
+  if (restored) console.log(`[db:push] ${restored} index(es) re-created (drizzle-kit push drops every index shared/schema.ts does not declare)`);
+  return restored;
+}
+module.exports = { snapshotIndexes, restoreDroppedIndexes };
+
 async function main() {
   const url = process.env.DATABASE_URL;
   if (!url) {
@@ -49,6 +100,17 @@ async function main() {
   } finally {
     await client.end().catch(() => {});
   }
+
+  // Snapshot every non-constraint index before the push. `drizzle-kit push`
+  // diffs the live catalogue against shared/schema.ts and DROPS anything the
+  // schema file does not declare — which is every index the SQL migrations in
+  // migrations/*.sql created (the ledger then skips them as "up-to-date", so
+  // they never come back) and every index server/dbOptimize.ts builds at boot
+  // (rebuilt only after a multi-hour CONCURRENTLY pass on a large table).
+  // Reproduced on a sandbox cluster: run 2 of db:push removed 42 migration
+  // indexes, 13 of them for good (idx_alerts_unstitched, idx_agents_api_key,
+  // idx_security_logs_dest_ip, …). Re-create whatever vanished, verbatim.
+  const before = await snapshotIndexes(url);
 
   // Hand off to drizzle-kit. Forward extra args (e.g. --force) verbatim.
   const args = ["drizzle-kit", "push", ...process.argv.slice(2)];
@@ -87,6 +149,8 @@ async function main() {
     console.error("[db:push] Your schema has NOT been updated. Re-run this command in an interactive terminal to answer the prompt, or clear/repair the blocking rows first, then re-run.");
     process.exit(1);
   }
+
+  await restoreDroppedIndexes(url, before);
 
   // drizzle-kit push can CRASH and still exit 0 (observed: its interactive
   // rename-conflict prompt throws "Interactive prompts require a TTY" in
@@ -133,7 +197,9 @@ async function main() {
   process.exit(mig.status == null ? 1 : mig.status);
 }
 
-main().catch((err) => {
-  console.error(`[db:push] unexpected error: ${err && err.stack ? err.stack : String(err)}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`[db:push] unexpected error: ${err && err.stack ? err.stack : String(err)}`);
+    process.exit(1);
+  });
+}

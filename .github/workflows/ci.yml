@@ -320,6 +320,28 @@ jobs:
         run: npx tsx tests/mfa-backup-codes-step-up.test.ts
       - name: Agent manifests can be signed with a dedicated key (master key never leaves the server)
         run: npx tsx tests/agent-manifest-signing-key.test.ts
+      - name: Review round 2 — ExQL in-flight cap, batched retention, approval queueing, parser ceiling, WS flood
+        run: npx tsx tests/review-round2-deferred-fixes.test.ts
+      - name: Review round 2 — LDAP/update/cluster trust, feeds + parsers, agent installers, client contract, db:push indexes, lifecycle
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/review-round2-findings.test.ts
+      - name: Review round 3 — AI credentials/policy, auth lockout+MFA+SSO, route tenancy, query cost, outbound secrets, backups/forensics, engines, ingest bounds
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/review-round3-findings.test.ts
+      # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
+      # This is the database-free half (seal/open helpers, marker leakage, tamper,
+      # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again
+      # against a live database with a real createSecureBackup.
+      - name: Secure backup whole-file encryption — envelope crypto
+        run: npx tsx tests/secure-backup-whole-file.test.ts
+      # EX-SC-003: production dependencies carry no unaccepted advisory. Blocking on
+      # moderate: the last three were qs (DoS, array-limit bypass) and xmldom
+      # (XML fragment injection) reachable from a shipped Express/SAML stack.
+      # Dev-only advisories are triaged separately (npm audit, not --omit=dev).
+      - name: Production dependency audit (npm audit --omit=dev, blocking at moderate)
+        run: npm audit --omit=dev --audit-level=moderate
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)
@@ -1129,6 +1151,24 @@ jobs:
       # lsb_release did not start accepting Fedora (41 also parses to >= 24).
       - name: Installer identifies a supported host without lsb_release (minimal Ubuntu images)
         run: bash tests/installer-os-detection.test.sh
+      # TimescaleDB must install on every supported release's PostgreSQL (24.04 →
+      # 16, 26.04 → 18): the major is detected, never a literal 16; a release
+      # whose Timescale channel is not published yet falls back to the previous
+      # LTS channel; and after preloading the library PostgreSQL is PROVEN to be
+      # back or postgresql.conf is restored — the old `restart || true` would have
+      # left the database down under a successful install banner.
+      - name: Installer TimescaleDB step is release-agnostic and never leaves PostgreSQL down
+        run: bash tests/installer-timescaledb.test.sh
+      # Scan findings EX-SEC-002 / EX-OPS-009 / EX-NET-007: every AES-GCM decrypt
+      # enforces the 16-byte tag; HSTS only over TLS; the proxy upgrades only
+      # WebSocket handshakes. The nginx gate renders the installer's templates and
+      # runs `nginx -t` on them when nginx is present (the shell-scripts job installs it).
+      - name: Every AES-256-GCM decryption enforces the full 16-byte tag
+        run: npx tsx tests/gcm-auth-tag-enforced.test.ts
+      - name: HSTS is emitted only on TLS requests, from one helper
+        run: npx tsx tests/hsts-only-over-tls.test.ts
+      - name: Reverse proxy upgrades only WebSocket handshakes and forwards a canonical Host
+        run: npx tsx tests/nginx-proxy-hardening.test.ts
       - name: Uninstaller destructive-path safety guard
         run: bash tests/uninstaller-safety.test.sh
       - name: exsiem-update/rollback root-state safety (snapshot root is root-only, timestamp validated, restores never follow a destination symlink)
@@ -1185,6 +1225,11 @@ jobs:
         run: npx tsx tests/full-install-simulation.ts
       - name: Cold-start DDL race (concurrent lazy-init of /api/backups + /api/community/stats tables — no boot 500)
         run: npx tsx tests/cold-start-ddl-race.test.ts
+      # EX-SEC-001 against a LIVE database: createSecureBackup of a seeded tenant,
+      # the file on disk scanned for every seeded string, tamper → refused,
+      # verify/decrypt/restore round-trip through the format-4 envelope.
+      - name: Secure backup whole-file encryption — real backup, no plaintext on disk
+        run: npx tsx tests/secure-backup-whole-file.test.ts
       # An unreadable role table used to restore the built-in admin set — which
       # carries backups:* and agents:* that NEITHER seeder grants, so a database
       # blip widened an admin on a stock install, and cached it for 30s. Lives
@@ -2011,6 +2056,8 @@ jobs:
           pnpm --version
       - name: The documented clean install must exit zero with no manual approval
         run: pnpm install --frozen-lockfile
+      - name: Production dependency audit (pnpm audit --prod, blocking at moderate)
+        run: pnpm audit --prod --audit-level moderate
       - name: No build script may be ignored by DEFAULT — every one is a declared decision
         run: |
           set -eu
@@ -2095,12 +2142,30 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Bash syntax
-        run: bash -n install.sh && bash -n uninstall.sh
-      - name: ShellCheck (severity=error)
+      # Every shipped shell script, at WARNING severity — not just the installer at
+      # error. The scan's pg-tune.sh finding (Markdown backticks executing as
+      # command substitutions inside an unquoted heredoc) was a ShellCheck ERROR
+      # in a file this job never looked at.
+      - name: Bash syntax (every shell script)
+        run: |
+          git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
+            | sort -u | while read -r f; do bash -n "$f" || { echo "::error::bash -n failed: $f"; exit 1; }; done
+      - name: ShellCheck (severity=warning, every shell script)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y shellcheck -qq
-          shellcheck -S error install.sh uninstall.sh
+          git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
+            | sort -u | xargs shellcheck -S warning
+      - name: Rendered nginx templates parse (installs nginx for tests/nginx-proxy-hardening.test.ts)
+        run: |
+          sudo apt-get install -y nginx-light -qq || sudo apt-get install -y nginx -qq
+          sudo systemctl stop nginx 2>/dev/null || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Installer nginx templates pass nginx -t
+        run: npx tsx tests/nginx-proxy-hardening.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the

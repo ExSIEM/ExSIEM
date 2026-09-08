@@ -28,12 +28,22 @@ concurrency:
 
 jobs:
   fresh-db-smoke:
+    name: fresh-db-smoke (PostgreSQL ${{ matrix.pg }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    # One lane per PostgreSQL major the supported Ubuntu LTS releases ship:
+    # 24.04 → 16, 26.04 → 18. install.sh takes whatever `apt install postgresql`
+    # gives it, so a schema that pushes on 16 but not 18 would break every
+    # fresh 26.04 install while this job stayed green on 16 alone.
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [16, 18]
+
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.pg }}
         env:
           POSTGRES_USER: exsiem
           POSTGRES_PASSWORD: exsiem

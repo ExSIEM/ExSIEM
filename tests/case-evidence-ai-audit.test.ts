@@ -51,7 +51,9 @@ ok(/"case_attachments",/.test(drizzleConfig),
     "uploads are size-capped at 25MB");
   ok(/if \(okMime && okExt\) cb\(null, true\);/.test(upload),
     "…and BOTH the declared MIME and the extension must be allowlisted (either alone is attacker-controlled)");
-  ok(/app\.post\("\/api\/cases\/:id\/attachments", isAuthenticated, requireAnalyst, enforceTenantIsolation, caseAttachmentUpload\.single\("file"\)/.test(upload),
+  // (Plus the per-user upload limiter and a multer error → 400/413 wrapper;
+  // the auth stack itself is unchanged.)
+  ok(/app\.post\("\/api\/cases\/:id\/attachments", apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseAttachmentSingle/.test(upload),
     "the upload route carries the same auth stack as every other case write");
   ok(/getCaseWithAccessCheck/.test(upload),
     "…with the uniform-404 access check before touching storage");

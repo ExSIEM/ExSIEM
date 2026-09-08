@@ -104,7 +104,11 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["noc", "wall", "war room", "command", "operations center", "live"],
       },
       {
-        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "analyst", dashboard: true,
+        // admin: the page's only data source, /api/security/dashboard-summary,
+        // is requireAdmin (it aggregates the tenant's audit + session data the
+        // sibling endpoints already 403 a viewer on). Listed as analyst, it was
+        // a sidebar entry that opened to a full-page "Failed to load".
+        icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard", requires: "admin", dashboard: true,
         description: "Security telemetry, detections and coverage at a glance",
         keywords: ["security", "posture", "monitoring", "overview", "threat level"],
       },

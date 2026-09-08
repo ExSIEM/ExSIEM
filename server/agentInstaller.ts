@@ -148,12 +148,31 @@ DL() { curl -fsSL "$1" -o "$2" 2>/dev/null || wget -qO "$2" "$1"; }
 # official prebuilt Node from nodejs.org into the agent dir and use that — the
 # operator no longer has to install Node by hand.
 NODE_BIN=""
+# True when the resolved binary is owned by root and not group/world-writable
+# (stat -L follows the symlink chain; GNU and BSD spellings both tried).
+node_is_root_owned() {
+  local f="$1" owner perm
+  owner=$(stat -L -c %U "$f" 2>/dev/null || stat -L -f %Su "$f" 2>/dev/null) || return 1
+  perm=$(stat -L -c %a "$f" 2>/dev/null || stat -L -f %Lp "$f" 2>/dev/null) || return 1
+  [ "$owner" = "root" ] || return 1
+  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
+  return 0
+}
 ensure_node() {
   if command -v node >/dev/null 2>&1; then
     local major
     major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$(command -v node)"; return; fi
-    echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+    if [ "\${major:-0}" -ge 18 ]; then
+      # Only adopt a PATH node that root controls. This binary runs as root in
+      # the service; nvm/volta/Homebrew installs live in a user-writable
+      # directory, so adopting one let any code running as that user replace
+      # node and become root at the next service start. Otherwise fall through
+      # to the private, checksum-verified copy below.
+      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; return; fi
+      echo "Found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service." >&2
+    else
+      echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+    fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
   echo "Node.js not found — downloading a private copy for the agent (nodejs.org)..." >&2
@@ -220,7 +239,7 @@ After=network.target
 Type=simple
 WorkingDirectory=$INSTALL_DIR
 ExecStart=$NODE_BIN $INSTALL_DIR/exsiem-agent.js
-Restart=on-failure
+Restart=always
 RestartSec=10
 
 [Install]
@@ -256,12 +275,31 @@ fi
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node for macOS from nodejs.org into the agent dir.
 NODE_BIN=""
+# True when the resolved binary is owned by root and not group/world-writable
+# (stat -L follows the symlink chain; GNU and BSD spellings both tried).
+node_is_root_owned() {
+  local f="$1" owner perm
+  owner=$(stat -L -c %U "$f" 2>/dev/null || stat -L -f %Su "$f" 2>/dev/null) || return 1
+  perm=$(stat -L -c %a "$f" 2>/dev/null || stat -L -f %Lp "$f" 2>/dev/null) || return 1
+  [ "$owner" = "root" ] || return 1
+  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
+  return 0
+}
 ensure_node() {
   if command -v node >/dev/null 2>&1; then
     local major
     major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$(command -v node)"; return; fi
-    echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+    if [ "\${major:-0}" -ge 18 ]; then
+      # Only adopt a PATH node that root controls. This binary runs as root in
+      # the service; nvm/volta/Homebrew installs live in a user-writable
+      # directory, so adopting one let any code running as that user replace
+      # node and become root at the next service start. Otherwise fall through
+      # to the private, checksum-verified copy below.
+      if node_is_root_owned "$(command -v node)"; then NODE_BIN="$(command -v node)"; return; fi
+      echo "Found Node $(node -v) on PATH but it is not root-owned/read-only — installing a private copy for the service." >&2
+    else
+      echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+    fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
   echo "Node.js not found — downloading a private copy for the agent (nodejs.org)..." >&2
@@ -416,8 +454,20 @@ function Ensure-Node {
   if ($existing) {
     try {
       $ver = (& node -v) -replace '[^0-9.]',''
-      if ([int]($ver.Split('.')[0]) -ge 18) { return $existing.Source }
-      Write-Host "Found Node v$ver but the agent needs 18+ — installing a private copy."
+      if ([int]($ver.Split('.')[0]) -ge 18) {
+        # Only adopt a node.exe under a machine-wide, Administrators-owned
+        # location. nvm-windows / scoop / volta install under the user's
+        # profile, and this task runs as SYSTEM: adopting one of those let
+        # any code running as that user replace node.exe and run as SYSTEM.
+        $src = $existing.Source
+        $trusted = @($env:ProgramFiles, \${env:ProgramFiles(x86)}, $env:SystemRoot) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\') + '\\' }
+        $inTrusted = $false
+        foreach ($t in $trusted) { if ($src.StartsWith($t, [System.StringComparison]::OrdinalIgnoreCase)) { $inTrusted = $true } }
+        if ($inTrusted) { return $src }
+        Write-Host "Found Node v$ver at $src but it is outside Program Files/Windows — installing a private copy for the SYSTEM task."
+      } else {
+        Write-Host "Found Node v$ver but the agent needs 18+ — installing a private copy."
+      }
     } catch { }
   }
   $localNode = Join-Path $InstallDir "node\\node.exe"
@@ -482,7 +532,11 @@ $config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey; tlsVerify = ${url.startsW
 # Inherits the SYSTEM+Administrators-only DACL applied by
 # Initialize-SecureInstallDir above -- the Windows equivalent of the chmod 600
 # the Linux/macOS/.deb paths apply to this same file. It holds the apiKey.
-Set-Content -Path "$InstallDir\\agent-config.json" -Value $config -Encoding UTF8
+# BOM-less on purpose: under Windows PowerShell 5.1 (the interpreter the run
+# line above invokes) 'Set-Content -Encoding UTF8' prefixes a byte-order mark,
+# JSON.parse in the agent refused the file, and every host this script set up
+# exited "EXSIEM_URL is required" and never registered.
+[System.IO.File]::WriteAllText("$InstallDir\\agent-config.json", $config, (New-Object System.Text.UTF8Encoding $false))
 
 $action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
@@ -611,19 +665,24 @@ function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedIn
     ` Lightweight endpoint agent for log collection, file integrity monitoring,\n` +
     ` configuration assessment, and asset inventory.\n`;
 
+  // The config — and the API key inside it — ships as a 0600 conffile in
+  // data.tar, NOT inside postinst. dpkg keeps maintainer scripts at
+  // /var/lib/dpkg/info/<pkg>.postinst with mode 0755 for the life of the
+  // package, so an apiKey written there was world-readable to every local
+  // user (forge this host's logs/heartbeats, read pushed rules, acknowledge
+  // pending containment actions). Listing it in `conffiles` makes dpkg
+  // preserve an operator-edited copy on upgrade instead of overwriting it.
+  const configJson = JSON.stringify({
+    url,
+    apiKey: opts.apiKey,
+    tlsVerify: url.startsWith("https://"),
+  }, null, 2) + "\n";
+  const conffiles = "/opt/exsiem-agent/agent-config.json\n";
+
   const postinst = `#!/bin/sh
 set -e
 CONFIG="/opt/exsiem-agent/agent-config.json"
-if [ ! -f "$CONFIG" ]; then
-  cat > "$CONFIG" <<EOF
-{
-  "url": "${shDq(url)}",
-  "apiKey": "${shDq(opts.apiKey)}",
-  "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
-}
-EOF
-  chmod 600 "$CONFIG"
-fi
+chmod 600 "$CONFIG" 2>/dev/null || true
 cat > /etc/systemd/system/exsiem-agent.service <<EOF
 [Unit]
 Description=ExSIEM Endpoint Agent
@@ -633,7 +692,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/opt/exsiem-agent
 ExecStart=/usr/bin/node /opt/exsiem-agent/exsiem-agent.js
-Restart=on-failure
+Restart=always
 RestartSec=10
 
 [Install]
@@ -689,6 +748,7 @@ exit 0
 
   const controlTar = buildTarGz([
     { name: "./control", content: Buffer.from(control, "utf8"), mode: 0o644 },
+    { name: "./conffiles", content: Buffer.from(conffiles, "utf8"), mode: 0o644 },
     { name: "./postinst", content: Buffer.from(postinst, "utf8"), mode: 0o755 },
   ]);
 
@@ -696,6 +756,7 @@ exit 0
     { name: "./opt/", mode: 0o755, dir: true },
     { name: "./opt/exsiem-agent/", mode: 0o755, dir: true },
     { name: "./opt/exsiem-agent/sca-policies/", mode: 0o755, dir: true },
+    { name: "./opt/exsiem-agent/agent-config.json", content: Buffer.from(configJson, "utf8"), mode: 0o600 },
   ];
   for (const f of runtimeFiles) {
     dataEntries.push({ name: `./opt/exsiem-agent/${f.name}`, content: f.content, mode: 0o644 });

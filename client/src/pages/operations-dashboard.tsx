@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { useRole } from "@/hooks/useRole";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -86,9 +87,15 @@ export default function OperationsDashboard() {
     refetchInterval: refreshInterval,
   });
 
+  // /api/siem/system-health is requireAdmin (process-level, non-tenant data).
+  // Fetching it as an analyst 403'd and the card then rendered "0 % CPU, 0 %
+  // memory, 0 s uptime, System Status Unknown" — a measured-looking claim
+  // nobody measured. Skip the request and show that the card is admin-only.
+  const { isAdmin } = useRole();
   const { data: health, isLoading: healthLoading, refetch: refetchHealth } = useQuery<SystemHealth>({
     queryKey: ['/api/siem/system-health'],
     refetchInterval: refreshInterval,
+    enabled: isAdmin,
   });
 
   const { data: trends, isLoading: trendsLoading } = useQuery<AlertTrends>({
@@ -436,6 +443,11 @@ export default function OperationsDashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
+                  {!isAdmin ? (
+                    <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="text-resource-usage-admin-only">
+                      Host resource metrics are visible to administrators only.
+                    </p>
+                  ) : (
                   <div className="space-y-4">
                     <div>
                       <div className="flex justify-between text-sm mb-1">
@@ -467,6 +479,7 @@ export default function OperationsDashboard() {
                       </div>
                     </div>
                   </div>
+                  )}
                 </CardContent>
               </Card>
 

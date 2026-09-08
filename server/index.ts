@@ -14,7 +14,7 @@ if (TZ_WAS_OVERRIDDEN) {
     `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
   );
 }
-import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp } from "./cluster";
+import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp, plannedExitCode } from "./cluster";
 import { registerRoutes } from "./routes";
 // Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
 // devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
@@ -1576,10 +1576,23 @@ async function startServer(): Promise<void> {
         process.exit(1);
       }
       log("All engines stopped — exiting");
-      process.exit(0);
+      // A planned heap recycle (cluster.ts startHeapGuard) arrives here through
+      // SIGTERM so the flush/spill above runs; exit with ITS code so the
+      // primary respawns the slot instead of reading a clean stop.
+      process.exit(plannedExitCode() ?? 0);
     };
     process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
     process.once("SIGINT",  () => gracefulShutdown("SIGINT"));
+    // Last line of defence: if this process is ended by anything that bypasses
+    // the graceful path (the cluster child's exit(0) when the primary's IPC
+    // channel closes, an unexpected process.exit), spill the lanes to the
+    // durable spool synchronously so acknowledged events survive the restart.
+    process.on("exit", () => {
+      try {
+        const spilled = batchLogWriter.spillPendingToSpoolSync();
+        if (spilled > 0) log(`Spilled ${spilled} buffered event(s) to the durable spool at process exit`);
+      } catch { /* exiting — nothing else to do */ }
+    });
   });
 }
 
