@@ -1617,7 +1617,22 @@ export const RULES_PACK14: SeedRule[] = [
       // world-writable directory a payload lands in and the one an attacker
       // who reads a blog post picks precisely because /tmp is watched, and
       // the chmod +x that has to happen before any of it runs.
-      { field: "message", operator: "regex", value: "(?i)(exe=\\/tmp\\/|key=tmp_exec|comm.*\\/tmp\\/|exe.*\\/var\\/tmp\\/|execution.*from.*\\/tmp|syscall=59.*\\/tmp|(?:exe|comm|proctitle)=[^\\n]{0,3}\\/dev\\/shm\\/|\\bchmod\\b[^\\n]{0,20}\\+x[^\\n]{0,40}(?:\\/tmp\\/|\\/dev\\/shm\\/))" },
+      //
+      // `exe=\/tmp\/` DEMANDED THAT AUDITD NOT QUOTE ITS OWN VALUES. Real
+      // auditd writes `exe="/tmp/.x/kdevtmpfsi"`, and the quote sat exactly
+      // where this branch required a slash. The defect was invisible for as
+      // long as the framed form `<85>… web01 audit: type=EXECVE …` fell
+      // through to kv-generic, which strips quotes on the way to `message` —
+      // so the rule was passing on a MIS-PARSE. When the auditd parser started
+      // claiming the framed line (a strictly better parse: right vendor, right
+      // category, processName populated), the alert stopped. The /dev/shm
+      // branch beside it already allowed for this with `[^\n]{0,3}`; the /tmp
+      // branches never did.
+      //
+      // The `.*` runs are bounded at the same time — on a 64 KB line an
+      // unbounded run is a scan, and nothing legitimate puts sixty characters
+      // between `comm` and the path it names.
+      { field: "message", operator: "regex", value: "(?i)((?:exe|comm|proctitle|argv\\d{0,2})[\\s:=]{1,3}[\"']?(?:\\/var)?\\/tmp\\/|key=tmp_exec|comm[^\\n]{0,60}\\/tmp\\/|exe[^\\n]{0,60}\\/var\\/tmp\\/|execution[^\\n]{0,20}from[^\\n]{0,20}\\/tmp|syscall=59[^\\n]{0,80}\\/tmp|(?:exe|comm|proctitle)[\\s:=]{1,3}[\"']?\\/dev\\/shm\\/|\\bchmod\\b[^\\n]{0,20}\\+x[^\\n]{0,40}(?:\\/tmp\\/|\\/dev\\/shm\\/))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

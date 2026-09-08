@@ -19272,6 +19272,110 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `868: …and no binding names a title nothing produces, which would silently never fire  [${dead.slice(0, 6).join("; ") || "none"}]`);
 }
 
+// ── 869. A vendor's product name is not a token; two products can share one ──
+{
+  // `\bZAP\b` in `Web Application Vulnerability Scanner` meant OWASP ZAP, the
+  // web proxy. Microsoft Defender for Office 365 writes the same three letters
+  // for zero-hour auto purge, a MAIL REMEDIATION ACTION. So
+  // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` — a phishing
+  // response, the opposite end of the kill chain — alerted as a vulnerability
+  // scan against the recipient's mail host.
+  //
+  // `rules:collide` cannot find this class and never will. That audit asks
+  // whether a rule's token appears inside a longer WORD (`\bESC8` matching the
+  // ticket id ESC81042). Here both products spell it as the standalone word
+  // ZAP with boundaries on each side; the collision is in MEANING, not in
+  // spelling, and no amount of anchoring separates them. The only fix is to
+  // require the intended product's own vocabulary alongside the ambiguous
+  // token — which is what this gate pins.
+  const pack03 = read("server/rules/pack03-powershell-advanced-attacks.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const zapBranches = [...pack03.matchAll(/\\\\bZAP\\\\b(.{0,6})/g)].map((m) => m[1]);
+  ok(zapBranches.length > 0, "869: the ZAP branch was actually found in pack03");
+  // Every occurrence must be followed by a qualifier, never by `|` or `)`.
+  const bare = zapBranches.filter((tail) => /^(\||\))/.test(tail));
+  ok(bare.length === 0,
+    `869: \\bZAP\\b is never left bare — Microsoft's ZAP (zero-hour auto purge) is a different product from OWASP ZAP  [${bare.length} bare]`);
+  ok(/OWASP\[\\\\s_-\]\?ZAP/.test(pack03) && /zaproxy/.test(pack03),
+    "869: …and the scanner rule still names OWASP ZAP and zaproxy explicitly, so the real scanner is not lost to the fix");
+
+  // The five SOAR trigger rules asked the log to contain the word `confirmed`
+  // — an analyst's conclusion. Four now read a verdict some product actually
+  // emits; the fifth was retired because no OS or IdP emits a verdict that a
+  // privilege escalation was UNAUTHORISED. Pin that none of the survivors has
+  // drifted back to relaying a conclusion.
+  const pack11 = read("server/rules/pack11-cryptocurrency-blockchain-security.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const soarBlocks = [...pack11.matchAll(/alertTitle: "SOAR:[^"]*"/g)];
+  ok(soarBlocks.length === 4,
+    `869: exactly four SOAR trigger rules ship — the privileged-access one had no vendor verdict to read  [${soarBlocks.length}]`);
+  ok(!/name: "Unauthorized Privileged Access - Revoke Trigger"/.test(pack11),
+    "869: …and the retired trigger is gone from source, not merely disabled");
+  ok(/"Unauthorized Privileged Access - Revoke Trigger": null/.test(read("server/outOfBoxRules.ts")),
+    "869: …and its retirement is recorded, so an existing tenant's copy is withdrawn rather than orphaned");
+
+  // Microsoft's `Family:Platform/Name` threat naming matched NOTHING anywhere
+  // in the library, so the most widely deployed endpoint AV on earth was
+  // invisible. Confirmed by replaying two real Defender lines through the live
+  // pipeline: both missed before this, both hit after.
+  const allRuleSrc = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)]
+    .filter((f) => existsSync(join(ROOT, f)))
+    .map((f) => read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "")).join("\n");
+  ok(/Trojan\|Ransom\|Backdoor/.test(allRuleSrc),
+    "869: Microsoft's Family:Platform/Name threat naming is covered somewhere in the shipped library");
+
+  // The malware trigger is two ANDed conditions ABOUT ONE EVENT — the product
+  // NAMED a threat and the product ACTED. A name with no action is a sandbox
+  // opinion (`sandbox verdict=malicious` on a detonation host is routine
+  // there); an action with no name is a definition update. Collapsing this to
+  // one condition is what would make it noisy, so pin the pair.
+  const malAt = pack11.indexOf('name: "Malware Infection Confirmed - Isolation Trigger"');
+  ok(malAt > 0, "869: the malware isolation trigger was actually located");
+  const malBlk = pack11.slice(malAt, pack11.indexOf("ruleLogic", malAt));
+  const malConds = [...malBlk.matchAll(/operator: "regex"/g)].length;
+  ok(malConds === 2,
+    `869: the malware isolation trigger requires BOTH a named threat and an action taken  [${malConds} conditions]`);
+  ok(/quarantin/.test(malBlk) && /threat\[\\\\s_\]\?name/.test(malBlk),
+    "869: …with the action lane and the name lane each still present");
+  // And a human's dismissal outranks both lanes. SentinelOne writes
+  // analystVerdict beside threatName and mitigationStatus, so a heuristic hit
+  // an analyst already marked false_positive satisfied the pair — the FP bench
+  // caught it. Isolating an endpoint over a dismissed detection is noise that
+  // is provably wrong at the moment it fires.
+  ok(/operator: "not_regex"/.test(malBlk) && /false\[\\\\s_-\]\?positive/.test(malBlk),
+    "869: …and an analyst verdict of false_positive suppresses it, whatever the other two lanes say");
+
+  // A RULE CAN PASS ON A MIS-PARSE. `Execution from Temporary Directory` read
+  // `exe=\/tmp\/` — no quote — while real auditd writes `exe="/tmp/..."`. It
+  // stayed green for as long as the syslog-framed form fell through to
+  // kv-generic, which strips quotes on the way to `message`. The moment the
+  // auditd parser started claiming that line — a strictly better parse — the
+  // alert stopped. So the assertion is not "does the corpus still pass"; it is
+  // "does the rule tolerate the vendor's own quoting", which the corpus can
+  // stop asking at any time for a reason that has nothing to do with the rule.
+  const pack14 = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const tmpAt = pack14.indexOf('name: "Execution from Temporary Directory"');
+  ok(tmpAt > 0, "869: the temp-directory execution rule was actually located");
+  const tmpPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack14.slice(tmpAt, pack14.indexOf("ruleLogic", tmpAt)));
+  ok(!!tmpPat, "869: …and its pattern was actually read");
+  // Compiled the way realtimePipeline's safeRegex compiles it: JS has no inline
+  // `(?i)`, so the engine strips the flag prefix and passes "i" instead. Build
+  // it any other way and this gate would be testing a regex production never
+  // runs.
+  const tmpRe = new RegExp(
+    (JSON.parse('"' + tmpPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  for (const line of [
+    'type=EXECVE msg=audit(1756216500.4:912): argc=1 exe="/tmp/.x/kdevtmpfsi" comm="kdevtmpfsi" uid=33',
+    'type=EXECVE msg=audit(1756216740.1:916): argc=1 exe="/var/tmp/.hidden/payload" comm="payload" uid=0',
+    'type=EXECVE msg=audit(1756216800.1:917): argc=1 exe="/dev/shm/loader" comm="loader" uid=0',
+    'type=EXECVE msg=audit(1756216500.4:912): argc=1 exe=/tmp/.x/kdevtmpfsi comm=kdevtmpfsi uid=33',
+  ]) {
+    ok(tmpRe.test(line),
+      `869: temp-directory execution matches auditd as auditd writes it  [${line.slice(48, 92)}]`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

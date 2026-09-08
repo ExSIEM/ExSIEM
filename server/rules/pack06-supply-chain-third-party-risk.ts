@@ -805,7 +805,19 @@ export const RULES_PACK06: SeedRule[] = [
       // name themselves in the caller, so the rule can tell a policy from a person
       // instead of guessing from volume alone.
       { field: "message", operator: "regex", value: "(?i)(DeleteSnapshot|RemoveSnapshot(_Task)?|RemoveAllSnapshots|SNAPSHOTS/DELETE|snapshots?[^\\n]{0,20}(\\bdeleted|\\bremoved|\\bdestroyed)|(\\bESXi|\\bvSphere|\\bVeeam)[^\\n]{0,40}(\\bsnapshot|restore\\s?point|\\bbackup)[^\\n]{0,20}(\\bdelete|\\bremove|\\bwipe|\\bdestroy)|restore\\s?point[^\\n]{0,20}(\\bdeleted|\\bremoved))" },
-      { field: "message", operator: "not_contains", value: "DataLifecycleManager" },
+      // The exclusion above named ONE vendor's scheduler. AWS DLM is not the
+      // only thing that deletes snapshots on a timer — Veeam, Azure Backup and
+      // vSphere all expire restore points nightly, and
+      // `veeam: backup agent removed 411 expired snapshots from vault prod-01`
+      // satisfied the Veeam branch and started a counter that runs every night
+      // in every environment that has a backup product. Found by writing that
+      // line as a decoy for a different rule entirely.
+      //
+      // Retention has its own vocabulary and destruction does not borrow it: an
+      // attacker wiping restore points does not call them EXPIRED. That word,
+      // and the scheduler nouns beside it, is the separation — a caller-name
+      // check cannot be, because it only ever knows the vendors already listed.
+      { field: "message", operator: "not_regex", value: "(?i)(DataLifecycleManager|\\bexpir\\w{0,4}\\b|\\bretention\\b|lifecycle[\\s_-]?polic|scheduled[\\s_-]?(job|task|cleanup|deletion)|rotation[\\s_-]?polic|aged[\\s_-]?out|past[\\s_-]?retention)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 10,
