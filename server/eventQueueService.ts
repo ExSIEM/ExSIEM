@@ -48,6 +48,9 @@ export class EventQueueService {
   private queues: Map<EventPriority, QueuedEvent[]> = new Map();
   private deadLetterQueue: QueuedEvent[] = [];
   private processingBatch: Set<string> = new Set();
+  // One processor per lane: the interval fired again while the previous
+  // batch was still awaiting the DB, stacking concurrent processors.
+  private laneBusy: Set<EventPriority> = new Set();
   
   // Configuration
   private readonly config = {
@@ -223,10 +226,11 @@ export class EventQueueService {
     const priorities: EventPriority[] = ['critical', 'high', 'medium', 'low'];
     
     for (const priority of priorities) {
-      const interval = setInterval(
-        () => this.processQueue(priority),
-        this.config.processingInterval[priority]
-      );
+      const interval = setInterval(() => {
+        if (this.laneBusy.has(priority)) return;
+        this.laneBusy.add(priority);
+        this.processQueue(priority).catch(() => {}).finally(() => this.laneBusy.delete(priority));
+      }, this.config.processingInterval[priority]);
       if (interval.unref) interval.unref();
       this.processingIntervals.set(priority, interval);
     }

@@ -17,14 +17,16 @@ function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; conso
 async function main() {
   process.env.FIELD_ENCRYPTION_KEY = "server-master-key-0123456789abcdef";
   delete process.env.AGENT_MANIFEST_SIGNING_KEY;
-  const { agentManifestHmac, agentSecretHmac, manifestSigningKeyIsDedicated } = await import("../server/activeResponse");
+  const { agentManifestHmac, agentSecretHmac, manifestSigningKeyIsDedicated, effectiveManifestVerifyToken } = await import("../server/activeResponse");
+  const { createHmac } = await import("crypto");
 
-  console.log("\n── compatibility: unset → signs with the shared key, and says so ──");
+  console.log("\n── unset → signs with a key DERIVED from the shared key (never the master), and says so ──");
   const warnings: string[] = [];
   const origWarn = console.warn;
   console.warn = (m: any) => { warnings.push(String(m)); };
   try {
-    ok(agentManifestHmac("v1\na:b") === agentSecretHmac("v1\na:b"), "without AGENT_MANIFEST_SIGNING_KEY the manifest HMAC equals the shared-key HMAC (existing agents keep verifying)");
+    ok(agentManifestHmac("v1\na:b") !== agentSecretHmac("v1\na:b"), "without AGENT_MANIFEST_SIGNING_KEY the manifest HMAC is NOT the shared-key HMAC (an agent holding the verify token cannot recover the master)");
+    ok(agentManifestHmac("v1\na:b") === createHmac("sha256", effectiveManifestVerifyToken()).update("v1\na:b", "utf8").digest("hex"), "…it is the HMAC under the derived key that GET /api/agents/manifest-key hands agents");
     ok(!manifestSigningKeyIsDedicated(), "manifestSigningKeyIsDedicated() is false");
     ok(warnings.some((w) => /AGENT_MANIFEST_SIGNING_KEY/.test(w)), "the fallback is logged, naming the setting");
   } finally { console.warn = origWarn; }
@@ -33,7 +35,6 @@ async function main() {
   process.env.AGENT_MANIFEST_SIGNING_KEY = "dedicated-manifest-key-fedcba9876543210";
   ok(agentManifestHmac("v1\na:b") !== agentSecretHmac("v1\na:b"), "with it set, the manifest HMAC is NOT the shared-key HMAC");
   ok(manifestSigningKeyIsDedicated(), "manifestSigningKeyIsDedicated() is true");
-  const { createHmac } = await import("crypto");
   ok(agentManifestHmac("v1\na:b") === createHmac("sha256", "dedicated-manifest-key-fedcba9876543210").update("v1\na:b", "utf8").digest("hex"),
     "…and is exactly HMAC-SHA256 over the canonical manifest with the dedicated key (what the agent computes)");
 

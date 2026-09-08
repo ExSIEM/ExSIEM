@@ -516,6 +516,11 @@ export function registerDataExportRoutes(
       if (url !== undefined && !isAllowedExportUrl(url)) {
         return res.status(400).json({ error: "url must be a public HTTPS/HTTP endpoint" });
       }
+      // The same floor the create route applies: a one-character HMAC key
+      // could still be set by editing a drain.
+      if (typeof secret === "string" && secret !== "" && !exportSecretStrongEnough(secret)) {
+        return res.status(400).json({ error: `secret must be at least ${EXPORT_SECRET_MIN_LENGTH} characters — it keys the X-ExSIEM-Signature HMAC the receiver trusts` });
+      }
       // Validate format on update like POST does — otherwise a bad value reaches the
       // DDL CHECK constraint and surfaces as a 500 instead of a clean 400.
       if (format !== undefined && !["json", "cef", "leef"].includes(format)) {

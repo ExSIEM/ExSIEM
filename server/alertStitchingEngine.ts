@@ -21,7 +21,7 @@
 import { db } from "./db";
 import {
   alerts, offenses, offenseArtifacts, offenseActivities,
-  correlationRules, securityLogs,
+  correlationRules, securityLogs, DEFAULT_TENANT_ID,
 } from "@shared/schema";
 import { eq, and, asc, desc, sql, gte, inArray } from "drizzle-orm";
 import { createHash } from "crypto";
@@ -645,7 +645,9 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         newOffenses++;
 
         // Broadcast to real-time dashboard
-        wsManager.notifyOffenseCreated(alert.tenantId || "", offense);
+        // No socket is ever bucketed under "" (ws.tenantId falls back to the
+        // default tenant), so offenses from tenant-less alerts were never broadcast.
+        wsManager.notifyOffenseCreated(alert.tenantId || DEFAULT_TENANT_ID, offense);
 
         // Auto-trigger causality analysis for high/critical offenses
         // This chains related events together into the offense automatically

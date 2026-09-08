@@ -23,6 +23,10 @@ interface WebSocketContextValue {
 const WebSocketContext = createContext<WebSocketContextValue | null>(null);
 
 let globalWs: WebSocket | null = null;
+// Set when the socket is closed on purpose (identity change, logout) so the
+// onclose handler does not schedule a reconnect: a logged-out tab otherwise
+// reopened /ws → 401 → onclose → retry every ≤30 s for as long as it lived.
+let manualClose = false;
 let globalHandlers: Map<string, Set<MessageHandler>> = new Map();
 let connectionState = { isConnected: false, error: null as string | null };
 let stateListeners: Set<() => void> = new Set();
@@ -121,6 +125,7 @@ export function WebSocketProvider({ children, userId, tenantId }: {
         connectionState.isConnected = false;
         setIsConnected(false);
         globalWs = null;
+        if (manualClose) { manualClose = false; notifyStateChange(); return; }
         
         activeSubscriptions.forEach((channel) => {
           pendingSubscriptions.add(channel);
@@ -162,8 +167,13 @@ export function WebSocketProvider({ children, userId, tenantId }: {
   const lastUserRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (lastUserRef.current !== undefined && lastUserRef.current !== (userId ?? null) && globalWs) {
-      try { globalWs.close(); } catch { /* already closed */ }
+      manualClose = true;
+      try { globalWs.close(); } catch { manualClose = false; /* already closed */ }
       globalWs = null;
+    }
+    if (!userId && reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
     }
     lastUserRef.current = userId ?? null;
     if (userId) {

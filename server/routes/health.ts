@@ -153,7 +153,7 @@ async function buildHealthData(): Promise<DetailedHealth> {
  */
 export async function detailedHealthCheck(_req: Request, res: Response) {
   try {
-    res.status(200).json(await buildHealthData());
+    res.status(200).json(await memoisedHealthData());
   } catch (error) {
     healthLog.error(`Detailed health check error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     res.status(503).json({
@@ -169,9 +169,23 @@ export async function detailedHealthCheck(_req: Request, res: Response) {
  * Health check endpoint for monitoring and load balancers
  * Returns system status and basic metrics
  */
+// The public probe is unauthenticated and un-rate-limited and each call ran
+// SELECT 1 on the interactive pool: a probe flood was a pool drain. Share one
+// build across all probes that land within HEALTH_PROBE_MEMO_MS.
+const HEALTH_PROBE_MEMO_MS = 2000;
+let healthMemo: { at: number; promise: Promise<DetailedHealth> } | null = null;
+function memoisedHealthData(): Promise<DetailedHealth> {
+  const now = Date.now();
+  if (healthMemo && now - healthMemo.at < HEALTH_PROBE_MEMO_MS) return healthMemo.promise;
+  const promise = buildHealthData();
+  healthMemo = { at: now, promise };
+  promise.catch(() => { if (healthMemo?.promise === promise) healthMemo = null; });
+  return promise;
+}
+
 export async function healthCheck(req: Request, res: Response) {
   try {
-    const healthData = await buildHealthData();
+    const healthData = await memoisedHealthData();
 
     // Set appropriate status code. Note: a healthy DB + spilling ingest stays 200
     // — the node is absorbing a burst durably, not failing. Only a DB failure or
@@ -226,11 +240,13 @@ export async function readinessCheck(req: Request, res: Response) {
       // response. Omitted in single-process mode, where the local view already
       // IS the node.
       const fleet = getFleetIngestTotals();
+      // F-013 applies here too: the probe is unauthenticated, so the body is
+      // status + reason only. The ingest and fleet detail is logged for the
+      // operator and served by the admin-gated /api/health/detailed.
+      healthLog.warn(`readiness: not ready (ingest_${state})`, { ingest: getIngestMetrics(), ...(fleet.available ? { fleet } : {}) });
       res.status(503).json({
         status: 'not_ready',
         reason: `ingest_${state}`,
-        ingest: getIngestMetrics(),
-        ...(fleet.available ? { fleet } : {}),
         timestamp: new Date().toISOString(),
       });
       return;
@@ -274,6 +290,5 @@ export async function livenessCheck(req: Request, res: Response) {
   res.status(200).json({
     status: 'alive',
     timestamp: new Date().toISOString(),
-    uptime: Math.floor(process.uptime())
   });
 }

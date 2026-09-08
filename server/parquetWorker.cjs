@@ -15,6 +15,7 @@ const FAST_COLUMNS = [
   "source_ip", "destination_ip", "user", "action", "protocol",
   "port", "threat_score", "message", "storage_tier",
 ];
+const ALL_COLUMNS = new Set([...FAST_COLUMNS, "destination_ip", "iocs", "custom_fields", "raw_payload", "hostname", "application", "threat_level", "geo", "event_id", "rule_id", "normalized", "message_hash"]);
 
 async function readOne(filePath, q) {
   const limit = q.limit ?? 10000;
@@ -43,7 +44,7 @@ async function readOne(filePath, q) {
     // the caller's projection.
     let decodeCols;
     if (q.columns && q.columns.length) {
-      const s = new Set(q.columns);
+      const s = new Set(q.columns.filter((c) => ALL_COLUMNS.has(c)));
       s.add("tenant_id");
       s.add("timestamp");
       if (textNeedle) s.add("message");

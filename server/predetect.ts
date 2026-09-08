@@ -68,7 +68,10 @@ function isCatastrophicRegex(pattern: string): boolean {
   const p = String(pattern);
   return /(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(p)
       || /[+*]\s*[+*]/.test(p)
-      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(p);
+      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(p)
+      // Polynomial degree >= 3 (.*a.*a.*b) and .*.* — mirrors the agent.
+      || (p.match(/(\.\s*[*+]|\\[SDW]\s*[*+]|\[\^[^\]]*\]\s*[*+])/g) || []).length >= 3
+      || /\.[*+]\.[*+]/.test(p);
 }
 
 // ── Detection-rule validation ─────────────────────────────────────────────────

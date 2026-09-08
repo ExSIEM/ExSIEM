@@ -175,7 +175,7 @@ function readAnyValue(r: Reader, end: number): any {
 function readAnyValueArray(r: Reader, end: number): any[] {
   const vals: any[] = [];
   eachField(r, end, (field) => {
-    if (field === 1) { vals.push(r.sub(readAnyValue)); return true; } // ArrayValue.values
+    if (field === 1) { spend("array elements"); vals.push(r.sub(readAnyValue)); return true; } // ArrayValue.values
     return false;
   });
   return vals;
@@ -189,6 +189,12 @@ function readAnyValueArray(r: Reader, end: number): any[] {
 export const MAX_KEY_VALUES_PER_DECODE = 200_000;
 let _kvBudget = MAX_KEY_VALUES_PER_DECODE;
 function resetKvBudget(): void { _kvBudget = MAX_KEY_VALUES_PER_DECODE; }
+// The same budget bounds every repeated message, not only attributes: a 16 MB
+// body of empty 2-byte LogRecords allocated ~8 M objects before the post-decode
+// record count ever ran.
+function spend(what: string): void {
+  if (--_kvBudget < 0) throw new RangeError(`OTLP payload exceeds ${MAX_KEY_VALUES_PER_DECODE} ${what}`);
+}
 
 // A single KeyValue { key(1), value(2):AnyValue } → { key, value }.
 function readKeyValue(r: Reader, end: number): any {
@@ -261,7 +267,7 @@ function readScopeLogs(r: Reader, end: number): any {
   const records: any[] = [];
   eachField(r, end, (field) => {
     if (field === 1) { sl.scope = r.sub(readScope); return true; }
-    if (field === 2) { records.push(r.sub(readLogRecord)); return true; }
+    if (field === 2) { spend("log records"); records.push(r.sub(readLogRecord)); return true; }
     return false;
   });
   sl.logRecords = records;
@@ -325,7 +331,7 @@ function readScopeSpans(r: Reader, end: number): any {
   const spans: any[] = [];
   eachField(r, end, (field) => {
     if (field === 1) { ss.scope = r.sub(readScope); return true; }
-    if (field === 2) { spans.push(r.sub(readSpan)); return true; }
+    if (field === 2) { spend("spans"); spans.push(r.sub(readSpan)); return true; }
     return false;
   });
   ss.spans = spans;
@@ -433,6 +439,7 @@ function readDataPointList(r: Reader, end: number, kind: string): any {
   const wrap: any = { dataPoints };
   eachField(r, end, (field) => {
     if (field === 1) {
+      spend("data points");
       if (kind === "gauge" || kind === "sum") dataPoints.push(r.sub(readNumberDataPoint));
       else if (kind === "histogram") dataPoints.push(r.sub(readHistogramDataPoint));
       else if (kind === "exponentialHistogram") dataPoints.push(r.sub((rr, e) => readExpHistOrSummaryDataPoint(rr, e, false)));

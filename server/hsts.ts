@@ -15,7 +15,12 @@
  */
 import type { Request, Response, NextFunction } from "express";
 
-export const HSTS_VALUE = "max-age=31536000; includeSubDomains; preload";
+// `preload` is consent to permanent inclusion of the WHOLE registrable domain
+// in the browser preload lists; an operator running ExSIEM on siem.corp.example
+// with HTTP-only sibling subdomains must not be signed up implicitly. Opt in
+// with HSTS_PRELOAD=true once every subdomain serves HTTPS.
+export const HSTS_PRELOAD = /^(1|true|yes)$/i.test(String(process.env.HSTS_PRELOAD ?? ""));
+export const HSTS_VALUE = `max-age=31536000; includeSubDomains${HSTS_PRELOAD ? "; preload" : ""}`;
 
 /** True when this response should carry HSTS: production AND a TLS request. */
 export function shouldEmitHsts(req: Pick<Request, "secure">, nodeEnv: string | undefined = process.env.NODE_ENV): boolean {

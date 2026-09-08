@@ -6012,6 +6012,8 @@ To roll back a bad update: `sudo exsiem-rollback <timestamp>` (timestamp is prin
 
 The **Update** button in the web UI runs the same helper. The service is sandboxed with `NoNewPrivileges`, so it cannot `sudo`; instead it drops a marker in `/var/lib/exsiem` and a root-owned systemd path unit (`exsiem-update.path`, installed by `install.sh`) runs `exsiem-update` and streams its output back. The same mechanism backs one-click certificate installs when the installer was run with `--enable-cert-ui`.
 
+Three behaviours changed in the sixth review round that an operator upgrading from an earlier release should know about. **Agent upgrade manifests** are no longer signed with the master key when `AGENT_MANIFEST_SIGNING_KEY` is unset: the fallback is a key derived from it, so an agent's `UPDATE_VERIFY_TOKEN` must be that derived value (a superadmin reads it from `GET /api/agents/manifest-key`) or, better, a dedicated `AGENT_MANIFEST_SIGNING_KEY`; agents that were handed `FIELD_ENCRYPTION_KEY` stop verifying until re-issued. **Shipped SOAR playbooks that isolate hosts, block IPs, disable users or run scripts** are seeded with approval required on new installs, and automation refuses to act on the SIEM host, critical assets, ExSIEM admin accounts and anything in `SOAR_PROTECTED_TARGETS`. **HSTS `preload`** is no longer implied: set `HSTS_PRELOAD=true` once every subdomain serves HTTPS. See `docs/CONFIGURATION.md` for each setting.
+
 Or update from the UI: **Settings → System → Check for Updates**.
 
 **Infrastructure updates** (new nginx config, kernel tuning changes, cluster reconfiguration) — re-run the installer. It detects the existing installation, preserves the database and all secrets, and only re-applies infrastructure:

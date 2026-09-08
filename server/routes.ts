@@ -80,7 +80,7 @@ import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
 import multer from "multer";
 import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared/schema";
-import { ObjectStorageService, ObjectNotFoundError, parseObjectPath, objectStorageClient } from "./objectStorage";
+import { ObjectStorageService, ObjectNotFoundError, parseObjectPath, objectStorageClient, pipeObjectToResponse, deleteStoredObjects } from "./objectStorage";
 import { randomUUID, randomBytes, createHash } from "crypto";
 import { ObjectPermission } from "./objectAcl";
 import { isSafeRegex } from "./customParserEngine";
@@ -176,7 +176,7 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, o
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { selectOffenseSummary } from './offenseSummarySelection';
-import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, playbookStepsBudgetProblem } from "./soarEngine";
+import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
 // token in a playbook step is never returned in cleartext to a tenant user.
@@ -201,7 +201,7 @@ import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoSta
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
-import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
+import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken } from './activeResponse';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, sweepAgentHealth, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
 import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
@@ -211,7 +211,7 @@ import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled } from
 import { buildAgentVersionManifest } from './agentVersion';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule, VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES } from './predetect';
-import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck } from './liveLogBus';
+import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck, sessionUserId } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedAiSecurityRules } from './aiSecurityRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
@@ -2327,7 +2327,10 @@ type IngestAuthVerdict = { tenantId: string } | { status: number; message: strin
  * Policy verdicts (inactive/expired 401, IP/scope 403, per-key rate 429) pass
  * through from authorizeIngestApiKey with their real statuses.
  */
-async function resolveIngestAuth(req: any): Promise<IngestAuthVerdict> {
+/** Per-heartbeat / per-upload agent_activity rows are opt-in (AGENT_ACTIVITY_VERBOSE=true). */
+const AGENT_ACTIVITY_VERBOSE = /^(1|true|yes)$/i.test(String(process.env.AGENT_ACTIVITY_VERBOSE ?? ""));
+
+export async function resolveIngestAuth(req: any): Promise<IngestAuthVerdict> {
   const authHeader = req.headers?.authorization as string | undefined;
   const apiKeyHeader = req.headers?.["x-api-key"] as string | undefined;
   const unavailable = { status: 503, message: "Credential verification temporarily unavailable — retry with the same credentials." };
@@ -3745,7 +3748,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     // avoid a session-store hit on every frame.
     const _sseAuth = {
       sessionId: req.sessionID,
-      userId: (req.session as any)?.user?.id || (req.session as any)?.nativeUserId,
+      userId: sessionUserId(req.session as any),
       sessionStore: req.sessionStore,
       // Same DB re-check as /api/logs/live: drop the threat-map feed for a suspended
       // or re-tenanted user rather than streaming the connect-time tenant's data on.
@@ -5303,6 +5306,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // registered BEFORE GET /api/agents/:id — like /config — so the literal path
   // is never captured as an :id. Returns { version, files:[{name,sha256,size}],
   // signature }. See server/agentVersion.ts for the trust model.
+  // The value agents must hold as UPDATE_VERIFY_TOKEN — the dedicated key when
+  // configured, else the key derived from the master. Superadmin only; the
+  // master key itself is never returned.
+  app.get("/api/agents/manifest-key", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
+    auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { action: "agent_manifest_key_read" }, req);
+    res.json({ dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()), updateVerifyToken: effectiveManifestVerifyToken() });
+  });
   app.get("/api/agents/version", apiLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
@@ -6429,7 +6439,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const bodyJson = JSON.stringify(entries);
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
-      await storage.recordAgentActivity({
+      // No agent_activity row per upload: at a 5 s flush that was ~19k rows per
+      // agent per day with no retention. agents.last_seen carries liveness;
+      // the activity table keeps registrations, cert events and failures.
+      if (AGENT_ACTIVITY_VERBOSE) await storage.recordAgentActivity({
         agentId: agent.id,
         activityType: 'log_upload',
         ipAddress: req.ip || undefined,
@@ -6637,7 +6650,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         config: {
           ...(agent.config as any ?? {}),
           reported: {
-            capabilities: Array.isArray(capabilities) ? capabilities.slice(0, 50) : [],
+            capabilities: Array.isArray(capabilities) ? capabilities.filter((c: any) => typeof c === "string").map((c: string) => c.slice(0, 64)).slice(0, 50) : [],
             nodeVersion: typeof nodeVersion === "string" ? nodeVersion.slice(0, 50) : undefined,
             intervalSeconds: typeof intervalSeconds === "number" ? intervalSeconds : undefined,
           },
@@ -6703,7 +6716,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         routeLog.warn(`heartbeat health derivation failed for agent ${agent.id}: ${hErr?.message ?? String(hErr)}`);
       }
 
-      await storage.recordAgentActivity({
+      if (AGENT_ACTIVITY_VERBOSE) await storage.recordAgentActivity({
         agentId: agent.id,
         activityType: "heartbeat",
         ipAddress: req.ip || undefined,
@@ -6726,7 +6739,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // The agent polls this once per heartbeat cycle to pick up centrally-pushed
   // config (FIM paths, intervals, SCA/inventory toggles) without a restart.
   // Admin-facing: push config to a specific agent from the SIEM UI.
-  app.patch("/api/agents/:id/config", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
+  // Admin, not content-dev: the pushed config carries enableFim /
+  // enableLocalDetection / enableThreatScan / logSources — a role below the one
+  // that may issue agent actions could blind every endpoint in a group.
+  app.patch("/api/agents/:id/config", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const agent = await storage.getAgentById(id);
@@ -8013,8 +8029,18 @@ Be specific, actionable, and concise. Use security terminology.`;
     // absent = 0). All optional; an unfiltered stream behaves as before.
     const levelFilter    = (req.query.level    as string) || undefined;
     const categoryFilter = (req.query.category as string) || undefined;
-    const searchFilter   = (req.query.search   as string) || undefined;
+    // The filter vocabulary is matched per entry at ingest rate for every
+    // subscriber, so it is bounded here: 256 chars of search, at most 20
+    // exclude terms of 64 chars each (the only bound before was the 16 KB
+    // header limit — thousands of one-character terms per stream).
+    const searchFilter   = typeof req.query.search === "string" && req.query.search ? String(req.query.search).slice(0, 256) : undefined;
     const excludeFilter  = (req.query.exclude  as string) || undefined;
+    if (excludeFilter !== undefined) {
+      const terms = String(excludeFilter).split(",").map((t) => t.trim()).filter(Boolean);
+      if (terms.length > 20 || terms.some((t) => t.length > 64)) {
+        return res.status(400).json({ error: "invalid_filter", message: "exclude accepts at most 20 terms of 64 characters" });
+      }
+    }
     const sourceTypeFilter = (req.query.sourceType as string) || undefined;
     const _minScoreRaw   = Number(req.query.minScore);
     const minScore       = Number.isFinite(_minScoreRaw) && _minScoreRaw > 0 ? _minScoreRaw : undefined;
@@ -8024,7 +8050,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     // user keeps streaming the tenant log tail. Mirrors the WS revalidateSession.
     const auth = {
       sessionId: req.sessionID,
-      userId: (req.session as any)?.user?.id || (req.session as any)?.nativeUserId,
+      userId: sessionUserId(req.session as any),
       sessionStore: req.sessionStore,
       // Re-derive active-status + tenant each heartbeat so a suspended / re-tenanted
       // user is dropped instead of streaming the OLD tenant's live log tail (a tenant
@@ -11670,7 +11696,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Object Storage endpoints for CSV uploads
-  app.post('/api/objects/upload', uploadLimiter, isAuthenticated, apiLimiter, async (req: any, res) => {
+  // Its only consumer is the admin-only asset bulk import; a signed PUT into the
+  // private bucket is not something every authenticated user should be handed.
+  app.post('/api/objects/upload', uploadLimiter, isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
     try {
       const objectStorageService = new ObjectStorageService();
       const uploadURL = await objectStorageService.getObjectEntityUploadURL();
@@ -12993,8 +13021,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Ensure tenant isolation
       if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
       
+      // note_attachments cascades on the row delete; the stored objects did
+      // not follow, so uploaded evidence outlived the note it was attached to.
+      const orphaned = await storage.getNoteAttachments(id);
       await storage.deleteOffenseNote(id, (req as any).tenantId ?? (existingNote as any).tenantId);
-      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_deleted", noteId: id }, req);
+      if (orphaned.length) void deleteStoredObjects(orphaned.map((a: any) => a.storagePath), routeLog);
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_deleted", noteId: id, attachmentsRemoved: orphaned.length }, req);
       res.json({ message: "Note deleted successfully" });
     } catch (error: any) {
       routeLog.error(`Error deleting offense note: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -13050,14 +13082,29 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Upload attachment to a note
-  app.post("/api/offense-notes/:noteId/attachments", uploadLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, noteAttachmentUpload.single('file'), async (req: any, res) => {
+  // Note ownership is checked BEFORE multer buffers the 25 MB body (a user in
+  // tenant A could otherwise push 25 MB per request at any note id in tenant B
+  // and be rejected only after the heap allocation).
+  const noteOwnershipGate = async (req: any, res: any, next: any) => {
+    try {
+      const note = await storage.getOffenseNote(req.params.noteId);
+      if (!note) return res.status(404).json({ message: "Note not found" });
+      if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
+      req.__note = note;
+      next();
+    } catch (error: any) {
+      routeLog.error(`note attachment ownership check failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to upload attachment" });
+    }
+  };
+  const NOTE_ATTACHMENT_TYPES = new Set(["document", "image", "log", "screenshot"]);
+  app.post("/api/offense-notes/:noteId/attachments", uploadLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, noteOwnershipGate, noteAttachmentUpload.single('file'), async (req: any, res) => {
     try {
       const { noteId } = req.params;
       const tenantId = (req as any).tenantId;
       const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       
-      // Verify note exists and belongs to tenant
-      const note = await storage.getOffenseNote(noteId);
+      const note = req.__note ?? await storage.getOffenseNote(noteId);
       if (!note) return res.status(404).json({ message: "Note not found" });
       if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
       
@@ -13071,8 +13118,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Sanitize originalname: strip path separators and control chars to prevent
       // header injection via Content-Disposition and path traversal if name is reused
       const safeOriginalName = (file.originalname || 'upload').replace(/[\r\n\x00-\x1f\/\\]/g, '_').substring(0, 255);
-      const fileType = req.body.fileType || detectFileType(safeOriginalName, file.mimetype);
-      const description = req.body.description || '';
+      // The client may pick a classification only from the server's own set;
+      // description is capped like the case-side equivalent.
+      const requestedType = typeof req.body.fileType === "string" ? req.body.fileType : "";
+      const fileType = NOTE_ATTACHMENT_TYPES.has(requestedType) ? requestedType : detectFileType(safeOriginalName, file.mimetype);
+      const description = String(req.body.description ?? '').slice(0, 2000);
 
       // Store file in object storage
       const objectStorageService = new ObjectStorageService();
@@ -13189,13 +13239,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.set({
         'Content-Type': attachment.mimeType,
         'Content-Disposition': `attachment; filename="${(attachment.originalName || 'download').replace(/["\r\n\\]/g, '_')}"`,
-        'Content-Length': attachment.fileSize,
         'X-Content-Type-Options': 'nosniff',
       });
       
-      // Stream the file
-      const stream = file.createReadStream();
-      stream.pipe(res);
+      // Stream the file (error + client-abort handling, length from the object)
+      await pipeObjectToResponse(file, res, routeLog);
     } catch (error: any) {
       routeLog.error(`Error downloading attachment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to download attachment" });
@@ -15060,7 +15108,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch("/api/agent-groups/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/agent-groups/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const existing = await storage.getAgentGroupById(id);
@@ -18901,7 +18949,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/playbooks", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -18920,7 +18968,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, requirePermission("playbooks:execute"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:execute"), async (req: any, res) => {
     try {
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
@@ -19534,7 +19582,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // never accepted, approval forced for containment actions. With save:true
   // the playbook persists DISABLED for analyst review — AI output never
   // auto-arms. aiSearchLimiter: this invokes model inference per request.
-  app.post("/api/soar/playbooks/ai-generate", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/ai-generate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
     try {
       // requestTenantId, not a raw req.tenantId read: the superadmin aggregate
       // view deliberately carries a null tenant, and refusing it took this
@@ -19655,7 +19703,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Revert restores the chosen snapshot verbatim (a deliberate human action,
   // same permission as authoring) and records the result as a NEW version —
   // history is append-only.
-  app.post("/api/soar/playbooks/:id/revert", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/revert", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
     try {
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
@@ -19681,7 +19729,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // apply:true replaces the steps atomically, restores any secrets the mask
   // hid (mergeActionConfigSecrets), and DISABLES the playbook for re-review —
   // AI edits never leave a playbook armed unreviewed.
-  app.post("/api/soar/playbooks/:id/ai-refine", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/ai-refine", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
     try {
       // Same own-tenant fallback as ai-generate above: the superadmin aggregate
       // view carries a null req.tenantId by design and must not be refused.
@@ -19778,7 +19826,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
     try {
       // Step count and secret-encryption budget BEFORE the schema parse and any scrypt.
       { const problem = playbookStepsBudgetProblem(req.body?.steps); if (problem) return res.status(400).json({ message: problem }); }
@@ -19914,6 +19962,25 @@ Be specific, actionable, and concise. Use security terminology.`;
             /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(icon))) {
         return res.status(400).json({ message: "icon must be a base64 image data-URL (png/jpeg/gif/webp/svg, ≤150KB) or null" });
       }
+      // Governance numerics get the create route's bounds: PATCH copied them
+      // raw, so maxConcurrentExecutions:0 skipped the concurrency lock entirely
+      // and a negative approvalTimeoutMinutes made stale approvals never expire.
+      const bounded = (v: any, min: number, max: number) => v === undefined || v === null || (Number.isInteger(v) && v >= min && v <= max);
+      if (!bounded(maxConcurrentExecutions, 1, 100) || !bounded(approvalTimeoutMinutes, 0, 10_080) || !bounded(cooldownMinutes, 0, 1440) || !bounded(estimatedDuration, 0, 86_400)) {
+        return res.status(400).json({ message: "maxConcurrentExecutions 1-100, approvalTimeoutMinutes 0-10080, cooldownMinutes 0-1440 and estimatedDuration 0-86400 must be integers" });
+      }
+      for (const [k, v] of Object.entries({ isEnabled, isTemplate, requiresApproval })) {
+        if (v !== undefined && v !== null && typeof v !== "boolean") return res.status(400).json({ message: `${k} must be a boolean` });
+      }
+      // Authoring a run_script step is admin-only; loosening the gates around
+      // one (approval off, enable, auto-trigger) must be too, or a content
+      // developer could arm an admin's script playbook unattended.
+      if (requiresApproval !== undefined || isEnabled !== undefined || triggerType !== undefined) {
+        const existingSteps = await storage.getSoarPlaybookSteps(req.params.id);
+        if (existingSteps.some((s: any) => s.actionType === "run_script") && !roleAtLeast(effectiveRoleFor(req), "admin")) {
+          return res.status(403).json({ message: "Only an admin may change approval, enablement or trigger settings on a playbook that runs scripts" });
+        }
+      }
       const updateData: Record<string, any> = { lastModifiedBy: userId };
       const safe = { name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
@@ -19981,7 +20048,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/soar/playbooks/:id/steps", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/steps", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
@@ -20232,7 +20299,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, requirePermission("playbooks:execute"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:execute"), async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Resolve the requester the SAME way the approval route does
@@ -20271,7 +20338,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           status: "waiting_approval",
           startedAt: new Date(),
           totalSteps: steps.length,
-          inputData,
+          inputData: { ...(inputData && typeof inputData === "object" ? inputData : {}), _approval: { stepsHash: playbookStepsHash(steps) } },
           tenantId,
         });
         return res.status(201).json({ ...execution, message: "Execution queued pending approval" });
@@ -20381,6 +20448,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         // approve it fully defeats the gate.
         if (existing.triggeredBy && existing.triggeredBy === userId) {
           return res.status(403).json({ message: "You cannot approve a playbook execution you requested (separation of duties)." });
+        }
+        if (existing.playbookId) {
+          const pendingSteps = await storage.getSoarPlaybookSteps(existing.playbookId);
+          if (pendingSteps.some((s: any) => s.actionType === "run_script") && !roleAtLeast(effectiveRoleFor(req), "admin")) {
+            return res.status(403).json({ message: "Only an admin may approve a playbook that runs scripts" });
+          }
         }
         updateData.approvedBy = userId;
         updateData.approvedAt = new Date();
@@ -20552,16 +20625,20 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/soar/metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const [playbooks, executions] = await Promise.all([
+      // Counts come from one GROUP BY: the route loaded the newest 500 rows
+      // (each up to ~4 MB of executionLog/outputData JSONB) just to count them.
+      const [playbooks, statusRows] = await Promise.all([
         storage.getSoarPlaybooks(tenantId),
-        storage.getSoarPlaybookExecutions(undefined, tenantId),
+        db.execute(sql`
+          SELECT status, COUNT(*)::int AS n, COALESCE(SUM(duration), 0)::bigint AS dur
+          FROM soar_playbook_executions
+          ${tenantId ? sql`WHERE tenant_id = ${tenantId}` : sql``}
+          GROUP BY status`),
       ]);
       const totalPlaybooks = playbooks.length;
       const enabledPlaybooks = playbooks.filter((p: any) => p.isEnabled).length;
+      const executions: any[] = ((statusRows as any).rows ?? []).flatMap((r: any) => Array.from({ length: Number(r.n) }, () => ({ status: r.status, duration: Number(r.dur) / Math.max(1, Number(r.n)) })));
       const totalExecutions = executions.length;
-      // Single-pass over executions for all 4 counters + duration sum —
-      // was 4 separate filter().length + 1 reduce passes over the same
-      // array.
       let successfulExecutions = 0;
       let failedExecutions = 0;
       let runningExecutions = 0;
@@ -20672,7 +20749,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── SOAR Playbook Import ─────────────────────────────────────────────────────
-  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, enforceTenantIsolation, requirePermission("playbooks:create"), async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -22306,6 +22383,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // and parse the full payload before its 401.
   const otlpAuthGate = async (req: any, res: any, next: any) => {
     try {
+      // index.ts already authenticated the headers before the body parser ran
+      // (req.__otlpAuth); resolve again only when that gate was not mounted.
+      if (req.__otlpAuth?.tenantId) return next();
       // Verdict-aware auth: policy failures carry their real status and a DB
       // failure during lookup is 503 — see resolveIngestAuth.
       const otlpAuth = await resolveIngestAuth(req);
@@ -22393,6 +22473,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post(
     ["/v1/metrics", "/api/v1/metrics", "/api/otlp/v1/metrics"],
     apiLimiter,
+    // Auth from headers BEFORE the 16 MB body is buffered and decoded — the
+    // same gate /v1/logs got; an anonymous client could otherwise make the
+    // server buffer and protobuf-decode 16 MB per request.
+    otlpAuthGate,
     express.raw({ type: OTLP_PROTOBUF_TYPES, limit: "16mb" }),
     express.json({ limit: "16mb" }),
     async (req: any, res) => {
@@ -22402,13 +22486,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           try { body = decodeOtlpMetrics(body); }
           catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf metrics payload: ${e?.message ?? String(e)}` }); }
         }
-        // Verdict-aware auth: policy failures carry their real status and a DB
-        // failure during lookup is 503 — see resolveIngestAuth.
-        const otlpAuth = await resolveIngestAuth(req);
-        if (otlpAuth && "status" in otlpAuth) {
-          if (otlpAuth.status === 503) res.set("Retry-After", "2");
-          return res.status(otlpAuth.status).json({ message: otlpAuth.message });
-        }
+        const otlpAuth = req.__otlpAuth;
         const tenantId = otlpAuth?.tenantId;
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
@@ -22448,6 +22526,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post(
     ["/v1/traces", "/api/v1/traces", "/api/otlp/v1/traces"],
     apiLimiter,
+    // Auth from headers BEFORE the 16 MB body is buffered and decoded — the
+    // same gate /v1/logs got; an anonymous client could otherwise make the
+    // server buffer and protobuf-decode 16 MB per request.
+    otlpAuthGate,
     express.raw({ type: OTLP_PROTOBUF_TYPES, limit: "16mb" }),
     express.json({ limit: "16mb" }),
     async (req: any, res) => {
@@ -22457,13 +22539,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           try { body = decodeOtlpTraces(body); }
           catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf traces payload: ${e?.message ?? String(e)}` }); }
         }
-        // Verdict-aware auth: policy failures carry their real status and a DB
-        // failure during lookup is 503 — see resolveIngestAuth.
-        const otlpAuth = await resolveIngestAuth(req);
-        if (otlpAuth && "status" in otlpAuth) {
-          if (otlpAuth.status === 503) res.set("Retry-After", "2");
-          return res.status(otlpAuth.status).json({ message: otlpAuth.message });
-        }
+        const otlpAuth = req.__otlpAuth;
         const tenantId = otlpAuth?.tenantId;
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });

@@ -157,6 +157,7 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
       WHERE offense_id IS NOT NULL
       GROUP BY value, artifact_type, tenant_id
       HAVING count(DISTINCT offense_id) > 1
+         AND count(DISTINCT offense_id) <> max(coalesce(linked_offense_count, 0))
       LIMIT 200
     `);
 

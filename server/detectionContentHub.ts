@@ -230,12 +230,21 @@ export function parseGithubDirListing(body: string): string[] {
   return out;
 }
 
-async function fetchOne(url: string, apiKey?: string | null): Promise<string> {
+function sourceOrigin(u: string): string | undefined { try { return new URL(u).origin; } catch { return undefined; } }
+async function fetchOne(url: string, apiKey?: string | null, credentialOrigin?: string): Promise<string> {
   if (!isAllowedFetchUrl(url)) {
     throw new Error("Source URL is not allowed (must be a public HTTP/HTTPS URL)");
   }
   const headers: Record<string, string> = { Accept: "text/plain, application/x-yaml, text/yaml, application/json, */*" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  // The token is attached only to the origin the source was registered with
+  // (or GitHub's own hosts for a directory listing): a listing that named an
+  // arbitrary download_url used to receive the source's PAT/feed token.
+  if (apiKey) {
+    let origin = "";
+    try { origin = new URL(url).origin; } catch { /* unreachable: isAllowedFetchUrl parsed it */ }
+    const trusted = new Set([credentialOrigin ?? origin, "https://api.github.com", "https://raw.githubusercontent.com"]);
+    if (trusted.has(origin)) headers.Authorization = `Bearer ${apiKey}`;
+  }
 
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), SOURCE_FETCH_TIMEOUT_MS);
@@ -294,7 +303,7 @@ export async function fetchSourceBody(source: DetectionContentSource): Promise<S
   const fetchErrors: string[] = [];
   for (const fileUrl of fileUrls) {
     try {
-      docs.push(await fetchOne(fileUrl, source.apiKey));
+      docs.push(await fetchOne(fileUrl, source.apiKey, sourceOrigin(source.url)));
     } catch (e: any) {
       // One unreachable file must not lose the REST of the pack — but the
       // failure must not vanish either. A per-file fetch failure (GitHub 403
@@ -551,11 +560,17 @@ export async function runDetectionContentCycle(
 // it on every worker would poll each source N times and race the same inserts.
 let _timer: NodeJS.Timeout | null = null;
 
+let _cycleRunning = false;
 export function startDetectionContentHub(): void {
   if (_timer) return; // double-start guard: a second call would orphan the prior handle
   const cycle = () => {
-    runDetectionContentCycle().catch((e: any) =>
-      log.error(`Detection content cycle failed: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    // A sigma_github_dir source is up to 300 sequential fetches; several of
+    // them push a sweep past the hour and the next tick double-imported.
+    if (_cycleRunning) { log.warn("Detection content sweep skipped — previous sweep still running"); return; }
+    _cycleRunning = true;
+    runDetectionContentCycle()
+      .catch((e: any) => log.error(`Detection content cycle failed: ${e?.message ?? String(e)}`, { stack: e?.stack }))
+      .finally(() => { _cycleRunning = false; });
   };
   _timer = setInterval(cycle, CYCLE_INTERVAL_MS);
   _timer.unref?.();

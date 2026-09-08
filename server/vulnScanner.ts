@@ -289,6 +289,8 @@ function extractFixedIn(vuln: any, ecosystem: string, packageName: string): stri
 
 const OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch";
 const OSV_VULN_URL = "https://api.osv.dev/v1/vulns";
+const OSV_TIMEOUT_MS = 15_000;
+const OSV_MAX_DETAIL_FETCHES = 200;
 const BATCH_CHUNK_SIZE = 500;
 
 /**
@@ -349,6 +351,7 @@ export async function scanPackages(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(OSV_TIMEOUT_MS),
       });
       if (!resp.ok) {
         vulnLog.warn(`OSV querybatch returned HTTP ${resp.status} for ecosystem ${ecosystem}; skipping chunk`);
@@ -369,11 +372,15 @@ export async function scanPackages(
     const uniqueIds = new Set<string>();
     for (const ids of hitsByPackage.values()) for (const id of ids) uniqueIds.add(id);
     const details = new Map<string, any>();
+    let detailFetches = 0;
     for (const id of uniqueIds) {
       const cached = cacheGet(vulnDetailCache, id);
       if (cached !== undefined) { details.set(id, cached); continue; }
+      // A stalled OSV connection held a socket for undici's 300 s default, and
+      // the first sight of a host fanned out one GET per vuln id unbounded.
+      if (++detailFetches > OSV_MAX_DETAIL_FETCHES) { incomplete = true; break; }
       try {
-        const resp = await fetchFn(`${OSV_VULN_URL}/${encodeURIComponent(id)}`);
+        const resp = await fetchFn(`${OSV_VULN_URL}/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(OSV_TIMEOUT_MS) });
         if (!resp.ok) {
           vulnLog.warn(`OSV vuln detail ${id} returned HTTP ${resp.status}; skipping`);
           incomplete = true; // couldn't confirm a known-hit vuln → don't let it look resolved

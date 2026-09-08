@@ -233,10 +233,18 @@ class KafkaService {
     return consumer;
   }
 
+  /**
+   * At-least-once: the handler returns `true` when the message was durably
+   * accepted; only then is its offset resolved. eachMessage with autoCommit
+   * committed the offset whether the write succeeded or the writer refused
+   * the row under backpressure, so a punted line was simply lost (at-most-once
+   * — the opposite of the Azure consumer). A refused/throwing message pauses
+   * the partition briefly and is redelivered.
+   */
   async subscribeAndConsume(
     groupId: string,
     topic: string,
-    handler: (value: any, key: string) => Promise<void>,
+    handler: (value: any, key: string) => Promise<boolean | void>,
   ): Promise<void> {
     const consumer = this.createConsumer(groupId);
     if (!consumer) return;
@@ -244,13 +252,28 @@ class KafkaService {
     await consumer.subscribe({ topic, fromBeginning: false });
     await consumer.run({
       partitionsConsumedConcurrently: 4,
-      eachMessage: async ({ message }) => {
-        try {
-          const value = JSON.parse(message.value?.toString() || "{}");
-          const key   = message.key?.toString() || "";
-          await handler(value, key);
-        } catch (err: any) {
-          kLog.error(`Consumer handler error on topic ${topic}: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined });
+      eachBatchAutoResolve: false,
+      eachBatch: async ({ batch, resolveOffset, heartbeat, pause, isRunning, isStale }) => {
+        for (const message of batch.messages) {
+          if (!isRunning() || isStale()) break;
+          let accepted = false;
+          try {
+            const value = JSON.parse(message.value?.toString() || "{}");
+            const key   = message.key?.toString() || "";
+            accepted = (await handler(value, key)) !== false;
+          } catch (err: any) {
+            // A message that cannot even be parsed is poison: resolve it, or the
+            // partition would replay it forever.
+            if (err instanceof SyntaxError) { accepted = true; }
+            else kLog.error(`Consumer handler error on topic ${topic}: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined });
+          }
+          if (!accepted) {
+            const resume = pause();
+            setTimeout(resume, 2000).unref?.();
+            return; // unresolved → redelivered after the pause
+          }
+          resolveOffset(message.offset);
+          await heartbeat();
         }
       },
     });

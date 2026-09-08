@@ -118,6 +118,7 @@ INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an
 | `SYSLOG_TRUSTED_NETWORKS` | *(unset)* | Comma/space-separated CIDRs (explicit prefix length required) that may send syslog **without** a matching Log Sources row, in addition to the built-in private/reserved set. **Behaviour changed in 2.1246.0** (Build 84 audit, EX84-003): an unmatched sender used to be accepted from anywhere and filed into the default tenant, and `deploy/docker-compose.yml` publishes 5514 on all interfaces while `install.sh` opens it in UFW — so on an internet-facing host anyone could inject forged telemetry and pollute source inventory. Unmatched senders are now accepted only from private/reserved space (RFC1918, loopback, IPv6 ULA, link-local, CGNAT) unless listed here. This **adds** to that set rather than replacing it, so admitting one cloud range cannot silently cut off LAN collectors. Every refusal increments `untrustedDropped` in the `[Syslog diag]` line and logs once per sender per minute — nothing is dropped silently. |
 | `SYSLOG_REQUIRE_SOURCE_MATCH` | `0` | Set `1` for the strictest posture: any sender with no Log Sources row is dropped **wherever it comes from**, ignoring `SYSLOG_TRUSTED_NETWORKS`. Auto-discovery never runs in this mode, so nothing is ever registered from traffic. |
 | `EXSIEM_SYSLOG_AUTODISCOVER` | `true` | First event from a syslog sender no Log Sources row covers registers one automatically (named by the sender's socket address, typed by listener protocol, marked auto-discovered). Set `false` to disable. Rows an admin disabled are never re-created or re-enabled by traffic, and strict deployments (`SYSLOG_REQUIRE_SOURCE_MATCH=1`) drop unmatched traffic before discovery can run, so nothing auto-registers there. |
+| `SOURCE_CIDR_MIN_PREFIX` | `16` | Narrowest IPv4 prefix a **non-default** tenant's Log Source CIDR may route by. A tenant admin could register `0.0.0.0/0` (or `10.0.0.0/8` ahead of another tenant's `10.1.0.0/16`) and claim every sender no exact row matched — including public senders the trust gate would have refused. Wider prefixes are loaded but not routed (logged); overlapping prefixes resolve longest-match; an identical prefix claimed by two tenants stays ambiguous and routes nothing. |
 | `EXSIEM_SYSLOG_AUTODISCOVER_MAX` | `200` | Per-tenant cap on auto-discovered syslog source rows (UDP sender addresses are spoofable, so row creation is bounded; events past the cap still ingest, they just aren't registered). Max 10000. |
 | `EXSIEM_SOURCE_REATTRIBUTION` | `true` | Background sweeper that heals stored logs whose `source` is the literal `unknown`: each tick re-runs a small batch through the current identity chain (header hostname → format-parser hostname → sender address) and updates only the `source` column. Deliberately slow (one batch per 5 minutes, leader node only) so it never competes with live ingest. Set `false` to disable; `POST /api/siem/log-sources/reattribute-unknown` remains for an on-demand pass. |
 | `EXSIEM_SOURCE_REATTRIBUTION_BATCH` | `2000` | Rows examined per sweeper tick (max 50000). At the default, a backlog of ~27k unknown rows drains in about an hour. |
@@ -588,6 +589,8 @@ never failed.
 | `RATE_LIMIT_WINDOW_MS` | `900000` | Rate limit window in ms (15 minutes) |
 | `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per window per IP |
 | `AUTH_RATE_LIMIT_MAX` | `10` | Max auth attempts per 15-minute window |
+| `HSTS_PRELOAD` | `false` | Append `preload` to the `Strict-Transport-Security` header (sent on TLS responses only, 1 year, `includeSubDomains`). `preload` is consent to permanent inclusion of the **whole registrable domain** in the browser preload lists, so it is no longer implied: opt in once every subdomain serves HTTPS. |
+| `MAX_SSE_PER_USER` | `5` | Concurrent live-log SSE streams one user may hold, alongside the per-tenant cap `MAX_SSE_PER_TENANT` (`50`). Without it one analyst with 50 open streams locked every tenant-mate out of the live tail. |
 
 Every HTTP rate limit (login, API, AI search, ExQL, upload) is **fleet-wide**:
 the limiters count through the same cluster limiter the offense storm breaker
@@ -718,6 +721,22 @@ outages without shipper backpressure.
 |---|---|---|
 | `DECEPTION_ALERTS_PER_MINUTE` | `30` | Per-tenant budget of individual decoy-hit alerts per minute. The (source, trap) dedup alone is defeated by a rotating source pool; past the budget the hits are still served, counted and visible in deception stats, and one "alert storm" alert is raised per window instead of one alert per address. |
 
+## SOAR Containment Guardrails
+
+| Variable | Default | Description |
+|---|---|---|
+| `SOAR_PROTECTED_TARGETS` | *(unset)* | Comma-separated hostnames, IP addresses and usernames that `isolate_host`, `block_ip` and `disable_user` refuse to act on, in addition to the built-in refusals: the SIEM host itself, assets marked **critical** in the asset inventory, and ExSIEM admin/superadmin accounts. A refusal is logged with its reason and the step reports `refused: …` rather than a containment that never happened. Host targets must be an IP address or an RFC-1123 hostname before any EDR query is built; user targets are limited to principal characters. |
+
+Shipped playbooks that contain a containment step (`isolate_host`, `block_ip`, `disable_user`, `run_script`, `rate_limit`) are seeded with **`requiresApproval` on**. An approval binds the step set it was granted for: a playbook edited between queue and approval is refused at resume. Approving a playbook that runs scripts, and loosening the approval / enablement / trigger settings on one, require an admin.
+
+## Housekeeping
+
+| Variable | Default | Description |
+|---|---|---|
+| `DELETION_ARCHIVE_RETENTION_DAYS` | `90` | Deleted offenses and cases sit in a restorable archive (`offense_deletions`, `case_deletions`) together with the attachment objects they reference. Archive rows older than this are purged each retention cycle **and the objects are deleted**, so "deleted" evidence is actually gone once the restore window closes. |
+| `AGENT_ACTIVITY_RETENTION_DAYS` | `30` | `agent_activity` rows older than this are pruned each retention cycle. |
+| `AGENT_ACTIVITY_VERBOSE` | `false` | Write an `agent_activity` row per heartbeat and per log upload (≈19k rows per agent per day at the default cadences). Off by default: `agents.last_seen` carries liveness and the table keeps registrations, certificate events and failures. |
+
 ## File Watch Sources
 
 | Variable | Default | Description |
@@ -761,7 +780,7 @@ purpose is moving data off the hot tier.
 
 | Variable | Default | Description |
 |---|---|---|
-| `AGENT_MANIFEST_SIGNING_KEY` | *(unset → falls back to `FIELD_ENCRYPTION_KEY`)* | HMAC key for the agent self-upgrade manifest (`GET /api/agents/version`) and the sidecar add-ons manifest. This is the value an agent needs as its `UPDATE_VERIFY_TOKEN` to verify an upgrade before installing it, so it is the **one server secret that is meant to leave the server**. Set it (`openssl rand -hex 32`) rather than handing agents `FIELD_ENCRYPTION_KEY`, which is also the at-rest encryption master key, the audit-seal key and the active-response signing key. When unset the server signs with `FIELD_ENCRYPTION_KEY` for compatibility and logs a warning at the first signature. Agents refuse unsigned upgrades by default; see `agent/README.md` → *Signed self-upgrade*. |
+| `AGENT_MANIFEST_SIGNING_KEY` | *(unset → a key **derived** from `FIELD_ENCRYPTION_KEY`)* | HMAC key for the agent self-upgrade manifest (`GET /api/agents/version`) and the sidecar add-ons manifest. This is the value an agent needs as its `UPDATE_VERIFY_TOKEN` to verify an upgrade before installing it, so it is the **one server secret that is meant to leave the server**. Set it (`openssl rand -hex 32`) rather than handing agents `FIELD_ENCRYPTION_KEY`, which is also the at-rest encryption master key, the audit-seal key and the active-response signing key. When unset the server signs with an HKDF-derived verify-only key (label `exsiem-agent-manifest-v1`) — **never the master itself** — logs a warning at the first signature, and a superadmin can read the value agents need from `GET /api/agents/manifest-key`. Agents that were handed `FIELD_ENCRYPTION_KEY` under the old fallback stop verifying: set a fresh dedicated key and re-issue their token. Agents refuse unsigned upgrades by default; see `agent/README.md` → *Signed self-upgrade*. |
 
 ---
 

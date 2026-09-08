@@ -58,6 +58,7 @@
 
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const { execSync } = require("child_process");
 // REUSE the robust audit.log parse machinery and the Windows exec parsers.
@@ -274,8 +275,14 @@ function compileSignatures(list) {
   const compiled = [];
   const warnings = [];
   const seen = new Set();
-  for (const raw of Array.isArray(list) ? list : []) {
+  for (let raw of Array.isArray(list) ? list : []) {
     if (compiled.length >= MAX_SIGNATURES) { warnings.push("signature list truncated at cap"); break; }
+    // The server pushes credSignatures as plain pattern strings (schema:
+    // z.array(z.string())); they were all discarded here with a warning.
+    if (typeof raw === "string") {
+      const src = raw;
+      raw = { id: "cfg-" + crypto.createHash("sha1").update(src).digest("hex").slice(0, 8), pattern: src, sub: "T1003" };
+    }
     if (!raw || typeof raw !== "object") { warnings.push("signature must be an object"); continue; }
     const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : null;
     const pattern = typeof raw.pattern === "string" ? raw.pattern : null;
@@ -289,7 +296,8 @@ function compileSignatures(list) {
     // with no execution timeout, so a nested-quantifier pattern like `(a+)+$` or
     // `(.*a){20}` would hang the agent's poll loop. Mirrors the server-side
     // gate-rule ReDoS guard (nested quantifier / quantifier-after-quantifier).
-    if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(pattern) || /[+*]\s*[+*]/.test(pattern)) {
+    if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(pattern) || /[+*]\s*[+*]/.test(pattern)
+        || (pattern.match(/(\.\s*[*+]|\\[SDW]\s*[*+]|\[\^[^\]]*\]\s*[*+])/g) || []).length >= 3 || /\.[*+]\.[*+]/.test(pattern)) {
       warnings.push(`signature '${id}': rejected — pattern risks catastrophic backtracking`);
       continue;
     }

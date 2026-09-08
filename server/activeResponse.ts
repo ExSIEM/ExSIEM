@@ -16,7 +16,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHmac, timingSafeEqual, hkdfSync } from "crypto";
 import { isIP } from "net";
 import { z } from "zod";
 import { AGENT_ACTION_TYPES, type AgentActionType } from "@shared/schema";
@@ -64,12 +64,30 @@ export function agentManifestHmac(payload: string): string {
   if (!_manifestKeyFallbackWarned) {
     _manifestKeyFallbackWarned = true;
     console.warn(
-      "[agent] AGENT_MANIFEST_SIGNING_KEY is not set — agent upgrade/add-on manifests are signed with " +
-      "FIELD_ENCRYPTION_KEY. Any agent configured to verify manifests then holds the server's master key. " +
-      "Set AGENT_MANIFEST_SIGNING_KEY (openssl rand -hex 32) and give agents THAT value as UPDATE_VERIFY_TOKEN.",
+      "[agent] AGENT_MANIFEST_SIGNING_KEY is not set — agent upgrade/add-on manifests are signed with a key " +
+      "DERIVED from FIELD_ENCRYPTION_KEY (never the master itself). Set AGENT_MANIFEST_SIGNING_KEY " +
+      "(openssl rand -hex 32) and give agents THAT value as UPDATE_VERIFY_TOKEN; until then agents need the " +
+      "derived value, readable via GET /api/agents/manifest-key (superadmin).",
     );
   }
-  return agentSecretHmac(payload);
+  return createHmac("sha256", derivedManifestKey()).update(payload, "utf8").digest("hex");
+}
+
+/**
+ * The fallback used to be the master key itself, and the upgrade-abort text
+ * told operators to hand it to every endpoint: one compromised agent then
+ * yielded the at-rest field-encryption key, the action/query signing key and
+ * the AIS identity seed. HKDF with a fixed label gives a verify-only key that
+ * is safe to distribute.
+ */
+export const MANIFEST_KEY_INFO = "exsiem-agent-manifest-v1";
+export function derivedManifestKey(): string {
+  return Buffer.from(hkdfSync("sha256", signKey(), "", MANIFEST_KEY_INFO, 32)).toString("hex");
+}
+/** What an agent must hold as UPDATE_VERIFY_TOKEN to verify this server's manifests. */
+export function effectiveManifestVerifyToken(): string {
+  const dedicated = (process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim();
+  return dedicated || derivedManifestKey();
 }
 
 /** True when a dedicated manifest key is configured (what docs and /api/agents/version report). */

@@ -36,6 +36,8 @@ const NEG_TTL_MS = Math.min(TTL_MS, 3_000);
 // oldest-insertion-first (Map iteration order) — cheap and good enough for a
 // cache whose entries expire in seconds anyway.
 const MAX_ENTRIES = 5_000;
+const MAX_NEGATIVE_ENTRIES = 1_000;
+const negatives = new Map<string, number>();
 
 type Kind = "apiKey" | "agentToken";
 interface Entry { v: unknown; exp: number }
@@ -68,13 +70,28 @@ export async function cachedIngestLookup<T>(
   const hit = cache.get(hash);
   if (hit && hit.exp > now) { hits++; return hit.v as T | undefined; }
   if (hit) cache.delete(hash);
+  const negExp = negatives.get(`${kind}:${hash}`);
+  if (negExp !== undefined) {
+    if (negExp > now) { hits++; return undefined; }
+    negatives.delete(`${kind}:${hash}`);
+  }
   misses++;
   const v = await fetch();
+  if (v === undefined) {
+    // Negative entries live in their own small map: an invalid-token flood
+    // used to cycle the shared map and evict live positives continuously.
+    if (negatives.size >= MAX_NEGATIVE_ENTRIES) {
+      const oldest = negatives.keys().next().value;
+      if (oldest !== undefined) negatives.delete(oldest);
+    }
+    negatives.set(`${kind}:${hash}`, now + NEG_TTL_MS);
+    return v;
+  }
   if (cache.size >= MAX_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
-  cache.set(hash, { v, exp: now + (v === undefined ? NEG_TTL_MS : TTL_MS) });
+  cache.set(hash, { v, exp: now + TTL_MS });
   return v;
 }
 
@@ -85,6 +102,7 @@ export async function cachedIngestLookup<T>(
  * simpler and safer than tracking which hash a row-id maps to.
  */
 export function invalidateIngestAuthCache(): void {
+  negatives.clear();
   caches.apiKey.clear();
   caches.agentToken.clear();
 }

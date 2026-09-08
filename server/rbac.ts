@@ -358,7 +358,16 @@ export async function userHasPermission(
  */
 export function requirePermission(...required: string[]) {
   return async (req: Request, res: Response, next: NextFunction) => {
-    const user = (req as any).user as { role?: string; tenantId?: string | null } | undefined;
+    // The EFFECTIVE role against the SELECTED tenant, not the stored home
+    // role/tenant: a home admin with a view-only grant on tenant B sending
+    // X-Selected-Tenant: B was authorised as admin-of-A and then wrote into B
+    // (V88-001, which requireRole fixed and this guard did not).
+    const stored = (req as any).user as { role?: string; tenantId?: string | null } | undefined;
+    const sel = String((req.headers as any)?.["x-selected-tenant"] ?? "");
+    const tenantForPerms = (req as any).tenantId
+      ?? (sel && sel !== "all" && sel !== "*" && (req as any).authMethod !== "api_key" ? sel : undefined)
+      ?? stored?.tenantId ?? null;
+    const user = stored ? { role: effectiveRoleFor(req), tenantId: tenantForPerms } : undefined;
     try {
       for (const perm of required) {
         const decision = await userPermissionDecision(user, perm);

@@ -15,7 +15,7 @@ if (TZ_WAS_OVERRIDDEN) {
   );
 }
 import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp, plannedExitCode } from "./cluster";
-import { registerRoutes } from "./routes";
+import { registerRoutes, resolveIngestAuth } from "./routes";
 // Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
 // devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
 // static import here kept them top-level in dist/index.js, so the root
@@ -613,6 +613,26 @@ async function startServer(): Promise<void> {
   // could hold N × 20 MB of heap before its 401. The limiter is the same one
   // /api/logs/ingest uses.
   app.use(HEC_PATH_PREFIXES, apiLimiter, hecAuthBeforeBody, hecRawBody);
+  // OTLP/HTTP: POST-only header gate. The route-level otlpAuthGate re-reads the
+  // same verdict from req.__otlpAuth, so the DB lookup happens once.
+  const otlpAuthBeforeBody = async (req: any, res: any, next: any) => {
+    if (req.method !== "POST") return next();
+    try {
+      const verdict = await resolveIngestAuth(req);
+      if (verdict && "status" in verdict) {
+        if (verdict.status === 503) res.set("Retry-After", "2");
+        return res.status(verdict.status).json({ message: verdict.message });
+      }
+      if (!verdict?.tenantId) {
+        return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
+      }
+      req.__otlpAuth = verdict;
+      next();
+    } catch {
+      res.set("Retry-After", "2");
+      return res.status(503).json({ message: "Ingest authentication unavailable" });
+    }
+  };
   // Body-size limits. Log/telemetry ingestion legitimately posts large JSON
   // batches (OCSF import accepts up to 10k events, agent log batches, OTLP,
   // playbook/IOC-batch imports), so those path prefixes keep the generous 10mb
@@ -637,10 +657,17 @@ async function startServer(): Promise<void> {
   // that reads as an ExSIEM outage. The prefix list is now keyed by the limit
   // each protocol actually declares, so the global parser and the route agree by
   // construction instead of by coincidence.
+  // Every OTLP alias: the global 1 MB parser used to consume JSON bodies on
+  // /v1/metrics and /v1/traces first, so the routes' own 16 MB parser was a
+  // no-op and JSON exporters got 413 above ~1 MB. And the auth gate runs
+  // BEFORE the parser (as HEC does), so an anonymous 16 MB JSON body is
+  // refused from its headers rather than buffered and parsed first.
+  const OTLP_HTTP_PREFIXES = ["/v1/logs", "/v1/metrics", "/v1/traces", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces", "/api/otlp"];
+  app.use(OTLP_HTTP_PREFIXES, otlpAuthBeforeBody);
   const BODY_LIMIT_PREFIXES: Array<[string[], string]> = [
     // OTLP: the standard aliases and the namespaced one, at the 16mb their
     // routes declare.
-    [["/v1/logs", "/api/v1/logs", "/api/otlp"], "16mb"],
+    [OTLP_HTTP_PREFIXES, "16mb"],
     // Everything else that legitimately batches.
     [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
       "/api/ingest", "/services/collector", "/api/hec",

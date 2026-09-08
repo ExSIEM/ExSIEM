@@ -267,10 +267,7 @@ export async function pollComplianceApi(opts: PollerOptions): Promise<PollResult
         if (!page) { res.incompleteReason ??= "chat list stopped early"; break; }
         for (const c of (page.data ?? [])) if (c?.id) chats.push(c);
         if (page.last_id) pendingCursor = page.last_id;
-        if (!page.has_more) {
-          if (pendingCursor) res.chatCursor = pendingCursor;
-          break;
-        }
+        if (!page.has_more) break;
         cursor = page.last_id ?? cursor;
         if (!cursor) break;
       }
@@ -287,9 +284,10 @@ export async function pollComplianceApi(opts: PollerOptions): Promise<PollResult
       }
 
       const chatEntries: any[] = [];
+      let scanStoppedEarly = false;
       for (const c of toScan) {
         const body = await get(`${COMPLIANCE_API_BASE}/apps/chats/${encodeURIComponent(c.id)}/messages`);
-        if (!body) break; // budget or transport gave out; incompleteReason already set
+        if (!body) { scanStoppedEarly = true; break; } // budget or transport gave out; incompleteReason already set
         const messages: ComplianceMessage[] = body.chat_messages ?? [];
         const ev = normalizeChat(c, messages);
         res.chatsScanned++;
@@ -307,6 +305,10 @@ export async function pollComplianceApi(opts: PollerOptions): Promise<PollResult
         });
         // messages/body go out of scope here and are never persisted.
       }
+      // Adopt the listing cursor only when every listed chat was scanned: the
+      // list is ordered by updated_at, so a chat skipped by the per-cycle cap
+      // or a spent budget behind an adopted cursor was never offered again.
+      if (pendingCursor && !scanStoppedEarly && res.chatsSkippedByCap === 0) res.chatCursor = pendingCursor;
       if (chatEntries.length) batchLogWriter.enqueueMany(chatEntries);
     }
   }

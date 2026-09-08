@@ -25,6 +25,9 @@
  * #StumpIndustriesLLC;)
  */
 
+import os from "os";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { computeActionSignature } from "./activeResponse";
 import { dispatchEdrResponse, type EdrResponseResult } from "./edrResponseActions";
@@ -117,6 +120,42 @@ async function enqueueAgentAction(
  *   primary target is a username (disable_user) — lets the agent disable a
  *   LOCAL account on the machine the user is on.
  */
+/** Comma-separated hostnames / IPs / usernames that automation must never act on. */
+function envProtectedTargets(): Set<string> {
+  return new Set((process.env.SOAR_PROTECTED_TARGETS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+export async function protectedTargetReason(tenantId: string, verb: ContainmentVerb, target: string): Promise<string | null> {
+  const t = String(target ?? "").trim().toLowerCase();
+  if (!t) return "empty target";
+  if (envProtectedTargets().has(t)) return "target is listed in SOAR_PROTECTED_TARGETS";
+  if (verb === "isolate_host") {
+    const own = new Set([os.hostname().toLowerCase(), "localhost", "127.0.0.1", "::1"]);
+    try {
+      for (const list of Object.values(os.networkInterfaces())) for (const a of list ?? []) if (a?.address) own.add(a.address.toLowerCase());
+    } catch { /* no netlink access */ }
+    if (own.has(t)) return "target is the SIEM host itself";
+    try {
+      const rows: any = await db.execute(sql`
+        SELECT 1 FROM network_assets
+        WHERE tenant_id = ${tenantId} AND criticality = 'critical'
+          AND (lower(hostname) = ${t} OR lower(ip_address) = ${t} OR lower(name) = ${t})
+        LIMIT 1`);
+      if ((rows.rows ?? rows).length) return "target is a critical asset in the asset inventory";
+    } catch { /* inventory unavailable — the other checks still apply */ }
+  }
+  if (verb === "disable_user") {
+    try {
+      const rows: any = await db.execute(sql`
+        SELECT 1 FROM users
+        WHERE tenant_id = ${tenantId} AND role IN ('admin', 'superadmin')
+          AND (lower(email) = ${t} OR lower(split_part(email, '@', 1)) = ${t} OR lower(coalesce(first_name, '') || '.' || coalesce(last_name, '')) = ${t})
+        LIMIT 1`);
+      if ((rows.rows ?? rows).length) return "target is an ExSIEM administrator account";
+    } catch { /* fall through */ }
+  }
+  return null;
+}
+
 export async function dispatchContainment(
   tenantId: string,
   verb: ContainmentVerb,
@@ -124,6 +163,18 @@ export async function dispatchContainment(
   opts: { reason: string; requestedBy?: string | null; hostHint?: string } = { reason: "SOAR containment" },
 ): Promise<ContainmentOutcome> {
   const requestedBy = opts.requestedBy ?? null;
+
+  // ── 0. Protected targets ────────────────────────────────────────────────────
+  // block_ip already refuses the SIEM's own addresses and the gateway inside
+  // the firewall tier; isolate_host and disable_user had no equivalent, and
+  // their targets come from log fields on the auto path. Refuse the SIEM host,
+  // assets the tenant marked critical, ExSIEM admin accounts and anything on
+  // SOAR_PROTECTED_TARGETS, with a reason the run log and the operator see.
+  const protectedReason = await protectedTargetReason(tenantId, verb, target);
+  if (protectedReason) {
+    log.warn(`${verb} refused for protected target '${target}': ${protectedReason}`);
+    return { effected: false, via: "none", detail: `refused: ${protectedReason}` };
+  }
 
   // ── 1. Endpoint agent (the product's own effector) ──────────────────────────
   // isolate_host locates the agent by the target host. block_ip and disable_user

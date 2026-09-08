@@ -60,6 +60,27 @@ import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./
 // secret). Mirrors the integration-connector and pollCredentials handling.
 const SOAR_SECRET_KEYS = ["apiToken", "apiKey", "authToken", "token", "secret", "apiSecret", "password", "authHeader", "botToken", "webhookUrl", "clientSecret", "routingKey"] as const;
 const SOAR_MASK = "••••••••";
+/**
+ * What leaves the building by default. The auto path's triggerData is the
+ * whole entity (alert row, sourceLogIds, metadata); an api_call with no
+ * authored body and every send_notification spread all of it into the
+ * outbound payload. Only these fields go unless the author asks for more.
+ */
+const TRIGGER_PROJECTION_KEYS = ["id", "title", "message", "description", "severity", "category", "source", "sourceIp", "destinationIp", "hostname", "username", "user", "ruleName", "timestamp", "createdAt", "status", "offenseId", "alertId", "eventType", "autoTriggered"] as const;
+export function triggerProjection(td: any): Record<string, any> {
+  if (!td || typeof td !== "object") return {};
+  const out: Record<string, any> = {};
+  for (const k of TRIGGER_PROJECTION_KEYS) if (td[k] !== undefined) out[k] = td[k];
+  return out;
+}
+// Credentials embedded in a URL (userinfo, ?api_key=… / token= / …) are masked
+// on read like the named secret keys are.
+const URL_SECRET_PARAM = /([?&](?:key|token|api_key|apikey|access_token|password|secret|sig|signature)=)[^&#]*/gi;
+export function maskUrlSecrets(v: string): string {
+  let out = v.replace(URL_SECRET_PARAM, `$1${SOAR_MASK}`);
+  out = out.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/i, `$1${SOAR_MASK}@`);
+  return out;
+}
 function _mapSensitiveHeaders(headers: any, fn: (v: string) => string): any {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) return headers;
   const out: Record<string, any> = { ...headers };
@@ -128,6 +149,9 @@ export function redactActionConfigSecrets(cfg: any): any {
   const out: Record<string, any> = { ...cfg };
   for (const k of SOAR_SECRET_KEYS) {
     if (typeof out[k] === "string" && out[k]) out[k] = SOAR_MASK;
+  }
+  for (const k of ["apiUrl", "url", "endpoint", "baseUrl"]) {
+    if (typeof out[k] === "string" && out[k]) out[k] = maskUrlSecrets(out[k]);
   }
   if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, () => SOAR_MASK);
   return out;
@@ -316,6 +340,12 @@ export function resolveGotoStepIndex(
 // ALWAYS took the false branch, making the trueAction/escalate branch dead code.
 // Supported ops: > < >= <= == === != !== contains. Paths resolve against context
 // first, then context.triggerData. Returns false on an unparseable expression.
+/** Stable digest of the ordered step set an approver is signing off on. */
+export function playbookStepsHash(steps: any[]): string {
+  const canon = steps.map((s: any) => ({ t: s.actionType, c: s.actionConfig ?? {}, ok: s.onSuccess ?? null, fail: s.onFailure ?? null }));
+  return createHash("sha256").update(JSON.stringify(canon)).digest("hex");
+}
+
 export function evaluateConditionExpr(condition: string, context: Record<string, any>): boolean {
   const m = String(condition).trim().match(/^(.+?)\s*(>=|<=|===|!==|==|!=|>|<|\bcontains\b)\s*(.+)$/);
   if (!m) return false;
@@ -705,7 +735,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const rawTemplate = typeof config.template === "string" ? config.template.trim() : "";
         const templateBody = /\s/.test(rawTemplate) ? rawTemplate : undefined;
         const payload = {
-          ...context.triggerData,
+          ...triggerProjection(context.triggerData),
           // `subject`/`template` are the aliases the out-of-box playbooks use for
           // title/message; accept them so the operator-authored content isn't dropped.
           title: config.title || config.subject || context.triggerData?.title || `SOAR Alert: ${context.playbookName}`,
@@ -948,7 +978,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const resp = await safeFetchJson(url, {
           method,
           headers: safeHeaders,
-          body: method !== "GET" ? JSON.stringify(config.body || context.triggerData || {}) : undefined,
+          body: method !== "GET" ? JSON.stringify(config.body || triggerProjection(context.triggerData)) : undefined,
           timeoutMs: config.timeoutMs || 30000,
           signal,
         });
@@ -1112,8 +1142,13 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // escalate). This is what the out-of-box playbooks author; the legacy
         // field/operator/value shape (B, below) never handled it, so the branch
         // was dead. `config` is already {{}}-resolved (resolveConfig at the top).
-        if (typeof config.condition === "string" && config.condition.trim()) {
-          const match = evaluateConditionExpr(config.condition, context);
+        // Evaluate the AUTHORED condition: interpolating {{triggerData.title}}
+        // first let an alert titled "0 > 1 x" rewrite the operator of the
+        // expression and flip the branch. resolvePath handles the paths.
+        const authoredCondition = (step.actionConfig as any)?.condition;
+        const conditionExpr = typeof authoredCondition === "string" && authoredCondition.trim() ? authoredCondition : config.condition;
+        if (typeof conditionExpr === "string" && conditionExpr.trim()) {
+          const match = evaluateConditionExpr(conditionExpr, context);
           const branch = (match ? config.trueAction : config.falseAction) || "continue";
           output = { condition: config.condition, match, branch };
           if (branch === "skip_next") {
@@ -1195,7 +1230,13 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // already reconciled); accept it as a fallback. The allowlist is a BARE name (the
         // engine appends .sh under SOAR_SCRIPTS_DIR), so strip any directory and extension
         // the editor's path-style value may carry before validating.
-        const scriptName = String(config.scriptName || config.target || "")
+        // Read from the AUTHORED config: a step written as scriptName
+        // "{{triggerData.category}}" let log data choose which allow-listed
+        // script runs.
+        const authoredCfg = (step.actionConfig || {}) as Record<string, any>;
+        const authoredName = String(authoredCfg.scriptName || authoredCfg.target || "");
+        if (authoredName.includes("{{")) throw new Error("run_script scriptName must be a literal, not a template");
+        const scriptName = authoredName
           .replace(/^.*[\\/]/, "")   // drop any directory prefix
           .replace(/\.[^.]+$/, "");  // drop a trailing extension (engine adds .sh)
         if (!/^[a-zA-Z0-9_\-]+$/.test(scriptName)) {
@@ -1219,7 +1260,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // rejects by design); an array still passes through untouched.
         const rawArgs = config.args;
         const args: string[] = Array.isArray(rawArgs)
-          ? rawArgs.map((a: any) => String(a))
+          ? rawArgs.map((a: any) => String(a)).filter((a: string) => !a.startsWith("{{"))
           : rawArgs && typeof rawArgs === "object"
             ? Object.entries(rawArgs)
                 .filter(([, v]) => v !== undefined && v !== null && !String(v).startsWith("{{"))
@@ -1627,7 +1668,9 @@ export async function executePlaybook(
       status: "waiting_approval",
       startedAt: new Date(),
       totalSteps: steps.length,
-      inputData: inputData || {},
+      // The approver signs off on THIS step set: the hash is recomputed at
+      // resume and a playbook edited between queue and approval is refused.
+      inputData: { ...(inputData || {}), _approval: { stepsHash: playbookStepsHash(steps) } },
       tenantId: playbook.tenantId,
     }).returning();
     slog.info(`Playbook "${playbook.name}" queued pending approval (trigger=${triggerSource})`);
@@ -1653,6 +1696,13 @@ export async function executePlaybook(
     // ('approved','running') + playbookId + tenantId keeps the engine fail-closed (an
     // arbitrary / not-yet-approved / other-tenant id updates zero rows → throw) while
     // still driving both real resume paths to running.
+    const approvedHash = (inputData as any)?._approval?.stepsHash;
+    if (typeof approvedHash === "string" && approvedHash !== playbookStepsHash(steps)) {
+      await db.update(soarPlaybookExecutions)
+        .set({ status: "failed", completedAt: new Date(), errorMessage: "playbook steps changed after approval — re-run and approve the current version" })
+        .where(and(eq(soarPlaybookExecutions.id, existingExecutionId), eq(soarPlaybookExecutions.tenantId, playbook.tenantId)));
+      throw new Error("Playbook steps changed after approval; execution refused");
+    }
     const [resumed] = await db.update(soarPlaybookExecutions)
       .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
       .where(and(
@@ -2365,7 +2415,7 @@ export async function checkPlaybookTriggers(
             const coolRes = await tx.execute(sql`
               SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id}
-                AND status IN ('running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
+                AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
             `);
             const lastExec = coolRes.rows?.[0]?.last_exec;
             if (lastExec && (Date.now() - new Date(lastExec as string).getTime()) < playbook.cooldownMinutes * 60_000) {

@@ -561,31 +561,30 @@ export function startEnrichmentWorker(): void {
       // expressions must appear in select list"), so this threw on EVERY 10s tick
       // and the .catch swallowed it → the background enrichment worker was
       // permanently inert. DISTINCT ON keeps the newest row per source_ip.
+      // Per (tenant, source_ip): the worker used to enrich with no tenant and
+      // cache under `global:`, which no request path ever read — the
+      // VirusTotal/AbuseIPDB quota was burned for results nobody could see.
       const rows = await db.execute(sql`
-        SELECT DISTINCT ON (source_ip) source_ip, timestamp
+        SELECT DISTINCT ON (tenant_id, source_ip) tenant_id, source_ip, timestamp
         FROM security_logs
         WHERE source_ip IS NOT NULL
           AND source_ip != ''
+          AND tenant_id IS NOT NULL
           AND timestamp >= ${recentCutoff}
-        ORDER BY source_ip, timestamp DESC
+        ORDER BY tenant_id, source_ip, timestamp DESC
         LIMIT 40
       `).then((r: any) => r.rows ?? r).catch(() => [] as any[]);
 
       if (!rows.length) return;
 
-      // Filter to those not in cache. The worker calls enrichIndicator(ip) with
-      // no tenant, which caches under `global:${ip}`, so the dedup lookup must
-      // use that same key — `cacheGet(ip)` never matched, re-enriching the same
-      // recent IPs every tick and burning VirusTotal/AbuseIPDB rate-limit quota.
-      const pending = (rows as Array<{ source_ip: string }>)
-        .map(r => r.source_ip)
-        .filter(ip => ip && !cacheGet(`global:${ip}`))
+      const pending = (rows as Array<{ tenant_id: string; source_ip: string }>)
+        .filter(r => r.source_ip && r.tenant_id && !cacheGet(`${r.tenant_id}:${r.source_ip}`))
         .slice(0, 20);
 
       if (pending.length === 0) return;
 
       // Enrich in parallel (semaphore controls concurrency)
-      await Promise.allSettled(pending.map(ip => enrichIndicator(ip)));
+      await Promise.allSettled(pending.map(r => enrichIndicator(r.source_ip, r.tenant_id)));
 
       if (pending.length > 0) {
         log.debug(`Enrichment worker processed ${pending.length} indicators`);

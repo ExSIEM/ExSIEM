@@ -68,7 +68,14 @@ export const HEC_PATH_PREFIXES = ["/services/collector", "/api/hec"];
  * so the later global parsers see the body as already handled and skip it —
  * nothing else in the app changes.
  */
-export const hecRawBody = express.raw({ type: () => true, limit: "20mb" });
+const hecRawCapture = express.raw({ type: () => true, limit: "20mb" });
+// Only POST carries a HEC body. The auth gate lets non-POST through (so the
+// health GET works), but the raw capture then buffered a 20 MB PUT/PATCH body
+// unauthenticated before it 404'd.
+export const hecRawBody = (req: Request, res: Response, next: NextFunction) => {
+  if (req.method !== "POST") return next();
+  return hecRawCapture(req, res, next);
+};
 
 /**
  * Normalize whatever survived the middleware chain into the raw request text.

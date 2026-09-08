@@ -5357,6 +5357,8 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
 
 // ── Seed function ─────────────────────────────────────────────────────────────
 
+export const CONTAINMENT_ACTIONS = new Set(["isolate_host", "block_ip", "disable_user", "run_script", "rate_limit"]);
+
 export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped: number }> {
   const { db } = await import("./db");
   const { createChildLogger } = await import("./logger");
@@ -5429,8 +5431,15 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
         for (const pb of OUT_OF_BOX_PLAYBOOKS) {
           const { steps, ...playbookData } = pb;
 
+          // A shipped playbook that isolates hosts, blocks IPs, disables users
+          // or runs scripts is seeded with the human gate ON: several packs are
+          // alert_based + requiresApproval:false with an isolate_host step whose
+          // target is the trigger log's hostname, so on a fresh install a
+          // spoofed `source` field isolated that host unattended.
+          const containment = steps.some((s: any) => CONTAINMENT_ACTIONS.has(String(s.actionType)));
           const [playbook] = await db.insert(soarPlaybooks).values({
             ...playbookData,
+            requiresApproval: containment ? true : (playbookData as any).requiresApproval,
             tenantId: tenant.id,
             isTemplate: true,
           }).returning();

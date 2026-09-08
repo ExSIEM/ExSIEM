@@ -811,7 +811,7 @@ export async function importSigmaRules(
   }
 
   // Pre-fetch existing sigmaIds in one query to avoid N+1 duplicate checks
-  const sigmaIds = sigmaRules.map(s => s.id).filter((id): id is string => !!id);
+  const sigmaIds = sigmaRules.map(s => s.id).filter((id): id is string => typeof id === "string" && id.length > 0);
   const existingSigmaIds = new Set<string>();
   if (sigmaIds.length > 0) {
     const existing = await db
@@ -822,7 +822,10 @@ export async function importSigmaRules(
           eq(correlationRules.tenantId, tenantId),
           // Drizzle's sql template doesn't serialize JS arrays as PG arrays —
           // build the array literal ourselves and cast.
-          sql`${correlationRules.ruleLogic}->>'sigmaId' = ANY(${'{' + sigmaIds.map(s => `"${s.replace(/"/g, '\\"')}"`).join(',') + '}'}::text[])`
+          // One malformed id (a backslash, a numeric YAML id) used to break the
+          // hand-built array literal and fail the whole pack; inArray binds each
+          // value separately.
+          inArray(sql`${correlationRules.ruleLogic}->>'sigmaId'`, sigmaIds)
         )
       );
     for (const row of existing) {

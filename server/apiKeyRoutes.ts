@@ -3,10 +3,10 @@ import { createChildLogger } from "./logger";
 const apiKeyLog = createChildLogger("apiKey");
 import { storage } from "./storage";
 import { createHash, randomBytes } from "crypto";
-import { requireAdmin, effectiveRoleFor } from "./rbac";
+import { requireAdmin, effectiveRoleFor, roleAtLeast } from "./rbac";
 import { db } from "./db";
 import { safeDate } from "./lib/dates";
-import { apiKeys } from "@shared/schema";
+import { apiKeys, users } from "@shared/schema";
 import { eq, and, desc } from "drizzle-orm";
 import { auditLog, SecurityEvents } from "./security";
 import {
@@ -86,6 +86,18 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     const [row] = await db.select().from(apiKeys).where(and(eq(apiKeys.id, id), eq(apiKeys.tenantId, tenantId)));
     if (!row) return null;
     if (!isAdminReq(req) && row.userId !== callerId(req)) return null; // not yours
+    // An admin manages the tenant's keys — but not a key that authenticates as
+    // someone who outranks them. Rotating a superadmin-owned key handed a
+    // tenant admin a fresh superadmin credential (rotate copies userId and
+    // issuedRole and returns the new secret). Same rule the password-reset
+    // route applies: the target's role must not exceed the caller's.
+    if (row.userId !== callerId(req)) {
+      const caller = effectiveRoleFor(req);
+      const [owner] = await db.select({ role: users.role }).from(users).where(eq(users.id, row.userId)).limit(1);
+      if (owner?.role && !roleAtLeast(caller, owner.role as any)) return null;
+      const issued = (row as any).issuedRole as string | null | undefined;
+      if (issued && !roleAtLeast(caller, issued as any)) return null;
+    }
     return row;
   }
 

@@ -299,7 +299,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 20. exQL in-memory filter must handle not_regex (fail closed) ─────────────
 {
   const exql = stripComments(read("server/exqlEngine.ts"));
-  ok(/case "not_regex":[\s\S]{0,220}!f\._userRegex\.test/.test(exql),
+  ok(/case "not_regex":[\s\S]{0,220}!regexTest\(f\._userRegex, rowStr\.slice\(0, 4096\)\)/.test(exql),
     "exqlEngine.ts: applyInMemoryFilter must implement not_regex (else exclusion silently voids)");
 }
 
@@ -425,7 +425,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // hostile listing cannot redirect the fetch at internal space either.
   ok(/async function fetchOne\(url: string[\s\S]{0,200}if \(!isAllowedFetchUrl\(url\)\)/.test(dch),
     "detectionContentHub.ts: every fetched URL must be SSRF-checked at POLL time, not only when the source was added (DNS can be repointed afterwards)");
-  ok(/return fetchOne\(source\.url, source\.apiKey\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey\)\)/.test(dch),
+  ok(/return fetchOne\(source\.url, source\.apiKey\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey, sourceOrigin\(source\.url\)\)\)/.test(dch) && /if \(trusted\.has\(origin\)\) headers\.Authorization/.test(dch),
     "detectionContentHub.ts: …including each file a directory listing names");
   ok(/if \(!isAllowedFetchUrl\(src\.url\)\)/.test(dch),
     "detectionContentHub.ts: …and rejected at write time too, so a bad URL fails where the operator can see it");
@@ -993,8 +993,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "licenseService.ts: the symmetric EXS1 HMAC scheme must stay removed (its verifying secret was also the signing secret)");
   ok(/if \(payload\.type !== "support"\)[\s\S]{0,120}valid: false, type: "none"/.test(ls),
     "licenseService.ts: a validly-signed key of any non-support type must report as no active grant, not as a tier");
-  ok(/if \(expiresAt && Date\.now\(\) > expiresAt\.getTime\(\)\)[\s\S]{0,120}valid: false/.test(ls),
-    "licenseService.ts: an expired support grant must be refused (a support grant always ends)");
+  ok(/if \(!expiresAt \|\| Date\.now\(\) > expiresAt\.getTime\(\)\)[\s\S]{0,120}valid: false/.test(ls),
+    "licenseService.ts: an expired OR expiry-less support grant must be refused (a support grant always ends; a null exp used to skip the check)");
   for (const tier of ["enterprise", "professional", "starter", "airgap"]) {
     ok(!new RegExp(`"${tier}"`).test(ls),
       `licenseService.ts: the removed "${tier}" tier must not come back (nothing ever enforced it)`);
@@ -2854,7 +2854,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // protecting the behaviour, it is holding a copy of the source, which is the
   // failure mode this file warns about elsewhere.
   ok(/config\.url \|\| config\.target/.test(se) &&
-     /config\.scriptName \|\| config\.target/.test(se),
+     /authoredCfg\.scriptName \|\| authoredCfg\.target/.test(se),
     "soarEngine.ts: api_call and run_script must fall back to config.target (the editor's field) so UI-authored steps run");
 }
 
@@ -4791,7 +4791,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (ORDER BY expr not in the select list) and the .catch swallowed it → the
   // background enrichment worker was permanently inert. DISTINCT ON is valid and
   // keeps the newest row per source_ip.
-  ok(/SELECT DISTINCT ON \(source_ip\) source_ip, timestamp[\s\S]{0,400}ORDER BY source_ip, timestamp DESC/.test(ie),
+  ok(/SELECT DISTINCT ON \(tenant_id, source_ip\) tenant_id, source_ip, timestamp[\s\S]{0,400}ORDER BY tenant_id, source_ip, timestamp DESC/.test(ie),
     "iocEnrichmentService.ts: recent-source-ip scan must use DISTINCT ON (source_ip) with a matching ORDER BY prefix (a plain SELECT DISTINCT + ORDER BY timestamp is invalid Postgres 42P10)");
 }
 

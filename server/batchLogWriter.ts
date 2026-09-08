@@ -33,9 +33,14 @@ import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy }
 import path from "path";
 
 /** Event timestamps before this (1990-01-01) are treated as a broken clock. */
-const MIN_PLAUSIBLE_EVENT_MS = Date.UTC(1990, 0, 1);
+export const MIN_PLAUSIBLE_EVENT_MS = Date.UTC(1990, 0, 1);
 /** ...and more than this far ahead of the writer's clock likewise. */
-const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+export const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+/** The plausibility clamp, exported for the paths that bypass normalize() (ingest queue mode). */
+export function clampEventTimestamp(d: Date, now = Date.now()): Date {
+  const ms = d.getTime();
+  return isNaN(ms) || ms < MIN_PLAUSIBLE_EVENT_MS || ms > now + MAX_FUTURE_SKEW_MS ? new Date(now) : d;
+}
 
 // ── Durable ingest spool (zero-drop) ─────────────────────────────────────────
 // When a lane is saturated or a flush fails, valid logs are spilled to a durable

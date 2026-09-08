@@ -270,7 +270,27 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
         method: "GET", redirect: "follow", signal: AbortSignal.timeout(120_000),
       });
       if (!resp.ok) throw new Error(`MaxMind download failed: HTTP ${resp.status}`);
-      zipBuf = Buffer.from(await resp.arrayBuffer());
+      // Redirects are followed (MaxMind serves from S3), but only to MaxMind /
+      // its S3 origin; and the body is read under the byte budget instead of
+      // being buffered whole before the size check.
+      const finalHost = (() => { try { return new URL(resp.url || "").hostname; } catch { return ""; } })();
+      if (finalHost && !/(^|\.)maxmind\.com$|(^|\.)amazonaws\.com$/i.test(finalHost)) {
+        throw new Error(`MaxMind download redirected to an unexpected host: ${finalHost}`);
+      }
+      const declared = Number(resp.headers.get("content-length") ?? "0");
+      if (declared > MAX_ZIP_ARCHIVE_BYTES) throw new Error(`GeoIP archive declares ${declared} bytes — exceeds the ${MAX_ZIP_ARCHIVE_BYTES} cap`);
+      const chunks: Buffer[] = [];
+      let got = 0;
+      const reader = resp.body?.getReader();
+      if (!reader) throw new Error("MaxMind download returned no body");
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.byteLength;
+        if (got > MAX_ZIP_ARCHIVE_BYTES) { await reader.cancel().catch(() => {}); throw new Error(`GeoIP archive exceeds the ${MAX_ZIP_ARCHIVE_BYTES} cap (refused mid-download)`); }
+        chunks.push(Buffer.from(value));
+      }
+      zipBuf = Buffer.concat(chunks, got);
     }
 
     const count = await loadZip(zipBuf, cfg.editionId);
@@ -346,8 +366,13 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
   const client = await pool.connect();
   let total = 0;
   try {
+    // Load into a shadow table and swap in one short transaction: TRUNCATE
+    // held ACCESS EXCLUSIVE on geoip_networks for the whole multi-minute load,
+    // and every lookup() (reputation + alert enrichment) blocked on it while
+    // holding a pool connection.
+    await client.query("DROP TABLE IF EXISTS geoip_networks_new");
+    await client.query("CREATE TABLE geoip_networks_new (LIKE geoip_networks INCLUDING ALL)");
     await client.query("BEGIN");
-    await client.query("TRUNCATE geoip_networks");
     for (const blk of blockEntries) {
       const b = csvRows(readZipEntry(blk));
       const bNet = colIndex(b.header, "network");
@@ -370,7 +395,7 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
           params.push(row[0], row[1], row[2], row[3], row[4], row[5], row[6]);
         }
         await client.query(
-          `INSERT INTO geoip_networks (network, country_code, country_name, city, latitude, longitude, accuracy_radius) VALUES ${vals.join(",")}`,
+          `INSERT INTO geoip_networks_new (network, country_code, country_name, city, latitude, longitude, accuracy_radius) VALUES ${vals.join(",")}`,
           params,
         );
         total += batch.length;
@@ -402,8 +427,15 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
       await flush();
     }
     await client.query("COMMIT");
+    await client.query("BEGIN");
+    await client.query("DROP TABLE IF EXISTS geoip_networks_old");
+    await client.query("ALTER TABLE geoip_networks RENAME TO geoip_networks_old");
+    await client.query("ALTER TABLE geoip_networks_new RENAME TO geoip_networks");
+    await client.query("COMMIT");
+    await client.query("DROP TABLE IF EXISTS geoip_networks_old").catch(() => {});
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
+    await client.query("DROP TABLE IF EXISTS geoip_networks_new").catch(() => {});
     throw err;
   } finally {
     client.release();

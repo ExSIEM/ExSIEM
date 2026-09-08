@@ -13,6 +13,13 @@ export const CUSTOM_CSS_MAX_BYTES = 65536;
 
 const FORBIDDEN = [
   { re: /url\s*\(/i, why: "url() is not allowed (external resource loads / attribute exfiltration)" },
+  // image-set() and src() take bare string URLs, and @font-face carries a src —
+  // the same attribute-selector exfiltration url() enables, and img-src https:
+  // in the CSP lets the fetch through.
+  { re: /(?:-webkit-)?image-set\s*\(/i, why: "image-set() is not allowed (external resource loads / attribute exfiltration)" },
+  { re: /\bsrc\s*\(/i, why: "src() is not allowed" },
+  { re: /@font-face\b/i, why: "@font-face is not allowed" },
+  { re: /https?:\/\//i, why: "external URLs are not allowed in branding CSS" },
   { re: /@import\b/i, why: "@import is not allowed" },
   { re: /expression\s*\(/i, why: "expression() is not allowed" },
   { re: /-moz-binding\b/i, why: "-moz-binding is not allowed" },

@@ -12,7 +12,7 @@ import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { wsManager } from "./websocket";
 import multer from "multer";
-import { ObjectStorageService, parseObjectPath, objectStorageClient } from "./objectStorage";
+import { ObjectStorageService, parseObjectPath, objectStorageClient, pipeObjectToResponse } from "./objectStorage";
 import { requireAnalyst, requireAdmin } from "./rbac";
 import { escapeLike } from "./storage";
 
@@ -517,6 +517,10 @@ export function registerCaseRoutes(app: any) {
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_status ON cases(status)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_priority ON cases(priority)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_assigned_to ON cases(assigned_to)`);
+      // The SLA sweeper, the stats tile and the ?sla=breached filter all share
+      // one predicate; without this partial index it was a sequential scan of
+      // every case, once a minute, on the leader.
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_sla_open ON cases(sla_deadline) WHERE sla_breached = false AND status NOT IN ('resolved', 'closed')`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_activities_case ON case_activities(case_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_evidence_case ON case_evidence(case_id)`);
   }
@@ -1239,13 +1243,17 @@ export function registerCaseRoutes(app: any) {
         const evRows = (await tx.execute(sql`SELECT to_jsonb(e) AS j FROM case_evidence e WHERE e.case_id = ${id} AND e.tenant_id = ${tenantId}`)).rows?.map((r: any) => r.j) ?? [];
         const acRows = (await tx.execute(sql`SELECT to_jsonb(a) AS j FROM case_activities a WHERE a.case_id = ${id} AND a.tenant_id = ${tenantId}`)).rows?.map((r: any) => r.j) ?? [];
         const atRows = (await tx.execute(sql`SELECT to_jsonb(t) AS j FROM case_attachments t WHERE t.case_id = ${id} AND t.tenant_id = ${tenantId}`)).rows?.map((r: any) => r.j) ?? [];
+        // case_info_requests cascades on the case delete and was not in the
+        // snapshot, so a restore silently lost the requests-for-information —
+        // the single fact an outside-the-SOC disposition turns on.
+        const irRows = (await tx.execute(sql`SELECT to_jsonb(r) AS j FROM case_info_requests r WHERE r.case_id = ${id} AND r.tenant_id = ${tenantId}`)).rows?.map((r: any) => r.j) ?? [];
         await tx.insert(caseDeletions).values({
           caseId: id,
           tenantId: caseJson.tenant_id ?? tenantId ?? null,
           deletedBy,
           // Attachment METADATA is snapshotted; the stored objects stay in
           // place, so a restore rehydrates working downloads.
-          snapshot: { case: caseJson, evidence: evRows, activities: acRows, attachments: atRows },
+          snapshot: { case: caseJson, evidence: evRows, activities: acRows, attachments: atRows, infoRequests: irRows },
         } as any);
         await tx.delete(caseAttachments).where(and(eq(caseAttachments.caseId, id), eq(caseAttachments.tenantId, tenantId)));
         await tx.delete(caseEvidence).where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, tenantId)));
@@ -1309,6 +1317,9 @@ export function registerCaseRoutes(app: any) {
         }
         for (const t of (snap.attachments ?? [])) {
           await tx.execute(sql`INSERT INTO case_attachments SELECT * FROM jsonb_populate_record(NULL::case_attachments, ${JSON.stringify(t)}::jsonb) ON CONFLICT (id) DO NOTHING`);
+        }
+        for (const r of (snap.infoRequests ?? [])) {
+          await tx.execute(sql`INSERT INTO case_info_requests SELECT * FROM jsonb_populate_record(NULL::case_info_requests, ${JSON.stringify(r)}::jsonb) ON CONFLICT (id) DO NOTHING`);
         }
         await tx.delete(caseDeletions).where(eq(caseDeletions.id, (archived as any).id));
         return true;
@@ -1686,11 +1697,25 @@ export function registerCaseRoutes(app: any) {
       return res.status(status).json({ error: err?.message || "Upload rejected" });
     });
 
-  app.post("/api/cases/:id/attachments", apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseAttachmentSingle, async (req: any, res: any) => {
+  // Ownership is checked BEFORE multer buffers the 25 MB body: a user in
+  // tenant A could otherwise push 25 MB per request at any case id in tenant
+  // B and be rejected only after the heap allocation.
+  const caseOwnershipGate = async (req: any, res: any, next: any) => {
+    try {
+      const c = await getCaseWithAccessCheck(req, res, req.params.id);
+      if (!c) return;
+      req.__case = c;
+      next();
+    } catch (error: any) {
+      caseLog.error(`attachment ownership check failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to upload attachment" });
+    }
+  };
+  app.post("/api/cases/:id/attachments", apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseOwnershipGate, caseAttachmentSingle, async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
-      const c = await getCaseWithAccessCheck(req, res, id);
+      const c = req.__case ?? await getCaseWithAccessCheck(req, res, id);
       if (!c) return;
       const tenantId = c.tenantId;
       if (!req.file) return res.status(400).json({ error: "No file uploaded" });
@@ -1794,10 +1819,9 @@ export function registerCaseRoutes(app: any) {
       res.set({
         "Content-Type": attachment.mimeType ?? "application/octet-stream",
         "Content-Disposition": `attachment; filename="${(attachment.originalName || "download").replace(/["\r\n\\]/g, "_")}"`,
-        "Content-Length": attachment.fileSize,
         "X-Content-Type-Options": "nosniff",
       });
-      file.createReadStream().pipe(res);
+      await pipeObjectToResponse(file, res, caseLog);
     } catch (error: any) {
       caseLog.error(`GET attachment download failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to download attachment" });

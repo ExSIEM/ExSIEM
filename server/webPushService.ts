@@ -71,9 +71,17 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
 
   let subscriptions: StoredSubscription[] = [];
   try {
+    // A subscription outlived the user's access: deactivated/deleted users and
+    // MSSP analysts whose grant on this tenant was revoked kept receiving the
+    // tenant's offense titles. Deliver only to active users who still belong
+    // to the tenant, hold a grant on it, or are superadmins.
     const rows = await db.execute(sql`
-      SELECT endpoint, p256dh, auth FROM push_subscriptions
-      WHERE tenant_id = ${tenantId}
+      SELECT ps.endpoint, ps.p256dh, ps.auth FROM push_subscriptions ps
+      JOIN users u ON u.id = ps.user_id
+      WHERE ps.tenant_id = ${tenantId}
+        AND u.is_active IS NOT FALSE
+        AND (u.tenant_id = ps.tenant_id OR u.role = 'superadmin'
+             OR EXISTS (SELECT 1 FROM user_tenant_grants g WHERE g.user_id = u.id AND g.tenant_id = ps.tenant_id))
     `);
     subscriptions = rows.rows as StoredSubscription[];
   } catch (err: any) {
@@ -95,8 +103,10 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
   const stale: string[] = [];
   let sent = 0, failed = 0;
 
-  await Promise.allSettled(
-    subscriptions.map(async (sub) => {
+  // Bounded concurrency: every subscription is one DNS resolve + one HTTPS
+  // POST, and Promise.allSettled over the whole set opened them all at once.
+  const PUSH_CONCURRENCY = 20;
+  const sendOne = async (sub: StoredSubscription) => {
       try {
         // The stored endpoint is a tenant-user-supplied URL that this server POSTs
         // to. The subscribe-time isPublicFetchUrlSafe check is a pre-flight resolve,
@@ -124,8 +134,10 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
           pushLog.warn(`Push send failed for ${sub.endpoint.slice(0, 40)}: ${err?.message ?? String(err)}`);
         }
       }
-    })
-  );
+  };
+  for (let i = 0; i < subscriptions.length; i += PUSH_CONCURRENCY) {
+    await Promise.allSettled(subscriptions.slice(i, i + PUSH_CONCURRENCY).map(sendOne));
+  }
 
   if (stale.length > 0) {
     try {

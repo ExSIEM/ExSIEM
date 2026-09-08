@@ -55,7 +55,7 @@ async function main() {
   res = fakeRes();
   hstsMiddleware({ secure: true } as any, res, () => {});
   ok(res.getHeader("strict-transport-security") === HSTS_VALUE, `TLS: header set to "${HSTS_VALUE}"`);
-  ok(/max-age=31536000; includeSubDomains; preload/.test(HSTS_VALUE), "the value is unchanged from what production always sent (1 year, subdomains, preload)");
+  ok(/^max-age=31536000; includeSubDomains$/.test(HSTS_VALUE), "the value is 1 year + subdomains; preload is NOT implied (it is consent to permanent list inclusion for the whole domain — HSTS_PRELOAD=true opts in)");
 
   console.log("\n=== the probe-route middleware (securityHardening.securityHeaders) ===");
   const { securityHeaders } = await import("../server/securityHardening");

@@ -31,7 +31,7 @@ const statusUpdateSchema = z.object({
 });
 
 const deviceRegisterSchema = z.object({
-  deviceToken: z.string().min(1),
+  deviceToken: z.string().min(1).max(4096),
   platform: z.enum(['ios', 'android']),
   appVersion: z.string().optional(),
 });
@@ -535,6 +535,9 @@ router.post('/device-register', isAuthenticated, async (req: Request, res: Respo
       message: 'Device registered for push notifications',
     });
   } catch (error: any) {
+    if (error?.code === "DEVICE_TOKEN_CONFLICT") {
+      return res.status(409).json({ error: 'Device token is registered to another user' });
+    }
     mobileLog.error(`Mobile POST /device-register error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to register device' });
   }

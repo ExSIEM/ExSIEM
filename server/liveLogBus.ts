@@ -50,6 +50,15 @@ const tenantEmitters = new Map<string, EventEmitter>();
 // heartbeat (websocket.ts revalidateSession); this is the SSE analog so the two
 // channels enforce session revocation identically. Bounds stale exposure to one
 // heartbeat interval.
+/** Same shape the WS layer uses (websocket.ts sessionUserId); duplicated to avoid an import cycle. */
+export function sessionUserId(data: any): string | undefined {
+  return data?.user?.id
+    || data?.passport?.user?.id
+    || data?.passport?.user?.claims?.sub
+    || data?.nativeUserId
+    || undefined;
+}
+
 export interface SseAuth {
   sessionId?: string;
   userId?: string;
@@ -100,7 +109,10 @@ export function withSseSessionCheck(auth: SseAuth | undefined, onValid: () => vo
   if (!store || !sid || typeof store.get !== "function") { onValid(); return; }
   store.get(sid, (err: any, sess: any) => {
     if (err) { onValid(); return; }                       // transient blip → keep open
-    const uid = sess && (sess.user?.id || sess.nativeUserId);
+    // Passport serialises SSO logins as session.passport.user; nothing writes
+    // session.user, so the old (user?.id || nativeUserId) read was undefined
+    // for every OIDC/SAML user and their live tail died on the first heartbeat.
+    const uid = sess && sessionUserId(sess);
     if (!sess || !uid || (auth!.userId && uid !== auth!.userId)) { onInvalid(); return; }
     // Session still authenticates the same user. Defense-in-depth: re-derive the
     // user's CURRENT active-status + tenant from the DB when the caller wired it in,
@@ -125,6 +137,10 @@ export function withSseSessionCheck(auth: SseAuth | undefined, onValid: () => vo
 // process). Reject past the cap.
 const MAX_SSE_PER_TENANT = parseInt(process.env.MAX_SSE_PER_TENANT ?? "50", 10);
 const sseCountByTenant = new Map<string, number>();
+// …and per user: the tenant cap alone let one analyst with 50 open
+// EventSources lock every tenant-mate out of the live tail.
+export const MAX_SSE_PER_USER = parseInt(process.env.MAX_SSE_PER_USER ?? "5", 10);
+const sseCountByUser = new Map<string, number>();
 
 function getEmitter(tenantId: string): EventEmitter {
   let emitter = tenantEmitters.get(tenantId);
@@ -328,6 +344,15 @@ export function subscribeLiveLogs(
     try { res.status(429).json({ error: "too_many_live_streams", message: `Max ${MAX_SSE_PER_TENANT} concurrent live-log streams per tenant.` }); } catch { /* headers may be sent */ }
     return () => {}; // no-op teardown
   }
+  const sseUser = auth?.userId;
+  if (sseUser) {
+    const perUser = sseCountByUser.get(sseUser) ?? 0;
+    if (perUser >= MAX_SSE_PER_USER) {
+      try { res.status(429).json({ error: "too_many_live_streams", message: `Max ${MAX_SSE_PER_USER} concurrent live-log streams per user.` }); } catch { /* headers may be sent */ }
+      return () => {};
+    }
+    sseCountByUser.set(sseUser, perUser + 1);
+  }
   sseCountByTenant.set(tenantId, current + 1);
 
   const emitter = getEmitter(tenantId);
@@ -419,6 +444,10 @@ export function subscribeLiveLogs(
     // Release this connection's slot in the per-tenant cap.
     const c = (sseCountByTenant.get(tenantId) ?? 1) - 1;
     if (c <= 0) sseCountByTenant.delete(tenantId); else sseCountByTenant.set(tenantId, c);
+    if (sseUser) {
+      const u = (sseCountByUser.get(sseUser) ?? 1) - 1;
+      if (u <= 0) sseCountByUser.delete(sseUser); else sseCountByUser.set(sseUser, u);
+    }
     clearInterval(heartbeat);
     emitter.off("log", handler);
     const remaining = emitter.listenerCount("log");

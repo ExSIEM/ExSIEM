@@ -1,3 +1,4 @@
+import { isIP } from "net";
 /**
  * EDR & Identity Response Actions — containment WRITE-BACK.
  *
@@ -225,12 +226,34 @@ async function oktaSuspendUser(c: EdrCollector, login: string, unsuspend: boolea
  *
  * `target` is a hostname or IP for host actions, a UPN/login for user actions.
  */
+/**
+ * A host target reaches vendor query languages by string splice (Defender
+ * OData `computerDnsName eq '<host>'`, CrowdStrike FQL `hostname:'<host>'`)
+ * and comes from the trigger log's `source` field on the auto path. Anything
+ * that is not an IP address or an RFC-1123 hostname is refused BEFORE a filter
+ * is built: `x' or id ne '` matched every machine and `*` every device, and
+ * the first result got contained.
+ */
+const RFC1123_HOST = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+export function isValidHostTarget(host: string): boolean {
+  if (typeof host !== "string" || host.length === 0 || host.length > 253) return false;
+  if (isIP(host)) return true;
+  return RFC1123_HOST.test(host);
+}
+const USER_TARGET = /^[A-Za-z0-9._@+\-\\]{1,256}$/;
+export function isValidUserTarget(user: string): boolean {
+  return typeof user === "string" && USER_TARGET.test(user);
+}
+
 export async function dispatchEdrResponse(
   tenantId: string,
   action: ContainmentAction,
   target: string,
 ): Promise<EdrResponseResult> {
   const isUser = action === "disable_user" || action === "unblock_user";
+  if (isUser ? !isValidUserTarget(target) : !isValidHostTarget(target)) {
+    return { effected: false, method: "edr", detail: `refused: '${String(target).slice(0, 80)}' is not a valid ${isUser ? "user principal" : "hostname or IP address"}` };
+  }
   const wanted = isUser ? USER_EFFECTORS : HOST_EFFECTORS;
   let collectors: EdrCollector[];
   try {

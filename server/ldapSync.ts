@@ -141,22 +141,32 @@ export async function testLdapConnection(config: LdapConfig): Promise<{ success:
 
 export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: number; created: number; updated: number; errors: string[] }> {
   const result = { synced: 0, created: 0, updated: 0, errors: [] as string[] };
+  // Same target policy as the test route: sync used to connect (and simple-bind,
+  // password on the wire when useSsl is off) to any host:port, and returned the
+  // raw ECONNREFUSED/ETIMEDOUT text — an authenticated internal port scanner.
+  const port = Number(config.port) || 389;
+  if (!(await ldapTargetAllowed(String(config.host ?? ""), port))) {
+    result.errors.push("LDAP host must be a public, resolvable hostname or address (private, loopback and metadata targets are refused)");
+    return result;
+  }
 
   return new Promise((resolve) => {
     const client = ldap.createClient({
-      url: `${config.useSsl ? "ldaps" : "ldap"}://${config.host}:${config.port}`,
+      url: `${config.useSsl ? "ldaps" : "ldap"}://${config.host}:${port}`,
       timeout: 10000,
       connectTimeout: 10000,
     });
 
     client.on("error", (err) => {
-      result.errors.push(err.message);
+      log.warn(`LDAP sync connection error for ${config.host}:${port}: ${err?.message ?? String(err)}`);
+      result.errors.push("Could not connect to the LDAP server");
       resolve(result);
     });
 
     client.bind(config.bindDn, config.bindPassword, async (err) => {
       if (err) {
-        result.errors.push(`Bind: ${err.message}`);
+        log.warn(`LDAP sync bind failed for ${config.host}:${port}: ${err?.message ?? String(err)}`);
+        result.errors.push("Bind failed — check the bind DN and password");
         client.destroy();
         resolve(result);
         return;
@@ -183,7 +193,8 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
         { filter: config.userFilter, scope: "sub", attributes: attrs },
         async (err2, res) => {
           if (err2) {
-            result.errors.push(`Search: ${err2.message}`);
+            log.warn(`LDAP sync search failed for ${config.host}:${port}: ${err2?.message ?? String(err2)}`);
+            result.errors.push("Search failed — check the base DN and filter");
             client.destroy();
             resolve(result);
             return;
@@ -273,16 +284,21 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
             // Batch insert new users
             if (toInsert.length > 0) {
               try {
-                await db.insert(users).values(toInsert.map((p) => ({
+                const insertedRows = db.insert(users).values(toInsert.map((p) => ({
                   id: randomUUID(),
                   email: p.email,
                   firstName: p.firstName,
                   lastName: p.lastName,
                   role: p.role,
                   tenantId: config.tenantId,
-                }))).onConflictDoNothing();
-                result.created += toInsert.length;
-                result.synced += toInsert.length;
+                })))
+                  .onConflictDoNothing()
+                  .returning({ id: users.id });
+                // A directory email that already exists in ANOTHER tenant is
+                // skipped by the conflict clause; count the rows that landed.
+                const inserted = (await insertedRows).length;
+                result.created += inserted;
+                result.synced += inserted;
               } catch (e: any) {
                 result.errors.push(`Batch insert error: ${e.message}`);
               }

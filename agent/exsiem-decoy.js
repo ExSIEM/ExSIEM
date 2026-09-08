@@ -246,7 +246,10 @@ function createDecoy(options = {}) {
     try {
       if (!fsimpl.existsSync(filePath)) {
         fsimpl.mkdirSync(path.dirname(filePath), { recursive: true });
-        fsimpl.writeFileSync(filePath, canaryContent(filePath), { mode: 0o644 });
+        // "wx" (O_EXCL): existsSync is false for a DANGLING symlink, and a plain
+        // write then created the symlink's TARGET as root — a local user who
+        // owned the bait directory could point it at /etc/sudoers.d/x.
+        fsimpl.writeFileSync(filePath, canaryContent(filePath), { mode: 0o644, flag: "wx" });
       }
     } catch (e) {
       log(`could not plant canary ${filePath}: ${e && e.message ? e.message : String(e)}`);

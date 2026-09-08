@@ -104,7 +104,7 @@ export const OUT_OF_BOX_AGENT_RULES: OutOfBoxAgentRule[] = [
     "oob-shadowcopy-create",
     "Volume shadow copy creation for credential access",
     "high", "process", "T1003.003",
-    { any: [{ field: "cmd", regex: "(vssadmin.*create.*shadow|wmic.*shadowcopy.*create)", nocase: true }] },
+    { any: [{ field: "cmd", regex: "(vssadmin[^\\n]{0,128}create[^\\n]{0,128}shadow|wmic[^\\n]{0,128}shadowcopy[^\\n]{0,128}create)", nocase: true }] },
   ),
   rule(
     "oob-etc-shadow-read",
@@ -158,7 +158,7 @@ export const OUT_OF_BOX_AGENT_RULES: OutOfBoxAgentRule[] = [
     "oob-sudoers-nopasswd",
     "Passwordless sudo rule added to sudoers",
     "critical", "process", "T1548.003",
-    { any: [{ field: "cmd", regex: "echo.*NOPASSWD.*>>.*sudoers", nocase: true }] },
+    { any: [{ field: "cmd", regex: "echo[^\\n]{0,128}NOPASSWD[^\\n]{0,128}>>[^\\n]{0,128}sudoers", nocase: true }] },
   ),
   rule(
     "oob-setuid-bit-set",

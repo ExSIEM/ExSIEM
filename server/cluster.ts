@@ -816,7 +816,7 @@ function setupPrimaryMetrics(): void {
     // revoked analyst still read the customer's tenant on every other worker —
     // and with N workers, landing on a stale one is the common case. Fan it out so
     // "revoked" means revoked fleet-wide, not eventually.
-    if (msg?.type === "TENANT_GRANTS_INVALIDATE") {
+    if (msg?.type === "TENANT_GRANTS_INVALIDATE" || msg?.type === "SESSION_POLICY_INVALIDATE") {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {

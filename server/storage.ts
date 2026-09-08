@@ -183,7 +183,7 @@ import { db, pool, copyPool, isConnectionError } from "./db";
 // engines can never resolve a tenant to different policy rows.
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { IPV4_SEARCH_RE } from "./lib/searchTerms";
-import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
+import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray, getTableColumns } from "drizzle-orm";
 
 /**
  * How many AI models one getAiModels call will return.
@@ -1747,6 +1747,14 @@ export class DatabaseStorage implements IStorage {
     const [existing] = await db.select().from(mobileDevices)
       .where(eq(mobileDevices.deviceToken, device.deviceToken)).limit(1);
     if (existing) {
+      // A token that already belongs to a DIFFERENT user is not re-pointed by
+      // whoever submits it: the caller gets a conflict instead of silently
+      // taking over another account's device row.
+      if (existing.userId && device.userId && existing.userId !== device.userId) {
+        const err: any = new Error("Device token is registered to another user");
+        err.code = "DEVICE_TOKEN_CONFLICT";
+        throw err;
+      }
       const [updated] = await db.update(mobileDevices)
         .set({
           userId: device.userId,
@@ -5114,6 +5122,12 @@ export class DatabaseStorage implements IStorage {
 
 
   async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string, limit = 500): Promise<SoarPlaybookExecution[]> {
+    // The LIST omits the two JSONB blobs (executionLog, outputData — up to ~2 MB
+    // each): 500 full rows per list call was tens of MB per page load. The
+    // single-execution route still returns everything.
+    const cols = Object.fromEntries(
+      Object.entries(getTableColumns(soarPlaybookExecutions)).filter(([k]) => k !== "executionLog" && k !== "outputData"),
+    ) as any;
     if (playbookId) {
       // ALWAYS AND the tenant filter when supplied — a user-controlled playbookId
       // must not read another tenant's executions (inputData/outputData/executionLog
@@ -5121,12 +5135,12 @@ export class DatabaseStorage implements IStorage {
       const cond = tenantId
         ? and(eq(soarPlaybookExecutions.playbookId, playbookId), eq(soarPlaybookExecutions.tenantId, tenantId))
         : eq(soarPlaybookExecutions.playbookId, playbookId);
-      return await db.select().from(soarPlaybookExecutions).where(cond).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+      return await db.select(cols).from(soarPlaybookExecutions).where(cond).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit) as any;
     }
     if (tenantId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+      return await db.select(cols).from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit) as any;
     }
-    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+    return await db.select(cols).from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit) as any;
   }
 
 

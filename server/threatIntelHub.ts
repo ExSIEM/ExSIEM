@@ -130,9 +130,10 @@ function parseSTIXBundle(bundle: any, feedName: string): NormalizedIOC[] {
   for (const obj of objects) {
     if (obj.type === "indicator" && obj.pattern) {
       // Parse STIX pattern: [ipv4-addr:value = '1.2.3.4']
-      const patternMatch = obj.pattern.match(/\[.*:value\s*=\s*'([^']+)'/);
+      const patternMatch = (typeof obj.pattern === "string" ? obj.pattern.slice(0, 4096) : "").match(/\[[^\]]*:value\s*=\s*'([^']+)'/);
       if (patternMatch) {
         const value = patternMatch[1];
+        if (typeof value !== "string") continue;
         const type = detectIOCType(value);
         if (type) {
           iocs.push({
@@ -318,6 +319,7 @@ function parseOTXPulse(pulse: any, feedName: string): NormalizedIOC[] {
   const indicators = pulse.indicators || [];
 
   for (const ind of indicators) {
+    if (typeof ind?.indicator !== "string") continue;
     const type = detectIOCType(ind.indicator);
     if (type) {
       iocs.push({
@@ -377,7 +379,20 @@ export function feedAuthHeaders(type: ThreatFeed["type"], apiKey?: string): Reco
  * re-applied HERE, not just at registration: a row can predate the guard, and the
  * URL is polled on a schedule long after it was accepted.
  */
+// Within one cycle the same public catalogue feed is polled once per tenant;
+// the body is byte-identical, so it is downloaded once and reused (memo keyed
+// by url + credential, cleared at cycle boundaries).
+const feedBodyMemo = new Map<string, Promise<string>>();
 export async function fetchFeedBody(feed: ThreatFeed): Promise<string> {
+  const memoKey = `${feed.url}\u0000${feed.apiKey ?? ""}`;
+  const memo = feedBodyMemo.get(memoKey);
+  if (memo) return memo;
+  const p = fetchFeedBodyUncached(feed);
+  feedBodyMemo.set(memoKey, p);
+  p.catch(() => feedBodyMemo.delete(memoKey));
+  return p;
+}
+async function fetchFeedBodyUncached(feed: ThreatFeed): Promise<string> {
   if (!isAllowedFetchUrl(feed.url)) {
     throw new Error("Feed URL is not allowed (must be a public HTTP/HTTPS URL)");
   }
@@ -1067,10 +1082,16 @@ export async function pollFeed(feed: ThreatFeed, tenantId: string, deps: PollFee
 
 let cycleTimer: NodeJS.Timeout | null = null;
 
+let _cycleRunning = false;
 export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ feeds: number; totalIngested: number; totalMatched: number }> {
   let totalIngested = 0;
   let totalMatched = 0;
   let feedsPolled = 0;
+  // A multi-tenant estate routinely outran the 30-minute interval; the next
+  // tick then fetched the same feeds again and the alert dedup raced.
+  if (_cycleRunning) { log.warn("Threat intel cycle skipped — previous cycle still running"); return { feeds: 0, totalIngested: 0, totalMatched: 0 }; }
+  _cycleRunning = true;
+  feedBodyMemo.clear();
 
   try {
     const tenantRows = tenantIdFilter
@@ -1114,6 +1135,8 @@ export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ fe
     log.error(`Threat intel cycle failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
   }
 
+  _cycleRunning = false;
+  feedBodyMemo.clear();
   if (feedsPolled > 0) {
     log.info("Threat intel cycle", { feeds: feedsPolled, ingested: totalIngested, matched: totalMatched });
   }

@@ -15,6 +15,8 @@
 
 import { createClient, type ClickHouseClient } from "@clickhouse/client";
 import { createChildLogger } from "./logger";
+/** The only columns countBy may group on — the targets of exqlEngine's AGG_FIELD_TO_CH_COL map. */
+const CH_GROUP_COLS = new Set(["action", "application", "category", "dest_ip", "hostname", "level", "port", "protocol", "source", "source_ip", "user"]);
 
 const chLog = createChildLogger("clickhouse");
 
@@ -795,7 +797,7 @@ class ClickHouseService {
   /** Per-group counts over the tier. `groupColumn` MUST be an allowlisted CH column. */
   async countBy(opts: CHCountOptions & { groupColumn: string; limit?: number }): Promise<Array<{ grp: string; cnt: number }>> {
     if (!this.client) throw new Error("ClickHouse not enabled");
-    if (!/^[a-z_]+$/.test(opts.groupColumn)) throw new Error(`bad group column: ${opts.groupColumn}`);
+    if (!CH_GROUP_COLS.has(opts.groupColumn)) throw new Error(`bad group column: ${opts.groupColumn}`);
     const { where, params } = this.buildCountWhere(opts);
     const lim = Math.min(Math.max(opts.limit ?? 1000, 1), 100_000);
     const r = await this.read({
@@ -1217,6 +1219,7 @@ class ClickHouseService {
     const parts = ((await r.json<any>()) as any[]).map((x) => String(x.partition));
     const moved: string[] = [];
     for (const p of parts) {
+      if (!/^\d{6}$/.test(p)) { chLog.warn(`skipping partition with unexpected name: ${p}`); continue; }
       try {
         await this.client.command({ query: `ALTER TABLE security_logs MOVE PARTITION '${p}' TO VOLUME '${_CH_S3_VOLUME}'` });
         moved.push(p);

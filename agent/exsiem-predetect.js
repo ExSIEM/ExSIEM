@@ -82,7 +82,11 @@ function isCatastrophicRegex(pattern) {
   const p = String(pattern);
   return /(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(p)
       || /[+*]\s*[+*]/.test(p)
-      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(p);
+      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(p)
+      // Polynomial degree >= 3 (.*a.*a.*b) and .*.* — no parens, no adjacent
+      // quantifiers, so the checks above passed them; threatscan/logpipe reject them.
+      || (p.match(/(\.\s*[*+]|\\[SDW]\s*[*+]|\[\^[^\]]*\]\s*[*+])/g) || []).length >= 3
+      || /\.[*+]\.[*+]/.test(p);
 }
 const DEFAULT_PER_EVAL_MS = 50;           // wall-clock budget per evaluated event
 const DEFAULT_MAX_WINDOW_ENTRIES = 4096;  // sliding-window timestamps kept per rule
@@ -175,13 +179,13 @@ const DEFAULT_PROCESS_RULES = [
   { id: "builtin-nc-exec", name: "Netcat -e shell", severity: "critical", target: "process", mitre: "T1059.004",
     match: { any: [{ field: "cmd", regex: "nc\\s+-e\\s+/bin", nocase: true }] } },
   { id: "builtin-python-socket", name: "Python inline socket exec", severity: "high", target: "process", mitre: "T1059.006",
-    match: { any: [{ field: "cmd", regex: "python.*-c.*import.*socket", nocase: true }] } },
+    match: { any: [{ field: "cmd", regex: "python[^\\n]{0,128}-c[^\\n]{0,128}import[^\\n]{0,128}socket", nocase: true }] } },
   { id: "builtin-tmp-exec", name: "Execution from /tmp", severity: "medium", target: "process", mitre: "T1059.004",
     match: { any: [{ field: "cmd", regex: "/tmp/[a-zA-Z0-9]{8,}\\s" }] } },
   { id: "builtin-mshta-http", name: "mshta remote execution", severity: "high", target: "process", mitre: "T1218.005",
     match: { any: [{ field: "cmd", regex: "mshta\\s+http", nocase: true }] } },
   { id: "builtin-regsvr32-squiblydoo", name: "regsvr32 Squiblydoo", severity: "high", target: "process", mitre: "T1218.010",
-    match: { any: [{ field: "cmd", regex: "regsvr32.*/s.*/u.*http", nocase: true }] } },
+    match: { any: [{ field: "cmd", regex: "regsvr32[^\\n]{0,128}/s[^\\n]{0,128}/u[^\\n]{0,128}http", nocase: true }] } },
 ];
 
 // ── Rule validation (exported for tests + server reuse) ───────────────────────

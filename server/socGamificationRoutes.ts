@@ -522,7 +522,12 @@ function rowToMetrics(row: any): AnalystMetrics {
  * fictional colleagues forever. It only ever matches the userId shape that
  * seeder generated (`demo_<name>_<tenantId>`), so operator data is untouched.
  */
+const demoPurgeDone = new Set<string>();
 async function purgeSeededDemoAnalysts(tenantId: string): Promise<void> {
+  // Once per tenant per process: this DELETE ran on every leaderboard and
+  // team-summary GET — a write plus a row-lock scan per dashboard poll.
+  if (demoPurgeDone.has(tenantId)) return;
+  demoPurgeDone.add(tenantId);
   try {
     const removed = await db
       .delete(socAnalystMetrics)

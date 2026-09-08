@@ -174,8 +174,12 @@ async function main(): Promise<void> {
   {
     ok(/const BODY_LIMIT_PREFIXES: Array<\[string\[\], string\]>/.test(indexSrc),
       "the body-size policy is keyed by the limit each protocol declares");
-    for (const p of ["/v1/logs", "/api/v1/logs", "/api/otlp"]) {
-      ok(new RegExp(`\\[\\["/v1/logs", "/api/v1/logs", "/api/otlp"\\], "16mb"\\]`).test(indexSrc),
+    // Every OTLP alias (logs, metrics AND traces) is in one prefix list that
+    // gets the 16mb parser — the global 1mb parser used to consume JSON on
+    // /v1/metrics and /v1/traces first.
+    ok(/\[OTLP_HTTP_PREFIXES, "16mb"\]/.test(indexSrc), "the OTLP prefix list is parsed at 16mb");
+    for (const p of ["/v1/logs", "/api/v1/logs", "/api/otlp", "/v1/metrics", "/v1/traces", "/api/v1/metrics", "/api/v1/traces"]) {
+      ok(new RegExp(`const OTLP_HTTP_PREFIXES = \\[[^\\]]*"${p.replace(/\//g, "\\/")}"`).test(indexSrc),
         `${p} is parsed at the 16mb its route declares`);
     }
     ok(/"\/api\/fluentbit"/.test(indexSrc),

@@ -304,6 +304,21 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // manage:config: a key that manages integrations has no business dumping the
   // database.
   { prefixes: ["/api/backups", "/api/exports"], scopes: ["export:data"] },
+  // Tenant security configuration. These were mapped for READ (read:config)
+  // but not for WRITE, so a POST fell to the coarse "any write-ish scope"
+  // floor (LAST in the list: a namespace an earlier rule maps more narrowly
+  // keeps that rule): an admin-owned key scoped write:logs could add an IP access rule
+  // that locks the tenant's users out, point LDAP sync at its own directory
+  // (rewriting user roles), inject branding CSS or rewrite the session policy.
+  { prefixes: ["/api/webhooks", "/api/notification-channels", "/api/ldap", "/api/auth/saml",
+               "/api/sso-configs", "/api/sso", "/api/sso-config", "/api/storage", "/api/siem/storage-backends",
+               "/api/retention-policies", "/api/ip-access-rules", "/api/system",
+               "/api/system-settings", "/api/system-security", "/api/system-status",
+               "/api/admin", "/api/license", "/api/branding", "/api/themes",
+               "/api/clickhouse", "/api/timescaledb", "/api/backup", "/api/maintenance-alerts",
+               "/api/enterprise/database", "/api/enterprise/queue", "/api/enterprise/cache",
+               "/api/enterprise/observability", "/api/ori", "/api/billing", "/api/security"],
+    scopes: ["manage:config"] },
 ];
 
 // AI sub-actions can hang off many namespaces (e.g. /api/alerts/:id/investigate).
