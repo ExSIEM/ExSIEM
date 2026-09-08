@@ -346,6 +346,74 @@ export function extractHashIocs(raw: string, max = 6): string[] | undefined {
   return out.length ? out : undefined;
 }
 
+/**
+ * XML character-reference decoding for the Windows/Sysmon EVTX XML renderings.
+ *
+ * Everything Windows writes into `<Data Name='…'>` is XML text content, so the
+ * five predefined entities and numeric references are what reach the wire. A
+ * command line is where this bites: `cmd /c "a" && b` is transmitted as
+ * `cmd /c &quot;a&quot; &amp;&amp; b`, and undecoded it reaches `message` —
+ * which 1412 of the 1440 shipped rule conditions read — still spelled that way.
+ * No rule written against a command line matches it.
+ *
+ * Decoding is done in ONE pass, which is not a micro-optimisation. Chained
+ * `.replace(/&amp;/g,"&").replace(/&lt;/g,"<")…` decodes its own output: a value
+ * whose real text is the literal `&lt;script&gt;` is escaped by a conforming
+ * producer as `&amp;lt;script&amp;gt;`, the first replace turns that into
+ * `&lt;script&gt;`, and the next turns it into `<script>` — text the source
+ * never contained, minted at parse time and stored as if the host had logged it.
+ * A single pass consumes each reference once and stops.
+ *
+ * Numeric references are bounded to a real Unicode scalar: Windows renders an
+ * embedded CRLF as `&#xD;&#xA;`, and a malformed or out-of-range reference is
+ * left as written rather than throwing out of String.fromCodePoint.
+ */
+const _XML_ENTITY = /&(?:amp|lt|gt|quot|apos|#(?:[Xx][0-9A-Fa-f]{1,6}|[0-9]{1,7}));/g;
+const _XML_NAMED: Record<string, string> = {
+  "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'",
+};
+export function decodeXmlEntities(v: string): string {
+  if (!v || v.indexOf("&") === -1) return v;
+  return v.replace(_XML_ENTITY, (m) => {
+    const named = _XML_NAMED[m];
+    if (named !== undefined) return named;
+    const digits = m.slice(2, -1);
+    const cp = /^[Xx]/.test(digits)
+      ? parseInt(digits.slice(1), 16)
+      : parseInt(digits, 10);
+    // Surrogate halves and out-of-range scalars are not decodable text.
+    if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return m;
+    return String.fromCodePoint(cp);
+  });
+}
+
+/**
+ * CEF extension-value unescaping.
+ *
+ * The CEF spec escapes `\` as `\\` and `=` as `\=` inside extension VALUES, for
+ * the same reason it escapes `|` in the header: `=` is the key/value separator,
+ * so a value that contains one has to hide it. `parseCEF` already unescaped the
+ * header — `unescapeHeader` is right there — and never unescaped the extension,
+ * so a spec-conforming emitter's values arrived doubled. Measured on the corpus:
+ * nine CEF records, `fields.filePath` = `C:\\Downloads\\setup.exe` and a
+ * Kaspersky `message` reading `path=C:\\temp\\svc.exe`. That string matches
+ * neither an analyst's eye nor a rule regex written against the real path, and
+ * it is not the path any other parser in the tree reports for the same file.
+ *
+ * `\n`, `\r` and `\t` are deliberately NOT decoded. They are legal CEF escapes,
+ * but a non-conforming emitter that ships single backslashes — which is most of
+ * them — writes Windows paths as `C:\new`, `C:\temp` and `C:\test`, and
+ * decoding those would invent a newline or a tab in the middle of a file path.
+ * `\\` and `\=` have no such collision: a single-backslash emitter never
+ * produces either, so this pass is a no-op on its records and correct on a
+ * conforming one. Single pass, so the `\` produced by `\\` is not reconsidered
+ * as the start of the next escape (`C:\\new` is a path, not a newline).
+ */
+export function unescapeCefValue(v: string): string {
+  if (!v || v.indexOf("\\") === -1) return v;
+  return v.replace(/\\([\\=])/g, "$1");
+}
+
 
 /**
  * Message body for the ~1,100 template-generated vendor syslog parsers.

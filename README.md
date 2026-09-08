@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1258.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1259.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,17 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1258.0)** — **Microsoft Defender was invisible.** Its `Trojan:Win32/Wacatac.B!ml` threat-naming convention matched no rule anywhere in the library, so the most widely deployed endpoint AV on earth could quarantine a trojan and the SIEM said nothing — confirmed by replaying two real Defender lines through the live pipeline, both missed. The malware isolation trigger now reads what a product writes (a named threat AND the action it took, with an analyst's `false_positive` verdict overriding both); the phishing trigger reads Defender for Office 365's ZAP purge, `DeliveryAction` and Proofpoint TAP verdicts instead of the word "confirmed", which no vendor emits. `\bZAP\b` was also a name collision — Microsoft's ZAP is zero-hour auto purge, OWASP ZAP is a web proxy, and a mail quarantine was alerting as a vulnerability scan. And a rule was found passing on a **mis-parse**: `Execution from Temporary Directory` demanded `exe=/tmp/` unquoted, which real auditd never writes. Detection efficacy **1,212/1,212** at a **0.00%** false-positive rate.
+> **Latest (2.1259.0)** — **Values that arrive escaped now arrive decoded.** CEF
+> extension values were never unescaped (the header always was), so a
+> spec-conforming emitter's Windows paths and `DOMAIN\user` values were stored,
+> displayed and rule-matched with their separators doubled. Sysmon's XML
+> `<Data>` command lines were not entity-decoded, so `cmd /c "x" && y` reached
+> the `message` column — which 1412 of the 1440 shipped rule conditions read —
+> spelled `cmd /c &quot;x&quot; &amp;&amp; y`, which no rule can match. And the
+> Windows decoder ran over its own output, turning a command line whose literal
+> text was `&lt;script&gt;` into `<script>` — markup the host never logged.
+
+> **2.1258.0** — **Microsoft Defender was invisible.** Its `Trojan:Win32/Wacatac.B!ml` threat-naming convention matched no rule anywhere in the library, so the most widely deployed endpoint AV on earth could quarantine a trojan and the SIEM said nothing — confirmed by replaying two real Defender lines through the live pipeline, both missed. The malware isolation trigger now reads what a product writes (a named threat AND the action it took, with an analyst's `false_positive` verdict overriding both); the phishing trigger reads Defender for Office 365's ZAP purge, `DeliveryAction` and Proofpoint TAP verdicts instead of the word "confirmed", which no vendor emits. `\bZAP\b` was also a name collision — Microsoft's ZAP is zero-hour auto purge, OWASP ZAP is a web proxy, and a mail quarantine was alerting as a vulnerability scan. And a rule was found passing on a **mis-parse**: `Execution from Temporary Directory` demanded `exe=/tmp/` unquoted, which real auditd never writes. Detection efficacy **1,212/1,212** at a **0.00%** false-positive rate.
 
 > **2.1257.0**: File-based logs stopped being recognised once a forwarder wrapped them in a syslog frame — an Apache error_log, a Postgres csvlog or a containerd line shipped through rsyslog fell through to the generic parser. Sixteen of the corpus's 565 file-shaped records did this; four remain, and each still parses via a sibling.
 

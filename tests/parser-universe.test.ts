@@ -48,7 +48,7 @@ import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall"
 import { parseVPCFlowLog, parseIptables, parseAuditd } from "../server/parsers/pack01-cef";
 import { parseMikrotik } from "../server/parsers/pack03-apache-tomcat";
 import { parseCiscoAnyConnectB228Syslog } from "../server/parsers/pack20-batch-228-extended-vpn-remote-access-cisco-a";
-import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue } from "../server/parsers/common";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4709,7 +4709,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 442;    // may only grow
+  const FIXED_FLOOR = 446;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -11058,6 +11058,95 @@ const covered = new Set<string>();
     + "Message-ID: <9f3c1b2d@vendor-invoices.example>, mail_id: 9f3c1b2d, Hits: -, size: 812048, 412 ms"));
   ok(amavis?.parserUsed === "amavis",
     `3eb: an amavis quarantine is not an Exchange message-trace row (got ${amavis?.parserUsed})`);
+}
+
+// ── 3ec. Escaped on the wire, decoded on arrival ────────────────────────────
+// CEF and Windows EVTX XML both define an escaping scheme, because both use a
+// character inside their values that also separates their fields — `=` for CEF,
+// `<` and `&` for XML. A parser that reads the escaped form and stores it
+// verbatim reports a string the source host never held: `C:\\Downloads\\a.exe`
+// for a path, `cmd /c &quot;x&quot;` for a command line. 1412 of the 1440
+// shipped rule conditions are matched against `message`, so a value spelled
+// that way is one no rule can match and no analyst can pivot on.
+{
+  // ── CEF extension values ──────────────────────────────────────────────────
+  // parseCEF unescaped the HEADER (`\|`, `\\`) and not the extension, so the
+  // asymmetry was inside one function.
+  const cefLine = "CEF:0|Trend Micro|Apex One|14.0|400|Virus/Malware|5|dvchost=CORP-EP-31 "
+    + "fname=setup.exe filePath=C:\\\\Downloads\\\\setup.exe act=Quarantine "
+    + "suser=DOMAIN\\\\amiller msg=Realtime scan detected a virus";
+  const cef: any = parseLogLine(cefLine);
+  ok(cef?.fields?.filePath === "C:\\Downloads\\setup.exe",
+    `3ec: a CEF filePath is stored unescaped (got ${JSON.stringify(cef?.fields?.filePath)})`);
+  ok(cef?.user === "DOMAIN\\amiller",
+    `3ec: …and so is a CEF suser (got ${JSON.stringify(cef?.user)})`);
+  // What arrived is still what is stored.
+  ok(String(cef?.rawLine).includes("C:\\\\Downloads\\\\setup.exe"),
+    `3ec: …while rawLine keeps the escaped form as received`);
+
+  // `\=` is the escape that exists because `=` is CEF's own separator: a value
+  // containing one has no other way to travel.
+  const cefEq: any = parseLogLine("CEF:0|Acme|WAF|1.0|100|Blocked|7|src=10.1.1.5 act=blocked "
+    + "msg=Rejected because rule\\=SQLi-42 matched suser=svc_web");
+  ok(String(cefEq?.message).includes("rule=SQLi-42"),
+    `3ec: a CEF \\= is decoded to = in the message (got ${JSON.stringify(cefEq?.message)})`);
+  ok(!String(cefEq?.message).includes("rule\\="),
+    `3ec: …and the backslash does not survive into the message`);
+
+  // A non-conforming emitter ships single backslashes. Those must pass through
+  // untouched — this pass must not "fix" a path that was never escaped.
+  const cefSingle: any = parseLogLine("CEF:0|Acme|EDR|1.0|9|Detect|5|"
+    + "filePath=C:\\new\\temp\\test.exe act=blocked src=10.2.2.2");
+  ok(cefSingle?.fields?.filePath === "C:\\new\\temp\\test.exe",
+    `3ec: a single-backslash CEF path is left alone (got ${JSON.stringify(cefSingle?.fields?.filePath)})`);
+
+  // ── Sysmon EVTX XML ───────────────────────────────────────────────────────
+  // The corpus carries no entity-encoded record at all, so a sweep over it
+  // proves nothing here; this is a real Sysmon 1 re-rendered the way every XML
+  // producer must render a command line containing `"` and `&`.
+  const sysmonXml = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>"
+    + "<System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>1</EventID>"
+    + "<TimeCreated SystemTime='2026-08-08T14:22:31.847Z'/><Computer>FIN-WS-1.corp</Computer></System>"
+    + "<EventData><Data Name='Image'>C:\\Windows\\System32\\cmd.exe</Data>"
+    + "<Data Name='CommandLine'>cmd.exe /c &quot;powershell -enc ZQBjAGgAbwA=&quot; "
+    + "&amp;&amp; del %TEMP%\\a.tmp</Data><Data Name='User'>CORP\\jdoe</Data></EventData></Event>";
+  const sys: any = parseLogLine(sysmonXml);
+  ok(sys?.parserUsed === "sysmon", `3ec: the XML Sysmon record still routes to sysmon (got ${sys?.parserUsed})`);
+  ok(sys?.fields?.commandLine === 'cmd.exe /c "powershell -enc ZQBjAGgAbwA=" && del %TEMP%\\a.tmp',
+    `3ec: a Sysmon command line is XML-decoded (got ${JSON.stringify(sys?.fields?.commandLine)})`);
+  ok(!/&(?:amp|quot|lt|gt|apos);/i.test(String(sys?.message)),
+    `3ec: …and no entity reaches the message rules read (got ${JSON.stringify(String(sys?.message).slice(0, 120))})`);
+
+  // ── Decoding runs once, not repeatedly ────────────────────────────────────
+  // A command line whose real text is the literal `&lt;script&gt;` is escaped by
+  // a conforming producer as `&amp;lt;script&amp;gt;`. Chained replaces decode
+  // their own output and turn that into `<script>` — markup the host never
+  // logged, minted at parse time and stored as if it had.
+  const dbl: any = parseLogLine("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>"
+    + "<System><EventID>4688</EventID><Computer>WS-9</Computer></System><EventData>"
+    + "<Data Name='NewProcessName'>C:\\Windows\\System32\\cmd.exe</Data>"
+    + "<Data Name='CommandLine'>cmd /c echo &amp;lt;script&amp;gt; &gt; out.txt</Data>"
+    + "<Data Name='SubjectUserName'>jdoe</Data></EventData></Event>");
+  ok(dbl?.fields?.commandLine === "cmd /c echo &lt;script&gt; > out.txt",
+    `3ec: an escaped entity decodes once, not twice (got ${JSON.stringify(dbl?.fields?.commandLine)})`);
+
+  // ── The decoder itself ────────────────────────────────────────────────────
+  // Read from the shared helper so the property is pinned where every caller
+  // gets it, not only through whichever parser happens to reach it today.
+  ok(decodeXmlEntities("a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;") === `a & b <c> "d" 'e'`,
+    `3ec: decodeXmlEntities handles the five predefined entities`);
+  ok(decodeXmlEntities("line&#xD;&#xA;next") === "line\r\nnext",
+    `3ec: …and the numeric references Windows uses for an embedded CRLF`);
+  ok(decodeXmlEntities("&#xD800;") === "&#xD800;",
+    `3ec: …while a lone surrogate half is left as written`);
+  ok(decodeXmlEntities("100% & rising") === "100% & rising",
+    `3ec: …and a bare ampersand is not a reference`);
+  ok(unescapeCefValue("C:\\\\Windows\\\\a.exe") === "C:\\Windows\\a.exe",
+    `3ec: unescapeCefValue collapses the CEF backslash escape`);
+  ok(unescapeCefValue("rule\\=SQLi") === "rule=SQLi",
+    `3ec: …and the CEF equals escape`);
+  ok(unescapeCefValue("C:\\new\\temp") === "C:\\new\\temp",
+    `3ec: …and leaves \\n and \\t alone, which are Windows paths far more often than they are control characters`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
