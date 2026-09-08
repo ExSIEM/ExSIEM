@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1257.0] - 2026-09-08
+
+### Fixed
+
+- **File logs were not recognised once syslog-framed.** An Apache `error_log`, a Postgres csvlog, an Exchange message-tracking CSV, a containerd logfmt line and an exim mainlog all reach a SIEM wrapped by rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's 565 file-shaped records stopped being recognised that way and fell through to the generic parser — not an exotic transport, but the ordinary way file logs are shipped. If nothing claims a line and it carries a frame, the parse is now retried on the unframed body and accepted only if a real vendor parser claims it: purely additive, and the original line is still what gets stored as `rawLine`.
+- **An amavis virus quarantine was filed as an Exchange message-trace row.** The message-trace guard reduced to "has an `@`, six commas and a Deliver/Fail-ish word", which `{DiscardedInbound,Quarantined}` plus two addresses satisfies. A real trace row always carries a Received timestamp column; that is now required.
+
+The four records still affected are not losses — each parses via a sibling parser of the same product.
+
 ## [2.1256.0] - 2026-09-08
 
 ### Fixed

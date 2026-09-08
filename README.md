@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1256.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1257.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -188,7 +188,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (v2.1256.0):** The AnyConnect parser's guard was `line.includes("ASA-")`, so it claimed every ASA syslog message — including a plain AAA failure and a `write mem` command. The canonical-slot ratchet also drops from 7 to 0: its seven tolerated gaps were adjudicated in prose long ago, and are now encoded, so a new one fails immediately.
+> **Latest (v2.1257.0):** File-based logs stopped being recognised once a forwarder wrapped them in a syslog frame — an Apache error_log, a Postgres csvlog or a containerd line shipped through rsyslog fell through to the generic parser. Sixteen of the corpus's 565 file-shaped records did this; four remain, and each still parses via a sibling.
+
+> **2.1256.0**: The AnyConnect parser's guard was `line.includes("ASA-")`, so it claimed every ASA syslog message — including a plain AAA failure and a `write mem` command. The canonical-slot ratchet also drops from 7 to 0: its seven tolerated gaps were adjudicated in prose long ago, and are now encoded, so a new one fails immediately.
 
 > **2.1255.0**: The automated response playbooks were mostly unwired. They start themselves by matching an alert's title, and detection rules have been renamed steadily over many releases while the playbooks kept the old names — so 59 of 88 triggers matched nothing at all, and four playbooks, including phishing response and account takeover, could never start under any circumstances. This is quieter than a broken detection rule: the rule still fires and the alert still appears, but the containment that is supposed to follow it simply never happens. All 88 triggers now resolve and all 24 playbooks are wired.
 
