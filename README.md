@@ -133,6 +133,19 @@ benchmarks, and a public changelog where every defect found is root-caused in
 writing — including the embarrassing ones. Don't take the process on faith
 either: the receipts are all in this repo.
 
+**The receipts, most recent first.** Every external audit and internal sweep is
+triaged in writing against the code as it stood: each finding is reproduced
+before it is touched, fixed with a gate in `tests/`, and the gate is shown to
+fail with the defect reintroduced. Findings that do not reproduce are recorded
+as not reproducing, with the evidence.
+
+| Document | What it covers |
+|---|---|
+| [V17_SECURITY_DEFECT_SWEEP.md](V17_SECURITY_DEFECT_SWEEP.md) | Six-surface internal sweep (September 2026): LDAP broken in production by an ESM interop trap, SSRF/port-scan test endpoints, ingest DoS bounds and auth-before-body, boot-time master-key strength, atomic MFA backup codes, plus what was reviewed and found clean |
+| [V16_AUDIT_REMEDIATION.md](V16_AUDIT_REMEDIATION.md) | External codebase scan (September 2026): whole-file backup encryption (format 4.0), 16-byte AES-GCM tags everywhere, dependency advisories, proxy/HSTS/lint hardening, native add-on builds |
+| [V15_AUDIT_REMEDIATION.md](V15_AUDIT_REMEDIATION.md) · [V14](V14_AUDIT_REMEDIATION.md) · [V13](V13_AUDIT_REMEDIATION.md) · [V12](V12_AUDIT_TRIAGE.md) · [V11](V11_AUDIT_TRIAGE.md) · [B50](B50_AUDIT_REMEDIATION.md) | Earlier SOC-acceptance and build audits, same method |
+| [CHANGELOG.md](CHANGELOG.md) | Every release, every root cause |
+
 ## Quick Start
 
 **Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL):
