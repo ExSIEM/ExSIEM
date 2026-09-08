@@ -3,6 +3,53 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1259.0] - 2026-09-08
+
+### Fixed — parsers: escaped on the wire, decoded on arrival
+
+CEF and Windows EVTX XML each define an escaping scheme because each uses,
+inside its values, a character that also separates its fields — `=` for CEF,
+`<` and `&` for XML. Four call sites read the escaped form and stored it
+verbatim, reporting a value the source host never held.
+
+- **CEF extension values were never unescaped.** `parseCEF` unescaped the
+  header (`\|`, `\\`) and stopped, so the asymmetry sat inside one function.
+  Nine corpus records carry the conforming form: `fields.filePath` read
+  `C:\\Downloads\\setup.exe`, a Kaspersky `message` read `path=C:\\temp\\svc.exe`.
+  `\=` — the escape that exists because `=` is CEF's own separator — was passed
+  through too, so a WAF `msg=` naming `rule\=SQLi-42` reported the backslash as
+  part of the rule name. `\n`, `\r` and `\t` are deliberately left alone: a
+  non-conforming emitter writes `C:\new` and `C:\temp`, and decoding those would
+  invent a newline inside a file path.
+- **CEF `filePath` was refilled from the escaped raw line.** The post-parse
+  detection sweep reads the line as received and parser fields win the merge, so
+  the corrected value existed for one function call and was then overwritten by
+  the doubled one. `parseCEF` now files the key itself.
+- **Sysmon XML `<Data>` values were not entity-decoded.** The Windows Security
+  parser has decoded them since its own IOC-fragment fix; Sysmon — the source
+  carrying a command line on every process-create — did not. `cmd /c "x" && y`
+  reached storage as `cmd /c &quot;x&quot; &amp;&amp; y`, and 1412 of the 1440
+  shipped rule conditions are matched against `message`, so no LOLBin,
+  encoded-PowerShell or chained-command rule could match it.
+- **The Windows entity decoder ran over its own output.** Chained replaces
+  decode what they just produced: a command line whose real text is the literal
+  `&lt;script&gt;` ships as `&amp;lt;script&amp;gt;` and arrived as `<script>` —
+  markup minted at parse time and stored as if the host had logged it. The
+  shared decoder consumes each reference once, handles the numeric references
+  Windows uses for an embedded CRLF, and leaves a lone surrogate half as written.
+
+Gate `3ec` covers all four, and each call site was reverted individually and
+shown to fail on its own assertions. Rule firings, measured against a worktree
+control on the same base commit, are unchanged: 711 firings / 176 rules over
+message conditions and 668 / 177 over all condition fields.
+
+Eight non-CEF records also reach output with doubled backslashes (Trellix EPO,
+McAfee ENS, ESET, Defender, Symantec, ISE). Those are plain-text syslog with no
+escaping spec, and the same Trellix EPO parser has one corpus record written
+with single backslashes and another with double — fixture inconsistency, not
+parser behaviour. They are left alone; collapsing them would corrupt the literal
+content of a conforming record.
+
 ## [2.1258.0] - 2026-09-08
 
 ### Rules that read vendor output instead of an analyst's conclusion
