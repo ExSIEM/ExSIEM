@@ -238,3 +238,34 @@ Deferred (recommendation in the audit output; none needs infrastructure this ses
 | D6-06 | Low | Existing installs already carry the two shipped agent rules and two predetect defaults in their old `.*a.*b.*c` form; agents skip them at pull time with a warning. | Re-seed or edit those four rules after upgrading. |
 
 Verified here: `tsc --noEmit`; the six review gates; `security-regression` (10,956 checks); `route-scope-ratchet`; the docs gates; Go build/vet; `bash -n`; `node --check` on every edited agent file; `isSafeRegex` exercised on the bad and good shapes; and a sweep of the 654 tests touching a changed file (19 initially red: 14 were stale pins on shapes this round changed and are updated; `auth-replay-guard-shared`, `db-push-tty-abort-not-silent-success`, `notification-decrypt-isolation`, `rbac-fails-closed` need a live database and `logger-concurrent-rotation` fails on the previous commit too). Not exercised: Postgres, ClickHouse, Kafka, EDR/firewall/IdP endpoints, MaxMind, a real agent fleet.
+
+## Round seven — the first run against a live database and a booted server
+
+Every prior round closed with "not exercised: no live Postgres". That was wrong: PostgreSQL 16 is installed in this environment and starts with `pg_ctlcluster 16 main start`. With a real database the whole suite runs, the production build runs, and the server boots — which found two defects no static gate could reach.
+
+| ID | Sev | Area | Change |
+|----|-----|------|--------|
+| R7-01 | High | Detection | **One malformed correlation rule silently disabled detection for every tenant.** Observed in a real boot log: `Failed to refresh correlation rules: conditions.map is not a function`. `conditions` is jsonb, so a rule stored as an object made `(rule.conditions as any[]) \|\| []` truthy-but-not-an-array; the `.map` ran *inside* `rules.map(...)`, so the throw aborted the whole batch and the enclosing catch left `compiledRules` at its previous value, which is empty at boot. Each rule now compiles in its own `try`; a bad rule is skipped and named at error level. Deliberately **not** coerced to `[]`: the matcher is `conditions.every(...)`, and `[].every()` is `true`, so a zero-condition rule matches every log line — coercion would trade an outage for a fleet-wide alert storm. Proven against the live database: with one malformed rule injected, 69,408 rules still compile and the bad one is named. Gate: `tests/correlation-rule-compile-isolation.test.ts`, red-proofed. |
+| R7-02 | High | Migrations | **`ingest_queue_dead` was not in `drizzle.config.ts`'s boot-created table list**, so `db:push` on any deployment that had booted would propose DROPping the dead-letter table holding quarantined poison ingest rows. Introduced by round five; caught by `deploy-migration-lifecycle` on its first run against a real database. |
+| R7-03 | Low | Go lane | The adversarial parser corpus used a fixed two-second wall-clock hang budget, which the race detector's constant instrumentation factor crosses, so `go test -race` failed and the Go lane could never adopt it. Measured: `Parse` is strictly linear in both modes (2 MB takes 207 ms normally, 2.63 s under `-race`), so the budget is now scaled by a build-tagged factor rather than loosened. The whole Go suite passes under `-race` with no data races, which is the first evidence that round five's concurrent writer and spool are race-clean. |
+
+Round-six fixes verified live over HTTP against the booted server, not just by reading source:
+
+- A raw `GET /ws` with `Host: x:99999` returns 401 and **the server stays up**. Before the round-six fix this exact request killed the worker.
+- `/api/liveness` and `/api/readiness` return status and timestamp only, with no uptime or ingest metrics.
+- An unauthenticated `POST /v1/metrics` is refused 401 from its headers.
+- A 2 MB `PUT` to the HEC collector path is not buffered.
+
+Full-suite result against the live database:
+
+| Outcome | Count |
+|---|---|
+| Passed | 777 |
+| Failed | 9 |
+| Skipped, needs ClickHouse | 10 |
+
+Of the nine failures: one was R7-02 and is fixed; four (`b47-live-log-cluster`, `investigation-report-persistence`, `threshold-groupby-casefold`, `v79-task-acl-and-import-parity`) pass when run alone and fail only under four-way parallelism against one shared database or on a port collision, so **the suite is not parallel-safe against a shared database**; and four (`audit-seal-late-arrival`, `b84-audit-findings`, `db-gates-fail-closed`, `seed-content-idempotence`) fail identically on the pre-round-five commit and are pre-existing.
+
+One pre-existing schema fact found while triaging `b84-audit-findings` and confirmed directly against the database: **26 foreign keys to `tenants` are `NO ACTION`**, so `DELETE FROM tenants` fails once any of `agents`, `users`, `reports`, `system_metrics`, `soar_playbooks` and 21 others has a row. There is no tenant-delete route in the product, so this is latent rather than user-facing today; it does break the test-harness cleanup path, and it would break a tenant-delete feature the moment one is added.
+
+Verified here: the full suite above; `tsc --noEmit`; `npm run build` end to end, including the client bundle, which no earlier round had run; `go build`, `go vet` and `go test -race`; the six review gates plus the new one; `security-regression` at 10,956 checks. Still not exercised: ClickHouse (10 tests skip on it), Kafka, EDR/firewall/IdP endpoints, MaxMind, and a real agent fleet.

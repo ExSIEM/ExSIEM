@@ -63,6 +63,11 @@ const BOOT_CREATED_TABLES = [
   "geoip_networks",
   "honeypots",
   "ingest_queue",
+  // Dead-letter quarantine for ingest rows that fail the queue drain,
+  // created by server/ingestQueueDrain.ts. It holds the poison rows an
+  // operator still has to look at, so a db:push must never propose it
+  // for DROP.
+  "ingest_queue_dead",
   "investigation_reports",
   "maintenance_alerts",
   "maintenance_check_config",

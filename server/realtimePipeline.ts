@@ -1261,15 +1261,32 @@ async function refreshCorrelationRules(): Promise<void> {
     // here, so we never partially mutate the in-use array. (JS doesn't
     // have torn writes on a reference; the concern was earlier patterns
     // that did push/splice on compiledRules directly.)
-    const nextRules: CompiledRule[] = rules.map((rule: any) => {
-      const conditions = (rule.conditions as any[]) || [];
+    // Fault-isolated per rule. This map used to throw for the WHOLE batch on a
+    // single malformed row: `conditions` is jsonb, so a rule stored with an
+    // OBJECT rather than an array makes `(rule.conditions as any[]) || []`
+    // truthy-but-not-an-array and `.map` throws. The catch below then leaves
+    // `compiledRules` at its previous value — empty at boot — so ONE bad rule
+    // silently disabled detection for every tenant. Observed on a real boot:
+    // "Failed to refresh correlation rules: conditions.map is not a function".
+    // A rule that cannot be compiled is now skipped and named; the rest load.
+    const skipped: Array<{ id: string; reason: string }> = [];
+    const nextRules: CompiledRule[] = rules.flatMap((rule: any) => {
+      try {
+      // NOT coerced to []: `conditions.every(...)` on an empty array returns
+      // true, so a rule with no conditions matches EVERY log line. Silently
+      // turning a malformed rule into a match-everything rule would trade an
+      // outage for an alert storm, so it is skipped and named instead.
+      if (!Array.isArray(rule.conditions) || rule.conditions.length === 0) {
+        throw new Error(`conditions must be a non-empty array (got ${Array.isArray(rule.conditions) ? "an empty array" : typeof rule.conditions})`);
+      }
+      const conditions = rule.conditions;
       const ruleLogic = (rule.ruleLogic as any) || {};
       const compiled: CompiledRule = {
         id: rule.id,
         name: rule.name,
         tenantId: rule.tenantId || "",
         severity: rule.outputSeverity || "medium",
-        conditions: conditions.map(c => ({
+        conditions: (conditions as any[]).map((c: any) => ({
           field: c.field || "message",
           operator: c.operator || "contains",
           value: c.value || "",
@@ -1295,8 +1312,20 @@ async function refreshCorrelationRules(): Promise<void> {
       // rules per log instead of running every rule against every log.
       const sc = compiled.conditions.find(c => c.field === "source" && c.operator === "equals");
       if (sc) compiled.sourceDiscriminator = sc.value;
-      return compiled;
+      return [compiled];
+      } catch (err: any) {
+        skipped.push({ id: String(rule?.id ?? "unknown"), reason: err?.message ?? String(err) });
+        return [];
+      }
     });
+    if (skipped.length > 0) {
+      // Loud, not silent: a rule the operator believes is armed is not.
+      plog.error(
+        `${skipped.length} correlation rule(s) could not be compiled and are NOT detecting: ` +
+        skipped.slice(0, 10).map((r) => `${r.id} (${r.reason})`).join("; ") +
+        (skipped.length > 10 ? ` …and ${skipped.length - 10} more` : ""),
+      );
+    }
     // A rule the regex safety gate refuses can NEVER match — V89-003 makes both
     // polarities fail closed, so it no longer alerts on everything, but it is now
     // silently INERT while still listed as ENABLED. That reads to an
