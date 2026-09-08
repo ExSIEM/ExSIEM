@@ -10,7 +10,7 @@ All configuration is done via environment variables. For Docker, pass them with 
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
 | `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -base64 64` |
-| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below | `openssl rand -base64 32` |
+| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below. **Min 32 characters with at least 8 distinct characters**; production refuses to boot on a weaker value (same rule as `SESSION_SECRET`) | `openssl rand -base64 32` |
 
 ### `FIELD_ENCRYPTION_KEY`
 
@@ -24,6 +24,16 @@ Each of those falls back to `SESSION_SECRET` when it is unset, so the product
 runs without it — but the two then share one key across unrelated trust domains,
 and rotating the session secret silently invalidates every existing forensic
 signature and audit seal. Set it separately.
+
+**Strength is checked at boot.** In production, `FIELD_ENCRYPTION_KEY` — and
+`ORI_ENCRYPTION_KEY`, `LOG_ENCRYPTION_MASTER_KEY`, `AGENT_MANIFEST_SIGNING_KEY`,
+`EXSIEM_COLD_MASTER_KEY`, `BACKUP_ENCRYPTION_KEY` when set — must be at least 32
+characters with at least 8 distinct characters, the rule `SESSION_SECRET` has
+always had; a shorter or repeated-character value stops the server with a
+message naming the variable (development logs a warning instead). This key is
+the scrypt master for every encrypted column, so a hand-written short value
+turned a database dump into an offline guess. `install.sh` generates a strong
+value; the from-source `.env` path is where the check matters.
 
 Leaving **both** unset does not produce unsigned artifacts, which would be worse
 than none because they look like protection: audit sealing logs
@@ -553,7 +563,7 @@ exactly one thing.
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | Permit RFC1918 / loopback outbound targets, for an on-prem Splunk, Elasticsearch or webhook receiver. **Cloud metadata addresses stay blocked in both modes** — `169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254` and the rest — and connect-time DNS re-checking stays on, so a public name that rebinds to metadata is still refused at the socket. |
+| `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | Permit RFC1918 / loopback outbound targets, for an on-prem Splunk, Elasticsearch, webhook receiver or LDAP server (the `/api/ldap/test` connection test and the object-storage `customEndpoint` test follow the same policy). **Cloud metadata addresses stay blocked in both modes** — `169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254` and the rest — and connect-time DNS re-checking stays on, so a public name that rebinds to metadata is still refused at the socket. |
 | `WEBHOOK_ALLOW_PRIVATE` | `false` | Compatibility alias for the same policy. Prefer the name above; either being `true` enables private targets. |
 
 The decision is the same at every point of an integration's life: creating it,

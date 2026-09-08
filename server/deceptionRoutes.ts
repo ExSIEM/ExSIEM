@@ -17,6 +17,7 @@
  */
 
 import type { Express, Request, Response } from "express";
+import { escapeLike } from "./storage";
 import { db } from "./db";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
@@ -387,7 +388,7 @@ export function registerDeceptionRoutes(app: Express): void {
         conditions.push(eq(deceptionEvents.honeypotId, honeypotId));
       }
       if (sourceIp) {
-        conditions.push(ilike(deceptionEvents.sourceIp, `%${sourceIp}%`));
+        conditions.push(ilike(deceptionEvents.sourceIp, `%${escapeLike(String(sourceIp))}%`));
       }
       if (timeRange) {
         const ms: Record<string, number> = {

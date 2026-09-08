@@ -1648,7 +1648,9 @@ export function registerCaseRoutes(app: any) {
   // existing read-scope and API-key floors cover them.
   const caseAttachmentUpload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 25 * 1024 * 1024 },
+    // files/fields/parts/fieldSize: busboy defaults to Infinity for all of them
+    // (see the note on `upload` in routes.ts).
+    limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 20, parts: 25, fieldSize: 64 * 1024 },
     fileFilter: (req, file, cb) => {
       // Same both-must-match allowlist as the offense note-attachment upload:
       // MIME and extension are both attacker-controlled labels, so either alone

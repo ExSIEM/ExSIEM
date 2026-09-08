@@ -1697,7 +1697,11 @@ const REFSET_COUNT_INLINE_CAP = 5000;
 // tenantId is needed to resolve reference-set membership from the per-tenant cache.
 export function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | undefined, tenantId?: string): any {
   if (!firstCond) return sql``;
-  const meta = COUNT_CLAUSE_COL[firstCond.field];
+  // ownGet, not a bare index: a rule field of "constructor"/"toString" would
+  // return an Object.prototype function, meta.col would be undefined, and the
+  // clause would render `AND  ILIKE $1` — the window-count query throws and
+  // the rule goes dark. Same fix groupByField already has (see normalizeGroupByField).
+  const meta = ownGet(COUNT_CLAUSE_COL, firstCond.field);
   if (!meta) return sql``; // field not a column — don't mis-filter; count all
   const col = sql.raw(meta.col);
   const op = firstCond.operator;

@@ -6350,6 +6350,9 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 git clone https://github.com/Arkus626/ExSIEM-fixed.git
 cd ExSIEM-fixed
 cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
+# SESSION_SECRET and FIELD_ENCRYPTION_KEY must each be >= 32 characters with >= 8 distinct
+# characters (openssl rand -base64 48). Production refuses to boot on a weaker value and
+# names the variable; see docs/CONFIGURATION.md#field_encryption_key.
 npm install
 npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000

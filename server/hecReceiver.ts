@@ -32,7 +32,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import type { Express, Request, Response } from "express";
+import type { Express, Request, Response, NextFunction } from "express";
 import express from "express";
 import { createHash, randomUUID } from "crypto";
 import { storage } from "./storage";
@@ -106,7 +106,27 @@ const HEC = {
  *  Accepts Splunk/Bearer/Basic Authorization, X-Api-Key, and ?token= — a
  *  PAN-OS HTTP server profile can set headers, but plenty of appliances can
  *  only append a query parameter. */
-async function resolveHecTenant(req: Request): Promise<{ tenantId: string } | { status: number; body: any }> {
+/**
+ * Mounted in index.ts AHEAD of hecRawBody: resolves the token from headers or
+ * ?token= (never the body) and answers 401 before a single body byte is
+ * buffered. Health probes pass through. The handlers below reuse the verdict.
+ */
+export async function hecAuthBeforeBody(req: Request, res: Response, next: NextFunction): Promise<void> {
+  if (req.method !== "POST" || /\/health(\/1\.0)?$/.test(req.path)) return next();
+  try {
+    const auth = await resolveHecTenant(req);
+    if ("status" in auth) { res.status(auth.status).json(auth.body); return; }
+    (req as any).__hecTenant = auth;
+    next();
+  } catch (err: any) {
+    log.error(`HEC auth error: ${err?.message ?? String(err)}`);
+    res.status(503).json({ text: "Internal error", code: 8 });
+  }
+}
+
+export async function resolveHecTenant(req: Request): Promise<{ tenantId: string } | { status: number; body: any }> {
+  const pre = (req as any).__hecTenant;
+  if (pre && typeof pre.tenantId === "string") return pre;
   const token = extractHecToken(req.headers as any, req.query as any);
   if (!token) return { status: 401, body: HEC.tokenRequired };
 

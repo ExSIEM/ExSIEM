@@ -30,7 +30,7 @@ import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
-import { HEC_PATH_PREFIXES, hecRawBody } from "./hecReceiver";
+import { HEC_PATH_PREFIXES, hecRawBody, hecAuthBeforeBody } from "./hecReceiver";
 import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
 import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPoller";
@@ -608,7 +608,11 @@ async function startServer(): Promise<void> {
   // express.urlencoded() would mangle a /raw body into form keys. Scoped to the
   // HEC path prefixes only; body-parser marks the body handled so the parsers
   // below skip these requests and every other route is unaffected.
-  app.use(HEC_PATH_PREFIXES, hecRawBody);
+  // Token first, body second: hecRawBody buffers up to 20 MB, and HEC had no
+  // rate limiter and no auth until the handler — an unauthenticated sender
+  // could hold N × 20 MB of heap before its 401. The limiter is the same one
+  // /api/logs/ingest uses.
+  app.use(HEC_PATH_PREFIXES, apiLimiter, hecAuthBeforeBody, hecRawBody);
   // Body-size limits. Log/telemetry ingestion legitimately posts large JSON
   // batches (OCSF import accepts up to 10k events, agent log batches, OTLP,
   // playbook/IOC-batch imports), so those path prefixes keep the generous 10mb

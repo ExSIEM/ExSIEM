@@ -2385,8 +2385,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // endpoint via isPublicFetchUrlSafe so an admin can't point the object-store
   // client at 169.254.169.254 / an internal service (blind SSRF).
   const guardCount = (rt.match(/customEndpoint && !\(await isPublicFetchUrlSafe\(/g) || []).length;
-  ok(guardCount >= 4,
-    "routes.ts: storage customEndpoint must be validated with isPublicFetchUrlSafe on every persist/test route (found " + guardCount + ", need >=4)");
+  // ">= 4" was satisfied by four routes while a fifth — POST /api/storage/test,
+  // the one that CONNECTS on the caller's behalf and echoes the SDK error —
+  // had no guard at all: a file-wide count is a vacuous gate. Every route that
+  // reads customEndpoint from the body is checked by name below.
+  ok(guardCount >= 5,
+    "routes.ts: storage customEndpoint must be validated with isPublicFetchUrlSafe on every persist/test route (found " + guardCount + ", need >=5)");
+  const storageRoutes = [...rt.matchAll(/app\.(?:post|put|patch)\("(\/api\/[^"]*storage[^"]*)"[\s\S]*?(?=\n  app\.|\n\}\n)/g)]
+    .filter((m) => /customEndpoint/.test(m[0]));
+  ok(storageRoutes.length >= 5, `found the storage routes that read customEndpoint [${storageRoutes.map((m) => m[1]).join(", ")}]`);
+  for (const m of storageRoutes) {
+    // Both spellings: the body's `customEndpoint` and a persisted bucket's
+    // `(bucket as any).customEndpoint`.
+    ok(/customEndpoint && !\(await isPublicFetchUrlSafe\([\s\S]{0,40}?customEndpoint\)\)/.test(m[0]),
+      `${m[1]} validates customEndpoint with isPublicFetchUrlSafe before using it`);
+  }
 }
 
 // ── 158. Correlation-rule ruleLogic.conditions must be regex-safety refined ────────

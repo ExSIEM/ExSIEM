@@ -25,7 +25,7 @@ import { join } from "path";
 import net from "net";
 
 const requireCjs = createRequire(import.meta.url);
-const { createDecoy, parseDecoyPorts, parseDecoyFiles, canaryContent, stripControl } =
+const { createDecoy, parseDecoyPorts, parseDecoyFiles, canaryContent, stripControl, decoyPathAllowed } =
   requireCjs("../agent/exsiem-decoy.js");
 
 let passed = 0, failed = 0;
@@ -67,6 +67,20 @@ async function main() {
     assert(/PRIVATE KEY/.test(canaryContent("/x/id_rsa")), "key bait looks like a private key");
     assert(/admin/.test(canaryContent("/x/passwords.txt")), "password bait looks like a credential list");
     assert(stripControl("ab\x00\x07cd\x7f") === "ab..cd.", "control bytes neutralized to dots");
+  }
+
+  section("decoyFiles directory policy (server-pushed paths, agent runs as root)");
+  {
+    // plantCanary creates the file (and parents) when absent; a hostile server
+    // must not be able to drop one into a system directory.
+    for (const bad of ["/etc/sudoers.d/exsiem", "/etc/cron.d/x", "/var/spool/cron/root", "/usr/bin/x", "/boot/x", "/proc/x", "/dev/x", "/run/x", "/lib/x", "/var/lib/exsiem/x", "/opt/exsiem/x", "/"]) {
+      assert(!decoyPathAllowed(bad), `${bad} is refused`);
+    }
+    for (const good of ["/tmp/canary.env", "/home/bob/.aws/credentials", "/srv/share/passwords.txt", "/var/www/.env", "/opt/data/id_rsa"]) {
+      assert(decoyPathAllowed(good), `${good} is allowed`);
+    }
+    const parsed = parseDecoyFiles("/etc/sudoers.d/x, /tmp/canary.env, relative.txt, /var/spool/cron/root, /home/bob/.aws/credentials");
+    assert(parsed.length === 2 && parsed[0] === "/tmp/canary.env" && parsed[1] === "/home/bob/.aws/credentials", "parseDecoyFiles drops system paths and relative paths, keeps the rest");
   }
 
   section("LIVE decoy listener emits one critical event per connection");

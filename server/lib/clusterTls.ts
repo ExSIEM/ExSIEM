@@ -224,7 +224,9 @@ export async function clusterFetch(url: string, options?: any): Promise<ClusterR
       );
     }
     // Default path (TLS off): behave exactly as before via the platform fetch.
-    return (await fetch(url as any, options)) as unknown as ClusterResponse;
+    // redirect: "error" — undici forwards custom headers (x-cluster-key) across a
+    // cross-origin 3xx; the https branch never follows, and neither may this one.
+    return (await fetch(url as any, { ...(options as any), redirect: "error" })) as unknown as ClusterResponse;
   }
   return nodeHttpsRequest(url, options);
 }

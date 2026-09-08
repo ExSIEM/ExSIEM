@@ -43,7 +43,9 @@ async function main() {
     const test = between(ps, 'router.post("/ai-models/:id/test"', "router.");
     ok(/storage\.getAiModel\(id\)/.test(test) && /aiModelProvider\.testModel\(model\)/.test(test) && !/taskType: 'log_search'/.test(test),
       "/api/siem/ai-models/:id/test tests the model in the URL (it tested the log_search assignment's model)");
-    ok(/model\.tenantId != null && model\.tenantId !== tenantId[\s\S]{0,60}404/.test(test), "…and refuses another tenant's model id with a uniform 404");
+    // A platform-global (NULL-tenant) model is readable by every tenant but its
+    // TEST spends shared credentials: superadmin only, uniform 404 otherwise.
+    ok(/model\.tenantId == null \? !isSuperAdmin : model\.tenantId !== tenantId[\s\S]{0,60}404/.test(test), "…and refuses another tenant's model id — and a global model for a non-superadmin — with a uniform 404");
     const prov = strip(read("server/aiModelProvider.ts"));
     ok(/private buildClient\(apiKey[^)]*headers\?: unknown\)/.test(prov) && /defaultHeaders: headers/.test(prov), "buildClient threads the model's headers into the SDK client (defaultHeaders)");
     ok((prov.match(/this\.buildClient\([^)]*\.headers\)/g) ?? []).length === 3, "all three buildClient call sites pass model.headers");

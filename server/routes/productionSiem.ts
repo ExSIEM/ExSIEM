@@ -436,7 +436,7 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     if (!(isSuperAdmin && viewAllTenants)) {
       conditions.push(eq(logIngestionSources.tenantId, tenantId!));
     }
-    if (search) conditions.push(ilike(logIngestionSources.name, `%${search}%`));
+    if (search) conditions.push(ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`));
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
     if (status) conditions.push(eq(logIngestionSources.status as any, status));
 
@@ -1500,8 +1500,8 @@ router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenan
     if (status && status !== 'all') conditions.push(eq(alerts.status, status as any));
     if (search) conditions.push(
       or(
-        ilike(alerts.title, `%${search}%`),
-        ilike(alerts.description, `%${search}%`)
+        ilike(alerts.title, `%${escapeLike(String(search))}%`),
+        ilike(alerts.description, `%${escapeLike(String(search))}%`)
       )
     );
 
@@ -2427,8 +2427,8 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       ? and(
           eq(correlationRules.tenantId, tenantId),
           or(
-            ilike(correlationRules.name, `%${search}%`),
-            ilike(correlationRules.description, `%${search}%`),
+            ilike(correlationRules.name, `%${escapeLike(String(search))}%`),
+            ilike(correlationRules.description, `%${escapeLike(String(search))}%`),
           ),
         )
       : eq(correlationRules.tenantId, tenantId);
@@ -5417,7 +5417,11 @@ router.post("/ai-models/:id/test", isAuthenticated, requireAdmin, enforceTenantI
     // tenant's log_search assignment, so "test model X" reported whichever model
     // that assignment resolved to — a broken X tested green off a different row.
     const model = await storage.getAiModel(id);
-    if (!model || (model.tenantId != null && model.tenantId !== tenantId)) {
+    // A platform-global model (tenantId null) is readable by every tenant, but
+    // TESTING it spends the platform's shared credentials/quota — superadmin
+    // only, the same rule PATCH/DELETE on these rows already apply.
+    const isSuperAdmin = (req as any).isSuperAdmin === true;
+    if (!model || (model.tenantId == null ? !isSuperAdmin : model.tenantId !== tenantId)) {
       return res.status(404).json({ error: "Model not found" });
     }
     const testResult = await aiModelProvider.testModel(model);

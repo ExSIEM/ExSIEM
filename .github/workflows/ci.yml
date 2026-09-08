@@ -336,6 +336,19 @@ jobs:
       # against a live database with a real createSecureBackup.
       - name: Secure backup whole-file encryption — envelope crypto
         run: npx tsx tests/secure-backup-whole-file.test.ts
+      # September 2026 security/defect sweep (V17_SECURITY_DEFECT_SWEEP.md).
+      - name: CommonJS namespace imports resolve every used member under Node ESM (ldapjs createClient was undefined in production)
+        run: npx tsx tests/cjs-namespace-import-interop.test.ts
+      - name: Test-connection endpoints obey the outbound host policy (storage/test SSRF, LDAP port-scan oracle, cluster redirects)
+        run: npx tsx tests/test-endpoint-ssrf-policy.test.ts
+      - name: Search terms are LIKE-escaped everywhere; rule fields cannot hit Object.prototype
+        run: npx tsx tests/search-like-and-rule-field-hygiene.test.ts
+      - name: Ingest/admin surfaces are bounded and authenticate before they buffer (multer, BindPlane, HEC, OTLP, playbook budget, custom CSS, redaction depth)
+        run: npx tsx tests/ingest-bounds-and-auth-order.test.ts
+      - name: Master keys are held to the SESSION_SECRET strength rule at boot
+        run: npx tsx tests/startup-key-strength.test.ts
+      - name: MFA backup-code consume is atomic (source half; the DB lane proves the race)
+        run: npx tsx tests/mfa-backup-code-atomic.test.ts
       # EX-SC-003: production dependencies carry no unaccepted advisory. Blocking on
       # moderate: the last three were qs (DoS, array-limit bypass) and xmldom
       # (XML fragment injection) reachable from a shipped Express/SAML stack.
@@ -1230,6 +1243,10 @@ jobs:
       # verify/decrypt/restore round-trip through the format-4 envelope.
       - name: Secure backup whole-file encryption — real backup, no plaintext on disk
         run: npx tsx tests/secure-backup-whole-file.test.ts
+      - name: MFA backup code — 8 concurrent claims, exactly one wins
+        run: npx tsx tests/mfa-backup-code-atomic.test.ts
+      - name: LIKE escaping — the trailing-backslash search term no longer errors against a live database
+        run: npx tsx tests/search-like-and-rule-field-hygiene.test.ts
       # An unreadable role table used to restore the built-in admin set — which
       # carries backups:* and agents:* that NEITHER seeder grants, so a database
       # blip widened an admin on a stock install, and cached it for 30s. Lives
