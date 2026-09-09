@@ -17,7 +17,7 @@
  */
 
 import {
-  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
+  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS,
 } from "./parsers/common";
@@ -780,7 +780,15 @@ function parseJSON(line: string): NormalizedLog | null {
   // the whole point of the change.
   let obj: any = null;
   try {
-    obj = JSON.parse(candidate);
+    // `{"toString": null}` is ordinary JSON, and JSON.parse hands it back as an
+    // own data property shadowing Object.prototype.toString — so ANY coercion of
+    // that object throws. Since everything after this parse runs inside ONE try
+    // (see below), a single such field aborts the whole JSON chain: 724 of the
+    // 848 object-taking parsers throw on it, and the record loses its vendor and
+    // lands in generic `json`, which does not populate the columns rules read.
+    // Restored here as well as in _parseJsonMemo because this is the parse the
+    // object-taking parsers are actually handed.
+    obj = _restorePrimitiveCoercion(JSON.parse(candidate), candidate);
     // Azure Monitor diagnostic settings ship every log inside {"records":[…]}, and
   // nothing unwrapped it, so NSG flow logs / Key Vault audit / App Gateway WAF and
   // the rest all fell through to the generic handler with their content intact but

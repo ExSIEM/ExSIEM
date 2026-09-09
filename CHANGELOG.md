@@ -3,51 +3,49 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1268.0] - 2026-09-09
+## [2.1267.0] - 2026-09-09
 
-### The login method, a field order, and a title that named the wrong runtime
+### Fixed — parsers: one JSON field that cost a record its vendor
 
-**A hardened host does not use a password, and that is all this rule read.**
-Every branch of `Root Login Detected` — critical, and about exactly one thing —
-required the literal word `password`. sshd's format is
-`Accepted <method> for <user>`, and a host running `PermitRootLogin
-prohibit-password` with password auth disabled emits
-`Accepted publickey for root from 45.9.148.99 port 51022 ssh2`. That matched
-nothing. The one configuration the rule detected is the one most estates have
-already turned off. The method is now read as a token rather than enumerated, so
-publickey, keyboard-interactive/pam, gssapi-with-mic and hostbased all land the
-same way, and a trailing word boundary keeps `root` from matching `rootadm`.
+`{"toString": null}` is ordinary, valid JSON. `JSON.parse` hands it back as an own
+data property that shadows `Object.prototype.toString`, so any coercion of that
+object throws — and parsers coerce constantly (`String(obj.timestamp)`, template
+literals, `.toLowerCase()`). 724 of the 848 object-taking parsers throw on it.
 
-**A Kubernetes audit record puts the identity last.** The event serialises
-verb → objectRef → user, so a real line reads
-`{"verb":"create","objectRef":{"resource":"pods","namespace":"kube-system"},
-"user":{"username":"system:anonymous"}}`. Both `system:anonymous` branches of
-`Kubernetes API Server Anonymous Access` required the identity to come FIRST, so
-an unauthenticated pod creation in kube-system matched nothing — in a critical
-rule, for the most serious thing that endpoint can report. The reverse direction
-was added rather than the gaps widened, because widening alone would let the two
-halves come from different records in a batched line. This is the same ordering
-assumption the supply-chain rule already records: a serialiser's field order is
-not a fact about the attack. The `/healthz` exclusion is preserved — an
-unauthenticated health probe is what that endpoint is for.
+Nothing crashes; what is lost is the record's **identity**. Everything after the
+dispatcher's `JSON.parse` runs inside one `try`, so the throw aborts the whole
+JSON chain and the record lands in generic `json`, which does not populate the
+columns detection rules read.
 
-**A title that named the wrong runtime.** `Kubernetes Privileged Container
-Deployment` deliberately absorbed the Docker forms when it took over three
-retired rules — `docker run --privileged` is one of its branches — so
-`dockerd: container create image=alpine:latest privileged=true` fires it on a
-host that may have no Kubernetes at all, and the analyst was told a Kubernetes
-container had been deployed. Only the alert title changed: the rule NAME is a
-stable identifier that three retirement mappings and a gate point at, and
-renaming it would buy an analyst nothing they can see. No playbook binds the
-title — checked before changing it.
+Poisoning one field of each JSON corpus record in turn, **2698 probes** ended with
+the record no longer routing to its own parser *because the parser threw*, against
+436 where the guard simply declined. The throw does not need the poisoned key to
+be the parser's identity: a Suricata alert lost `suricata` on its `dest_port`,
+CloudTrail lost `cloudtrail` on `eventTime`, Okta lost `okta` on `published`. So
+anyone able to influence one field of a logged JSON payload — a webhook body, an
+API record, a SaaS audit entry with a user-named custom field — could make their
+own event arrive with no vendor.
 
-Verification ledger: PROVEN **708** and UNTESTED **616** both held while two
-rules changed shape. Detection efficacy **1,237/1,237**. False-positive rate
-**0.00%**. Alert multiplicity **1.40** across **1,128** detected scenarios. Gate
-874 pins all three fixes, including the 500-character cap on each pattern it
-reads. Reintroducing the root-login defect one branch at a time did NOT turn the
-gate red — the rule had two branches carrying the fix — so the mutation was
-redone by restoring the original pattern verbatim, which did.
+The fix restores coercion at the dispatcher's parse using `Symbol.toPrimitive`,
+which outranks `toString`/`valueOf`, cannot be expressed in JSON so it can never
+collide with a logged key, and is non-enumerable — the logged values stay
+readable, `Object.keys` is unchanged, and the object still round-trips through
+`JSON.stringify`. Only records carrying one of those keys pay anything.
+
+After: throw-caused identity loss **2698 → 94**, with legitimate guard declines
+unchanged (436 → 435). A full routing dump over all 3198 clean corpus records
+shows **zero** rows changed — the fix is inert on well-formed input.
+
+The same restoration was applied to the shared JSON memo and then **removed**: 1121
+line-taking parsers use it and not one throws on such a record, so reverting it
+left the gate green. Code that cannot be shown to matter was not shipped; the memo
+carries a note explaining why.
+
+Clean negatives recorded so they are not re-run blind: no shared `/g` regex
+carries `lastIndex` between calls (an initial sweep reported 15, every one a
+same-named but anchored regex in another file), and no parser throws on degenerate
+line input — empty, truncated JSON, 70k characters, a lone surrogate, format
+specifiers.
 
 ## [2.1266.0] - 2026-09-09
 

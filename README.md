@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1268.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1267.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,14 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1268.0)** — **The authentication method, and a serialiser's field order.** sshd writes `Accepted <method> for <user>`, and every branch of the CRITICAL `Root Login Detected` required that method to be `password` — so the one configuration it detected is the one most estates have already turned off, while `Accepted publickey for root from 45.9.148.99` matched nothing at all. Separately, a Kubernetes audit record serialises verb → objectRef → user, so the identity TRAILS the action; both `system:anonymous` branches required it to come first, and an unauthenticated pod creation in `kube-system` was invisible. Both replayed through the live pipeline as a MISS before the fix. And a rule that deliberately absorbed the Docker forms when it took over three retired rules still titled its alert "Privileged **Kubernetes** Container Deployed" — on hosts that may run no Kubernetes at all. Detection efficacy **1,237/1,237** at a **0.00%** false-positive rate.
+> **Latest (2.1267.0)** — **One JSON field that cost a record its vendor.**
+> `{"toString": null}` is ordinary JSON, and JSON.parse returns it as a property
+> that shadows `Object.prototype.toString` — so any coercion of that object
+> throws, and 724 of the 848 object-taking parsers do. Because the whole JSON
+> dispatch chain runs inside one try, the throw dropped the record into generic
+> `json`: a Suricata alert lost its vendor to a poisoned `dest_port`, CloudTrail
+> to `eventTime`, Okta to `published`. Fixed at the dispatcher's parse, keeping
+> the logged values intact; throw-caused identity loss falls 2698 → 94.
 
 > **2.1266.0** — **A generic event id, and two words that are everywhere.** `4657` is Windows' "a registry value was modified" — every value, in every key — and it stood alone as the first branch of `Windows Registry Run Key Persistence`, so on any estate with registry auditing enabled every audited write raised "Windows Run Key Modified". The rest of that rule is built on the location being the whole claim; this branch was the one place it was missing. Separately, `SOFTWARE` is a registry hive and a path segment in half the estate while `Backdoor:` prefixes a large share of every AV vendor's threat names — pairing them across sixty characters reported an ordinary endpoint detection as a signed supply-chain compromise, at critical. And `Rogue Domain Controller Detected` waited for Active Directory to write "unauthorised", which it never does: DCShadow now reads the registration itself — `DS-Install-Replica`, the `GC/` SPN, the `nTDSDSA` object. Detection efficacy **1,233/1,233** at a **0.00%** false-positive rate.
 

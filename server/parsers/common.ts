@@ -2369,12 +2369,73 @@ export function _parseJsonMemo(line: string): any {
   _jsonMemoErr = null;
   _jsonMemoObj = null;
   try {
+    // NOT run through _restorePrimitiveCoercion. The dispatcher's own JSON.parse
+    // is, because that is the object the ~850 object-taking parsers are handed
+    // and where the loss was measured. This memo feeds the 1121 LINE-taking JSON
+    // parsers, and not one of them throws on a coercion-shadowed record — probed
+    // over every corpus record with each field poisoned in turn, with and without
+    // the restoration, both zero. Adding it here would be code that cannot be
+    // shown to matter.
     _jsonMemoObj = JSON.parse(line);
     return _jsonMemoObj;
   } catch (e) {
     _jsonMemoErr = e;
     throw e;
   }
+}
+
+/**
+ * Make every parsed object coercible to a primitive again.
+ *
+ * `{"toString": null}` is ordinary, valid JSON, and JSON.parse gives it back as
+ * an own data property that SHADOWS Object.prototype.toString. Any coercion of
+ * that object then throws `TypeError: Cannot convert object to primitive value`
+ * — and parsers coerce constantly: `String(obj.timestamp)`, a template literal,
+ * `.toLowerCase()`. Measured over this tree, 724 of the 848 object-taking
+ * parsers throw on it.
+ *
+ * The dispatcher catches the throw, so nothing crashes; what is lost is the
+ * record's IDENTITY. Poisoning one field of each JSON corpus record in turn,
+ * 2698 probes ended with the record no longer routing to its own parser and
+ * landing in generic `json` — against 436 where the guard simply declined,
+ * which is correct behaviour. The difference matters because the throw does not
+ * need the poisoned key to be the parser's identity at all: a Suricata alert
+ * loses `suricata` when its `dest_port` is poisoned, CloudTrail loses
+ * `cloudtrail` on `eventTime`, Okta loses `okta` on `published`. Generic `json`
+ * does not populate the columns detection rules read, so anyone able to
+ * influence one field of a logged JSON payload — a webhook body, an API record,
+ * a SaaS audit entry with a user-named custom field — can make their own event
+ * arrive without a vendor.
+ *
+ * The fix keeps the data. `Symbol.toPrimitive` takes precedence over both
+ * `toString` and `valueOf`, is not expressible in JSON so it can never collide
+ * with a logged key, is non-enumerable so `Object.keys` and JSON.stringify are
+ * unchanged, and leaves the shadowing property readable where a parser wants it.
+ *
+ * Cost is paid only by records that actually carry one of these keys: the text
+ * is tested for the key name before anything is walked, so the ordinary line —
+ * every line in the corpus — does one `indexOf` and returns.
+ */
+const _COERCION_KEYS = ["toString", "valueOf"] as const;
+const _SAFE_TO_PRIMITIVE = { value: () => "[object Object]", enumerable: false, configurable: true };
+export function _restorePrimitiveCoercion(obj: any, raw: string): any {
+  if (raw.indexOf('"toString"') === -1 && raw.indexOf('"valueOf"') === -1) return obj;
+  const seen = new Set<any>();
+  const walk = (v: any, depth: number): void => {
+    if (!v || typeof v !== "object" || depth > 24 || seen.has(v)) return;
+    seen.add(v);
+    if (!Array.isArray(v)) {
+      for (const k of _COERCION_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(v, k) && typeof v[k] !== "function") {
+          Object.defineProperty(v, Symbol.toPrimitive, _SAFE_TO_PRIMITIVE);
+          break;
+        }
+      }
+    }
+    for (const child of Object.values(v)) walk(child, depth + 1);
+  };
+  walk(obj, 0);
+  return obj;
 }
 
 export function parseCsvLine(line: string): string[] {
