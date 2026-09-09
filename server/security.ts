@@ -80,6 +80,51 @@ export function isLocalRateLimitExempt(req: Request): boolean {
   return !forwarded; // proxied (XFF present) → NOT a local client → still rate-limited
 }
 
+/**
+ * Endpoint-agent machine routes. Matched EXACTLY, never by prefix: the sibling
+ * operator routes under the same namespace (POST /api/agents/queries/broadcast,
+ * GET /api/agents/queries/batches, /api/agents/summary, /api/agents/manifest-key)
+ * are session-authenticated and must keep the browser limits — a prefix match
+ * would have exempted them from every limiter at once. They authenticate with a Bearer agent key, not
+ * a session, so the browser limiter keyed `${ip}:anonymous` merged an entire
+ * NAT'd fleet into ONE bucket: at the shipped cadences (60s heartbeat + config
+ * pull, 30s action/query polls, 5s log flush) roughly a dozen idle agents behind
+ * one egress address exhausted 500/15min. The server then answered 429, the
+ * heartbeat stopped advancing `lastHeartbeatAt`, and agentHealth raised a
+ * high-severity "Agent silent" alert per agent while active-response polls
+ * failed — a self-inflicted fleet outage in the most common topology.
+ */
+export const AGENT_MACHINE_PATH_RE =
+  /^\/api\/agents\/(?:(?:config|version|addons|threat-rules|log-pipeline|detection-rules|logs|register|heartbeat|inventory|enroll-cert)$|(?:actions|queries)\/(?:pending$|[^/]+\/result$))/;
+
+/**
+ * One bucket per agent credential rather than per source address. The key is a
+ * hash prefix of the presented Bearer token, so agents behind one NAT no longer
+ * starve each other; a request with no Bearer falls back to the address. The
+ * budget is sized for the shipped poll cadences with headroom for a burst of
+ * pending actions, and the underlying cluster store is bounded (RATE_LIMIT_MAX_KEYS)
+ * so per-token keys cannot grow without limit.
+ */
+export const AGENT_LIMIT_MAX = Math.max(60, parseInt(process.env.AGENT_RATE_LIMIT_MAX || "3000", 10) || 3000);
+export const agentLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: AGENT_LIMIT_MAX,
+  store: limiterStore("agent", 15 * 60 * 1000),
+  message: JSON.stringify({ error: "Too many agent requests, please try again later" }),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req: Request) => isLocalRateLimitExempt(req),
+  keyGenerator: (req: Request) => {
+    const auth = String(req.headers.authorization ?? "");
+    if (auth.startsWith("Bearer ")) {
+      const token = auth.slice(7).trim();
+      if (token) return `agent:${createHash("sha256").update(token).digest("hex").slice(0, 16)}`;
+    }
+    return `agent-ip:${req.ip ?? "unknown"}`;
+  },
+  validate: { keyGeneratorIpFallback: false },
+});
+
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -113,6 +158,10 @@ const apiLimiterCore = rateLimit({
     // Auth-check is a passive read — skip rate limiting so heavy test runs don't cause
     // 429 that freeze the browser on Loading. Brute-force protection remains on /login.
     if (req.method === 'GET' && (req.path === '/api/auth/user' || req.path === '/api/auth/me')) return true;
+    // Agent machine routes carry agentLimiter, which buckets per agent
+    // credential. Counting them here too would put the whole fleet back into
+    // one `${ip}:anonymous` bucket and re-create the starvation above.
+    if (AGENT_MACHINE_PATH_RE.test(req.path)) return true;
     return false;
   },
   keyGenerator: (req: Request) => {
@@ -1035,7 +1084,7 @@ export const SecurityEvents = {
 // FIELD ENCRYPTION UTILITIES
 // ==========================================
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, createHash } from "crypto";
 import { createChildLogger as _secLog } from './logger';
 import { isPrivateOrReservedIp } from "./ipScope";
 import { ClusterRateLimitStore } from "./lib/clusterRateLimitStore";

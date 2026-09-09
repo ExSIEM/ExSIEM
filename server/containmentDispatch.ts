@@ -251,3 +251,118 @@ export async function dispatchContainment(
     detail: `no live agent covers '${target}'${ipNote}; firewall: ${fw.detail}`,
   };
 }
+
+// ── Containment leases (time-bounded blocks/isolations) ──────────────────────
+//
+// The shipped playbook library authors `duration: "24h"` on many block_ip steps
+// and the engine honestly reported it under `declaredNotEnforced`, because no
+// effector accepts a TTL: the agent action protocol carries verb+target+reason
+// only, and a firewall object has no lease. So every automated containment was
+// permanent — a host isolated by an alert at 03:00 stayed isolated until a human
+// noticed. These two functions close that: an effected containment with an
+// authored duration records a lease, and a leader-gated sweep lifts it.
+
+let _leaseTableReady = false;
+export async function ensureContainmentLeaseTable(): Promise<void> {
+  if (_leaseTableReady) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS containment_leases (
+      id            TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+      tenant_id     TEXT NOT NULL,
+      verb          TEXT NOT NULL,
+      target        TEXT NOT NULL,
+      via           TEXT,
+      connector_id  TEXT,
+      reason        TEXT,
+      expires_at    TIMESTAMPTZ NOT NULL,
+      lifted_at     TIMESTAMPTZ,
+      lift_detail   TEXT,
+      lift_attempts INTEGER NOT NULL DEFAULT 0,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_containment_leases_due ON containment_leases (expires_at) WHERE lifted_at IS NULL`);
+  _leaseTableReady = true;
+}
+
+/** Record that an effected containment should be lifted at `expiresAt`. */
+export async function recordContainmentLease(args: {
+  tenantId: string; verb: ContainmentVerb; target: string; via?: string;
+  connectorId?: string | null; reason?: string; expiresAt: Date;
+}): Promise<void> {
+  try {
+    await ensureContainmentLeaseTable();
+    await db.execute(sql`
+      INSERT INTO containment_leases (tenant_id, verb, target, via, connector_id, reason, expires_at)
+      VALUES (${args.tenantId}, ${args.verb}, ${args.target}, ${args.via ?? null},
+              ${args.connectorId ?? null}, ${args.reason ?? null}, ${args.expiresAt.toISOString()})`);
+  } catch (err: any) {
+    // Never fail the containment because its lease could not be written — an
+    // un-leased block is the old behaviour, and it is logged rather than silent.
+    log.error(`could not record containment lease for ${args.verb} ${args.target}: ${err?.message ?? String(err)}`);
+  }
+}
+
+/** The reverse of each verb. `disable_user` has no automated re-enable. */
+const LIFT_VERB: Partial<Record<ContainmentVerb, "unblock_ip" | "unisolate_host">> = {
+  block_ip: "unblock_ip",
+  isolate_host: "unisolate_host",
+};
+
+/**
+ * Lift every lease whose time is up. Leader-gated (index.ts): lifting twice from
+ * two nodes would be harmless but wasteful, and the row claim below makes it
+ * exactly-once anyway. A lift that fails is retried on the next sweep up to
+ * MAX_LIFT_ATTEMPTS, then left for a human with the reason recorded.
+ */
+const MAX_LIFT_ATTEMPTS = 5;
+export async function sweepExpiredContainments(): Promise<{ lifted: number; failed: number }> {
+  const out = { lifted: 0, failed: 0 };
+  await ensureContainmentLeaseTable();
+  // Claim the due rows so a concurrent sweep cannot lift the same block twice.
+  const claimed: any = await db.execute(sql`
+    UPDATE containment_leases SET lift_attempts = lift_attempts + 1
+    WHERE id IN (
+      SELECT id FROM containment_leases
+      WHERE lifted_at IS NULL AND expires_at <= NOW() AND lift_attempts < ${MAX_LIFT_ATTEMPTS}
+      ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id, tenant_id, verb, target, connector_id`);
+  const rows: any[] = claimed.rows ?? [];
+  for (const r of rows) {
+    const lift = LIFT_VERB[r.verb as ContainmentVerb];
+    if (!lift) {
+      await db.execute(sql`UPDATE containment_leases SET lifted_at = NOW(), lift_detail = ${"no automated reverse for this verb"} WHERE id = ${r.id}`);
+      continue;
+    }
+    try {
+      const res = lift === "unblock_ip"
+        ? await dispatchFirewallBlock(r.tenant_id, r.target, { reason: "containment lease expired", unblock: true } as any)
+        : await dispatchEdrResponse(r.tenant_id, "unisolate_host" as any, r.target);
+      if ((res as any)?.effected) {
+        out.lifted++;
+        await db.execute(sql`UPDATE containment_leases SET lifted_at = NOW(), lift_detail = ${String((res as any).detail ?? "lifted")} WHERE id = ${r.id}`);
+      } else {
+        out.failed++;
+        await db.execute(sql`UPDATE containment_leases SET lift_detail = ${String((res as any)?.detail ?? "not effected")} WHERE id = ${r.id}`);
+      }
+    } catch (err: any) {
+      out.failed++;
+      await db.execute(sql`UPDATE containment_leases SET lift_detail = ${String(err?.message ?? err)} WHERE id = ${r.id}`);
+    }
+  }
+  if (out.lifted || out.failed) log.info(`containment lease sweep: lifted ${out.lifted}, still held ${out.failed}`);
+  return out;
+}
+
+let _leaseTimer: NodeJS.Timeout | null = null;
+export function startContainmentLeaseSweep(): void {
+  if (_leaseTimer) return;
+  const tick = () => { sweepExpiredContainments().catch((e: any) => log.error(`containment lease sweep failed: ${e?.message ?? e}`)); };
+  _leaseTimer = setInterval(tick, 60_000);
+  _leaseTimer.unref?.();
+  tick();
+  log.info("Containment lease sweep started (expired blocks/isolations are lifted every 60s)");
+}
+export function stopContainmentLeaseSweep(): void {
+  if (_leaseTimer) { clearInterval(_leaseTimer); _leaseTimer = null; }
+}

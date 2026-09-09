@@ -2854,7 +2854,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // protecting the behaviour, it is holding a copy of the source, which is the
   // failure mode this file warns about elsewhere.
   ok(/config\.url \|\| config\.target/.test(se) &&
-     /authoredCfg\.scriptName \|\| authoredCfg\.target/.test(se),
+     /authoredConfig\.scriptName \|\| authoredConfig\.target/.test(se),
     "soarEngine.ts: api_call and run_script must fall back to config.target (the editor's field) so UI-authored steps run");
 }
 

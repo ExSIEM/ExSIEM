@@ -44,6 +44,9 @@ const BOOT_CREATED_TABLES = [
   "case_evidence",
   "cases",
   "cloudtrail_collectors",
+  // Time-bounded containment leases, created by server/containmentDispatch.ts.
+  // Dropping it would silently make every automated block permanent again.
+  "containment_leases",
   "cluster_enrollment_tokens",
   "cluster_nodes",
   "community_feed_config",

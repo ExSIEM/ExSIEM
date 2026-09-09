@@ -106,6 +106,11 @@ function engineReads(src: string): { perAction: Map<string, Set<string>>; global
   const all = new Set<string>();
   for (const m of src.matchAll(/\bconfig\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) all.add(m[1]);
   for (const m of src.matchAll(/actionConfig\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) all.add(m[1]);
+  // `authoredConfig` is the alias-normalised but UN-interpolated view of the
+  // step's config. Two decisions read it instead of `config` on purpose (which
+  // script runs, which branch a condition takes, so trigger data cannot choose
+  // either), and those are still real reads of the authored key.
+  for (const m of src.matchAll(/authoredConfig\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) all.add(m[1]);
   const start = src.indexOf("switch (step.actionType) {");
   const end = src.indexOf("throw new Error(`Unknown action type:", start);
   const body = src.slice(start, end);
@@ -114,7 +119,7 @@ function engineReads(src: string): { perAction: Map<string, Set<string>>; global
   const union = new Set<string>();
   for (let i = 1; i < parts.length; i += 2) {
     const keys = new Set<string>();
-    for (const m of parts[i + 1].matchAll(/\bconfig\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) { keys.add(m[1]); union.add(m[1]); }
+    for (const m of parts[i + 1].matchAll(/\b(?:authored)?[Cc]onfig\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) { keys.add(m[1]); union.add(m[1]); }
     perAction.set(parts[i], keys);
   }
   // Keys read OUTSIDE any case block apply to every action (storeAs, gotoStep).
@@ -180,7 +185,13 @@ async function main(): Promise<void> {
     "…and a successful step result carries it");
   {
     const { config, declaredNotEnforced } = normalizeActionConfig("block_ip", { ip: "1.2.3.4", duration: "24h" });
-    ok(declaredNotEnforced.includes("duration"), "block_ip duration is collected as unenforced (no effector takes a lease)");
+    // `duration` IS enforced now: an effected block records a containment_leases
+    // row and the leader-gated sweep lifts it, so reporting it as unenforceable
+    // would be the inaccuracy this file exists to prevent. `direction` is still
+    // advisory — nothing in the block path reads it.
+    ok(!declaredNotEnforced.includes("duration"), "block_ip duration is NOT reported unenforced (containment leases enforce it)");
+    ok(normalizeActionConfig("block_ip", { ip: "1.2.3.4", direction: "inbound" }).declaredNotEnforced.includes("direction"),
+      "…while a genuinely unenforceable key is still collected");
     ok(config.ip === "1.2.3.4", "…and the config still carries the operational keys");
   }
 

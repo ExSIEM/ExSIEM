@@ -19,13 +19,17 @@ const FORBIDDEN = [
   { re: /(?:-webkit-)?image-set\s*\(/i, why: "image-set() is not allowed (external resource loads / attribute exfiltration)" },
   { re: /\bsrc\s*\(/i, why: "src() is not allowed" },
   { re: /@font-face\b/i, why: "@font-face is not allowed" },
-  { re: /https?:\/\//i, why: "external URLs are not allowed in branding CSS" },
   { re: /@import\b/i, why: "@import is not allowed" },
   { re: /expression\s*\(/i, why: "expression() is not allowed" },
   { re: /-moz-binding\b/i, why: "-moz-binding is not allowed" },
   { re: /\bbehavior\s*:/i, why: "behavior: is not allowed" },
   { re: /<\/?\s*style\b/i, why: "style tags are not allowed" },
   { re: /javascript\s*:/i, why: "javascript: is not allowed" },
+  // Catch-all, LAST: a bare external URL is refused even when it reaches the
+  // stylesheet through a construct not named above. It is ordered last so the
+  // specific rule is what the operator is told (an "@import" stays "@import",
+  // not "external URLs"), which is what the refusal messages are pinned on.
+  { re: /https?:\/\//i, why: "external URLs are not allowed in branding CSS" },
 ];
 
 /** Comments and escaped characters can hide a token from a naive regex. */

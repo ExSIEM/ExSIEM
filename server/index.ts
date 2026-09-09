@@ -3,6 +3,7 @@
 // JS Date parameters and bulk-ingest timestamps disagree by the UTC offset in
 // the same column, which silently empties every ExQL query that carries an
 // upper time bound.
+import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
@@ -1031,6 +1032,7 @@ async function startServer(): Promise<void> {
       // rollup refresher, and HLL distinct rollup all UPSERT shared aggregate
       // tables; running them on every node duplicates the work and races.
       onBecomeLeader(() => startPartitionScheduler());
+    onBecomeLeader(() => startContainmentLeaseSweep());
       onBecomeLeader(() => startRollupRefresher());
       onBecomeLeader(() => startDistinctRollupRefresher());
       // Scheduled compliance-report dispatch (isScheduled/scheduleFrequency were
@@ -1066,6 +1068,7 @@ async function startServer(): Promise<void> {
       // prevented double delivery, but a demoted ex-leader still rendered every
       // report (metrics + model call) before losing the claim.
       onLoseLeader(() => stopReportScheduler());
+    onLoseLeader(() => stopContainmentLeaseSweep());
 
       // TimescaleDB hypertable (non-fatal if extension not installed)
       setupTimescaleDB().catch(err => startLog.warn(`TimescaleDB setup skipped: ${err?.message ?? String(err)}`, { stack: err?.stack }));

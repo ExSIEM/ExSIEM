@@ -43,9 +43,13 @@ async function main() {
   ok(chunksOf(rp.firstConditionCountClause({ field: "message", operator: "contains", value: "x" } as any, "t1")) > 0, "…while a real column still yields a clause");
   const src = read("server/realtimePipeline.ts");
   ok(/const meta = ownGet\(COUNT_CLAUSE_COL, firstCond\.field\);/.test(src), "realtimePipeline: COUNT_CLAUSE_COL is read with ownGet");
-  const routes = read("server/routes.ts");
-  ok(/Object\.prototype\.hasOwnProperty\.call\(fm, String\(c\.field\)\)/.test(routes) && !/const df = fm\[c\.field\] \?\? "message"/.test(routes),
-    "routes.ts backtest: the field→column map is an own-property lookup");
+  // The backtest moved out of routes.ts into server/ruleBacktest.ts and became
+  // an in-process replay, so there is no field→column SQL map any more. The
+  // invariant it protected is the same: a rule field must never resolve through
+  // the prototype chain.
+  const backtest = read("server/ruleBacktest.ts");
+  ok(/Object\.prototype\.hasOwnProperty\.call\(row, field\)/.test(backtest) && !/\(l as any\)\[field\]/.test(backtest),
+    "ruleBacktest: a rule field is read as an own property, never off the prototype");
 
   console.log("\n=== every user-term ILIKE escapes %, _ and \\ ===");
   const st = await import("../server/storage");

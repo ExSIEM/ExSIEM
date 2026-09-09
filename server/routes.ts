@@ -68,7 +68,7 @@ import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from 
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
@@ -5271,7 +5271,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // centrally-pushed config. MUST be registered before GET /api/agents/:id —
   // otherwise "config" is captured as an :id and the session-gated :id route
   // 401s the session-less agent, silently breaking centralized config pull.
-  app.get("/api/agents/config", apiLimiter, async (req, res) => {
+  app.get("/api/agents/config", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5313,7 +5313,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { action: "agent_manifest_key_read" }, req);
     res.json({ dedicated: Boolean((process.env.AGENT_MANIFEST_SIGNING_KEY ?? "").trim()), updateVerifyToken: effectiveManifestVerifyToken() });
   });
-  app.get("/api/agents/version", apiLimiter, async (req, res) => {
+  app.get("/api/agents/version", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5340,7 +5340,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // executing it. Binaries are served from /downloads/agent-addons/. When no
   // sidecar binaries are present the manifest lists none and the agent stays on
   // userland polling. Registered before GET /api/agents/:id (literal path).
-  app.get("/api/agents/addons", apiLimiter, async (req, res) => {
+  app.get("/api/agents/addons", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5366,7 +5366,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // files. Bearer auth; registered BEFORE /api/agents/:id — like /config — so
   // the literal path is never captured as an :id. The agent merges this with
   // any inline rules from its own config.
-  app.get("/api/agents/threat-rules", apiLimiter, async (req, res) => {
+  app.get("/api/agents/threat-rules", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5388,7 +5388,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // rules (drop/sample/redact/enrich applied INSIDE enqueue() BEFORE ship, so a
   // noisy host stops flooding the SIEM). Ordered by ascending priority = the
   // agent apply order. Bearer-authenticated; registered BEFORE any /:id route.
-  app.get("/api/agents/log-pipeline", apiLimiter, async (req, res) => {
+  app.get("/api/agents/log-pipeline", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5419,7 +5419,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // Bearer auth; registered BEFORE /api/agents/:id — like /config — so the
   // literal path is never captured as an :id. The agent merges this with its
   // built-in defaults and any inline localDetectionRules from its own config.
-  app.get("/api/agents/detection-rules", apiLimiter, async (req, res) => {
+  app.get("/api/agents/detection-rules", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5443,7 +5443,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // the multi-segment literal path is never captured as an :id.
   // Marks each returned action 'sent' (sets sentAt) and includes the HMAC
   // signature so the pipeline is tamper-evident end to end.
-  app.get("/api/agents/actions/pending", apiLimiter, async (req, res) => {
+  app.get("/api/agents/actions/pending", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5478,7 +5478,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // Machine endpoint: the agent reports the outcome of an action it executed.
   // Verifies the reporting agent OWNS the action, then re-verifies the HMAC
   // signature (tamper/replay detection) before recording the result.
-  app.post("/api/agents/actions/:actionId/result", apiLimiter, async (req, res) => {
+  app.post("/api/agents/actions/:actionId/result", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5528,7 +5528,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // returned query 'sent' (sets sentAt) and includes the HMAC signature so the
   // pipeline is tamper-evident end to end. Every query is READ-ONLY; the agent
   // enforces the allowlist and never executes arbitrary shell.
-  app.get("/api/agents/queries/pending", apiLimiter, async (req, res) => {
+  app.get("/api/agents/queries/pending", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5560,7 +5560,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // Machine endpoint: the agent reports the answer rows for a query it ran.
   // Verifies the reporting agent OWNS the query, re-verifies the HMAC signature
   // (tamper/replay detection), then bounds the result size before recording.
-  app.post("/api/agents/queries/:queryId/result", apiLimiter, async (req, res) => {
+  app.post("/api/agents/queries/:queryId/result", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -5931,7 +5931,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // admin route (POST /api/agents/:id/enroll-cert) instead and leave
   // ALLOW_AGENT_SELF_ENROLL unset. Self-enroll is permitted when the agent has
   // NO pin yet (first-use) OR when ALLOW_AGENT_SELF_ENROLL=true (re-pin/rotate).
-  app.post("/api/agents/enroll-cert", apiLimiter, async (req, res) => {
+  app.post("/api/agents/enroll-cert", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -6419,7 +6419,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // handler (authenticateAgent), NOT a browser session.
   // isAuthenticated must NOT gate this: remote agents have no session cookie, so
   // it would 401 every real agent. Mirrors the OTLP /v1/logs endpoint.
-  app.post("/api/agents/logs", apiLimiter, async (req, res) => {
+  app.post("/api/agents/logs", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -6618,7 +6618,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // comes from) — this just lets the running agent enrich its own record with
   // what it discovers about itself (hostname, OS, version, capabilities) on
   // every startup. Machine endpoint, Bearer-authenticated like /api/agents/logs.
-  app.post("/api/agents/register", apiLimiter, async (req, res) => {
+  app.post("/api/agents/register", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -6677,7 +6677,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
   // Periodic agent check-in: updates lastSeen and basic health stats. Bearer-
   // authenticated like /api/agents/logs and /register.
-  app.post("/api/agents/heartbeat", apiLimiter, async (req, res) => {
+  app.post("/api/agents/heartbeat", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -6854,7 +6854,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // the existing networkAssets table, matched by (tenantId, hostname) — no
   // agentId FK yet, since that would need a migration/backfill plan for
   // pre-existing manually-entered or discovery-scanned assets.
-  app.post("/api/agents/inventory", apiLimiter, async (req, res) => {
+  app.post("/api/agents/inventory", agentLimiter, async (req, res) => {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;

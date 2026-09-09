@@ -44,7 +44,7 @@ import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
-import { dispatchContainment } from "./containmentDispatch";
+import { dispatchContainment, recordContainmentLease } from "./containmentDispatch";
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./soarExecutionSurface";
@@ -166,8 +166,17 @@ export function mergeActionConfigSecrets(incoming: any, existingDecrypted: any):
   // step editor is content_developer and can /execute; if the step's URL moves
   // to a new host while its token stays masked, executing it would send the
   // admin-entered bearer token to that host. Repointing means re-entering.
+  // "Moved" means the editor supplied a REAL, different target. A blank field
+  // or one that still carries the mask is "not provided" — the UI masks these
+  // on read, so an operator who edits only the title resubmits them masked.
+  // Treating that as a move wiped every stored secret on an unrelated save:
+  // the step then failed at execution with no credential and no explanation.
+  // (redactActionConfigSecrets also masks credentials embedded in a target
+  // URL's userinfo/query, so a resubmitted target can be partially masked.)
+  const carriesMask = (v: any) => typeof v === "string" && v.includes(SOAR_MASK);
+  const notSupplied = (v: any) => blank(v) || carriesMask(v);
   const targetMoved = SOAR_TARGET_KEYS.some(
-    (k) => out[k] !== undefined && existingDecrypted[k] !== undefined && String(out[k]) !== String(existingDecrypted[k]),
+    (k) => !notSupplied(out[k]) && existingDecrypted[k] !== undefined && String(out[k]) !== String(existingDecrypted[k]),
   );
   if (targetMoved) {
     for (const k of SOAR_SECRET_KEYS) if (out[k] === SOAR_MASK) out[k] = "";
@@ -180,6 +189,11 @@ export function mergeActionConfigSecrets(incoming: any, existingDecrypted: any):
   }
   for (const k of SOAR_SECRET_KEYS) {
     if (blank(out[k]) && typeof existingDecrypted[k] === "string" && existingDecrypted[k]) out[k] = existingDecrypted[k];
+  }
+  // A target URL that came back still masked must be restored, never stored:
+  // saving the masked string would overwrite the real endpoint with bullets.
+  for (const k of SOAR_TARGET_KEYS) {
+    if (notSupplied(out[k]) && typeof existingDecrypted[k] === "string" && existingDecrypted[k]) out[k] = existingDecrypted[k];
   }
   if (out.headers && typeof out.headers === "object" && existingDecrypted.headers && typeof existingDecrypted.headers === "object") {
     const eh = existingDecrypted.headers as Record<string, any>;
@@ -432,7 +446,10 @@ export const CONFIG_KEY_ALIASES: Record<string, Record<string, string>> = {
 export const ADVISORY_CONFIG_KEYS: Record<string, string[]> = {
   // No effector accepts a lease/TTL: dispatchContainment's agent action protocol
   // carries verb+target+reason only, so a block is held until it is lifted.
-  block_ip: ["duration", "direction", "scope", "blockLists", "addToWatchlist", "addToThreatFeed",
+  // "duration" is NOT listed: it is enforced now (containment_leases + the
+  // lease sweep in containmentDispatch), so echoing it as unenforceable would
+  // be the opposite of honest.
+  block_ip: ["direction", "scope", "blockLists", "addToWatchlist", "addToThreatFeed",
     "emergency", "comment", "protocol", "threat_intel_score", "preserve_ot_to_ot"],
   // ioc_entries has no expiry column, so a TTL cannot be honoured on a watchlist row.
   add_to_watchlist: ["ttlDays", "reason"],
@@ -523,6 +540,16 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
   // Reconcile the vocabulary the playbook was AUTHORED in with the keys the
   // executors read, and collect the authored intent nothing here can enforce.
   const { config, declaredNotEnforced } = normalizeActionConfig(step.actionType, resolved);
+  // The same vocabulary reconciliation applied to the AUTHORED config, with no
+  // {{…}} interpolation. Two decisions must be made on what the author wrote
+  // rather than on what the trigger data expanded to — which script runs, and
+  // which branch a condition takes — but they still need the alias map (a
+  // playbook may author `script:` for `scriptName:`), so they read this rather
+  // than step.actionConfig raw.
+  const authoredConfig = normalizeActionConfig(
+    step.actionType,
+    decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>),
+  ).config;
 
   try {
     let output: any;
@@ -568,6 +595,16 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         for (const oneIp of ips) {
           const oc = await dispatchContainment(context.tenantId, "block_ip", oneIp, { reason, requestedBy: null });
           results.push({ ip: oneIp, effected: oc.effected, via: oc.via, detail: oc.detail });
+          // The authored `duration` is now enforced: an effected block records a
+          // lease and the leader-gated sweep lifts it. Absent/"permanent" holds.
+          if (oc.effected) {
+            const ms = parseAuthoredDuration(config.duration);
+            if (ms) await recordContainmentLease({
+              tenantId: context.tenantId, verb: "block_ip", target: oneIp, via: oc.via,
+              connectorId: (oc as any).connectorId ?? null, reason,
+              expiresAt: new Date(Date.now() + ms),
+            });
+          }
         }
         const effectedIps = results.filter(r => r.effected).map(r => r.ip);
         const missed = results.filter(r => !r.effected);
@@ -617,6 +654,14 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // connector (CrowdStrike contain / Defender isolate / S1 disconnect).
         const isoReason = config.reason || `SOAR playbook "${context.playbookName}" isolate_host`;
         const iso = await dispatchContainment(context.tenantId, "isolate_host", host, { reason: isoReason, requestedBy: null });
+        if (iso.effected) {
+          const isoMs = parseAuthoredDuration(config.duration);
+          if (isoMs) await recordContainmentLease({
+            tenantId: context.tenantId, verb: "isolate_host", target: host, via: iso.via,
+            connectorId: (iso as any).connectorId ?? null, reason: isoReason,
+            expiresAt: new Date(Date.now() + isoMs),
+          });
+        }
         if (context.tenantId) {
           await db.insert(alerts).values({
             tenantId: context.tenantId,
@@ -1145,7 +1190,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // Evaluate the AUTHORED condition: interpolating {{triggerData.title}}
         // first let an alert titled "0 > 1 x" rewrite the operator of the
         // expression and flip the branch. resolvePath handles the paths.
-        const authoredCondition = (step.actionConfig as any)?.condition;
+        const authoredCondition = (authoredConfig as any)?.condition;
         const conditionExpr = typeof authoredCondition === "string" && authoredCondition.trim() ? authoredCondition : config.condition;
         if (typeof conditionExpr === "string" && conditionExpr.trim()) {
           const match = evaluateConditionExpr(conditionExpr, context);
@@ -1233,8 +1278,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // Read from the AUTHORED config: a step written as scriptName
         // "{{triggerData.category}}" let log data choose which allow-listed
         // script runs.
-        const authoredCfg = (step.actionConfig || {}) as Record<string, any>;
-        const authoredName = String(authoredCfg.scriptName || authoredCfg.target || "");
+        const authoredName = String(authoredConfig.scriptName || authoredConfig.target || "");
         if (authoredName.includes("{{")) throw new Error("run_script scriptName must be a literal, not a template");
         const scriptName = authoredName
           .replace(/^.*[\\/]/, "")   // drop any directory prefix
@@ -2572,7 +2616,7 @@ export async function playbookCooldownActive(
   const coolRes = await executor.execute(sql`
     SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
     WHERE playbook_id = ${playbookId}
-      AND status IN ('running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
+      AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
   `);
   const lastExec = (coolRes as any).rows?.[0]?.last_exec;
   return !!lastExec && (Date.now() - new Date(lastExec as string).getTime()) < cooldownMinutes * 60_000;

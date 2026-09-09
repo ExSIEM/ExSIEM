@@ -38,6 +38,12 @@ export function backtestDays(raw: unknown): number {
   return Math.min(Math.max(parseInt(String(raw ?? 7), 10) || 7, 1), 90);
 }
 
+/** Reads a log field without ever resolving through the prototype chain. */
+function ownFieldValue(row: unknown, field: string): unknown {
+  if (!row || typeof row !== "object") return undefined;
+  return Object.prototype.hasOwnProperty.call(row, field) ? (row as Record<string, unknown>)[field] : undefined;
+}
+
 export async function backtestCorrelationRule(tenantId: string, ruleId: string, days: number): Promise<BacktestResult | null> {
   const [rule] = await db
     .select()
@@ -79,7 +85,11 @@ export async function backtestCorrelationRule(tenantId: string, ruleId: string, 
       try { condRegex = isSafeRegex(val) ? new RegExp(val, "i") : null; } catch { condRegex = null; }
     }
     matchingLogs = matchingLogs.filter((l) => {
-      const raw = String((l as any)[field] ?? "").toLowerCase();
+      // Own-property read only. A rule field of "constructor"/"__proto__"
+      // otherwise resolves off the prototype chain and stringifies to
+      // "function Object() { [native code] }", so a backtest reported matches
+      // against a value no stored log ever carried.
+      const raw = String(ownFieldValue(l, field) ?? "").toLowerCase();
       if (op === "equals") return raw === val;
       if (op === "contains") return raw.includes(val);
       if (op === "regex") return condRegex ? condRegex.test(raw) : false;
