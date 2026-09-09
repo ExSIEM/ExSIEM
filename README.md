@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1261.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,338 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1262.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,338 detection rules mapped to MITRE ATT&CK
-(1,281 out-of-box · 42 cloud · 31 AI/MCP), of which **1,323 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,340 detection rules mapped to MITRE ATT&CK
+(1,283 out-of-box · 42 cloud · 31 AI/MCP), of which **1,325 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -201,7 +201,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1261.0)** — **The rules read the attacker's tooling, not the cloud's own audit log.** `Federated Identity Provider Hijacking` is T1484.002 at critical — add your own federation trust to an Entra tenant, then mint a token for any user in it — and every branch of it named a PowerShell cmdlet. The same backdoor installed from the portal or the Graph API leaves only `Update domain` with AuthenticationType moving to Federated, which matched nothing: replayed through the live pipeline, MISS. Also fixed: `\bipAddress` never matched Azure, which writes `callerIpAddress`, leaving a critical MFA-enrolment rule unsatisfiable on real records; `Admin deleted security info` — an attacker removing the victim's MFA method — matched no rule; and Azure's log STORE (Log Analytics workspace, tables, collection rules) could be destroyed with nothing firing, because "Activity Logs are immutable" had been read as "the logs cannot be attacked". Five Azure rules that shipped disabled were retired, one of them on a recorded reason that was simply false. Detection efficacy **1,218/1,218** at a **0.00%** false-positive rate.
+> **Latest (2.1262.0)** — **A token in a log is not always the event it names.** `arn:aws:iam::NNN:root` is how you name a whole ACCOUNT as a trust-policy principal, so every Terraform run touching a cross-account role raised a critical "AWS Root Account Used — CIS 1.1 Violation" against an actor who was never root. The same shape twice more: `assumeRolePolicyDocument` is a parameter name every `CreateRole` carries, and it counted each created role toward a critical IAM-role-chaining threshold; and Okta writes one `<object>.lifecycle.deactivate` for policies, groups and apps alike, so deactivating an MFA policy alerted as a user account being disabled — an alert naming the wrong object, which sends the analyst looking for a person who is fine. Four events nothing in the library read at all are now covered: app-only Graph permission grants, Okta admin impersonation, AWS console passwords set on existing identities, and MFA sign-on policies switched off. Detection efficacy **1,223/1,223** at a **0.00%** false-positive rate.
+
+> **2.1261.0** — **The rules read the attacker's tooling, not the cloud's own audit log.** `Federated Identity Provider Hijacking` is T1484.002 at critical — add your own federation trust to an Entra tenant, then mint a token for any user in it — and every branch of it named a PowerShell cmdlet. The same backdoor installed from the portal or the Graph API leaves only `Update domain` with AuthenticationType moving to Federated, which matched nothing: replayed through the live pipeline, MISS. Also fixed: `\bipAddress` never matched Azure, which writes `callerIpAddress`, leaving a critical MFA-enrolment rule unsatisfiable on real records; `Admin deleted security info` — an attacker removing the victim's MFA method — matched no rule; and Azure's log STORE (Log Analytics workspace, tables, collection rules) could be destroyed with nothing firing, because "Activity Logs are immutable" had been read as "the logs cannot be attacked". Five Azure rules that shipped disabled were retired, one of them on a recorded reason that was simply false. Detection efficacy **1,218/1,218** at a **0.00%** false-positive rate.
 
 > **2.1260.0** — **The vendor said how bad it was.** Three vendors' TOP severity
 > band — Defender's `Severe`, Zabbix's `Disaster`, SonarQube's `Blocker` — fell
@@ -6900,7 +6902,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,265 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,267 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7028,7 +7030,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,265 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,267 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7205,7 +7207,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,265 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,267 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

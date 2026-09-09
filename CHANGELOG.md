@@ -3,6 +3,70 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1262.0] - 2026-09-09
+
+### Three token collisions, and four events nothing was reading
+
+Every fix here came from replaying a real record through the live pipeline and
+looking at which rule fired — including the ones that fired on the wrong thing.
+
+**`arn:aws:iam::NNN:root` is not an actor.** It is also how an entire account is
+named as a trust-policy principal, which is the ordinary way cross-account access
+is granted. `UpdateAssumeRolePolicy by devops` and `CreateRole by terraform` both
+raised **"AWS Root Account Used — CIS 1.1 Violation"** at critical, on every IaC
+run that touched a cross-account role. The parsed message does not even contain
+the word root — the match came through the raw line, which a positive `message`
+test is widened to. Now scoped to the actor position in both renderings: the
+parser puts the caller after `by `, and raw CloudTrail states the type outright.
+
+**`assumeRolePolicyDocument` is a parameter name, not the AssumeRole action.**
+`CreateRole` carries it, and a CI runner is itself an assumed role — so it
+satisfied the other half of both role-chaining rules on every role it created. A
+Terraform apply making three roles raised a **critical** "IAM Role Chaining
+Privilege Escalation". A trailing `\b` is the whole fix: `assumeRolePolicyDocument`
+has a word character after `assumeRole`, while `"eventName":"AssumeRole"` and
+`sts:AssumeRole` are followed by punctuation. Found because a benign decoy written
+for the root-ARN fix turned up in the threshold-rules-counting-benign-traffic list
+— the only place in the suite that names them.
+
+**Okta uses one `<object>.lifecycle.deactivate` shape for everything.** Reading it
+without saying which object meant that deactivating a sign-on POLICY, a GROUP or
+an APP all raised "Okta User Account Deactivated" — worse than no alert, because
+the analyst goes looking for a disabled person. Scoped to `user.`, and the MFA
+policy case moved to `MFA Requirement Removed from a User Account`, which is the
+rule that means it.
+
+**Four events nothing in the library read at all**, each confirmed MISS by replay
+before the change:
+
+- **App-only Graph permission grants.** `Service Principal / App Registration
+  Abuse` was six prose branches, three of which required the log to contain
+  "unauthorised" or "anomaly" — a conclusion, not something Entra writes. It now
+  reads the audit operations, including `Add app role assignment to service
+  principal` carrying a tenant-wide permission: how a tenant is backdoored with
+  no user ever consenting to anything.
+- **Okta admin impersonation** (`user.session.impersonation.initiate`) — a
+  support feature that is also a complete authentication bypass for anyone who
+  reaches an admin account. The `.end` spelling is deliberately excluded.
+- **AWS console password set on an existing identity** (`CreateLoginProfile`) —
+  turning a machine identity into a browser login that survives key rotation.
+- **Okta MFA sign-on policy deactivated** tenant-wide.
+
+A speculative `(KeyCredential|PasswordCredential)` branch was written and then
+removed: `KeyCredential` is an Entra app certificate, but `msDS-KeyCredentialLink`
+is the Active Directory attribute Windows Hello writes on every enrolment. It
+fired on the Windows Hello decoy at 100/100, and that token already belongs to
+`Shadow Credentials Added to Account`, which is the rule that means it.
+
+Verification ledger: PROVEN 705 → **708**, UNTESTED 617 → **616**, threshold rules
+counting benign traffic back to **14** after briefly reaching 16. Detection
+efficacy **1,223/1,223**. False-positive rate **0.00%**. Alert multiplicity
+**1.41** across **1,116** detected scenarios. Gate 871 pins all seven fixes and
+each was shown to fail by reintroducing its defect — one of which exposed a defect
+in the gate itself: its helper took a rule's FIRST condition value, which for
+`AWS STS Assume Role Chaining` is a `contains` on "amazonaws.com", so every
+assertion under it had been testing the wrong string.
+
 ## [2.1261.0] - 2026-09-09
 
 ### Entra and Azure Monitor, read from the audit log instead of the attacker's shell

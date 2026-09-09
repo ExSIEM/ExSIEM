@@ -1970,7 +1970,19 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Okta account deactivation events which may indicate destructive attacker actions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user\\.lifecycle\\.deactivate|okta.*user.*deactivat|eventType.*lifecycle.*deactivate|Deactivate.*Okta.*User|account.*deactivated.*okta)" },
+      // `eventType.*lifecycle.*deactivate` DID NOT SAY WHAT WAS DEACTIVATED.
+      // Okta uses the same `<object>.lifecycle.deactivate` shape for every
+      // object type, so deactivating a sign-on POLICY, a GROUP or an APP all
+      // raised "Okta User Account Deactivated" — an alert naming the wrong
+      // object, which is worse than none: the analyst goes looking for a
+      // disabled person. Replayed `policy.lifecycle.deactivate` on a
+      // "Require MFA" policy: it fired this rule. The branch was also a strict
+      // superset of the first one, so scoping it to `user.` costs nothing.
+      //
+      // Deactivating an MFA policy is a real event and it is NOT lost — it is
+      // covered by `MFA Requirement Removed from a User Account`, which is the
+      // rule that means it.
+      { field: "message", operator: "regex", value: "(?i)(user\\.lifecycle\\.deactivate|okta[^\\n]{0,30}user[^\\n]{0,20}deactivat|eventType[^\\n]{0,20}user\\.lifecycle\\.deactivate|Deactivate[^\\n]{0,20}Okta[^\\n]{0,10}User|account[^\\n]{0,20}deactivated[^\\n]{0,20}okta)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2009,6 +2021,59 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "Okta API Token Created",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098"],
+  },
+  {
+    name: "Okta Admin Impersonated a User Session",
+    description: "Detects an Okta administrator starting an impersonation session, taking over a user's identity without that user's credentials.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Okta's impersonation feature lets a support administrator act AS a user
+      // without ever holding their password or passing their MFA. That is a
+      // legitimate support tool and it is also a complete authentication bypass
+      // for anyone who reaches an admin account — the reason Okta itself lists
+      // these events as security-relevant. Nothing in the library read them:
+      // replayed `user.session.impersonation.initiate` through the live pipeline
+      // and it MISSED.
+      //
+      // The `.grant` and `.extend` spellings are here because a session that is
+      // extended is one that outlived the support call it was opened for.
+      // `.end` is deliberately absent: an impersonation session ENDING is the
+      // safe direction, and alerting on it would double every real alert.
+      { field: "message", operator: "regex", value: "(?i)(user\\.session\\.impersonation\\.(initiate|grant|extend)|impersonation[\\s_-]?session[^\\n]{0,30}(start|initiat|grant)|(start|initiat)\\w{0,4}[^\\n]{0,20}impersonat\\w{0,4}[^\\n]{0,30}(session|user))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "user" },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Okta Admin Impersonation Session Started",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1078.004"],
+  },
+  {
+    name: "AWS Console Password Set on an Existing Identity",
+    description: "Detects CreateLoginProfile or UpdateLoginProfile — an IAM identity being given interactive console access it did not have.",
+    ruleType: "pattern_match",
+    conditions: [
+      // A service account has access keys and no console password. Giving it
+      // one turns a machine identity into a login an attacker can use from a
+      // browser, and it survives key rotation — the standard AWS persistence
+      // step after a credential compromise (T1098). Replayed a real
+      // `CreateLoginProfile` record: MISS, nothing in the library read it.
+      //
+      // The IAM service is required alongside the API name because
+      // CreateLoginProfile is a distinctive enough string that a bare match
+      // would also fire on documentation, Terraform plan output and CloudTrail
+      // *queries* about it — the mistake `\bZAP\b` and `arn:…:root` each made in
+      // their own way, which is that a token in a log is not always the event.
+      { field: "message", operator: "regex", value: "(?i)((Create|Update)LoginProfile\\b[^\\n]{0,220}(iam\\.amazonaws\\.com|arn:aws:iam|requestParameters|\"userName\")|(iam\\.amazonaws\\.com|arn:aws:iam)[^\\n]{0,220}(Create|Update)LoginProfile\\b|\"?eventName\"?\\s*[:=]\\s*\"?(Create|Update)LoginProfile\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "AWS Console Password Set on an Existing IAM Identity",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1098.001"],
   },
   {
     name: "Bot Activity Detected",

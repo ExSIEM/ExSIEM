@@ -33,7 +33,40 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects abuse of Azure AD service principals or app registrations for persistence or privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(service.*principal.*credential.*add|app.*registration.*secret.*add|Azure.*AD.*app.*cert.*add.*unauthori[sz]ed|service.*principal.*role.*assign.*admin|application.*secret.*create.*anomaly|app.*registration.*owner.*add.*unauthori[sz]ed)" },
+      // Six prose branches, three of which required the log to contain
+      // "unauthorised" or "anomaly" — a conclusion, not something Entra writes —
+      // and all six chained unbounded `.*`. The operations this rule is named
+      // for have exact names in the audit log, so it reads those instead.
+      //
+      // `Add app role assignment to service principal` carrying an APP-ONLY
+      // Graph permission is the sharp one: that is how a tenant is backdoored
+      // without a user ever consenting to anything, and it matched nothing
+      // anywhere in the library — replayed a real record granting
+      // `Mail.ReadWrite` and it MISSED. The permission list is deliberately the
+      // small set that grants tenant-wide reach; an app role assignment for an
+      // ordinary scoped permission is app administration, not this.
+      //
+      // The gap to the permission is 300, not 80, because the two renderings put
+      // it at very different distances: the parsed message flattens to
+      // `… target=evil-app AppRole.Value="Mail.ReadWrite"` with the permission a
+      // few characters away, while the raw record carries resultType, caller
+      // address and the whole targetResources array in between. At 80 the rule
+      // fired on the parsed path and missed on the pushed one — coverage that
+      // depends on how a customer ships their Azure logs is not coverage.
+      //
+      // Credential addition is the other half (T1098.001): an attacker who can
+      // write to an existing app adds a second secret and keeps a login that
+      // survives every password reset in the tenant.
+      //
+      // A bare `(KeyCredential|PasswordCredential)` branch was tried here and
+      // removed: `KeyCredential` is an Entra app certificate, but
+      // `msDS-KeyCredentialLink` is the Active Directory attribute Windows Hello
+      // writes on every enrolment — a different product using the same word. It
+      // fired on the Windows Hello decoy at 100/100, and that token already
+      // belongs to `Shadow Credentials Added to Account
+      // (msDS-KeyCredentialLink)`, which is the rule that means it. Entra's own
+      // audit spells this as the named operations above, so nothing is lost.
+      { field: "message", operator: "regex", value: "(?i)(Add service principal credential|Add owner to (application|service principal)|Update application[^\\n]{0,44}(Certificates and secrets|credential)|Add app role assignment[^\\n]{0,300}(Mail\\.|Directory\\.ReadWrite|Application\\.ReadWrite|RoleManagement\\.|Sites\\.FullControl|User\\.ReadWrite\\.All|full_access_as_app))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -630,7 +663,20 @@ export const RULES_PACK13: SeedRule[] = [
       // being an assumed role -- userIdentity.type=AssumedRole, or a principal arn
       // of arn:aws:sts::<acct>:assumed-role/... issuing sts:AssumeRole. That is a
       // fact present in a single event, which is why it can be matched at all.
-      { field: "message", operator: "regex", value: "(?i)(AssumeRole[^\\n]{0,300}\\\"?type\\\"?[\\s:=\\\"]{1,4}AssumedRole|\\\"?type\\\"?[\\s:=\\\"]{1,4}AssumedRole[^\\n]{0,300}(sts:)?AssumeRole|arn:aws:sts::[0-9]{12}:assumed-role[^\\n]{0,240}(sts:)?AssumeRole|role[\\s_-]?chain(ing)?[^\\n]{0,40}(detect|escalat|privilege|abuse))" },
+      //
+      // `AssumeRole` WITHOUT A TRAILING BOUNDARY IS ALSO A PARAMETER NAME.
+      // CreateRole carries `assumeRolePolicyDocument`, so any CI runner — which
+      // is itself an assumed role, satisfying the other half — counted every
+      // role it created toward this window. Terraform creating three roles in
+      // ten minutes raised a CRITICAL "IAM Role Chaining Privilege Escalation".
+      // Found because a benign decoy written for the root-ARN fix turned up in
+      // the threshold-rules-counting-benign-traffic list.
+      //
+      // `\b` after the token is the whole fix: `assumeRolePolicyDocument` has a
+      // word character after "assumeRole" so the boundary fails, while
+      // `"eventName":"AssumeRole"` and `sts:AssumeRole` are both followed by
+      // punctuation.
+      { field: "message", operator: "regex", value: "(?i)(AssumeRole\\b[^\\n]{0,300}\\\"?type\\\"?[\\s:=\\\"]{1,4}AssumedRole|\\\"?type\\\"?[\\s:=\\\"]{1,4}AssumedRole[^\\n]{0,300}(sts:)?AssumeRole\\b|arn:aws:sts::[0-9]{12}:assumed-role[^\\n]{0,240}(sts:)?AssumeRole\\b|role[\\s_-]?chain(ing)?[^\\n]{0,40}(detect|escalat|privilege|abuse))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
