@@ -316,3 +316,21 @@ Round eight left four failures marked pre-existing because they also failed befo
 `seed-content-idempotence` was **not** a product defect. It failed because one of my own background runs was killed mid-seed and its connection kept the seed advisory lock; with the lock free it passes 14 of 14. Recorded here rather than quietly dropped, because the earlier round listed it as a pre-existing failure and that was wrong.
 
 New gate `tests/tenant-delete-cascades.test.ts` (8 checks), red-proofed on both halves — reverting one schema reference fails the source check, and putting one constraint back to `NO ACTION` fails the live check.
+
+
+## Round ten — a disproved hypothesis, and a suite that can run beside itself
+
+| ID | Sev | Area | Change |
+|----|-----|------|--------|
+| R10-01 | Med | Test infrastructure | Three tests bound hard-coded ports (44318, 44399, 5091). That is what produced two of round eight's "failures": `otlp-agent-parity` died with ECONNREFUSED because another copy held 44318, and a leftover server on 5099 failed `v79-task-acl-and-import-parity`. Both looked like product bugs and were not — which makes every parallel result suspect. They now take an ephemeral port from the kernel (`tests/_free-port.ts`, or `listen(0)`). Proven by running two copies of the previously-colliding test concurrently: both pass. Gate `tests/tests-bind-ephemeral-ports.test.ts` keeps the number from being hard-coded again. |
+
+**A hypothesis that measurement disproved, recorded so the next round does not repeat it.** Round nine made 26 tenant foreign keys cascade. 35 cascading child tables have no index on `tenant_id`, and the obvious conclusion is that a tenant delete now sequentially scans all 35. Measured on 50,000 child rows in `ai_query_cache`:
+
+| Cascade delete of one tenant | Foreign-key trigger | Total |
+|---|---|---|
+| No index on `tenant_id` | 22.6 ms | 42.6 ms |
+| Index on `tenant_id` | 25.0 ms | 45.0 ms |
+
+The index makes it **no faster**, and slightly slower. A `NO ACTION` constraint only has to prove *no* child exists, which an index answers instantly — that is why `correlation_rules.created_by` was a 44x win. A `CASCADE` has to delete every child row regardless, so locating them is not the bottleneck and the index only adds maintenance to those deletes. No indexes were added.
+
+**Also measured and left alone:** the session-revocation query (`sess->>'nativeUserId'`) is a sequential scan, but `sessions` holds one row per live login. At the 25 rows present it costs 2 buffers, and even a few thousand sessions is under a millisecond. Indexing three OR'd JSONB expressions would cost more than it saves.

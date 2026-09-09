@@ -17,6 +17,7 @@
  * Usage: npx tsx tests/otlp-agent-parity.test.ts   (no DB required)
  */
 import { createRequire } from "module";
+import { freePort } from "./_free-port";
 import http from "http";
 import {
   otlpLogsToEntries as srvLogs,
@@ -179,7 +180,7 @@ function httpReq(port: number, method: string, path: string, ctype: string | nul
 async function functional() {
   const enqueued: Enq[] = [];
   const fed: string[] = [];
-  const port = 44318; // fixed high port so the request helper can target it
+  const port = await freePort(); // never hard-coded: two copies of the suite must not collide
   const recv = agent.createOtlpReceiver({
     enqueue: (e: Enq) => enqueued.push(e),
     feedDetectionLog: (line: string) => fed.push(line),
