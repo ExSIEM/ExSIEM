@@ -39,7 +39,7 @@ async function persistReportArtifact(sched: any, periodDays: number, generatedBy
       tenantId: sched.tenant_id,
       userId: null,
     } as any);
-    const url = `/api/reports/${(report as any).id}/download.${fmt}`;
+    const url = publicUrlFor(`/api/reports/${(report as any).id}/download.${fmt}`);
     // Backfill the real download URL now that the row has an ID.
     await db.execute(sql`UPDATE reports SET download_url = ${url} WHERE id = ${(report as any).id}`);
     const recipients: string[] = Array.isArray(sched.recipients) ? sched.recipients : [];
@@ -115,6 +115,7 @@ async function recordRunOutcome(id: string, status: "ok" | "failed", error?: str
 // ── Active cron tasks registry ────────────────────────────────────────────────
 
 import type { ScheduledTask } from "node-cron";
+import { publicUrlFor } from "./lib/publicUrl";
 const activeTasks = new Map<string, ScheduledTask>();
 
 // ── Initialize ────────────────────────────────────────────────────────────────
@@ -364,6 +365,14 @@ export function validateReportRecipients(raw: unknown): RecipientValidation {
 }
 
 // ── Stop a scheduled report ───────────────────────────────────────────────────
+
+/** Stop every cron task — called when this node loses cluster leadership so a
+ *  demoted ex-leader does not keep generating reports (and losing the claim). */
+export function stopReportScheduler(): void {
+  let n = 0;
+  for (const [id, task] of activeTasks) { try { task.stop(); } catch { /* already stopped */ } activeTasks.delete(id); n++; }
+  if (n > 0) log.info(`Report scheduler stopped (${n} task(s) cancelled)`);
+}
 
 export function cancelScheduledReport(id: string): void {
   const task = activeTasks.get(id);

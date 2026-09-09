@@ -273,7 +273,7 @@ export default function SIEMAlerts() {
     refetchInterval: 30_000,
   });
 
-  const { data: metrics } = useQuery<any>({
+  const { data: metrics, isError: metricsError } = useQuery<any>({
     queryKey: ['/api/siem/metrics/realtime'],
     refetchInterval: 30_000,
   });
@@ -436,7 +436,7 @@ export default function SIEMAlerts() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm font-medium text-muted-foreground">Active Rules</p>
-                      <p className="text-3xl font-bold text-purple-600">{metrics?.correlationRules?.active || 0}</p>
+                      <p className="text-3xl font-bold text-purple-600">{metricsError && !metrics ? "—" : (metrics?.correlationRules?.active || 0)}</p>
                     </div>
                     <Target className="h-8 w-8 text-purple-500" />
                   </div>

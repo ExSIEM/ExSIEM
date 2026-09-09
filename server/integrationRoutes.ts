@@ -7,7 +7,7 @@ import { db } from './db';
 import { integrationConnectors, insertIntegrationConnectorSchema } from '@shared/schema';
 import { eq, and, desc } from 'drizzle-orm';
 import { z } from 'zod';
-import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl, INTEGRATION_SECRET_KEYS, isSensitiveHeaderName } from './integrationService';
+import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl, webhookSchemeProblem, INTEGRATION_SECRET_KEYS, isSensitiveHeaderName } from './integrationService';
 import { encryptField, isEncrypted, encryptWebhookEndpoint } from './security';
 
 // Encrypt credential sub-keys in a connector `config` at rest. Idempotent: a value
@@ -162,8 +162,14 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
     if (configWebhookUrl && !isAllowedWebhookUrl(String(configWebhookUrl))) {
       return res.status(400).json({ error: 'Webhook URL in config is not allowed (private/loopback addresses blocked)' });
     }
+    if (configWebhookUrl && webhookSchemeProblem(String(configWebhookUrl))) {
+      return res.status(400).json({ error: `Webhook URL in config: ${webhookSchemeProblem(String(configWebhookUrl))}` });
+    }
     if (data.apiEndpoint && !isAllowedWebhookUrl(String(data.apiEndpoint))) {
       return res.status(400).json({ error: 'apiEndpoint URL is not allowed (private/loopback addresses blocked)' });
+    }
+    if (data.apiEndpoint && webhookSchemeProblem(String(data.apiEndpoint))) {
+      return res.status(400).json({ error: `apiEndpoint: ${webhookSchemeProblem(String(data.apiEndpoint))}` });
     }
 
     const [connector] = await db.insert(integrationConnectors)
@@ -239,8 +245,14 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
     if (patchWebhookUrl && !isEncrypted(String(patchWebhookUrl)) && !isAllowedWebhookUrl(String(patchWebhookUrl))) {
       return res.status(400).json({ error: 'Webhook URL in config is not allowed (private/loopback addresses blocked)' });
     }
+    if (patchWebhookUrl && !isEncrypted(String(patchWebhookUrl)) && webhookSchemeProblem(String(patchWebhookUrl))) {
+      return res.status(400).json({ error: `Webhook URL in config: ${webhookSchemeProblem(String(patchWebhookUrl))}` });
+    }
     if (validation.data.apiEndpoint && !isEncrypted(String(validation.data.apiEndpoint)) && !isAllowedWebhookUrl(String(validation.data.apiEndpoint))) {
       return res.status(400).json({ error: 'apiEndpoint URL is not allowed (private/loopback addresses blocked)' });
+    }
+    if (validation.data.apiEndpoint && !isEncrypted(String(validation.data.apiEndpoint)) && webhookSchemeProblem(String(validation.data.apiEndpoint))) {
+      return res.status(400).json({ error: `apiEndpoint: ${webhookSchemeProblem(String(validation.data.apiEndpoint))}` });
     }
     // Encrypt a CHANGED apiEndpoint (plaintext) for webhook providers before persisting;
     // an unchanged (mask-restored, already-encrypted) value passes through (idempotent).

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useState, useEffect, lazy, Suspense } from "react";
 import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
@@ -15,8 +15,11 @@ import { GlobalSearch } from "@/components/GlobalSearch";
 import { DashboardTabs } from "@/components/DashboardTabs";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
-import { LiveEpsWidget } from "@/components/LiveEpsWidget";
-import { getSelectedTenant, setSelectedTenant } from "@/lib/queryClient";
+// Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
+// pre-auth login card never uses; statically importing it put both in the
+// entry chunk of every cold load.
+const LiveEpsWidget = lazy(() => import("@/components/LiveEpsWidget").then((m) => ({ default: m.LiveEpsWidget })));
+import { getSelectedTenant, setSelectedTenant, clearSelectedTenant } from "@/lib/queryClient";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -37,6 +40,7 @@ const ROLE_CHIP: Record<string, { bg: string; text: string; label: string }> = {
   admin:             { bg: "bg-amber-500/15",   text: "text-amber-400",  label: "ADMIN" },
   content_developer: { bg: "bg-violet-500/15",  text: "text-violet-400", label: "CONTENT DEV" },
   analyst:           { bg: "bg-sky-500/15",     text: "text-sky-400",    label: "ANALYST" },
+  viewer:            { bg: "bg-zinc-500/15",    text: "text-zinc-400",   label: "VIEWER" },
 };
 
 /* ─── Branding type ─────────────────────────────────────────── */
@@ -59,7 +63,8 @@ interface SidebarProps {
 function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const [location] = useLocation();
   const { canAccess, role } = useRole();
-  const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
+  // Unknown roles fall back to the LEAST privileged label, not "ANALYST".
+  const chip = ROLE_CHIP[role] ?? ROLE_CHIP.viewer;
 
   // Each section header is a collapse/expand toggle, persisted per browser so
   // the menu stays the shape its owner folded it into. Only meaningful while
@@ -227,7 +232,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
       {/* Live EPS indicator (expanded sidebar only) */}
       {!collapsed && (
         <div className="px-2 pb-3 pt-1 shrink-0">
-          <LiveEpsWidget compact />
+          <Suspense fallback={null}><LiveEpsWidget compact /></Suspense>
         </div>
       )}
     </nav>
@@ -515,6 +520,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
               className="text-red-600 dark:text-red-400 focus:text-red-700 dark:focus:text-red-300 cursor-pointer"
               onClick={async () => {
                 await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+                clearSelectedTenant();
                 window.location.href = "/";
               }}
             >

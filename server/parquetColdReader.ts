@@ -105,6 +105,7 @@ const FAST_COLUMNS = [
   "source_ip", "destination_ip", "user", "action", "protocol",
   "port", "threat_score", "message", "storage_tier",
 ];
+const ALL_COLUMNS = new Set<string>([...FAST_COLUMNS, "destination_ip", "iocs", "custom_fields", "raw_payload", "hostname", "application", "threat_level", "geo", "event_id", "rule_id", "normalized", "message_hash"]);
 
 export async function readParquetFile(
   filePath: string,
@@ -147,7 +148,7 @@ export async function readParquetFile(
     // unknown one, and without pulling the slow iocs LIST unless requested).
     let decodeCols: string[];
     if (q.columns?.length) {
-      const s = new Set<string>(q.columns);
+      const s = new Set<string>(q.columns.filter((c) => ALL_COLUMNS.has(c)));
       s.add("tenant_id");
       s.add("timestamp");
       if (textNeedle) s.add("message");

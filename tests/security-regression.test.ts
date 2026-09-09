@@ -299,7 +299,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 20. exQL in-memory filter must handle not_regex (fail closed) ─────────────
 {
   const exql = stripComments(read("server/exqlEngine.ts"));
-  ok(/case "not_regex":[\s\S]{0,220}!f\._userRegex\.test/.test(exql),
+  ok(/case "not_regex":[\s\S]{0,220}!regexTest\(f\._userRegex, rowStr\.slice\(0, 4096\)\)/.test(exql),
     "exqlEngine.ts: applyInMemoryFilter must implement not_regex (else exclusion silently voids)");
 }
 
@@ -425,7 +425,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // hostile listing cannot redirect the fetch at internal space either.
   ok(/async function fetchOne\(url: string[\s\S]{0,200}if \(!isAllowedFetchUrl\(url\)\)/.test(dch),
     "detectionContentHub.ts: every fetched URL must be SSRF-checked at POLL time, not only when the source was added (DNS can be repointed afterwards)");
-  ok(/return fetchOne\(source\.url, source\.apiKey\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey\)\)/.test(dch),
+  ok(/return fetchOne\(source\.url, source\.apiKey\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey, sourceOrigin\(source\.url\)\)\)/.test(dch) && /if \(trusted\.has\(origin\)\) headers\.Authorization/.test(dch),
     "detectionContentHub.ts: …including each file a directory listing names");
   ok(/if \(!isAllowedFetchUrl\(src\.url\)\)/.test(dch),
     "detectionContentHub.ts: …and rejected at write time too, so a bad URL fails where the operator can see it");
@@ -506,11 +506,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "sigmaImporter.ts: |re modifier must be isSafeRegex-validated before storing");
 }
 
-// ── 28. Rule-backtest ~* sink must be isSafeRegex-guarded ─────────────────────
+// ── 28. Rule-backtest regex sink must be isSafeRegex-guarded ──────────────────
+// Round five moved both backtest routes onto server/ruleBacktest.ts, which
+// replays every condition in process; the regex still runs against every row
+// in the window, so the guard lives there now.
 {
+  const rb = stripComments(read("server/ruleBacktest.ts"));
+  ok(/condRegex = isSafeRegex\(val\) \? new RegExp\(val, "i"\) : null/.test(rb) && /ruleLogic\?\.pattern && isSafeRegex\(ruleLogic\.pattern\)/.test(rb),
+    "ruleBacktest.ts: condition and ruleLogic regexes must pass isSafeRegex before compiling");
   const rt = stripComments(read("server/routes.ts"));
-  ok(/isSafeRegex\(val\)[\s\S]{0,80}Unsafe or oversized regex/.test(rt),
-    "routes.ts: correlation-rule backtest ~* must reject unsafe/oversized regex");
+  ok(/backtestCorrelationRule\(tenantId, req\.params\.id, backtestDays\(req\.body\?\.days\)\)/.test(rt) && !/\~\* \$\{val\}/.test(rt),
+    "routes.ts: the API backtest delegates to the shared implementation (no first-condition SQL approximation)");
 }
 
 // ── 29. logGate hot-path regex must use canonical isSafeRegex ─────────────────
@@ -692,8 +698,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/syncAuthIdentity\(user \?\? null\)/.test(ua),
     "useAuth: must report every auth observation so an identity change drops the cache");
   const setTenant = qc.slice(qc.indexOf("export function setSelectedTenant"), qc.indexOf("/** Adds the selected-tenant header"));
-  ok(/queryClient\.clear\(\);/.test(setTenant) && !/queryClient\.invalidateQueries\(\);/.test(setTenant),
-    "queryClient.ts: a superadmin tenant switch must CLEAR the cache, not invalidate (invalidation keeps rendering the old tenant's rows)");
+  ok(/queryClient\.removeQueries\(\{ predicate: \(q\) => String\(q\.queryKey\[0\] \?\? ""\) !== "\/api\/auth\/user" \}\);/.test(setTenant) && !/queryClient\.invalidateQueries\(\);/.test(setTenant),
+    "queryClient.ts: a superadmin tenant switch must DROP the cache (all but the user-scoped auth identity), not invalidate (invalidation keeps rendering the old tenant's rows)");
   // Logout must land before the document navigation, or session.destroy never runs.
   const eula = read("client/src/components/EulaModal.tsx");
   ok(/await fetch\("\/api\/auth\/logout", \{ method: "POST" \}\)/.test(eula) &&
@@ -987,8 +993,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "licenseService.ts: the symmetric EXS1 HMAC scheme must stay removed (its verifying secret was also the signing secret)");
   ok(/if \(payload\.type !== "support"\)[\s\S]{0,120}valid: false, type: "none"/.test(ls),
     "licenseService.ts: a validly-signed key of any non-support type must report as no active grant, not as a tier");
-  ok(/if \(expiresAt && Date\.now\(\) > expiresAt\.getTime\(\)\)[\s\S]{0,120}valid: false/.test(ls),
-    "licenseService.ts: an expired support grant must be refused (a support grant always ends)");
+  ok(/if \(!expiresAt \|\| Date\.now\(\) > expiresAt\.getTime\(\)\)[\s\S]{0,120}valid: false/.test(ls),
+    "licenseService.ts: an expired OR expiry-less support grant must be refused (a support grant always ends; a null exp used to skip the check)");
   for (const tier of ["enterprise", "professional", "starter", "airgap"]) {
     ok(!new RegExp(`"${tier}"`).test(ls),
       `licenseService.ts: the removed "${tier}" tier must not come back (nothing ever enforced it)`);
@@ -2385,8 +2391,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // endpoint via isPublicFetchUrlSafe so an admin can't point the object-store
   // client at 169.254.169.254 / an internal service (blind SSRF).
   const guardCount = (rt.match(/customEndpoint && !\(await isPublicFetchUrlSafe\(/g) || []).length;
-  ok(guardCount >= 4,
-    "routes.ts: storage customEndpoint must be validated with isPublicFetchUrlSafe on every persist/test route (found " + guardCount + ", need >=4)");
+  // ">= 4" was satisfied by four routes while a fifth — POST /api/storage/test,
+  // the one that CONNECTS on the caller's behalf and echoes the SDK error —
+  // had no guard at all: a file-wide count is a vacuous gate. Every route that
+  // reads customEndpoint from the body is checked by name below.
+  ok(guardCount >= 5,
+    "routes.ts: storage customEndpoint must be validated with isPublicFetchUrlSafe on every persist/test route (found " + guardCount + ", need >=5)");
+  const storageRoutes = [...rt.matchAll(/app\.(?:post|put|patch)\("(\/api\/[^"]*storage[^"]*)"[\s\S]*?(?=\n  app\.|\n\}\n)/g)]
+    .filter((m) => /customEndpoint/.test(m[0]));
+  ok(storageRoutes.length >= 5, `found the storage routes that read customEndpoint [${storageRoutes.map((m) => m[1]).join(", ")}]`);
+  for (const m of storageRoutes) {
+    // Both spellings: the body's `customEndpoint` and a persisted bucket's
+    // `(bucket as any).customEndpoint`.
+    ok(/customEndpoint && !\(await isPublicFetchUrlSafe\([\s\S]{0,40}?customEndpoint\)\)/.test(m[0]),
+      `${m[1]} validates customEndpoint with isPublicFetchUrlSafe before using it`);
+  }
 }
 
 // ── 158. Correlation-rule ruleLogic.conditions must be regex-safety refined ────────
@@ -2835,7 +2854,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // protecting the behaviour, it is holding a copy of the source, which is the
   // failure mode this file warns about elsewhere.
   ok(/config\.url \|\| config\.target/.test(se) &&
-     /config\.scriptName \|\| config\.target/.test(se),
+     /authoredConfig\.scriptName \|\| authoredConfig\.target/.test(se),
     "soarEngine.ts: api_call and run_script must fall back to config.target (the editor's field) so UI-authored steps run");
 }
 
@@ -3580,6 +3599,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiModelProvider.ts: both Anthropic messages.create branches (invokeOnce + chatWithModel) must pass temperature, or the caller's determinism is dropped and Anthropic defaults to 1.0");
 }
 
+// Words listed by one `case` clause of the Go normalizeLevel switch, found by a
+// word only that clause can contain. Comment lines are dropped before the quotes
+// are read: the comments above these clauses quote severity words too, and
+// counting those made the clause look like it graded "debug" and "info" as
+// errors. Reading the LIST rather than pinning the line is what lets the
+// pass-lists grow — which is the whole point of the checks that use this.
+function goCaseWords(src: string, probe: string): string[] {
+  // Scope to normalizeLevel's own body. parser.go has more than one switch over
+  // level words (inferLevel and priToLevel among them), and searching the whole
+  // file found the FIRST `"panic"`, which belongs to a different one.
+  const fnAt = src.indexOf("func normalizeLevel(");
+  if (fnAt >= 0) {
+    const nextFn = src.indexOf("\nfunc ", fnAt + 1);
+    src = src.slice(fnAt, nextFn < 0 ? undefined : nextFn);
+  }
+  // Drop comment lines BEFORE looking for anything. The comments above these
+  // clauses quote severity words themselves — the first `"panic"` in the body is
+  // in prose explaining why panic is error-tier, not in the clause — so a search
+  // over the raw text lands inside a comment and finds no enclosing `case`.
+  const code = src.split("\n").filter(l => !l.trim().startsWith("//")).join("\n");
+  const i = code.indexOf(`"${probe}"`);
+  if (i < 0) return [];
+  const s0 = code.lastIndexOf("case ", i);
+  const e0 = code.indexOf(":\n", i);
+  if (s0 < 0 || e0 < 0 || e0 < s0) return [];
+  return code.slice(s0, e0).match(/"([^"]+)"/g)?.map(x => x.slice(1, -1)) ?? [];
+}
+
 // ── 245. Go dispatch: web-log before iptables; normalizeLevel covers alert/panic/emergency ─
 {
   const gp = read("go-processor/internal/parser/parser.go");
@@ -3604,8 +3651,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const iWebMatch  = gp.indexOf("reWebLog.MatchString(line)");
   const iWebParse  = gp.indexOf("parseWebLog(line)", iWebMatch);
   const iIPTables  = gp.indexOf("reIPTables.MatchString(line)");
+  // The severity half reads the error case's WORD LIST rather than its exact
+  // spelling — the list is meant to grow, and pinning the line made adding a
+  // vendor's top severity to it break a check about dispatch order.
+  const goErrCase = goCaseWords(gp, "panic");
   ok(iWebMatch >= 0 && iWebParse > iWebMatch && iIPTables > iWebParse &&
-     /case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":/.test(gp),
+     ["error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic"]
+       .every(w => goErrCase.includes(w)),
     "parser.go: reWebLog must be dispatched before reIPTables (bare-word over-match shadows web logs), and normalizeLevel must map alert/panic/emergency → error");
 }
 
@@ -4772,7 +4824,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (ORDER BY expr not in the select list) and the .catch swallowed it → the
   // background enrichment worker was permanently inert. DISTINCT ON is valid and
   // keeps the newest row per source_ip.
-  ok(/SELECT DISTINCT ON \(source_ip\) source_ip, timestamp[\s\S]{0,400}ORDER BY source_ip, timestamp DESC/.test(ie),
+  ok(/SELECT DISTINCT ON \(tenant_id, source_ip\) tenant_id, source_ip, timestamp[\s\S]{0,400}ORDER BY tenant_id, source_ip, timestamp DESC/.test(ie),
     "iocEnrichmentService.ts: recent-source-ip scan must use DISTINCT ON (source_ip) with a matching ORDER BY prefix (a plain SELECT DISTINCT + ORDER BY timestamp is invalid Postgres 42P10)");
 }
 
@@ -7330,6 +7382,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "nginx.conf must NOT add_header any app-owned security header (F-007 duplicate/conflicting headers)");
   ok(/One authoritative layer per header/.test(ngx),
     "nginx.conf must document that the app is the single authoritative security-header layer (F-007)");
+  // F-007 was applied to the Compose nginx only. The two templates install.sh
+  // writes kept a second CSP (which the browser INTERSECTS with the app's — it
+  // allowed neither Google Fonts nor external https: images, so every installer
+  // deployment lost both) and an X-XSS-Protection "1; mode=block" that re-enabled
+  // the legacy auditor the app turns off. Same rule, every nginx ExSIEM ships.
+  const inst = read("install.sh");
+  const installerTemplates = [...inst.matchAll(/cat > "\$NGINX_AVAILABLE\/exsiem" <<NGINX\n([\s\S]*?)\nNGINX\n/g)].map((m) => m[1]);
+  ok(installerTemplates.length === 2, `install.sh writes two nginx templates [${installerTemplates.length}]`);
+  for (const [i, t] of installerTemplates.entries()) {
+    ok(!/add_header\s+(X-Frame-Options|X-XSS-Protection|Content-Security-Policy|Referrer-Policy|Permissions-Policy|X-Content-Type-Options|Strict-Transport-Security)\b/.test(t),
+      `install.sh nginx template #${i + 1} must NOT add_header any app-owned security header (F-007 applies to the installer too)`);
+    ok(/One authoritative layer per header/.test(t), `install.sh nginx template #${i + 1} documents the single-layer rule`);
+  }
 }
 
 // ── 509. validate-install.sh resolves user/port from the real install, not hardcodes (F-009) ──
@@ -7354,10 +7419,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "docs/UBUNTU_24_COMPATIBILITY.md must state Node.js 22, not the stale Node 20 LTS (F-010)");
   // The phrase this used to demand — "Ubuntu 24.04 LTS or newer" — went stale the
   // other way round, and the gate went red on main for it in 2.1128.0. check_ubuntu
-  // accepts 24.04 and NOTHING else, so "or newer" was never the policy; the doc had
-  // already been corrected to "24.04 LTS only" and the assertion had not.
-  ok(/Ubuntu 24\.04 LTS only/.test(compat) && !/Ubuntu 20\.04\+ through 24\.04/.test(compat),
-    "docs/UBUNTU_24_COMPATIBILITY.md must require Ubuntu 24.04 LTS ONLY (matches check_ubuntu), not 20.04+ or 'or newer' (F-010)");
+  // accepts an explicit LIST of LTS releases (24.04 and 26.04) and NOTHING else,
+  // so "or newer" was never the policy and "24.04 LTS only" stopped being it when
+  // 26.04 was opted in. The doc must name both supported releases and promise
+  // neither a floor nor a single release.
+  ok(/Ubuntu 24\.04 LTS (and|or) 26\.04 LTS/.test(compat)
+      && !/Ubuntu 20\.04\+ through 24\.04/.test(compat)
+      && !/24\.04 LTS only/.test(compat.replace(/"[^"]*"/g, ""))
+      && !/24\.04 LTS or newer/.test(compat.replace(/"[^"]*"/g, "")),
+    "docs/UBUNTU_24_COMPATIBILITY.md must list Ubuntu 24.04 LTS and 26.04 LTS (matches check_ubuntu), not 20.04+, '24.04 only' or 'or newer' (F-010)");
   // Finding the stale phrase turned up the worse defect underneath it: the support
   // matrix listed 20.04 and 22.04 as "Full Support / Tested" while the installer
   // exits on both. An operator reading that table provisions a host the install
@@ -9166,18 +9236,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // `info` in the Node lane (a top-severity collapse, the exact class Node's own
   // comment guards against). The two functions are meant to be in lockstep.
   // Runtime-proven: a "Very-High" CEF line now parses to level=warn (pre-fix info).
+  // These used to pin the two alternations VERBATIM, which made them assert the
+  // spelling of a line rather than the property it carries: adding a word to
+  // either pass-list — the one thing this gate exists to encourage — broke them
+  // while every mapping they care about was still correct. Read membership out
+  // of the band instead, so the check survives the list growing and still fails
+  // the moment a word leaves the band it belongs to.
   const lp = readParserSource();
-  ok(/\/\^\(warn\|warning\|notice\|notification\|high\|very-high\|7\|6\|5\|4\)\$\//.test(lp),
+  const nodeBand = (tier: "error" | "warn") => {
+    // The two anchored alternations in normalizeLevel, identified by a word only
+    // that tier can contain rather than by the whole literal.
+    const re = new RegExp(`/\\^\\(([^)]*\\b${tier === "error" ? "fatal" : "very-high"}\\b[^)]*)\\)\\$/`);
+    return (re.exec(lp)?.[1] ?? "").split("|");
+  };
+  const nodeWarn = nodeBand("warn"), nodeError = nodeBand("error");
+  ok(nodeWarn.includes("very-high") && nodeWarn.includes("notification") && nodeWarn.includes("notice"),
     "logParsers.ts: normalizeLevel warn-tier regex must include very-high (lockstep with Go)");
   const gp2 = read("go-processor/internal/parser/parser.go");
+  // Go's cases may wrap across lines, so read each case's word list rather than
+  // matching one line of it.
+  const goWarn = goCaseWords(gp2, "very-high"), goError = goCaseWords(gp2, "panic");
   // Go warn-case must include very-high AND notification (FortiOS/syslog sev-5) —
   // notification was `warn` in Node but fell through to `info` in the Go firehose, so
   // the same FortiGate line was leveled differently depending on which lane claimed it.
-  ok(/case "warn", "warning", "notice", "notification", "high", "very-high":/.test(gp2),
+  ok(goWarn.includes("very-high") && goWarn.includes("notification") && goWarn.includes("notice"),
     "parser.go: normalizeLevel must map very-high AND notification to warn (lockstep with Node)");
   // panic (Go/kernel/app fatal) must be error in BOTH — Go had it, Node didn't.
-  ok(/case "error",[^:]*"panic":/.test(gp2) && /emerg\|emergency\|alert\|crit\|critical\|error\|err\|fatal\|panic\|/.test(lp),
+  ok(goError.includes("panic") && nodeError.includes("panic") && nodeError.includes("fatal"),
     "normalizeLevel: panic must map to error in both Go and Node");
+  // The lockstep itself, rather than two independent spellings of it: every word
+  // either lane grades above info must be graded the same way by the other. This
+  // is what the three checks above were reaching for, and it is the one that
+  // catches a word added to one lane and forgotten in the other.
+  const alpha = (xs: string[]) => xs.filter(x => /^[a-z][a-z-]*$/.test(x)).sort().join(",");
+  ok(alpha(goWarn) === alpha(nodeWarn) && alpha(goError) === alpha(nodeError),
+    `normalizeLevel: Go and Node must grade the same words alike `
+    + `(warn go=${alpha(goWarn)} node=${alpha(nodeWarn)}; error go=${alpha(goError)} node=${alpha(nodeError)})`);
+
+  // The OTHER level function that exists on both sides. Go's inferLevel grades a
+  // message body it has nothing else to go on, and the Node BSD-syslog fallback
+  // graded the same lines a hardcoded `info` — so an un-vendored daemon's
+  // `operation failed: disk error` was `error` in the firehose and `info` in the
+  // Node lane. inferLevelFromText carries Go's vocabulary verbatim; pin the two
+  // together so widening one without the other is a failure, not a silent drift.
+  const goRe = (name: string) =>
+    new RegExp(`${name}\\s*=\\s*regexp\\.MustCompile\\(\`([^\`]*)\`\\)`).exec(gp2)?.[1] ?? "";
+  const nodeRe = (name: string) =>
+    new RegExp(`const ${name} = /([^/]*)/i;`).exec(lp)?.[1] ?? "";
+  for (const [go, node] of [["reError", "_INFER_ERROR"], ["reWarn", "_INFER_WARN"],
+                            ["reAuthFail", "_INFER_AUTHFAIL"]] as Array<[string, string]>) {
+    const g = goRe(go), n = nodeRe(node);
+    ok(g !== "" && n !== "" && g === n,
+      `inferLevel: Node ${node} must carry Go ${go} verbatim (go=${JSON.stringify(g)} node=${JSON.stringify(n)})`);
+  }
 }
 
 // ── 596. Anthropic fallback token estimate charges the full message array (Round 354) ──
@@ -11580,8 +11691,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // pg_stat_statements: postmaster-context, so it needs the restart pg-tune
   // already performs; the extension itself is created by dbOptimize at boot.
-  ok(/shared_preload_libraries = 'pg_stat_statements'/.test(pt),
-    "pg-tune: preloads pg_stat_statements (without it, 'which query is slow' is guesswork)");
+  ok(/PRELOAD_LIBS="pg_stat_statements"/.test(pt) && /shared_preload_libraries = '\$\{PRELOAD_LIBS\}'/.test(pt) && /PRELOAD_LIBS="\$\{_lib\},\$\{PRELOAD_LIBS\}"/.test(pt),
+    "pg-tune: preloads pg_stat_statements, MERGED with any library already preloaded (timescaledb) rather than replacing it (without it, 'which query is slow' is guesswork)");
   ok(/CREATE EXTENSION IF NOT EXISTS pg_stat_statements/.test(read("server/dbOptimize.ts")),
     "…and dbOptimize creates the extension at boot (skipped harmlessly when not preloaded)");
 }
@@ -15060,10 +15171,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // would have produced a rule that still silently fired for nothing.
   ok(!/value: "AzureActiveDirectory"/.test(cr) && !/value: "AzureActivity"/.test(cr),
     "cloudDetectionRules: no rule keys `source` on a Log Analytics table name");
-  ok(/those are Log Analytics TABLE/.test(cr) && /a second, unrecorded\s*\n?\s*\/\/ trap/.test(cr),
+  // Keyed on the two SUBSTANTIVE facts, not on a sentence. The original form
+  // required the literal words "those are Log Analytics TABLE", which broke the
+  // moment the explanation was reworded while saying exactly the same thing — a
+  // gate that fails on paraphrase trains people to edit the gate instead of
+  // thinking about the invariant.
+  ok(/Log Analytics TABLE/.test(cr) && /second, unrecorded/.test(cr),
     "…and the fix records that the disabled reason had been incomplete, not merely wrong");
-  ok((cr.match(/field: "source", operator: "contains", value: "azure"/g) ?? []).length === 6,
-    "…across all six rules, keyed on what the Azure parsers actually emit");
+
+  // WAS `=== 6`, one per disabled rule. In 2.1259.0 all six of those rules left:
+  // five retired as duplicates, and `Azure Audit Log Cleared` re-enabled with its
+  // source condition REMOVED. So the count is zero, and pinning zero is the
+  // stronger invariant — `source contains "azure"` fixed the parsed path and left
+  // the pushed one broken, because productionSiem falls back to the log source's
+  // CONFIGURED NAME and a tenant streaming from Event Hub as "prod-eventhub"
+  // fails it. Fully-qualified ARM operation names identify the vendor by
+  // themselves.
+  //
+  // Counting the rules that carried the defect could only ever ratchet downward
+  // by deleting them, which is how a gate ends up measuring its own cleanup. This
+  // asks the question that stays true: does any Azure rule bet on the source name?
+  ok((cr.match(/field: "source", operator: "contains", value: "azure"/g) ?? []).length === 0,
+    "…and no Azure rule gates on `source`, which on the pushed path is whatever the customer named their log source");
+
+  // The lesson has to outlive the rules that taught it. Both halves are now
+  // recorded at the Azure section header, because the per-rule comments went with
+  // the retired rules and a deletion that erases the reasoning is how this gets
+  // rediscovered a third time.
+  ok(/A DISABLED RULE'S RECORDED REASON HAS TO BE THE WHOLE REASON/.test(cr),
+    "…and that lesson survives at the section header, not only in the rules that were deleted");
 }
 
 
@@ -17257,7 +17393,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lp = stripComments(readParserSource());
   ok(/try \{ return _buildGenericJsonResult\(obj, line\); \} catch/.test(lp),
     "logParsers parseJSON: a throwing parser falls back to the generic reader instead of discarding the record");
-  ok(/let obj: any = null;\n  try \{\n    obj = JSON\.parse\(candidate\);/.test(lp),
+  // The property is that `obj` is declared at FUNCTION scope and merely assigned
+  // inside the try, so the catch can still see the parsed record. This used to
+  // pin the assignment's exact spelling, which made wrapping the parse — with
+  // _restorePrimitiveCoercion, say — read as a regression even though `obj` was
+  // still hoisted. Assert the scope, and assert the failure mode directly.
+  // The property is that `obj` is declared at FUNCTION scope and merely assigned
+  // inside the try, so the catch can still see the parsed record. This used to
+  // pin the assignment's exact spelling, which made wrapping the parse — with
+  // _restorePrimitiveCoercion, say — read as a regression even though `obj` was
+  // still hoisted. Allow a wrapper around the parse and keep the scope check,
+  // which is the half that actually goes red: moving the declaration inside the
+  // try fails this line. (A companion "no `const obj` inside a try" check was
+  // tried and dropped — readParserSource concatenates several files, so a
+  // file-wide negative matches unrelated code and cannot be scoped honestly.)
+  ok(/let obj: any = null;\s*\n\s*try \{\s*\n\s*obj = [^\n;]*JSON\.parse\(candidate\)/.test(lp),
     "…with obj hoisted so the catch can still see the parsed record");
 }
 
@@ -19203,6 +19353,653 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ] as const) {
     ok(oob.includes(`"${name}": "${to}"`), `867: '${name}' is retired to a rule that can actually fire`);
   }
+}
+
+// ── 868. A playbook bound to an alert title nothing produces never runs ────
+{
+  // The SOAR playbooks auto-trigger by matching `conditions.ruleNames` against
+  // the ALERT TITLE — soarEngine does `entityTitleLc.includes(nl)`, a substring
+  // test, or an exact rule-id match. Rules get renamed over releases; the
+  // playbooks did not follow. Fifty-nine of eighty-eight bindings matched no
+  // shipped alert title, and FOUR playbooks — phishing response, account
+  // takeover, impossible travel, and the IOC campaign sweep — had no working
+  // binding at all, so they could never auto-trigger under any circumstances.
+  //
+  // This is worse than a dead detection rule. A dead rule shows up as a gap in
+  // the ledger; a dead binding leaves the rule firing normally while the
+  // containment that is supposed to follow it silently never happens.
+  //
+  // ASKED THE WAY THE ENGINE ASKS IT, and the first version of this check did
+  // not. It compared bindings against rule NAMES and reported 83 failures — but
+  // the engine reads titles, and a rule's name and its alertTitle are different
+  // strings. Compare the wrong field and you invent 24 defects that are not
+  // there. Substring, case-insensitive, against alertTitle: that is the test.
+  const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const titles: string[] = [];
+  for (const f of files) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    for (const m of src.matchAll(/alertTitle: "((?:[^"\\]|\\.)*)"/g)) {
+      titles.push((JSON.parse('"' + m[1] + '"') as string).toLowerCase());
+    }
+  }
+  ok(titles.length > 1000, `868: the shipped alert titles were actually read  [${titles.length}]`);
+  // The engine's own matcher, quoted rather than paraphrased.
+  const engine = read("server/soarEngine.ts");
+  ok(/entityTitleLc\.includes\(nl\)/.test(engine),
+    "868: …and the engine still matches ruleNames against the alert title as a substring, which is what this gate assumes");
+
+  const pbSrc = read("server/outOfBoxPlaybooks.ts");
+  const dead: string[] = [];
+  const zero: string[] = [];
+  let bindings = 0;
+  for (const m of pbSrc.matchAll(/name:\s*"((?:[^"\\]|\\.)*)"/g)) {
+    const at = m.index!;
+    const nxt = pbSrc.indexOf("\n  {", at);
+    const blk = pbSrc.slice(at, nxt < 0 ? pbSrc.length : nxt);
+    const rn = /ruleNames:\s*\[([^\]]*)\]/.exec(blk);
+    if (!rn) continue;
+    const names = [...rn[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => JSON.parse('"' + x[1] + '"') as string);
+    if (!names.length) continue;
+    bindings += names.length;
+    const live = names.filter((n) => titles.some((t) => t.includes(n.toLowerCase())));
+    for (const n of names) if (!live.includes(n)) dead.push(`${JSON.parse('"' + m[1] + '"')} → "${n}"`);
+    if (live.length === 0) zero.push(JSON.parse('"' + m[1] + '"') as string);
+  }
+  ok(bindings > 50, `868: the playbook bindings were actually read  [${bindings}]`);
+  // A playbook with NO working binding is the severe case: the whole response is
+  // unreachable, not just one of its triggers.
+  ok(zero.length === 0,
+    `868: every playbook has at least one binding that can match a shipped alert  [${zero.join("; ") || "all wired"}]`);
+  ok(dead.length === 0,
+    `868: …and no binding names a title nothing produces, which would silently never fire  [${dead.slice(0, 6).join("; ") || "none"}]`);
+}
+
+// ── 869. A vendor's product name is not a token; two products can share one ──
+{
+  // `\bZAP\b` in `Web Application Vulnerability Scanner` meant OWASP ZAP, the
+  // web proxy. Microsoft Defender for Office 365 writes the same three letters
+  // for zero-hour auto purge, a MAIL REMEDIATION ACTION. So
+  // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` — a phishing
+  // response, the opposite end of the kill chain — alerted as a vulnerability
+  // scan against the recipient's mail host.
+  //
+  // `rules:collide` cannot find this class and never will. That audit asks
+  // whether a rule's token appears inside a longer WORD (`\bESC8` matching the
+  // ticket id ESC81042). Here both products spell it as the standalone word
+  // ZAP with boundaries on each side; the collision is in MEANING, not in
+  // spelling, and no amount of anchoring separates them. The only fix is to
+  // require the intended product's own vocabulary alongside the ambiguous
+  // token — which is what this gate pins.
+  const pack03 = read("server/rules/pack03-powershell-advanced-attacks.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const zapBranches = [...pack03.matchAll(/\\\\bZAP\\\\b(.{0,6})/g)].map((m) => m[1]);
+  ok(zapBranches.length > 0, "869: the ZAP branch was actually found in pack03");
+  // Every occurrence must be followed by a qualifier, never by `|` or `)`.
+  const bare = zapBranches.filter((tail) => /^(\||\))/.test(tail));
+  ok(bare.length === 0,
+    `869: \\bZAP\\b is never left bare — Microsoft's ZAP (zero-hour auto purge) is a different product from OWASP ZAP  [${bare.length} bare]`);
+  ok(/OWASP\[\\\\s_-\]\?ZAP/.test(pack03) && /zaproxy/.test(pack03),
+    "869: …and the scanner rule still names OWASP ZAP and zaproxy explicitly, so the real scanner is not lost to the fix");
+
+  // The five SOAR trigger rules asked the log to contain the word `confirmed`
+  // — an analyst's conclusion. Four now read a verdict some product actually
+  // emits; the fifth was retired because no OS or IdP emits a verdict that a
+  // privilege escalation was UNAUTHORISED. Pin that none of the survivors has
+  // drifted back to relaying a conclusion.
+  const pack11 = read("server/rules/pack11-cryptocurrency-blockchain-security.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const soarBlocks = [...pack11.matchAll(/alertTitle: "SOAR:[^"]*"/g)];
+  ok(soarBlocks.length === 4,
+    `869: exactly four SOAR trigger rules ship — the privileged-access one had no vendor verdict to read  [${soarBlocks.length}]`);
+  ok(!/name: "Unauthorized Privileged Access - Revoke Trigger"/.test(pack11),
+    "869: …and the retired trigger is gone from source, not merely disabled");
+  ok(/"Unauthorized Privileged Access - Revoke Trigger": null/.test(read("server/outOfBoxRules.ts")),
+    "869: …and its retirement is recorded, so an existing tenant's copy is withdrawn rather than orphaned");
+
+  // Microsoft's `Family:Platform/Name` threat naming matched NOTHING anywhere
+  // in the library, so the most widely deployed endpoint AV on earth was
+  // invisible. Confirmed by replaying two real Defender lines through the live
+  // pipeline: both missed before this, both hit after.
+  const allRuleSrc = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)]
+    .filter((f) => existsSync(join(ROOT, f)))
+    .map((f) => read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "")).join("\n");
+  ok(/Trojan\|Ransom\|Backdoor/.test(allRuleSrc),
+    "869: Microsoft's Family:Platform/Name threat naming is covered somewhere in the shipped library");
+
+  // The malware trigger is two ANDed conditions ABOUT ONE EVENT — the product
+  // NAMED a threat and the product ACTED. A name with no action is a sandbox
+  // opinion (`sandbox verdict=malicious` on a detonation host is routine
+  // there); an action with no name is a definition update. Collapsing this to
+  // one condition is what would make it noisy, so pin the pair.
+  const malAt = pack11.indexOf('name: "Malware Infection Confirmed - Isolation Trigger"');
+  ok(malAt > 0, "869: the malware isolation trigger was actually located");
+  const malBlk = pack11.slice(malAt, pack11.indexOf("ruleLogic", malAt));
+  const malConds = [...malBlk.matchAll(/operator: "regex"/g)].length;
+  ok(malConds === 2,
+    `869: the malware isolation trigger requires BOTH a named threat and an action taken  [${malConds} conditions]`);
+  ok(/quarantin/.test(malBlk) && /threat\[\\\\s_\]\?name/.test(malBlk),
+    "869: …with the action lane and the name lane each still present");
+  // And a human's dismissal outranks both lanes. SentinelOne writes
+  // analystVerdict beside threatName and mitigationStatus, so a heuristic hit
+  // an analyst already marked false_positive satisfied the pair — the FP bench
+  // caught it. Isolating an endpoint over a dismissed detection is noise that
+  // is provably wrong at the moment it fires.
+  ok(/operator: "not_regex"/.test(malBlk) && /false\[\\\\s_-\]\?positive/.test(malBlk),
+    "869: …and an analyst verdict of false_positive suppresses it, whatever the other two lanes say");
+
+  // A RULE CAN PASS ON A MIS-PARSE. `Execution from Temporary Directory` read
+  // `exe=\/tmp\/` — no quote — while real auditd writes `exe="/tmp/..."`. It
+  // stayed green for as long as the syslog-framed form fell through to
+  // kv-generic, which strips quotes on the way to `message`. The moment the
+  // auditd parser started claiming that line — a strictly better parse — the
+  // alert stopped. So the assertion is not "does the corpus still pass"; it is
+  // "does the rule tolerate the vendor's own quoting", which the corpus can
+  // stop asking at any time for a reason that has nothing to do with the rule.
+  const pack14 = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const tmpAt = pack14.indexOf('name: "Execution from Temporary Directory"');
+  ok(tmpAt > 0, "869: the temp-directory execution rule was actually located");
+  const tmpPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack14.slice(tmpAt, pack14.indexOf("ruleLogic", tmpAt)));
+  ok(!!tmpPat, "869: …and its pattern was actually read");
+  // Compiled the way realtimePipeline's safeRegex compiles it: JS has no inline
+  // `(?i)`, so the engine strips the flag prefix and passes "i" instead. Build
+  // it any other way and this gate would be testing a regex production never
+  // runs.
+  const tmpRe = new RegExp(
+    (JSON.parse('"' + tmpPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  for (const line of [
+    'type=EXECVE msg=audit(1756216500.4:912): argc=1 exe="/tmp/.x/kdevtmpfsi" comm="kdevtmpfsi" uid=33',
+    'type=EXECVE msg=audit(1756216740.1:916): argc=1 exe="/var/tmp/.hidden/payload" comm="payload" uid=0',
+    'type=EXECVE msg=audit(1756216800.1:917): argc=1 exe="/dev/shm/loader" comm="loader" uid=0',
+    'type=EXECVE msg=audit(1756216500.4:912): argc=1 exe=/tmp/.x/kdevtmpfsi comm=kdevtmpfsi uid=33',
+  ]) {
+    ok(tmpRe.test(line),
+      `869: temp-directory execution matches auditd as auditd writes it  [${line.slice(48, 92)}]`);
+  }
+}
+
+// ── 870. A rule that reads the attacker's tooling but not the cloud's log ────
+{
+  // `Federated Identity Provider Hijacking` is T1484.002 at critical: add your
+  // own federation trust to a tenant, then mint a token for any user in it.
+  // Every branch named a POWERSHELL CMDLET — Set-MsolDomainFederationSettings,
+  // AADInternals — and none named the audit record Entra writes when the same
+  // change is made from the portal or the Graph API, which is `Update domain`
+  // (or `Set domain authentication`) with AuthenticationType moving to
+  // Federated. So the most severe identity attack in the product was reported
+  // only for attackers who happened to choose PowerShell.
+  //
+  // The direction has to be ENFORCED, not asserted in a comment. The first
+  // attempt matched `oldValue":"Federated","newValue":"Managed"` — the
+  // REMEDIATION — and the FP bench caught it firing critical on the fix at
+  // 100/100. Both renderings are pinned below because a positive `message` test
+  // is widened to the raw line: the parsed message flattens to the new value
+  // alone, the raw record carries both.
+  const pack12 = read("server/rules/pack12-insider-threat-advanced.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const fedAt = pack12.indexOf('name: "Federated Identity Provider Hijacking"');
+  ok(fedAt > 0, "870: the federation hijacking rule was actually located");
+  const fedPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack12.slice(fedAt, pack12.indexOf("ruleLogic", fedAt)));
+  ok(!!fedPat, "870: …and its pattern was actually read");
+  const fedSrc = JSON.parse('"' + fedPat![1] + '"') as string;
+  const fedRe = new RegExp(fedSrc.replace(/^\(\?[imsx]+\)/i, ""), "i");
+  // A rejected pattern DISABLES the rule rather than degrading it, so the length
+  // cap is part of the invariant, not a separate concern.
+  ok(fedSrc.replace(/\(\?i\)/g, "").length <= 500,
+    `870: the federation pattern stays inside the 500-char shape cap — over it, isSafeRegexShape rejects the pattern and the rule stops running altogether  [${fedSrc.replace(/\(\?i\)/g, "").length}]`);
+  for (const [line, want, why] of [
+    ["Update domain success target=corp.com AuthenticationType=Federated", true, "the parsed message, which flattens to the new value"],
+    ['{"displayName":"AuthenticationType","oldValue":"Managed","newValue":"Federated"}', true, "the raw Entra record, where Federated must be pinned to newValue"],
+    ["Set domain authentication success target=corp.com AuthenticationType=Federated", true, "the other operationName Entra uses for this"],
+    ["Set-MsolDomainFederationSettings -DomainName corp.com -IssuerUri http://attacker.tld/t", true, "the PowerShell route, which must not be lost to the fix"],
+    ["Update domain success target=corp.com AuthenticationType=Managed", false, "converting BACK to Managed is the remediation"],
+    ['{"displayName":"AuthenticationType","oldValue":"Federated","newValue":"Managed"}', false, "the same remediation in raw form — the FP the first attempt produced"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fedRe.test(line) === want,
+      `870: federation hijacking ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Entra writes `Admin deleted security info` for an administrator removing
+  // someone ELSE'S authentication method — the step that makes an account
+  // takeover stick, quieter than disabling MFA policy-wide and surviving a
+  // password reset. `MFA Requirement Removed from a User Account` had only the
+  // rarer `Disable Strong Authentication` spelling and missed it.
+  const pack07 = read("server/rules/pack07-mobile-security-advanced.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const mfaAt = pack07.indexOf('name: "MFA Requirement Removed from a User Account"');
+  const mfaPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack07.slice(mfaAt, pack07.indexOf("ruleLogic", mfaAt)));
+  ok(mfaAt > 0 && !!mfaPat, "870: the MFA-removal rule and its pattern were actually read");
+  const mfaRe = new RegExp((JSON.parse('"' + mfaPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  for (const line of [
+    "Admin deleted security info success target=ceo@corp.example",
+    "User deleted security info success target=victim@corp.example",
+    "Disable Strong Authentication success target=ceo@corp.example",
+  ]) {
+    ok(mfaRe.test(line), `870: MFA removal matches Entra's own spelling  [${line.slice(0, 44)}]`);
+  }
+
+  // `\bipAddress` never matched Azure, which writes callerIpAddress — there is
+  // no word boundary between the `r` and the `I`. That made the location half of
+  // a CRITICAL rule unsatisfiable on real records, on both ingest paths.
+  const pack14b = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const regAt = pack14b.indexOf('name: "Azure MFA Registration from Suspicious Location"');
+  const regPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack14b.slice(regAt, pack14b.indexOf("ruleLogic", regAt)));
+  ok(regAt > 0 && !!regPat, "870: the MFA-registration rule and its pattern were actually read");
+  const regRe = new RegExp((JSON.parse('"' + regPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  ok(regRe.test('User registered security info ok callerIpAddress=45.9.148.99'),
+    "870: MFA registration reads callerIpAddress, which is how Azure spells the field");
+  ok(regRe.test('"operationName":"User registered security info","callerIpAddress":"45.9.148.99"'),
+    "870: …in the raw record too, which is the surface a positive message test is widened to");
+  // The location requirement is what keeps this at critical without paging on
+  // every new joiner, so it must not be quietly deleted to make the rule fire.
+  ok(!regRe.test("User registered security info success target=newjoiner@corp.com"),
+    "870: …and an enrolment with no location stays quiet — every joiner does that");
+
+  // Azure Activity Logs are immutable, which was read as "the log store cannot
+  // be attacked". What an attacker destroys is where the logs were EXPORTED:
+  // the Log Analytics workspace, its tables, or the collection rules feeding it.
+  // All three missed everywhere in the library before 2.1259.0.
+  const cloud = read("server/cloudDetectionRules.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const clrAt = cloud.indexOf('name: "Azure Audit Log Cleared"');
+  ok(clrAt > 0, "870: the Azure log-store rule was actually located");
+  // THE WHOLE RULE BLOCK, not up to `ruleLogic`. The first version of this check
+  // sliced to `ruleLogic` — which in a CloudRule comes BEFORE alertTitle, and
+  // `enabled` comes after it. So re-disabling the rule left the slice untouched
+  // and the enabled-check passed on a disabled rule: the exact decoration this
+  // repo already shipped once. Caught by mutating the rule back to
+  // `enabled: false` and watching the gate stay green.
+  const clrEnd = cloud.indexOf("\n  },", clrAt);
+  ok(clrEnd > clrAt, "870: …and its block boundary was found");
+  const clrBlk = cloud.slice(clrAt, clrEnd);
+  ok(!/enabled: false/.test(clrBlk),
+    "870: …and it ships enabled — it was disabled for years on a condition (Delete ActivityLog) that no Azure operation emits");
+  const clrPat = /value: "((?:[^"\\]|\\.)*)"/.exec(clrBlk);
+  ok(!!clrPat, "870: …and its pattern was actually read");
+  const clrRe = new RegExp((JSON.parse('"' + clrPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  for (const op of [
+    "Microsoft.OperationalInsights/workspaces/delete",
+    "Microsoft.OperationalInsights/workspaces/tables/delete",
+    "Microsoft.Insights/DataCollectionRules/Delete",
+  ]) {
+    ok(clrRe.test(op + " Success"), `870: log-store destruction matches ${op}`);
+  }
+  // Standing a workspace up, and reading from one, are not attacks.
+  for (const op of [
+    "Microsoft.OperationalInsights/workspaces/write",
+    "Microsoft.OperationalInsights/workspaces/query/action",
+  ]) {
+    ok(!clrRe.test(op + " Success"), `870: …and stays quiet on ${op}`);
+  }
+  // No `source` condition: on the pushed path productionSiem falls back to the
+  // log source's CONFIGURED NAME, so `source contains "azure"` is a bet on what
+  // the customer typed. The five sibling rules that make that bet are why this
+  // one does not.
+  ok(!/field: "source"/.test(clrBlk),
+    "870: …and it does not gate on `source`, which on the pushed path is the customer's own log-source name");
+
+  // The five retired Azure rules must be gone from source AND recorded, or an
+  // existing tenant keeps running the broken definitions for ever.
+  const retired = read("server/outOfBoxRules.ts");
+  for (const n of ["Azure AD Global Admin Added", "Azure Subscription Transfer",
+    "Azure AD Suspicious Sign-In Detected", "Azure AD Sign-In from Unfamiliar Location",
+    "Azure AD Password Reset for Admin"]) {
+    ok(!cloud.includes(`name: "${n}"`), `870: retired cloud rule is gone from source  [${n}]`);
+    ok(new RegExp(`"${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}":`).test(retired),
+      `870: …and its retirement is recorded so existing tenants are migrated  [${n}]`);
+  }
+}
+
+// ── 871. A token in a log is not always the event it names ─────────────────
+{
+  // Three collisions in one release, all the same shape: a rule matched a
+  // string whose MEANING depended on where it sat, and alerted on the wrong
+  // thing. None of them is findable by `rules:collide`, which asks whether a
+  // token hides inside a longer word — here every token is spelled exactly
+  // right and means something else.
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+
+  /** The one condition of a named rule, compiled the way safeRegex compiles it. */
+  const ruleRegex = (name: string): RegExp => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      // The REGEX condition, not merely the first one. `AWS STS Assume Role
+      // Chaining` opens with `{ field: "source", operator: "contains", value:
+      // "amazonaws.com" }`, so taking the first `value:` compiled /amazonaws\.com/
+      // and every assertion below it became a statement about the wrong string —
+      // which showed up as the fix "failing" when the rule was correct.
+      const m = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(
+        src.slice(at, src.indexOf("ruleLogic", at)));
+      if (!m) break;
+      const pat = JSON.parse('"' + m[1] + '"') as string;
+      const cleaned = pat.replace(/^\(\?[imsx]+\)/i, "");
+      // A pattern over 500 chars is REJECTED by isSafeRegexShape, and a rejected
+      // pattern disables the rule outright rather than degrading it — so the cap
+      // is part of every one of these invariants, not a separate concern.
+      ok(cleaned.length <= 500, `871: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      return new RegExp(cleaned, "i");
+    }
+    ok(false, `871: could not read the pattern for "${name}"`);
+    return /(?!)/;
+  };
+
+  // `arn:aws:iam::NNN:root` is ALSO how you name an entire account as a
+  // trust-policy principal — the ordinary way cross-account access is granted.
+  // So every Terraform run touching a cross-account role raised
+  // "AWS Root Account Used - CIS 1.1 Violation" at critical. The parsed message
+  // does not even contain the word root; the match came through the raw line,
+  // which a positive `message` test is widened to.
+  const rootRe = ruleRegex("AWS Root Account Usage Detected");
+  ok(rootRe.test("ListBuckets by arn:aws:iam::123456789012:root service=s3.amazonaws.com"),
+    "871: root usage still fires when the root ARN is the ACTOR (parsed form)");
+  ok(rootRe.test('"userIdentity":{"type":"Root","arn":"arn:aws:iam::123456789012:root"}'),
+    "871: …and in raw CloudTrail, where the type states it outright");
+  ok(!rootRe.test('"eventName":"UpdateAssumeRolePolicy","userIdentity":{"type":"IAMUser","userName":"devops"},"requestParameters":{"policyDocument":"{\\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::999988887777:root\\"}}"}'),
+    "871: …and stays quiet when the root ARN is a trust-policy PRINCIPAL, which is every cross-account grant");
+
+  // Okta writes one `<object>.lifecycle.deactivate` shape for policies, groups
+  // and apps alike. Reading it without saying WHICH object produced an alert
+  // naming the wrong thing — worse than none, because the analyst goes looking
+  // for a disabled person.
+  const oktaRe = ruleRegex("Okta User Account Deactivated");
+  ok(oktaRe.test('"eventType":"user.lifecycle.deactivate"'),
+    "871: Okta deactivation fires on a USER lifecycle event");
+  for (const other of ["policy.lifecycle.deactivate", "group.lifecycle.deactivate", "app.lifecycle.deactivate"]) {
+    ok(!oktaRe.test(`"eventType":"${other}","target":[{"displayName":"Require MFA"}]`),
+      `871: …and not on ${other}, which deactivates something that is not a person`);
+  }
+  // Deactivating an MFA policy is a real event and must land where it means
+  // something rather than disappearing when the rule above was scoped.
+  const mfaRe = ruleRegex("MFA Requirement Removed from a User Account");
+  ok(mfaRe.test('"eventType":"policy.lifecycle.deactivate","target":[{"displayName":"Require MFA"}]'),
+    "871: an MFA sign-on policy deactivation is covered by the rule that means it");
+  ok(!mfaRe.test('"eventType":"policy.lifecycle.deactivate","target":[{"displayName":"Password age 90 days"}]'),
+    "871: …and a policy about something else is not");
+
+  // `KeyCredential` is an Entra app certificate; `msDS-KeyCredentialLink` is the
+  // AD attribute Windows Hello writes on every enrolment. A bare branch on the
+  // token fired on the Hello decoy at 100/100 and poached a token that already
+  // belongs to the Shadow Credentials rule.
+  const spRe = ruleRegex("Service Principal / App Registration Abuse");
+  ok(spRe.test('"operationName":"Add app role assignment to service principal","properties":{"targetResources":[{"modifiedProperties":[{"displayName":"AppRole.Value","newValue":"\\"Mail.ReadWrite\\""}]}]}'),
+    "871: an app-only Graph permission grant fires, at raw-record distance");
+  ok(spRe.test('Add app role assignment to service principal success target=evil-app AppRole.Value="Mail.ReadWrite"'),
+    "871: …and at parsed-message distance, so coverage does not depend on how logs are shipped");
+  ok(!spRe.test("5136 A directory service object was modified. Attribute LDAP Display Name: msDS-KeyCredentialLink Operation Type: Value Added"),
+    "871: …and Windows Hello enrolment does not, because msDS-KeyCredentialLink is a different product's word");
+  ok(!spRe.test('"operationName":"Add app role assignment to service principal","newValue":"\\"User.Read\\""'),
+    "871: …and an ordinary scoped permission does not — that is app administration");
+
+  // Two events nothing in the library read at all before this release.
+  const impRe = ruleRegex("Okta Admin Impersonated a User Session");
+  ok(impRe.test('"eventType":"user.session.impersonation.initiate"'),
+    "871: an Okta admin impersonation session is detected — a full authentication bypass by design");
+  ok(!impRe.test('"eventType":"user.session.impersonation.end"'),
+    "871: …and its END is not, which would double every real alert");
+  // `AssumeRole` with no trailing boundary is also the PARAMETER NAME
+  // `assumeRolePolicyDocument`, which CreateRole carries. A CI runner is itself
+  // an assumed role, so it satisfied the other half on every role it created —
+  // a Terraform apply making three roles raised a CRITICAL role-chaining alert.
+  // Found because a decoy written for the root-ARN fix turned up in the
+  // threshold-rules-counting-benign-traffic list, which is the only place in the
+  // suite that names them.
+  const tfCreateRole = '"eventName":"CreateRole","userIdentity":{"type":"AssumedRole","userName":"terraform"},"requestParameters":{"assumeRolePolicyDocument":"{}"}';
+  const realChain = '"eventName":"AssumeRole","userIdentity":{"type":"AssumedRole","arn":"arn:aws:sts::123456789012:assumed-role/first/session"}';
+  for (const n of ["AWS STS Assume Role Chaining", "AWS IAM Role Chaining for Privilege Escalation"]) {
+    const re = ruleRegex(n);
+    ok(re.test(realChain), `871: "${n}" still fires on a genuine chained AssumeRole`);
+    ok(!re.test(tfCreateRole),
+      `871: …and not on assumeRolePolicyDocument, which is a parameter name every CreateRole carries  [${n}]`);
+  }
+
+  const lpRe = ruleRegex("AWS Console Password Set on an Existing Identity");
+  ok(lpRe.test('"eventSource":"iam.amazonaws.com","eventName":"CreateLoginProfile","requestParameters":{"userName":"svc-deploy"}'),
+    "871: console access granted to an existing IAM identity is detected");
+  ok(!lpRe.test('"eventSource":"iam.amazonaws.com","eventName":"GetLoginProfile","requestParameters":{"userName":"svc-deploy"}'),
+    "871: …and reading whether it has one is not");
+}
+
+// ── 872. One line, two paths — and a packet that never authenticated ───────
+{
+  // Two misattributions, both of which fired a CRITICAL or HIGH alert naming
+  // something that had not happened. That is worse than silence: the analyst
+  // acts on the name, and the name is wrong.
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+
+  /** Every regex condition of a named rule, compiled the way safeRegex does. */
+  const ruleConditions = (name: string): RegExp[] => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const out: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[1] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `872: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        out.push(new RegExp(cleaned, "i"));
+      }
+      ok(out.length > 0, `872: "${name}" has at least one regex condition`);
+      return out;
+    }
+    ok(false, `872: could not find the rule "${name}"`);
+    return [];
+  };
+  /** A rule with ANDed conditions matches a line only when every one does. */
+  const allMatch = (res: RegExp[], line: string) => res.length > 0 && res.every((r) => r.test(line));
+
+  // A Sysmon event names a SOURCE image and a TARGET image. `[^\n]{0,60}`
+  // between the suspicious directory and the system-process name let the two
+  // halves come from DIFFERENT paths, so a loader in Temp opening a handle to
+  // the real C:\Windows\System32\lsass.exe was reported as a file masquerading
+  // as a system process — describing a file that does not exist.
+  const masq = ruleConditions("Process Masquerading as System Process");
+  for (const [line, want, why] of [
+    ["Process Create: Image: C:\\Users\\Public\\svchost.exe CommandLine: svchost.exe -k netsvcs", true,
+      "a system-process NAME running from a world-writable directory"],
+    ["Process Create: Image: C:\\Windows\\Temp\\lsass.exe CommandLine: lsass.exe", true,
+      "the same thing in Windows\\Temp"],
+    ["Process Create: Image: C:\\Users\\Public\\Downloads\\sub\\svchost.exe", true,
+      "…still caught one directory deeper, because a path is one unbroken token"],
+    ["ProcessAccess: SourceImage: C:\\Users\\bob\\AppData\\Local\\Temp\\loader.exe TargetImage: C:\\Windows\\System32\\lsass.exe", false,
+      "a Temp binary touching the GENUINE System32 lsass — two paths, one line"],
+    ["CreateRemoteThread: SourceImage: C:\\ProgramData\\vendor\\agent.exe TargetImage: C:\\Windows\\System32\\services.exe", false,
+      "an agent in ProgramData touching the genuine services.exe"],
+  ] as Array<[string, boolean, string]>) {
+    ok(allMatch(masq, line) === want, `872: masquerading ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A blocked packet is not a failed logon. `filter block in … to 10.0.4.12:3389`
+  // raised "RDP Brute Force - Repeated Failed Logons" — sending the analyst to
+  // check account lockouts for a connection that never reached authentication.
+  // 3389 is scanned around the clock, so at threshold 8 per source a single
+  // scanner tripped it.
+  const rdp = ruleConditions("RDP Brute Force - Repeated Failed Logons");
+  ok(allMatch(rdp, "4625 An account failed to log on. Logon Type: 10 Source Network Address: 203.0.113.7"),
+    "872: RDP brute force fires on the evidence it names — a Windows 4625 at logon type 10");
+  for (const line of [
+    "pfsense: filter block in on igb0 proto tcp from 203.0.113.7:51001 to 10.0.4.12:3389 flags S",
+    "iptables: IN=eth0 SRC=203.0.113.7 DST=10.0.4.12 PROTO=TCP SPT=44000 DPT=3389 DENY",
+  ]) {
+    ok(!allMatch(rdp, line),
+      `872: …and not on a blocked packet, which never authenticated  [${line.slice(0, 40)}]`);
+  }
+
+  // Removing that lane could only be done because the rules that DO mean it were
+  // widened first — they recognised `action=deny` and `blocked` but not
+  // pfsense's `filter block` or a bare iptables `DENY`, so that traffic had been
+  // reaching the RDP rule and nothing else. Deleting the lane without this would
+  // have dropped the traffic rather than moved it.
+  for (const n of ["Firewall Deny Burst From One Source", "Port Scan - Single Source Hitting Many Destination Ports"]) {
+    const fw = ruleConditions(n);
+    for (const line of [
+      "pfsense: filter block in on igb0 proto tcp from 203.0.113.7:51001 to 10.0.4.12:3389 flags S",
+      "iptables: IN=eth0 SRC=203.0.113.7 DST=10.0.4.12 PROTO=TCP SPT=44000 DPT=3389 DENY",
+      "fortigate: action=deny srcip=203.0.113.7 dstip=10.0.4.12 dstport=3389 proto=tcp",
+    ]) {
+      ok(allMatch(fw, line),
+        `872: "${n}" reads the blocked packet, in every vendor's spelling  [${line.slice(0, 26)}]`);
+    }
+  }
+}
+
+// ── 873. A generic event id, and two words that are everywhere ─────────────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+
+  const conditionsOf = (name: string): { pos: RegExp[]; neg: RegExp[] } => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500,
+          `873: "${name}" stays inside the 500-char shape cap — over it the rule is rejected and stops running  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `873: "${name}" has a positive regex condition`);
+      return { pos, neg };
+    }
+    ok(false, `873: could not find the rule "${name}"`);
+    return { pos: [], neg: [] };
+  };
+  const fires = (name: string, line: string) => {
+    const { pos, neg } = conditionsOf(name);
+    return pos.length > 0 && pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+
+  // 4657 IS NOT ABOUT RUN KEYS. It is Windows' generic "a registry value was
+  // modified" — every value, every key — and it stood alone as the first
+  // alternative, so on any estate with registry auditing enabled every audited
+  // write raised "Windows Run Key Modified" at high severity. The rest of that
+  // pattern is built on the location being the whole claim; this branch was the
+  // one place it was missing.
+  for (const [line, want, why] of [
+    ["4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run Object Value Name: Updater", true,
+      "a 4657 whose object name IS the Run key"],
+    ["Registry value set TargetObject: HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Backdoor Details: C:\\evil.exe", true,
+      "the Sysmon rendering of the same write"],
+    ["4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows Defender Object Value Name: DisableAntiSpyware", false,
+      "a Defender policy write — a real attack, but not this one"],
+    ["4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", false,
+      "an ordinary parameter write with no Run key in it"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Windows Registry Run Key Persistence", line) === want,
+      `873: Run-key persistence ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Four of six branches of a CRITICAL rule waited for Active Directory to write
+  // "unauthorised", "not approved" or "unapproved". It never does. What it does
+  // write is the registration itself.
+  for (const [line, why] of [
+    ["4662 Object Type: domainDNS Properties: DS-Install-Replica Subject Account Name: mallory", "the replication right being granted"],
+    ["4742 A computer account was changed. Account Name: WS01$ servicePrincipalName: GC/ws01.corp.local/corp.local", "a workstation gaining a domain controller's SPN"],
+    ["5137 A directory service object was created. Object DN: CN=WS01,CN=Servers,CN=Sites Object Class: nTDSDSA", "the nTDSDSA object that makes it a DC"],
+  ] as Array<[string, string]>) {
+    ok(fires("Rogue Domain Controller Detected", line), `873: DCShadow is detected from ${why}`);
+  }
+  const dcSrc = read("server/rules/pack04-security-tools-abuse.ts");
+  const dcAt = dcSrc.indexOf('name: "Rogue Domain Controller Detected"');
+  ok(!/unauthori\[sz\]ed/.test(dcSrc.slice(dcAt, dcSrc.indexOf("ruleLogic", dcAt)).replace(/^[ \t]*\/\/[^\n]*$/gm, "")),
+    "873: …and no branch of it waits for the log to call the registration unauthorised");
+
+  // `SOFTWARE` is a registry hive and a path segment in half the estate;
+  // `Backdoor:` prefixes a large share of every AV vendor's threat names.
+  // Pairing them across 60 characters reported an ordinary endpoint detection as
+  // a signed supply-chain compromise, at critical.
+  ok(fires("Signed Software Update with Malicious Payload",
+    "jenkins: signed package acme-agent-7.1.2.msi has unexpected hash against build artifact"),
+    "873: a signed package failing its hash check is still a supply-chain finding");
+  ok(!fires("Signed Software Update with Malicious Payload",
+    "Microsoft Defender Antivirus scanned C:\\Program Files\\Common Files\\SOFTWARE\\updater.exe and found Backdoor:Win32/Emotet"),
+    "873: …and an AV backdoor detection in a path containing SOFTWARE is not one");
+  ok(!fires("Signed Software Update with Malicious Payload",
+    "jenkins: software update bundle published, signature valid, checksum verified"),
+    "873: …nor is a build whose signature and checksum both verify");
+}
+
+// ── 874. The authentication METHOD, and a serialiser's field order ─────────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+  const fires = (name: string, line: string): boolean => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `874: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `874: "${name}" has a positive regex condition`);
+      return pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+    }
+    ok(false, `874: could not find the rule "${name}"`);
+    return false;
+  };
+
+  // sshd writes `Accepted <method> for <user>`, and every branch of a CRITICAL
+  // rule about root login required the method to be `password`. A hardened host
+  // runs PermitRootLogin prohibit-password and disables password auth outright,
+  // so the one configuration this rule detected is the one most estates have
+  // already turned off — and the common case, publickey, matched nothing.
+  for (const [line, want, why] of [
+    ["sshd[2201]: Accepted publickey for root from 45.9.148.99 port 51022 ssh2: RSA SHA256:abc", true, "publickey, which is what a hardened host uses"],
+    ["sshd[2202]: Accepted password for root from 45.9.148.99 port 51023 ssh2", true, "password, the case it already had"],
+    ["sshd[2203]: Accepted keyboard-interactive/pam for root from 10.0.0.5 port 51024 ssh2", true, "keyboard-interactive/pam, method read as a token rather than enumerated"],
+    ["sshd[2204]: Accepted publickey for deploy from 10.0.0.5 port 51025 ssh2", false, "a service account — the USER is the claim, not the method"],
+    ["sshd[2205]: Accepted publickey for rootadm from 10.0.0.5 port 51026 ssh2", false, "an account merely starting with root"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Root Login Detected", line) === want,
+      `874: root login ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A Kubernetes audit record serialises verb → objectRef → user, so the
+  // identity TRAILS the action it took. Both `system:anonymous` branches
+  // required it to come first, so an unauthenticated pod creation in kube-system
+  // matched nothing at all.
+  for (const [line, want, why] of [
+    ['{"verb":"create","objectRef":{"resource":"pods","namespace":"kube-system"},"user":{"username":"system:anonymous"}}', true,
+      "the order Kubernetes actually writes — identity last"],
+    ['{"user":{"username":"system:anonymous"},"verb":"get","objectRef":{"resource":"secrets"}}', true,
+      "the order the rule already assumed — identity first"],
+    ['{"verb":"get","requestURI":"/healthz","user":{"username":"system:anonymous"}}', false,
+      "an unauthenticated /healthz probe, which is what /healthz is for"],
+    ['{"verb":"list","objectRef":{"resource":"pods"},"user":{"username":"system:serviceaccount:kube-system:default"}}', false,
+      "a service account doing a controller's ordinary work"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Kubernetes API Server Anonymous Access", line) === want,
+      `874: anonymous API access ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The rule deliberately absorbed the Docker forms when it took over three
+  // retired rules, so it fires on a host that may run no Kubernetes at all. Its
+  // TITLE is what the analyst reads, and it asserted Kubernetes.
+  const pack05 = read("server/rules/pack05-saas-cloud-application-security.ts");
+  const kAt = pack05.indexOf('name: "Kubernetes Privileged Container Deployment"');
+  ok(kAt > 0, "874: the privileged-container rule was located");
+  const kBlk = pack05.slice(kAt, pack05.indexOf("\n  },", kAt));
+  const title = /alertTitle: "([^"]*)"/.exec(kBlk)?.[1] ?? "";
+  ok(/docker/i.test(kBlk),
+    "874: …and it still carries the Docker branches it absorbed from three retired rules");
+  ok(!/^Privileged Kubernetes/.test(title),
+    `874: …so its alert title does not assert Kubernetes for an event that need not involve it  [${title}]`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -13,11 +13,11 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-novalue";
 // Enable the listener + pin a test port BEFORE importing the module (start() reads env).
 process.env.ENABLE_OTLP_GRPC = "true";
-process.env.OTLP_GRPC_PORT = "44317";
 process.env.OTLP_GRPC_BIND = "127.0.0.1";
 
 import http2 from "http2";
 import { startOtlpGrpcServer, stopOtlpGrpcServer } from "../server/otlpGrpc";
+import { freePort } from "./_free-port";
 
 let pass = 0, fail = 0; const fails: string[] = [];
 function check(c: boolean, name: string, d = "") { if (c) pass++; else { fail++; fails.push(`${name}${d ? " — " + d : ""}`); } }
@@ -68,7 +68,11 @@ const deps = {
   },
 };
 
-const PORT = 44317;
+// The kernel picks the port; start() reads OTLP_GRPC_PORT when it is called,
+// so this is set before that call rather than at import time. A hard-coded
+// number cannot run beside another copy of this test.
+const PORT = await freePort();
+process.env.OTLP_GRPC_PORT = String(PORT);
 const METHOD = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
 
 // Fire one unary gRPC call, resolve with { status, message, body, headers }.

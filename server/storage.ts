@@ -185,7 +185,7 @@ import { db, pool, copyPool, isConnectionError } from "./db";
 // engines can never resolve a tenant to different policy rows.
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { IPV4_SEARCH_RE } from "./lib/searchTerms";
-import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
+import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray, getTableColumns } from "drizzle-orm";
 
 /**
  * How many AI models one getAiModels call will return.
@@ -1776,6 +1776,14 @@ export class DatabaseStorage implements IStorage {
     const [existing] = await db.select().from(mobileDevices)
       .where(eq(mobileDevices.deviceToken, device.deviceToken)).limit(1);
     if (existing) {
+      // A token that already belongs to a DIFFERENT user is not re-pointed by
+      // whoever submits it: the caller gets a conflict instead of silently
+      // taking over another account's device row.
+      if (existing.userId && device.userId && existing.userId !== device.userId) {
+        const err: any = new Error("Device token is registered to another user");
+        err.code = "DEVICE_TOKEN_CONFLICT";
+        throw err;
+      }
       const [updated] = await db.update(mobileDevices)
         .set({
           userId: device.userId,
@@ -2330,11 +2338,21 @@ export class DatabaseStorage implements IStorage {
       const anomalyIds = (await tx.execute(sql`SELECT id FROM ueba_anomalies WHERE linked_offense_id = ${id}`)).rows?.map((r: any) => r.id) ?? [];
       const caseIds = (await tx.execute(sql`SELECT id FROM cases WHERE offense_id = ${id}`)).rows?.map((r: any) => r.id) ?? [];
       const logMappings = (await tx.execute(sql`SELECT log_id, relevance, confidence FROM log_offense_mapping WHERE offense_id = ${id}`)).rows ?? [];
+      // The children cascade on delete (offense_notes, note_attachments,
+      // offense_artifacts, offense_activities) and were NOT in the snapshot, so
+      // "restore" brought back a bare offense: analyst notes, uploaded evidence
+      // metadata, extracted IOC artifacts and the timeline were gone for good.
+      // Captured as snake_case JSON so restore can jsonb_populate_record them.
+      const childRows = async (table: string) =>
+        ((await tx.execute(sql`SELECT to_jsonb(t) AS j FROM ${sql.raw(table)} t WHERE t.offense_id = ${id}`)).rows ?? []).map((r: any) => r.j);
+      const [notes, attachments, artifacts, activities] = await Promise.all([
+        childRows("offense_notes"), childRows("note_attachments"), childRows("offense_artifacts"), childRows("offense_activities"),
+      ]);
       await tx.insert(offenseDeletions).values({
         offenseId: id,
         tenantId: ownJson.tenant_id ?? tenantId ?? null,
         deletedBy: deletedBy ?? null,
-        snapshot: { offense: ownJson, alertIds, anomalyIds, caseIds, logMappings },
+        snapshot: { offense: ownJson, alertIds, anomalyIds, caseIds, logMappings, notes, attachments, artifacts, activities },
       } as any);
 
       await tx.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id = ${id}`);
@@ -2388,6 +2406,20 @@ export class DatabaseStorage implements IStorage {
       for (const m of (snap.logMappings ?? [])) {
         await tx.execute(sql`INSERT INTO log_offense_mapping (log_id, offense_id, relevance, confidence) VALUES (${m.log_id}, ${offenseId}, ${m.relevance ?? 'primary'}, ${m.confidence ?? 80}) ON CONFLICT DO NOTHING`);
       }
+      // Children, in FK order (notes before their attachments). Snapshots taken
+      // before this round carry none of these; they restore as they always did.
+      const restoreChildren = async (table: string, rows: unknown[]) => {
+        for (const row of rows) {
+          await tx.execute(sql`
+            INSERT INTO ${sql.raw(table)}
+            SELECT * FROM jsonb_populate_record(NULL::${sql.raw(table)}, ${JSON.stringify(row)}::jsonb)
+            ON CONFLICT (id) DO NOTHING`);
+        }
+      };
+      await restoreChildren("offense_notes", snap.notes ?? []);
+      await restoreChildren("note_attachments", snap.attachments ?? []);
+      await restoreChildren("offense_artifacts", snap.artifacts ?? []);
+      await restoreChildren("offense_activities", snap.activities ?? []);
       await tx.delete(offenseDeletions).where(eq(offenseDeletions.id, (archived as any).id));
       return true;
     });
@@ -5210,6 +5242,12 @@ export class DatabaseStorage implements IStorage {
 
 
   async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string, limit = 500): Promise<SoarPlaybookExecution[]> {
+    // The LIST omits the two JSONB blobs (executionLog, outputData — up to ~2 MB
+    // each): 500 full rows per list call was tens of MB per page load. The
+    // single-execution route still returns everything.
+    const cols = Object.fromEntries(
+      Object.entries(getTableColumns(soarPlaybookExecutions)).filter(([k]) => k !== "executionLog" && k !== "outputData"),
+    ) as any;
     if (playbookId) {
       // ALWAYS AND the tenant filter when supplied — a user-controlled playbookId
       // must not read another tenant's executions (inputData/outputData/executionLog
@@ -5217,12 +5255,12 @@ export class DatabaseStorage implements IStorage {
       const cond = tenantId
         ? and(eq(soarPlaybookExecutions.playbookId, playbookId), eq(soarPlaybookExecutions.tenantId, tenantId))
         : eq(soarPlaybookExecutions.playbookId, playbookId);
-      return await db.select().from(soarPlaybookExecutions).where(cond).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+      return await db.select(cols).from(soarPlaybookExecutions).where(cond).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit) as any;
     }
     if (tenantId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+      return await db.select(cols).from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit) as any;
     }
-    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+    return await db.select(cols).from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit) as any;
   }
 
 

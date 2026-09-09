@@ -52,7 +52,7 @@ warn() { echo -e "${YELLOW}[WARN]${NC}  $*" | tee -a "$LOG_FILE"; }
 
 assert() {
     local label="$1"; shift
-    if eval "$@" >/dev/null 2>&1; then
+    if eval "$*" >/dev/null 2>&1; then
         pass "$label"
     else
         fail "$label"

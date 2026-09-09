@@ -50,5 +50,5 @@ CREATE INDEX IF NOT EXISTS idx_audit_checkpoints_range ON audit_checkpoints (to_
 
 -- Verification and sealing both scan security_audit_events in (created_at, id)
 -- order over a bounded window; without this the seal walks the table.
-CREATE INDEX IF NOT EXISTS idx_security_events_created_id
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_events_created_id
   ON security_audit_events (created_at, id);

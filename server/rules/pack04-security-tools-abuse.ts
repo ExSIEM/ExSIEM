@@ -469,7 +469,20 @@ export const RULES_PACK04: SeedRule[] = [
       // unmeasured until a benign System32 DLL-load line existed to catch it,
       // then hit 100/100. Every branch now carries the location, because the
       // location is the whole claim.
-operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\n]{0,60}(\\bsvchost|\\blsass|\\bcsrss|\\bwinlogon|\\bexplorer|\\bservices|\\bspoolsv|\\btaskhostw|\\bdllhost|\\bconhost|\\bsmss|\\bwininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
+      //
+      // THE SAME CROSS-FIELD BRIDGE, ONE MORE TIME. `[^\n]{0,60}` between the
+      // directory and the process name let the two halves come from DIFFERENT
+      // paths on the same line, so a Sysmon ProcessAccess whose SourceImage sits
+      // in Temp and whose TargetImage is the real `C:\Windows\System32\lsass.exe`
+      // raised CRITICAL "Process Masquerading" — describing a file that does not
+      // exist. An EDR agent in ProgramData touching services.exe did the same.
+      // Both replayed through the live pipeline, both fired.
+      //
+      // The gap now forbids whitespace, which is what always separates the two
+      // paths (`…\Temp\loader.exe TargetImage: C:\…`) while never appearing
+      // inside one. Nesting still works — `\Public\Downloads\sub\svchost.exe` is
+      // one unbroken token — so genuine masquerades a directory deeper are kept.
+operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\s\\n]{0,60}(\\bsvchost|\\blsass|\\bcsrss|\\bwinlogon|\\bexplorer|\\bservices|\\bspoolsv|\\btaskhostw|\\bdllhost|\\bconhost|\\bsmss|\\bwininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1242,7 +1255,22 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized machines attempting to register as domain controllers in the Active Directory environment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*domain.*controller|unauthori[sz]ed.*dc.*register|new.*dc.*not.*approved|\\bDCShadow|IDL_DRSAddEntry.*unauthori[sz]ed|dcpromo.*unapproved)" },
+      // Four of the six branches waited for the log to say "unauthorised",
+      // "not approved" or "unapproved" — a conclusion, and the one this rule
+      // exists to reach. Active Directory never writes it. What it DOES write is
+      // the registration itself: 4662 granting `DS-Install-Replica`, an
+      // `nTDSDSA` object appearing under Sites, `IDL_DRSAddEntry` on the wire,
+      // and the two SPNs a machine account must gain to be treated as a DC —
+      // `GC/` and the DRS interface GUID E3514235-4B06-11D1-AB04-00C04FC2DCD2,
+      // which is what DCShadow adds and then removes. Replayed a real 4662
+      // carrying DS-Install-Replica through the live pipeline: MISS.
+      //
+      // A PLANNED DC PROMOTION WILL ALSO RAISE THIS, and that is the intended
+      // behaviour rather than an oversight: promoting a domain controller is a
+      // rare, change-controlled event, and a SIEM that stays silent through one
+      // cannot tell you about the unplanned one either. Stated here so the next
+      // reader does not "fix" it by requiring a word no product emits.
+      { field: "message", operator: "regex", value: "(?i)(rogue[^\\n]{0,20}domain[^\\n]{0,20}controller|\\bDCShadow|DS-Install-Replica|\\bnTDSDSA\\b|IDL_DRSAddEntry|E3514235-4B06-11D1-AB04-00C04FC2DCD2|(spn|servicePrincipalName)[^\\n]{0,60}\\bGC/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

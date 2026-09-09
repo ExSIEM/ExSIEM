@@ -25,12 +25,12 @@ import {
   roles, users, securityLogs, aiInsights, offenses, alerts,
   uploadedFiles, tenants, loginEvents, apiKeys,
   offenseNotes, networkAssets, networkSegments,
-  securityAuditEvents, slaConfigurations,
+  securityAuditEvents,
   entityProfiles, entitySightings, entityProfilingConfigs,
   insertEntityProfilingConfigSchema,
-  sessionAudit, logIngestionSources, reports,
+  sessionAudit, logIngestionSources, reports, dataFields,
 } from "@shared/schema";
-import { eq, and, desc, sql, count, gte, isNull } from "drizzle-orm";
+import { eq, and, or, desc, sql, count, gte, isNull } from "drizzle-orm";
 import os from "os";
 import { getPipelineStats } from "../realtimePipeline";
 import { batchLogWriter } from "../batchLogWriter";
@@ -86,7 +86,7 @@ function rejectGlobalWildcardPermissions(permissions: unknown): string | null {
   return bad ? `permission '${bad}' (grant-all) is not allowed on a custom role — grant specific permissions instead` : null;
 }
 
-router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/roles", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // Role from the DB-backed session only — never the raw IdP claim (a
     // user-influenceable claims.role must not grant RBAC-role creation). Sibling
@@ -400,7 +400,7 @@ router.get("/billing/tenant-count", isAuthenticated, enforceTenantIsolation, asy
   }
 });
 
-router.get("/billing/invoices", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/billing/invoices", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   // ExSIEM is free — return empty invoices
   res.json([]);
 });
@@ -780,24 +780,6 @@ router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// SLA CONFIGS
-// ═══════════════════════════════════════════════════════════════════════════
-
-router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const configs = await db.select().from(slaConfigurations)
-      .where(eq(slaConfigurations.tenantId, tenantId))
-      .orderBy(desc(slaConfigurations.createdAt))
-      .limit(50);
-    res.json(configs);
-  } catch (err: any) {
-    missingLog.error(`GET /sla-configs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.json([]);
-  }
-});
-
-// ═══════════════════════════════════════════════════════════════════════════
 // SOC OVERVIEW
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -944,27 +926,30 @@ router.get("/source-health", isAuthenticated, enforceTenantIsolation, async (req
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// DATA FIELDS (available ExQL field names)
+// DATA FIELDS (legacy shape) — served from the real catalogue
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/data-fields", isAuthenticated, async (_req: Request, res: Response) => {
-  res.json([
-    { field: "timestamp",  name: "Timestamp",        type: "datetime", category: "core"     },
-    { field: "level",      name: "Severity Level",   type: "string",   category: "core"     },
-    { field: "message",    name: "Message",           type: "text",     category: "core"     },
-    { field: "sourceIp",   name: "Source IP",        type: "ip",       category: "network"  },
-    { field: "destIp",     name: "Destination IP",   type: "ip",       category: "network"  },
-    { field: "sourcePort", name: "Source Port",      type: "integer",  category: "network"  },
-    { field: "destPort",   name: "Destination Port", type: "integer",  category: "network"  },
-    { field: "protocol",   name: "Protocol",         type: "string",   category: "network"  },
-    { field: "userId",     name: "User ID",          type: "string",   category: "identity" },
-    { field: "username",   name: "Username",         type: "string",   category: "identity" },
-    { field: "hostname",   name: "Hostname",         type: "string",   category: "host"     },
-    { field: "eventType",  name: "Event Type",       type: "string",   category: "core"     },
-    { field: "action",     name: "Action",           type: "string",   category: "core"     },
-    { field: "category",   name: "Category",         type: "string",   category: "core"     },
-    { field: "tenantId",   name: "Tenant ID",        type: "string",   category: "meta"     },
-  ]);
+// This used to return a hard-coded list of 15 field names while
+// /api/siem/data-fields served the 1,000+-field catalogue the product ships —
+// two answers to "what fields exist". Same rows, mapped to the shape this path
+// always had ({field,name,type,category}); use /api/siem/data-fields for the
+// full records.
+router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId as string | null;
+    const rows = await db.select({
+        fieldName: dataFields.fieldName, displayName: dataFields.displayName,
+        dataType: dataFields.dataType, category: dataFields.category,
+      })
+      .from(dataFields)
+      .where(tenantId ? or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId)) : isNull(dataFields.tenantId))
+      .orderBy(dataFields.category, dataFields.fieldName)
+      .limit(2000);
+    res.json(rows.map((r: any) => ({ field: r.fieldName, name: r.displayName ?? r.fieldName, type: r.dataType ?? "string", category: r.category ?? "core" })));
+  } catch (err: any) {
+    missingLog.error(`GET /data-fields failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    res.status(500).json({ error: "Failed to fetch data fields" });
+  }
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

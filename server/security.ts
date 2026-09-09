@@ -1,4 +1,5 @@
 import rateLimit from "express-rate-limit";
+import { hstsMiddleware } from "./hsts";
 import helmet from "helmet";
 import cors from "cors";
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
@@ -12,10 +13,16 @@ import { createChildLogger as _ipGateChildLogger } from "./logger";
 const ipGateLog = _ipGateChildLogger("ip-access-gate");
 
 // Rate limiting configuration with proper IPv6 support
-export const createRateLimiter = (windowMs: number, max: number, message: string) => {
+// Every limiter below is fleet-wide (ClusterRateLimitStore): with the default
+// per-process MemoryStore, N workers meant N× every advertised limit.
+const limiterStore = (name: string, windowMs: number) => new ClusterRateLimitStore(`http:${name}`, windowMs);
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
+
+export const createRateLimiter = (windowMs: number, max: number, message: string, name?: string) => {
   return rateLimit({
     windowMs,
     max,
+    store: limiterStore(name ?? slug(message), windowMs),
     message: JSON.stringify({ error: message }),
     standardHeaders: true,
     legacyHeaders: false,
@@ -101,9 +108,65 @@ export const enrollLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false }
 });
 
+/**
+ * Endpoint-agent machine routes. Matched EXACTLY, never by prefix: the sibling
+ * operator routes under the same namespace (POST /api/agents/queries/broadcast,
+ * GET /api/agents/queries/batches, /api/agents/summary, /api/agents/manifest-key)
+ * are session-authenticated and must keep the browser limits — a prefix match
+ * would have exempted them from every limiter at once. They authenticate with a Bearer agent key, not
+ * a session, so the browser limiter keyed `${ip}:anonymous` merged an entire
+ * NAT'd fleet into ONE bucket: at the shipped cadences (60s heartbeat + config
+ * pull, 30s action/query polls, 5s log flush) roughly a dozen idle agents behind
+ * one egress address exhausted 500/15min. The server then answered 429, the
+ * heartbeat stopped advancing `lastHeartbeatAt`, and agentHealth raised a
+ * high-severity "Agent silent" alert per agent while active-response polls
+ * failed — a self-inflicted fleet outage in the most common topology.
+ *
+ * `enroll` is in this set even though it is the ONE machine route with no Bearer
+ * token — an enrolling host has no key yet, which is the whole point of it. It is
+ * listed so the GLOBAL apiLimiter skips it, because that limiter keys a
+ * token-less request as `${ip}:anonymous` and a fleet rollout is by construction
+ * thousands of machines behind one NAT: the whole office would land in a single
+ * 500/15min bucket and three quarters of it would be turned away mid-rollout.
+ * Enrollment is not left unlimited by this — it carries `enrollLimiter` at the
+ * route, which counts FAILURES only, so guessing a token is bounded while the
+ * legitimate herd passes.
+ */
+export const AGENT_MACHINE_PATH_RE =
+  /^\/api\/agents\/(?:(?:config|version|addons|threat-rules|log-pipeline|detection-rules|logs|register|heartbeat|inventory|enroll|enroll-cert)$|(?:actions|queries)\/(?:pending$|[^/]+\/result$))/;
+
+/**
+ * One bucket per agent credential rather than per source address. The key is a
+ * hash prefix of the presented Bearer token, so agents behind one NAT no longer
+ * starve each other; a request with no Bearer falls back to the address. The
+ * budget is sized for the shipped poll cadences with headroom for a burst of
+ * pending actions, and the underlying cluster store is bounded (RATE_LIMIT_MAX_KEYS)
+ * so per-token keys cannot grow without limit.
+ */
+export const AGENT_LIMIT_MAX = Math.max(60, parseInt(process.env.AGENT_RATE_LIMIT_MAX || "3000", 10) || 3000);
+export const agentLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: AGENT_LIMIT_MAX,
+  store: limiterStore("agent", 15 * 60 * 1000),
+  message: JSON.stringify({ error: "Too many agent requests, please try again later" }),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req: Request) => isLocalRateLimitExempt(req),
+  keyGenerator: (req: Request) => {
+    const auth = String(req.headers.authorization ?? "");
+    if (auth.startsWith("Bearer ")) {
+      const token = auth.slice(7).trim();
+      if (token) return `agent:${createHash("sha256").update(token).digest("hex").slice(0, 16)}`;
+    }
+    return `agent-ip:${req.ip ?? "unknown"}`;
+  },
+  validate: { keyGeneratorIpFallback: false },
+});
+
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
+  store: limiterStore("auth", 15 * 60 * 1000),
   message: JSON.stringify({ error: "Too many authentication attempts, please try again later" }),
   standardHeaders: true,
   legacyHeaders: false,
@@ -122,6 +185,7 @@ export const authLimiter = rateLimit({
 const apiLimiterCore = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 500,
+  store: limiterStore("api", 15 * 60 * 1000),
   message: JSON.stringify({ error: "Too many API requests, please try again later" }),
   standardHeaders: true,
   legacyHeaders: false,
@@ -132,6 +196,10 @@ const apiLimiterCore = rateLimit({
     // Auth-check is a passive read — skip rate limiting so heavy test runs don't cause
     // 429 that freeze the browser on Loading. Brute-force protection remains on /login.
     if (req.method === 'GET' && (req.path === '/api/auth/user' || req.path === '/api/auth/me')) return true;
+    // Agent machine routes carry agentLimiter, which buckets per agent
+    // credential. Counting them here too would put the whole fleet back into
+    // one `${ip}:anonymous` bucket and re-create the starvation above.
+    if (AGENT_MACHINE_PATH_RE.test(req.path)) return true;
     return false;
   },
   keyGenerator: (req: Request) => {
@@ -755,12 +823,11 @@ export const setupSecurity = (app: Express) => {
       }
     },
     crossOriginEmbedderPolicy: false,
-    hsts: isDevelopment ? false : {
-      maxAge: 31536000,
-      includeSubDomains: true,
-      preload: true
-    }
+    // HSTS is NOT left to helmet: helmet emits it on every response, TLS or not.
+    // hstsMiddleware below sends the same value only when req.secure is true.
+    hsts: false,
   }));
+  app.use(hstsMiddleware);
 
   // CORS configuration.
   // In production the API and SPA are served from the same Express origin, so
@@ -1055,9 +1122,10 @@ export const SecurityEvents = {
 // FIELD ENCRYPTION UTILITIES
 // ==========================================
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, createHash } from "crypto";
 import { createChildLogger as _secLog } from './logger';
 import { isPrivateOrReservedIp } from "./ipScope";
+import { ClusterRateLimitStore } from "./lib/clusterRateLimitStore";
 const _fieldLog = _secLog('field-encryption');
 
 // Resolve the field-encryption key lazily. We must NOT throw at module load:
@@ -1123,12 +1191,23 @@ export function decryptField(encryptedStr: string): string {
     const ENCRYPTION_KEY = getEncryptionKey();
     const [saltHex, ivHex, authTagHex, ciphertextHex] = encryptedStr.split(':');
     if (!saltHex || !ivHex || !authTagHex || !ciphertextHex) return encryptedStr;
+    // Frame lengths are checked BEFORE the key is touched, and the decipher is
+    // told the tag length. Without `authTagLength`, Node accepts any tag of
+    // 4, 8, 12, 13, 14, 15 or 16 bytes at setAuthTag() — so a stored value whose
+    // tag had been cut to 4 bytes still decrypted, and the integrity guarantee
+    // silently fell from 128 bits to 32. (isEncrypted() rejects such a value,
+    // but not every caller goes through it.) A malformed frame is a hard
+    // failure, never a pass-through of the input.
     const salt = Buffer.from(saltHex, 'hex');
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');
     const ciphertext = Buffer.from(ciphertextHex, 'hex');
+    if (!/^[0-9a-f]+$/i.test(saltHex + ivHex + authTagHex + ciphertextHex)
+        || salt.length !== 16 || iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) {
+      throw new Error(`malformed encrypted field (salt ${salt.length}B, iv ${iv.length}B, tag ${authTag.length}B)`);
+    }
     const key = deriveFieldKey(ENCRYPTION_KEY, salt, saltHex);
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch (err: any) {

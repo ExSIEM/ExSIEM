@@ -192,6 +192,25 @@ async function main() {
      failureMessages.every((m) => /Invalid or expired|Missing enrollment token/.test(m)),
     "401 responses do not reveal WHICH bound rejected the token");
 
+  // ── Global-limiter interaction ─────────────────────────────────────────────
+  // enrollLimiter at the route is NOT sufficient on its own: apiLimiter is
+  // mounted globally on /api and skips only paths in AGENT_MACHINE_PATH_RE. With
+  // /api/agents/enroll missing from that set, a token-less enrolment keys as
+  // `${ip}:anonymous` and a NATed office lands in ONE 500/15min bucket — exactly
+  // the fleet starvation agentLimiter was introduced to fix, re-created on the
+  // one route where every machine arrives at once. Caught by merging main; it is
+  // pinned here because nothing else would notice it until a real rollout.
+  section("enroll is exempt from the global per-IP apiLimiter");
+  const { AGENT_MACHINE_PATH_RE } = await import("../server/security");
+  ok(AGENT_MACHINE_PATH_RE.test("/api/agents/enroll"),
+    "the machine-path set covers /api/agents/enroll, so the global apiLimiter skips it");
+  ok(AGENT_MACHINE_PATH_RE.test("/api/agents/enroll-cert"),
+    "and still covers its older sibling /api/agents/enroll-cert");
+  ok(!AGENT_MACHINE_PATH_RE.test("/api/agents/summary"),
+    "without widening to session-authenticated operator routes");
+  ok(!AGENT_MACHINE_PATH_RE.test("/api/agents/enroll/extra"),
+    "and it is an exact match, not a prefix that would exempt sub-paths");
+
   // ── The SQL atomicity guard, read from source ──────────────────────────────
   // A fleet rollout is a thundering herd by construction: an OU powering on at
   // 09:00 enrolls concurrently. If the bounds were a SELECT followed by an

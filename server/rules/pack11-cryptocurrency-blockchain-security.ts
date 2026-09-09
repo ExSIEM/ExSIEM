@@ -685,10 +685,21 @@ export const RULES_PACK11: SeedRule[] = [
   // ── SOAR Playbook Trigger Rules ────────────────────────────────────────────────
   {
     name: "Phishing Email Confirmed - Auto-Remediation Trigger",
-    description: "Triggers SOAR phishing remediation playbook when a phishing email is confirmed via user report and URL analysis.",
-    ruleType: "sequence",
+    description: "Triggers SOAR phishing remediation playbook when a mail security product records a phishing verdict or an automatic purge.",
+    ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(phishing.*email.*confirmed|user.*report.*phishing.*confirmed|email.*URL.*malicious.*confirmed|phishing.*link.*clicked.*user|email.*sandbox.*detonation.*malicious|phishing.*verdict.*positive)" },
+      // Five of the six branches ended in `confirmed` or `positive` — an
+      // analyst's conclusion, not a string any mail product writes. What the
+      // products DO write is a verdict field and a remediation action:
+      // Defender for Office 365 emits ZAP (zero-hour auto purge) and
+      // DeliveryAction, Proofpoint TAP emits a phish verdict,
+      // ThreatsAndTypes carries the classification. `.*` chains across all six
+      // also made the rule an ordering assertion no vendor honours.
+      //
+      // A verdict with no action stays quiet on purpose — `ThreatsAndTypes:
+      // None` on a delivered message is the normal case, and the phrase
+      // "phishing awareness training" is not a detection.
+      { field: "message", operator: "regex", value: "(?i)(\\bZAP\\b[^\\n]{0,40}(quarantin|purge|remov)|zero[\\s_-]?hour[\\s_-]?auto[\\s_-]?purge|ThreatsAndTypes[\\s:=\"']{1,4}[^\\n]{0,20}Phish|\\bTAP\\b[^\\n]{0,30}verdict[\\s:=\"']{1,4}phish|verdict[\\s:=\"']{1,4}phish|DeliveryAction[\\s:=\"']{1,4}(Blocked|Quarantine)|phish[\\s_]?confidence[\\s_]?level)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
@@ -700,10 +711,38 @@ export const RULES_PACK11: SeedRule[] = [
   },
   {
     name: "Malware Infection Confirmed - Isolation Trigger",
-    description: "Triggers SOAR endpoint isolation playbook when malware infection is confirmed on an endpoint.",
-    ruleType: "sequence",
+    description: "Triggers SOAR endpoint isolation playbook when an endpoint security product names a malware family AND records the action it took.",
+    ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malware.*confirmed.*endpoint|EDR.*malware.*detect.*confirmed|AV.*positive.*malware.*confirmed|malware.*execution.*confirmed|endpoint.*infection.*confirmed|malware.*sandbox.*detonation.*confirmed)" },
+      // Every branch required the literal word `confirmed`, which no AV or EDR
+      // writes. Microsoft Defender's actual line is
+      // `Microsoft Defender Antivirus took action ... ThreatName:
+      // Trojan:Win32/Wacatac.B!ml Action: Quarantine` — and its
+      // `Family:Platform/Name` naming convention matched NOTHING anywhere in
+      // the library, so the single most widely deployed endpoint AV was
+      // invisible. Confirmed by replaying both Defender formats through the
+      // live pipeline: both missed.
+      //
+      // The coverage could not be folded into `Named Malware Family Reported
+      // by Endpoint Security` (pack06): that pattern is already 425 of the 500
+      // characters isSafeRegexShape allows, and the naming branch is 167 more.
+      //
+      // Two ANDed conditions, both about the SAME event: the product NAMED a
+      // threat, and the product ACTED. A name with no action is a sandbox
+      // opinion (`sandbox verdict=malicious` on a detonation host is routine);
+      // an action with no name is a definition update. Only together do they
+      // mean an endpoint needs isolating.
+      { field: "message", operator: "regex", value: "(?i)(\\b(Trojan|Ransom|Backdoor|Worm|TrojanDownloader|TrojanSpy|VirTool|HackTool|Exploit|PWS|Spyware):(Win32|Win64|MSIL|Script|O97M|HTML|JS|VBS|PowerShell|Linux|AndroidOS)/|threat[\\s_]?name[\\s:=\"']{1,4}\\S|:\\s*\\S{3,60}\\s+FOUND\\b|confidence[\\s_]?level[\\s:=\"']{1,4}malicious|verdict[\\s:=\"']{1,4}malicious)" },
+      { field: "message", operator: "regex", value: "(?i)(quarantin|\\bremov(e|ed|al)\\b|\\bclean(ed)?\\b|\\bblocked\\b|mitigat|contained|\\bdeleted\\b|process[\\s_-]?killed|remediat|\\bisolat)" },
+      // A HUMAN HAS ALREADY RULED ON THIS ONE. SentinelOne carries
+      // analystVerdict alongside threatName and mitigationStatus, and a
+      // heuristic detection an analyst marked false_positive still satisfies
+      // both lanes above — the FP bench caught exactly that, on a decoy written
+      // for a different rule. Isolating an endpoint over a dismissed detection
+      // is the worst kind of noise: it is loud, disruptive, and provably wrong
+      // at the moment it fires. Benign/suppressed/allow-listed verdicts get the
+      // same treatment for the same reason.
+      { field: "message", operator: "not_regex", value: "(?i)((analyst|user)?[\\s_]?verdict[\\s:=\"']{1,4}(false[\\s_-]?positive|benign|undefined)|\\bfalse[\\s_-]?positive\\b|marked[\\s_-]?benign|suppress\\w{0,3}|allow[\\s_-]?list\\w{0,2}|exclusion[\\s_-]?match)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -757,21 +796,21 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1041"],
   },
-  {
-    name: "Unauthorized Privileged Access - Revoke Trigger",
-    description: "Triggers SOAR privileged access revocation playbook for unauthorized privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unauthori[sz]ed.*privilege.*escalation.*confirmed|admin.*access.*unauthori[sz]ed.*confirmed|privilege.*abuse.*confirmed.*revoke|unauthori[sz]ed.*sudo.*root.*confirmed|privesc.*confirmed.*action.*required)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "SOAR: Unauthorized Privilege Escalation - Revoke Access",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // `Unauthorized Privileged Access - Revoke Trigger` was retired here.
+  //
+  // The other four SOAR triggers survive because a product emits a verdict of
+  // its own that the trigger can read: Azure AD writes riskState
+  // confirmedCompromised, a DLP writes an action next to its policy, Defender
+  // writes ThreatName plus Action. There is no equivalent for privileged
+  // access — no OS or IdP emits "this sudo was unauthorised", because that
+  // judgement needs context the log line does not carry. All five branches
+  // required the literal word `confirmed`, so the rule asked the log to have
+  // already reached the conclusion the rule exists to reach.
+  //
+  // The evidence is not lost: `Sudo Privilege Escalation Attempt` (pack14) and
+  // `User Added to Admin Group` (pack01) fire on the events themselves. No
+  // playbook loses a binding either — checked, and no playbook's `ruleNames`
+  // referenced any `SOAR:` title, this one included.
 
   // ── Deception Technology ──────────────────────────────────────────────────────
   {

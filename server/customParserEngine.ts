@@ -285,6 +285,17 @@ export function hasNestedQuantifier(re: string): boolean {
     if ((c === '|' || c === '+' || c === '*') && stack.length) {
       stack[stack.length - 1].risky = true;
     }
+    // `?` on an atom is a bounded {0,1} quantifier: `(a?a?)+` is the classic
+    // exponential shape (measured: 11 s at 20 chars, doubling every ~2) and
+    // passed here because only + * | { marked a group risky. Count it as a
+    // repetition of 2 so the inner × outer product check below rejects it
+    // under an unbounded outer, while `(https?://)?` and `(\d{1,3}\.?){3}`
+    // stay accepted. A `?` right after `(` is a group modifier, and after
+    // + * ? } it is the lazy flag — neither is a quantifier.
+    if (c === '?' && stack.length && i > 0 && !'(+*?}'.includes(re[i - 1])) {
+      const top = stack[stack.length - 1];
+      if (top.innerMax < 2) top.innerMax = 2;
+    }
     if (c === ')') {
       const grp = stack.pop() || { risky: false, innerMax: 1 };
       const n = re[i + 1];

@@ -219,9 +219,15 @@ export class LogStorageService {
     const iv = Buffer.from(encryptedData.iv, "hex");
     const authTag = Buffer.from(encryptedData.authTag, "hex");
     const ciphertext = Buffer.from(encryptedData.ciphertext, "base64");
+    // The tag is stored as its own field, so a record edit could shorten it
+    // independently of the ciphertext; require the full 128-bit tag and tell
+    // the decipher so (Node otherwise accepts 4–16 bytes at setAuthTag()).
+    if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16) {
+      throw new Error(`malformed encrypted key record (salt ${salt.length}B, iv ${iv.length}B, tag ${authTag.length}B)`);
+    }
 
     const derivedKey = crypto.scryptSync(key, salt, 32);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", derivedKey, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", derivedKey, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
 
     return Buffer.concat([

@@ -303,13 +303,45 @@ export function normalizeLevel(level: unknown): "error" | "warn" | "info" | "deb
   // `panic` (Go/kernel/app fatal) is top-severity → error. The Go normalizeLevel
   // (parser.go) already maps panic → error; keep the two in lockstep so a `level=panic`
   // line is not `error` in the Go firehose but `info` in Node.
-  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|panic|10|9|8)$/.test(l)) return "error";
+  // `severe`, `disaster` and `blocker` are each a VENDOR'S TOP severity, and each
+  // fell through to the default "info" — the same failure the two notes below
+  // describe, found a third time. They are not obscure: `Severe` is the highest
+  // band Microsoft Defender assigns a threat (Low/Moderate/High/Severe) and what
+  // Symantec Endpoint Protection calls its worst; `Disaster` is Zabbix's top
+  // trigger severity (…/Warning/Average/High/Disaster); `Blocker` is SonarQube's
+  // (Blocker/Critical/Major/Minor/Info).
+  //
+  // That these belong at `error` is not this function's opinion — it is the
+  // answer four shipped parsers already reached on their own, each having had to
+  // special-case the word BECAUSE the shared function did not know it:
+  // windows-defender-text and the Defender branch of `windows` (Severe),
+  // zabbix-json (Disaster), sonarqube-json (BLOCKER). The cost of the gap is
+  // visible as a contradiction inside the tree: `sonarqube-json` grades a
+  // BLOCKER SQL-injection finding `error` while `parseSonarQubeB316Syslog`
+  // grades the same product's same finding `info`, purely by which transport it
+  // arrived on. 1097 parsers route their vendor's severity through here.
+  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|panic|severe|disaster|blocker|10|9|8)$/.test(l)) return "error";
   // `very-high` is the TOP CEF/ArcSight string severity (above `high`); without it
   // the highest string severity fell through to the default "info", below the warn
   // floor — exactly the class this function guards against. The Go normalizeLevel
   // (parser.go) already maps very-high → warn; keep the two in lockstep so a
   // Very-High CEF/LEEF line is not `warn` in the Go firehose but `info` in Node.
-  if (/^(warn|warning|notice|notification|high|very-high|7|6|5|4)$/.test(l)) return "warn";
+  // `major`, `important` and `average` are the SECOND tier of three scales that
+  // are not the CEF one, so none of them were spelled `high` and all three sat at
+  // "info" — below the routine warn floor, and below `warning`, which every one
+  // of those scales ranks BENEATH them:
+  //   · ITU-T X.733 (Critical/Major/Minor/Warning/Indeterminate) — the alarm
+  //     severity of essentially every network, OT and NMS platform, and also
+  //     SonarQube's third band.
+  //   · Microsoft and Red Hat security ratings (Critical/Important/Moderate/Low).
+  //   · Zabbix (…/Warning/Average/High/Disaster), where Average sits above Warning.
+  // All three are the same tier `high` occupies, so they take the same level.
+  //
+  // `minor` is deliberately NOT added and stays at "info". X.733 has five bands
+  // and this function has four, so one boundary has to fold; folding it at the
+  // bottom loses less than promoting a Minor alarm to the same level as a Major
+  // one. It is the one place this mapping is knowingly lossy.
+  if (/^(warn|warning|notice|notification|high|very-high|major|important|average|7|6|5|4)$/.test(l)) return "warn";
   if (/^(debug|trace|verbose|0|1)$/.test(l)) return "debug";
   return "info";
 }
@@ -344,6 +376,100 @@ export function extractHashIocs(raw: string, max = 6): string[] | undefined {
     out.push(`${h.length === 64 ? "sha256" : h.length === 40 ? "sha1" : "md5"}:${h}`);
   }
   return out.length ? out : undefined;
+}
+
+/**
+ * XML character-reference decoding for the Windows/Sysmon EVTX XML renderings.
+ *
+ * Everything Windows writes into `<Data Name='…'>` is XML text content, so the
+ * five predefined entities and numeric references are what reach the wire. A
+ * command line is where this bites: `cmd /c "a" && b` is transmitted as
+ * `cmd /c &quot;a&quot; &amp;&amp; b`, and undecoded it reaches `message` —
+ * which 1412 of the 1440 shipped rule conditions read — still spelled that way.
+ * No rule written against a command line matches it.
+ *
+ * Decoding is done in ONE pass, which is not a micro-optimisation. Chained
+ * `.replace(/&amp;/g,"&").replace(/&lt;/g,"<")…` decodes its own output: a value
+ * whose real text is the literal `&lt;script&gt;` is escaped by a conforming
+ * producer as `&amp;lt;script&amp;gt;`, the first replace turns that into
+ * `&lt;script&gt;`, and the next turns it into `<script>` — text the source
+ * never contained, minted at parse time and stored as if the host had logged it.
+ * A single pass consumes each reference once and stops.
+ *
+ * Numeric references are bounded to a real Unicode scalar: Windows renders an
+ * embedded CRLF as `&#xD;&#xA;`, and a malformed or out-of-range reference is
+ * left as written rather than throwing out of String.fromCodePoint.
+ */
+const _XML_ENTITY = /&(?:amp|lt|gt|quot|apos|#(?:[Xx][0-9A-Fa-f]{1,6}|[0-9]{1,7}));/g;
+const _XML_NAMED: Record<string, string> = {
+  "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'",
+};
+export function decodeXmlEntities(v: string): string {
+  if (!v || v.indexOf("&") === -1) return v;
+  return v.replace(_XML_ENTITY, (m) => {
+    const named = _XML_NAMED[m];
+    if (named !== undefined) return named;
+    const digits = m.slice(2, -1);
+    const cp = /^[Xx]/.test(digits)
+      ? parseInt(digits.slice(1), 16)
+      : parseInt(digits, 10);
+    // Surrogate halves and out-of-range scalars are not decodable text.
+    if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return m;
+    return String.fromCodePoint(cp);
+  });
+}
+
+/**
+ * Is this line a network IDS alert (Snort/Suricata fast-alert grammar)?
+ *
+ * An IDS signature NAMES the thing it detects, and the names are tool names:
+ * "ET TROJAN Possible Metasploit Payload Common Construct Bind_API", "ET SCAN
+ * Nmap Scripting Engine User-Agent", "ET SCAN Nikto Web App Scan". Three
+ * parsers keyed on those tool names therefore claimed the IDS alert ABOUT the
+ * tool as if it were the tool's own log — parseMetasploit, parseNmapText and
+ * parseNikto, verified by calling each directly on a Suricata syslog alert.
+ *
+ * The damage is not a mis-labelled vendor. parseMetasploit composes its message
+ * from its own template (`[Metasploit] module= target= result=`), so a Priority-1
+ * IDS detection of a bind-shell payload was replaced by a sentence no device
+ * wrote, graded `info`, and had `sourceIp` set from a `target=` that the alert
+ * never contained. That is the same class the bare-`msf` gate was tightened for.
+ *
+ * The grammar tested here is the alert envelope, not the signature text: a
+ * `gid:sid:rev` triple in brackets, or Snort's `[Classification: …]` /
+ * `[Priority: N]` fields. None of the three products emits any of them.
+ */
+export function _isIdsAlertLine(line: string): boolean {
+  return /\[\d{1,3}:\d{1,7}:\d{1,4}\]/.test(line)
+    || /\[Classification:\s/i.test(line)
+    || /\[Priority:\s*\d/i.test(line);
+}
+
+/**
+ * CEF extension-value unescaping.
+ *
+ * The CEF spec escapes `\` as `\\` and `=` as `\=` inside extension VALUES, for
+ * the same reason it escapes `|` in the header: `=` is the key/value separator,
+ * so a value that contains one has to hide it. `parseCEF` already unescaped the
+ * header — `unescapeHeader` is right there — and never unescaped the extension,
+ * so a spec-conforming emitter's values arrived doubled. Measured on the corpus:
+ * nine CEF records, `fields.filePath` = `C:\\Downloads\\setup.exe` and a
+ * Kaspersky `message` reading `path=C:\\temp\\svc.exe`. That string matches
+ * neither an analyst's eye nor a rule regex written against the real path, and
+ * it is not the path any other parser in the tree reports for the same file.
+ *
+ * `\n`, `\r` and `\t` are deliberately NOT decoded. They are legal CEF escapes,
+ * but a non-conforming emitter that ships single backslashes — which is most of
+ * them — writes Windows paths as `C:\new`, `C:\temp` and `C:\test`, and
+ * decoding those would invent a newline or a tab in the middle of a file path.
+ * `\\` and `\=` have no such collision: a single-backslash emitter never
+ * produces either, so this pass is a no-op on its records and correct on a
+ * conforming one. Single pass, so the `\` produced by `\\` is not reconsidered
+ * as the start of the next escape (`C:\\new` is a path, not a newline).
+ */
+export function unescapeCefValue(v: string): string {
+  if (!v || v.indexOf("\\") === -1) return v;
+  return v.replace(/\\([\\=])/g, "$1");
 }
 
 
@@ -1172,6 +1298,35 @@ export function _extActor(line: string): string | undefined {
   return v && !/^(?:n\/?a|unknown|none|null|-)$/i.test(v) ? v : undefined;
 }
 
+/**
+ * Level inferred from message text, using the Go processor's own vocabulary.
+ *
+ * `go-processor/internal/parser/parser.go` has `inferLevel`, which grades a
+ * message body it has nothing else to go on: `reError` for error/critical/
+ * fatal/emerg/crit/alert, `reWarn` for warn/warning/notice, `reAuthFail` for a
+ * failed-credential phrase. The Node BSD-syslog fallback graded the same lines
+ * a hardcoded `info`, so the SAME un-vendored daemon line was `error` in the Go
+ * firehose and `info` in the Node lane — the level-parity break the two
+ * normalizeLevel functions are already kept in lockstep to avoid, in the one
+ * branch that carries the long tail of an estate's syslog.
+ *
+ * Verified against the Go function itself rather than read off its source:
+ * `operation failed: disk error` -> error, `disk warning: 90% full` -> warn,
+ * `myapp.service: Main process exited, code=exited, status=1/FAILURE` -> info
+ * (FAILURE is deliberately not in reError — the vocabulary is words that state a
+ * severity, not words that describe an outcome). Kept verbatim so the two lanes
+ * cannot drift; widening it is a change to BOTH or to neither.
+ */
+const _INFER_ERROR = /\b(error|critical|fatal|emerg|crit|alert)\b/i;
+const _INFER_WARN = /\b(warn|warning|notice)\b/i;
+const _INFER_AUTHFAIL = /\b(failed|failure|invalid|incorrect)\s+(password|credential|login|auth)\b/i;
+export function inferLevelFromText(msg: string): "error" | "warn" | "info" {
+  if (!msg) return "info";
+  if (_INFER_ERROR.test(msg)) return "error";
+  if (_INFER_WARN.test(msg) || _INFER_AUTHFAIL.test(msg)) return "warn";
+  return "info";
+}
+
 export function _extRiskLevel(line: string): "warn" | "info" {
   // A product that reports it STOPPED something is reporting an incident, so
   // the record cannot sit at `info`. The literal `action=block` spelling below
@@ -1253,7 +1408,81 @@ const _IOC_JA3_LABEL = /ja3s?\s*[=:]\s*"?([a-fA-F0-9]{32})/gi;
 // line is whatever they ran. Insertion order into `found` is stable, so
 // stopping at 32 returns exactly the entries the trailing slice kept.
 // Measured in this tree on a 16 KB hash-dense line: 25.0 ms -> 0.4 ms.
-const _IOC_MAX = 32;
+export const _IOC_MAX = 32;
+/**
+ * Is this http(s) string an INDICATOR, and if so what is its clean form?
+ *
+ * `iocs` is a persisted text[] read by ExQL search, the attack-chain predictor
+ * and threat-intel matching, so an entry that is not an observable is worse than
+ * a missing one: it looks like a lead, it is shareable, and it never matches.
+ * The URL branch published whatever `_IOC_URL` matched, and three kinds of
+ * http(s) string that are not indicators went out with the rest. Counted over
+ * the corpus, 21 of the 117 URLs present are one of them:
+ *
+ *   · A SCHEMA OR NAMESPACE URI — 13. `http://schemas.microsoft.com/win/2004/08/
+ *     events/event` is on EVERY Windows EVTX XML record and
+ *     `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name` on every SAML
+ *     assertion, so this attaches the same meaningless indicator to every
+ *     Windows event and every federated logon in the estate. The scheduled-task
+ *     reader in pack01 already declines to sweep its blob for exactly this
+ *     reason; that judgement belongs here, where every caller gets it.
+ *   · A LOOPBACK OR PRIVATE HOST — 6. `http://127.0.0.1:8080/app` from an nginx
+ *     upstream, `http://10.4.2.19:8080/v1/orders` from a Loki line. An RFC1918
+ *     or loopback URL cannot be matched against any feed and cannot be shared;
+ *     it describes this estate's own plumbing.
+ *   · A TRAILING PUNCTUATION FRAGMENT — 2, plus the Googlebot case. `_IOC_URL`
+ *     stops at whitespace, so a URL written inside prose or parentheses keeps
+ *     the closing character: `https://snyk.io)` is not a URL anyone can fetch.
+ *     A `)` is only trimmed when the URL contains no `(`, so a genuine
+ *     parenthesised path survives.
+ *
+ * A bare single-label host (`http://intranet/`) is deliberately NOT rejected:
+ * it is unresolvable here but is a real external name in some estates, and
+ * there is no evidence in the corpus either way.
+ */
+const _IOC_URL_PRIVATE_HOST =
+  /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|0\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[?::1\]?|\[?f[cde][0-9a-f]{2}:.*\]?)$/i;
+// Hosts that exist to NAME a vocabulary, not to be contacted. Every one of these
+// appears in the corpus only as an XML/SOAP/SAML namespace or claim URI.
+const _IOC_URL_SCHEMA_HOST =
+  /^(?:schemas\.microsoft\.com|schemas\.xmlsoap\.org|www\.w3\.org|schemas\.android\.com|docs\.oasis-open\.org|schemas\.google\.com|xmlns\..+|.*\.xsd)$/i;
+
+/**
+ * Same principle as _iocUrl, applied to the `email:` branch: a mailbox in a
+ * namespace that does not resolve on the public internet cannot be delivered to,
+ * cannot be matched against a feed, and cannot be shared — so it is not an
+ * indicator. `.local` is reserved for mDNS by RFC 6762 and `.internal` for
+ * private use, and what appears in front of them is usually not a mailbox at all:
+ * `_IOC_EMAIL` matches a Kerberos principal (`user@REALM`) exactly as readily as
+ * an address, so `jdoe@corp.local` and a service principal at `db01.internal`
+ * were being published as threat indicators — an identity from this estate's own
+ * directory, filed in the column that is matched against threat intel.
+ *
+ * The RFC 2606 documentation names (`.example`, `example.com`, `.test`,
+ * `.invalid`) are NOT filtered, even though they are equally unroutable. The
+ * corpus uses them as stand-ins for real domains throughout, so a rule covering
+ * them would delete most of what this column holds here while changing nothing
+ * about a real estate — it would be measuring the fixtures, not the product.
+ */
+const _IOC_NONROUTABLE_MAIL = /@(?:[A-Za-z0-9.-]*\.)?(?:local|internal|lan|intranet|localdomain|localhost|home\.arpa)$/i;
+
+export function _iocUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  let u = raw.trim();
+  // Prose punctuation the whitespace-terminated match swept up with the URL.
+  u = u.replace(/[.,;:!?'"`>]+$/, "");
+  if (!u.includes("(")) u = u.replace(/\)+$/, "");
+  if (!u.includes("[")) u = u.replace(/\]+$/, "");
+  if (!u.includes("{")) u = u.replace(/\}+$/, "");
+  if (!/^https?:\/\//i.test(u)) return undefined;
+  let host: string;
+  try { host = new URL(u).hostname; } catch { return undefined; }
+  if (!host) return undefined;
+  if (_IOC_URL_PRIVATE_HOST.test(host)) return undefined;
+  if (_IOC_URL_SCHEMA_HOST.test(host)) return undefined;
+  return u;
+}
+
 export function _extractIOCsFromMessage(text: string): string[] | undefined {
   if (!text || text.length < 32) return undefined;
   if (!_IOC_TRIGGER.test(text)) return undefined;
@@ -1299,7 +1528,12 @@ export function _extractIOCsFromMessage(text: string): string[] | undefined {
   }
   if (found.size < _IOC_MAX) {
     const urls = text.match(_IOC_URL);
-    if (urls) for (const u of urls) { found.add(`url:${u}`); if (found.size >= _IOC_MAX) break; }
+    if (urls) for (const u of urls) {
+      const clean = _iocUrl(u);
+      if (!clean) continue;
+      found.add(`url:${clean}`);
+      if (found.size >= _IOC_MAX) break;
+    }
   }
   if (found.size < _IOC_MAX) {
     const cves = text.match(_IOC_CVE);
@@ -1307,7 +1541,11 @@ export function _extractIOCsFromMessage(text: string): string[] | undefined {
   }
   if (found.size < _IOC_MAX) {
     const emails = text.match(_IOC_EMAIL);
-    if (emails) for (const e of emails) { found.add(`email:${e.toLowerCase()}`); if (found.size >= _IOC_MAX) break; }
+    if (emails) for (const e of emails) {
+      if (_IOC_NONROUTABLE_MAIL.test(e)) continue;
+      found.add(`email:${e.toLowerCase()}`);
+      if (found.size >= _IOC_MAX) break;
+    }
   }
   if (found.size === 0) return undefined;
   // Cap at 32 IOCs/event to bound the worst case (a log full of hex bytes).
@@ -2131,12 +2369,73 @@ export function _parseJsonMemo(line: string): any {
   _jsonMemoErr = null;
   _jsonMemoObj = null;
   try {
+    // NOT run through _restorePrimitiveCoercion. The dispatcher's own JSON.parse
+    // is, because that is the object the ~850 object-taking parsers are handed
+    // and where the loss was measured. This memo feeds the 1121 LINE-taking JSON
+    // parsers, and not one of them throws on a coercion-shadowed record — probed
+    // over every corpus record with each field poisoned in turn, with and without
+    // the restoration, both zero. Adding it here would be code that cannot be
+    // shown to matter.
     _jsonMemoObj = JSON.parse(line);
     return _jsonMemoObj;
   } catch (e) {
     _jsonMemoErr = e;
     throw e;
   }
+}
+
+/**
+ * Make every parsed object coercible to a primitive again.
+ *
+ * `{"toString": null}` is ordinary, valid JSON, and JSON.parse gives it back as
+ * an own data property that SHADOWS Object.prototype.toString. Any coercion of
+ * that object then throws `TypeError: Cannot convert object to primitive value`
+ * — and parsers coerce constantly: `String(obj.timestamp)`, a template literal,
+ * `.toLowerCase()`. Measured over this tree, 724 of the 848 object-taking
+ * parsers throw on it.
+ *
+ * The dispatcher catches the throw, so nothing crashes; what is lost is the
+ * record's IDENTITY. Poisoning one field of each JSON corpus record in turn,
+ * 2698 probes ended with the record no longer routing to its own parser and
+ * landing in generic `json` — against 436 where the guard simply declined,
+ * which is correct behaviour. The difference matters because the throw does not
+ * need the poisoned key to be the parser's identity at all: a Suricata alert
+ * loses `suricata` when its `dest_port` is poisoned, CloudTrail loses
+ * `cloudtrail` on `eventTime`, Okta loses `okta` on `published`. Generic `json`
+ * does not populate the columns detection rules read, so anyone able to
+ * influence one field of a logged JSON payload — a webhook body, an API record,
+ * a SaaS audit entry with a user-named custom field — can make their own event
+ * arrive without a vendor.
+ *
+ * The fix keeps the data. `Symbol.toPrimitive` takes precedence over both
+ * `toString` and `valueOf`, is not expressible in JSON so it can never collide
+ * with a logged key, is non-enumerable so `Object.keys` and JSON.stringify are
+ * unchanged, and leaves the shadowing property readable where a parser wants it.
+ *
+ * Cost is paid only by records that actually carry one of these keys: the text
+ * is tested for the key name before anything is walked, so the ordinary line —
+ * every line in the corpus — does one `indexOf` and returns.
+ */
+const _COERCION_KEYS = ["toString", "valueOf"] as const;
+const _SAFE_TO_PRIMITIVE = { value: () => "[object Object]", enumerable: false, configurable: true };
+export function _restorePrimitiveCoercion(obj: any, raw: string): any {
+  if (raw.indexOf('"toString"') === -1 && raw.indexOf('"valueOf"') === -1) return obj;
+  const seen = new Set<any>();
+  const walk = (v: any, depth: number): void => {
+    if (!v || typeof v !== "object" || depth > 24 || seen.has(v)) return;
+    seen.add(v);
+    if (!Array.isArray(v)) {
+      for (const k of _COERCION_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(v, k) && typeof v[k] !== "function") {
+          Object.defineProperty(v, Symbol.toPrimitive, _SAFE_TO_PRIMITIVE);
+          break;
+        }
+      }
+    }
+    for (const child of Object.values(v)) walk(child, depth + 1);
+  };
+  walk(obj, 0);
+  return obj;
 }
 
 export function parseCsvLine(line: string): string[] {

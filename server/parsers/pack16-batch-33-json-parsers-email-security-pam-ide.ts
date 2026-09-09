@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _hashIocs, _lokiEmbeddedPeers, extractHashIocs, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, _hashIocs, _iocUrl, _lokiEmbeddedPeers, extractHashIocs, safeIp, safePort, safeProto, safeUser } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
 
 
@@ -12,6 +12,11 @@ import { WIN_EVENT_MAP } from "./pack01-cef";
 // Proofpoint TAP SIEM API JSON
 //   { "messagesDelivered": [...] } or single event:
 //   { "GUID": "...", "threatType": "...", "classification": "...", "sender": "...", "recipient": [...] }
+// Proofpoint's own TAP console. A `threatUrl` here is a deep link into the
+// dashboard, not the link the user was sent — see the two shapes in
+// parseProofpointTAP below.
+const _PP_CONSOLE_HOST = /(?:^|\.)proofpoint\.com$/i;
+
 export function parseProofpointTAPJson(obj: any): NormalizedLog | null {
   // A PER-MESSAGE TAP record carries neither a top-level threatType nor a
   // classification — its verdict lives in threatsInfoMap[] — so this gate
@@ -96,14 +101,29 @@ export function parseProofpointTAPJson(obj: any): NormalizedLog | null {
       if (typeof h === "string" && /^[0-9a-f]{64}$/i.test(h)) ppIocs.push(`sha256:${h.toLowerCase()}`);
       else if (typeof h === "string" && /^[0-9a-f]{32}$/i.test(h)) ppIocs.push(`md5:${h.toLowerCase()}`);
     }
-    if (typeof t?.threatUrl === "string" && /^https?:\/\//.test(t.threatUrl)) ppIocs.push(`url:${t.threatUrl}`);
+    // `threatUrl` carries two different things depending on the shape, and both
+    // reach this parser. On the documented threatsInfoMap[] entry it is a link
+    // to the entry about this threat on the TAP Dashboard —
+    // `https://threatinsight.proofpoint.com/#/<customer>/threat/u/<id>` — while
+    // the observable is `threat`, which this loop only ever hash-tested. On the
+    // flatter per-message shape there is no `threat` and `threatUrl` IS the
+    // malicious link. Reading the field name alone gets one of the two wrong
+    // whichever way it is read, so discriminate on the HOST: a threatUrl on
+    // Proofpoint's own domain is by construction a console deep link and not
+    // the thing that was clicked. Publishing it put `proofpoint.com` into the
+    // column that gets matched against threat intel and pivoted on.
+    for (const cand of [t?.threat, t?.threatUrl]) {
+      const u = _iocUrl(cand);
+      if (u && !_PP_CONSOLE_HOST.test(new URL(u).hostname)) ppIocs.push(`url:${u}`);
+    }
   }
-  // The same URL sits at the TOP level on the per-message shape, and this loop
+  // The same field sits at the TOP level on the per-message shape, and this loop
   // walked only threatsInfoMap[] and messageParts[] — so a record whose whole
   // content is one malicious link reached storage with an empty `iocs`. The URL
   // is the pivot for "who else was sent this", and it was in the record.
-  if (typeof obj.threatUrl === "string" && /^https?:\/\//.test(obj.threatUrl)) {
-    ppIocs.push(`url:${obj.threatUrl}`);
+  for (const cand of [obj.threat, obj.threatUrl]) {
+    const u = _iocUrl(cand);
+    if (u && !_PP_CONSOLE_HOST.test(new URL(u).hostname)) ppIocs.push(`url:${u}`);
   }
   return {
     timestamp: new Date(obj.messageTime ?? obj.eventTime ?? Date.now()),
@@ -1236,6 +1256,20 @@ export function parseSharePointAudit(obj: any): NormalizedLog | null {
     sourceIp: safeIp(ipAddr),
     user: safeUser(userId),
     action: operation,
+    // The document that left the tenant is the pivot on a sharing event, and it
+    // was the one thing not published as an indicator. `ObjectId` is a URL and
+    // this parser holds it, but the only url IOC on an AnonymousLinkCreated came
+    // from the post-parse sweep over `message` — which carries `site=` and the
+    // bare file NAME, so what reached the column was
+    // `https://…/sites/finance`, the site, not `…/sites/finance/Shared
+    // Documents/Q3-Forecast.xlsx`, the file. The sweep could not have found it
+    // either way: SharePoint and OneDrive paths contain spaces, and the URL
+    // matcher stops at whitespace. Encode them so what is published is a URL
+    // that can actually be fetched, searched and matched.
+    iocs: (() => {
+      const u = typeof objectId === "string" ? _iocUrl(objectId.replace(/ /g, "%20")) : undefined;
+      return u ? [`url:${u}`] : undefined;
+    })(),
     fields: {
       ...(fileName ? { fileName: String(fileName).slice(0, 300) } : {}),
       ...(typeof objectId === "string" ? { filePath: objectId.slice(0, 400) } : {}),

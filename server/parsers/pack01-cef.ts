@@ -3,8 +3,8 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
-  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, extractHashIocs, extractIPs,
-  extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _iocUrl, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
+  extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
   USER_PROSE_STOPWORDS,
   worstLevel,
 } from "./common";
@@ -58,8 +58,21 @@ export function parseCEF(line: string): NormalizedLog | null {
   }
   for (let ki = 0; ki < keyPositions.length; ki++) {
     const end = ki + 1 < keyPositions.length ? keyPositions[ki + 1].start - keyPositions[ki + 1].key.length - 1 : extStr.length;
-    extensions[keyPositions[ki].key] = extStr.slice(keyPositions[ki].start, end).trim();
+    // Values are escaped on the wire exactly as the header is (`\\`, `\=`) —
+    // see unescapeCefValue. The header was unescaped here and the extension was
+    // not, so a conforming emitter's Windows paths and DOMAIN\user values were
+    // stored, displayed and rule-matched with their separators doubled.
+    extensions[keyPositions[ki].key] = unescapeCefValue(extStr.slice(keyPositions[ki].start, end).trim());
   }
+
+  // CEF names the file's location in `filePath=` (`filePath` in the spec's
+  // extension dictionary; some emitters lower-case it). Only a value that looks
+  // like a path is taken — the key is occasionally reused for a URL or a bare
+  // file name, and neither is what `fields.filePath` means downstream.
+  const cefFilePathRaw = extensions.filePath ?? extensions.filepath;
+  const cefFilePath = cefFilePathRaw && /^(?:[A-Za-z]:[\\/]|[\\/]{1,2}|\.{1,2}[\\/])/.test(cefFilePathRaw)
+    ? cefFilePathRaw
+    : undefined;
 
   // Collect any file hashes that the device emits as named CEF extensions.
   // Different vendors use different keys: fileHash (Palo Alto), oldFileHash,
@@ -109,7 +122,10 @@ export function parseCEF(line: string): NormalizedLog | null {
     .filter(([k]) => !/hash|md5|sha1|sha256|sha-?256|^action$|^outcome$|^verdict$|^disposition$|^result$/i.test(k))
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
-  if (extensions.request && /^https?:/i.test(extensions.request)) cefIocs.push(`url:${extensions.request}`);
+  // Through _iocUrl for the same reason the message sweep is: a WAF that emits
+  // CEF puts the request URL in `request=`, and a health probe to a loopback
+  // upstream is as much a `request=` as an exploit attempt is.
+  { const u = _iocUrl(extensions.request); if (u) cefIocs.push(`url:${u}`); }
 
   return {
     timestamp: extensions.rt ? new Date(parseInt(extensions.rt) || extensions.rt) :
@@ -143,7 +159,15 @@ export function parseCEF(line: string): NormalizedLog | null {
     // Otherwise `security`, which is what a CEF record is.
     // Stump Industries, LLC
     category: _houseCategory(m[5]) ?? "security",
-    fields: m[5] ? { signatureId: m[5] } : undefined,
+    // `filePath` is CEF's own `filePath=` extension, and the reason it is filed
+    // HERE rather than left to the post-parse detection sweep is escaping: that
+    // sweep reads the RAW line, where the value is still `C:\\Downloads\\…`.
+    // The parser is the only place that holds the unescaped form, and parser
+    // fields win the merge — so without this the correct value existed for one
+    // function call and was then overwritten by the doubled one.
+    fields: (m[5] || cefFilePath)
+      ? { ...(m[5] ? { signatureId: m[5] } : {}), ...(cefFilePath ? { filePath: cefFilePath } : {}) }
+      : undefined,
     // v13 QA #2: CEF Name (m[6]) is a SHORT label like "Traffic" or "Threat".
     // The actual evidence — "C2 beaconing detected to 1.2.3.4" — lives in
     // the msg= extension. Scoring ran against m[6] alone, so high-severity
@@ -254,7 +278,7 @@ export function parseLEEF(line: string): NormalizedLog | null {
   addHash(extensions.sha256, "sha256");
   addHash(extensions.sha1, "sha1");
   addHash(extensions.md5, "md5");
-  if (extensions.url && /^https?:/i.test(extensions.url)) leefIocs.push(`url:${extensions.url}`);
+  { const u = _iocUrl(extensions.url); if (u) leefIocs.push(`url:${u}`); }
   if (extensions.cve && /^CVE-/i.test(extensions.cve)) leefIocs.push(`cve:${extensions.cve.toUpperCase()}`);
 
   // LEEF devTime is commonly epoch-millis (a numeric string): new Date("1622642400000")
@@ -515,6 +539,30 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
   if (!m) return null;
+
+  // The shape above is EVERY RFC-3164 line, so with nothing else this function
+  // claimed every one of them. Measured over the corpus by calling it directly:
+  // it accepts 157 records that belong to another vendor, carrying 93 distinct
+  // program tags — kernel, postfix/smtpd, slapd, RT_FLOW, named, filterlog,
+  // haproxy, radiusd, dhcpd, CheckPoint — against the 15 it legitimately wins,
+  // whose tags are exactly sshd, sudo, CRON and systemd. Only dispatch order
+  // stood between a Juniper flow record and being filed as a Linux logon.
+  //
+  // auth.log's identity is not a vendor, which is why this looked untestable —
+  // it is the SET OF DAEMONS that write to it, and this file already declares
+  // that set. AUTH_PROGRAM_RE sits directly above, written for this exact
+  // question on behalf of parseSyslog3164 (F-006), and this function never
+  // consulted it.
+  //
+  // `systemd` is not on that list and cannot simply be added: it is the tag on
+  // every service-lifecycle message on the host, so it needs the body test the
+  // dedicated auth daemons do not. Session vocabulary is what makes a systemd
+  // line an auth record ("Started Session 42 of user root", "New session c3 of
+  // user jsmith"); "nginx.service: Deactivated successfully" is not one.
+  const program = m[3];
+  const isAuthProgram = AUTH_PROGRAM_RE.test(program)
+    || (/^systemd$/i.test(program) && /\bsession\b/i.test(m[4]));
+  if (!isAuthProgram) return null;
 
   const body = m[4];
   // Match "fail" (not "failed"): PAM's ubiquitous "authentication failure" wording
@@ -1324,10 +1372,13 @@ const _WIN_SWEEP_MAX = 16384;
 // decoded form publishes `url:http://203.0.113.77/t.ps1`. The first will never
 // match a threat-intel feed or a block list, so it is an indicator that only
 // looks like one — the same class of harm `_winSafeCut` exists to prevent.
-function _winXmlDecode(v: string): string {
-  return v.replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
-          .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'");
-}
+//
+// The chained-replace form this used to have decoded its own output: a command
+// line whose real text is the literal `&lt;script&gt;` ships as
+// `&amp;lt;script&amp;gt;`, and two replaces later it had become `<script>` —
+// markup the host never logged. decodeXmlEntities consumes each reference once
+// and also handles the numeric references Windows uses for embedded CRLF.
+const _winXmlDecode = decodeXmlEntities;
 
 // ── Scheduled-task (4698-4702) payload readers ────────────────────────────────
 // 4698 "A scheduled task was created" is a persistence event (T1053.005), and
@@ -2245,7 +2296,21 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   // labelled as something it is not. `severity` must be one of PAN-OS's own
   // five words; `threatid` must not be a bare number (that would be a port or
   // a count from a shifted column).
-  const panMisc = fields[31]?.trim() || "";
+  // `misc` was the one of the three that trusted its index, and it shows: on the
+  // corpus it delivered `8452`, `60`, `0` and the literal word `desc` into
+  // `fields.requestUrl` and into the message as `uri=`. Column 31 is `misc` on
+  // THREAT/WILDFIRE but a byte or packet count on TRAFFIC, which is exactly the
+  // shifted-layout case the note above describes — so validate it the same way.
+  // PAN-OS puts either a URL (host+path, with or without a scheme) or a file
+  // name here; neither is ever a bare integer, and both carry a `.` or a `/`.
+  const panMiscRaw = fields[31]?.trim() || "";
+  const panMiscLooksReal = !!panMiscRaw && !/^\d+$/.test(panMiscRaw) && /[./]/.test(panMiscRaw);
+  // A URL and a file name are different columns downstream. `misc` on a URL
+  // filtering or THREAT record is a path; on a WILDFIRE verdict it is the file
+  // that was submitted, and `invoice.exe` is not a URL that was requested.
+  const panMiscIsUrl = panMiscLooksReal && (panMiscRaw.includes("/") || /^https?:/i.test(panMiscRaw));
+  const panMisc = panMiscLooksReal ? panMiscRaw : "";
+  const panMiscFile = panMiscLooksReal && !panMiscIsUrl ? panMiscRaw : "";
   const panThreatRaw = fields[32]?.trim() || "";
   const panThreat = panThreatRaw && !/^\d+$/.test(panThreatRaw) ? panThreatRaw : "";
   const panSevRaw = fields[34]?.trim().toLowerCase() || "";
@@ -2279,7 +2344,8 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
       ...(fields[2]?.trim() ? { deviceSerial: fields[2].trim().slice(0, 64) } : {}),
       ...(panThreat ? { threatName: panThreat.slice(0, 200) } : {}),
       ...(panSev ? { statedSeverity: panSev } : {}),
-      ...(panMisc ? { requestUrl: panMisc.slice(0, 500) } : {}),
+      ...(panMiscIsUrl ? { requestUrl: panMisc.slice(0, 500) } : {}),
+      ...(panMiscFile ? { fileName: panMiscFile.slice(0, 300) } : {}),
     },
     rawLine: line,
     parserUsed: "paloalto",

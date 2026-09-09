@@ -415,7 +415,7 @@ export default function AiTaskAssignmentsPage() {
   });
 
   const { data: models = [], isLoading: loadingModels } = useQuery<AiModel[]>({
-    queryKey: ["/api/siem/ai-models"],
+    queryKey: ["/api/ai-models"],
   });
 
   const { data: assignments = [], isLoading: loadingAssignments, isError: assignmentsError } = useQuery<TaskAssignment[]>({

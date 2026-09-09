@@ -105,9 +105,15 @@ export class OriService {
     const salt = Buffer.from(saltHex, "hex");
     const iv = Buffer.from(ivHex, "hex");
     const authTag = Buffer.from(authTagHex, "hex");
+    // Full 128-bit tag required: Node accepts 4–16 bytes at setAuthTag() unless
+    // the decipher is told the length, so a token whose tag was truncated in
+    // the database would otherwise still decrypt with a weakened check.
+    if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16 || !encrypted) {
+      throw new Error("Invalid encrypted token format - salt/iv/tag length mismatch");
+    }
 
     const key = crypto.scryptSync(keyMaterial, salt, 32);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
     // AAD-bound tokens must present the same tenant context; a token copied into
     // another tenant's row fails the auth-tag check here.

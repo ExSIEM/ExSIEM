@@ -104,7 +104,7 @@ export const OUT_OF_BOX_AGENT_RULES: OutOfBoxAgentRule[] = [
     "oob-shadowcopy-create",
     "Volume shadow copy creation for credential access",
     "high", "process", "T1003.003",
-    { any: [{ field: "cmd", regex: "(vssadmin.*create.*shadow|wmic.*shadowcopy.*create)", nocase: true }] },
+    { any: [{ field: "cmd", regex: "(vssadmin[^\\n]{0,128}create[^\\n]{0,128}shadow|wmic[^\\n]{0,128}shadowcopy[^\\n]{0,128}create)", nocase: true }] },
   ),
   rule(
     "oob-etc-shadow-read",
@@ -158,7 +158,7 @@ export const OUT_OF_BOX_AGENT_RULES: OutOfBoxAgentRule[] = [
     "oob-sudoers-nopasswd",
     "Passwordless sudo rule added to sudoers",
     "critical", "process", "T1548.003",
-    { any: [{ field: "cmd", regex: "echo.*NOPASSWD.*>>.*sudoers", nocase: true }] },
+    { any: [{ field: "cmd", regex: "echo[^\\n]{0,128}NOPASSWD[^\\n]{0,128}>>[^\\n]{0,128}sudoers", nocase: true }] },
   ),
   rule(
     "oob-setuid-bit-set",
@@ -413,6 +413,15 @@ export async function seedOutOfBoxAgentDetectionRules(): Promise<{ seeded: numbe
     if (!_got.rows[0]?.ok) {
       // Another worker/node is already seeding. Seeding is idempotent, so SKIP
       // rather than block — the blocking form could wait on a leaked lock forever.
+      //
+      // Say so. The skip returns the same {seeded: 0} an already-current
+      // install returns, so the two were indistinguishable — and if the lock is
+      // ever held by a connection that outlives its owner (a hung worker, a
+      // pooler that keeps the session), seeding stops for good and the only
+      // symptom is a tenant that detects NOTHING. One line makes that greppable
+      // instead of silent; it is info, not warn, because on a healthy
+      // multi-node install exactly one node wins the lock every cycle.
+      rulesLog.info("[Seed] Another node holds the agent detection rules seed lock — skipping this pass");
       _lockClient.release();
       return { seeded: 0, skipped: 0 };
     }

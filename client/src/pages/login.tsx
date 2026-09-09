@@ -12,7 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useToast } from "@/hooks/use-toast";
-import { queryClient } from "@/lib/queryClient";
+import { queryClient, clearSelectedTenant } from "@/lib/queryClient";
 import BrandLogo from "@/components/BrandLogo";
 
 const loginSchema = z.object({
@@ -111,6 +111,7 @@ export default function LoginPage() {
       if (data.mfaRequired) {
         setStep("mfa");
       } else {
+        clearSelectedTenant();
         queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
         setLocation("/");
       }

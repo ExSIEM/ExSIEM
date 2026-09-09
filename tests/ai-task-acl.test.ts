@@ -14,18 +14,21 @@ import { setUserTaskAccess, listUserTaskAccess, isTaskAllowedForUser } from "../
 
 const T = "task1111-2222-3333-4444-555566660000";
 const U = "taskuser-0000-0000-0000-000000000001";
-const AI_PORT = 5094;
+// Assigned by startMock from the port the kernel actually handed out — a
+// hard-coded number cannot run beside another copy of this test.
+let AI_PORT = 0;
 let pass = 0, fail = 0; const fails: string[] = [];
 function check(c: boolean, name: string, d = "") { if (c) pass++; else { fail++; fails.push(`${name}${d ? " — " + d : ""}`); } }
 
-function startMock(): http.Server {
+async function startMock(): Promise<http.Server> {
   const srv = http.createServer((req, res) => {
     let b = ""; req.on("data", c => (b += c)); req.on("end", () => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }));
     });
   });
-  srv.listen(AI_PORT, "127.0.0.1");
+  await new Promise<void>((res) => srv.listen(0, "127.0.0.1", () => res()));
+  AI_PORT = (srv.address() as any).port;
   return srv;
 }
 
@@ -33,7 +36,7 @@ async function main() {
   if (!process.env.DATABASE_URL) { console.error("DATABASE_URL required"); process.exit(2); }
   process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS = "true";
   delete process.env.ANTHROPIC_API_KEY; delete process.env.OPENAI_API_KEY;
-  const mock = startMock();
+  const mock = await startMock();
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, 'taskacl', 't@test') ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO users (id, email, role, tenant_id) VALUES (${U}, ${"task-" + Date.now() + "@test"}, 'analyst', ${T}) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`DELETE FROM ai_task_user_access WHERE user_id = ${U}`).catch(() => {});

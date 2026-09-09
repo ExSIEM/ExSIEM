@@ -48,11 +48,11 @@ const stripComments = (s: string) =>
 const code = stripComments(src);
 
 // ── 1. The routes are admin-gated, matching the page's own RoleGuard ────────
-ok(/router\.get\('\/observability', isAuthenticated, requireAdmin,/.test(code),
+ok(/router\.get\('\/observability', isAuthenticated, requireSuperAdmin,/.test(code),
   "/observability requires admin");
 ok(/router\.get\('\/ai\/health', isAuthenticated, requireAdmin,/.test(code),
   "/ai/health requires admin");
-ok(/router\.get\('\/ai\/stats', isAuthenticated, requireAdmin,/.test(code),
+ok(/router\.get\('\/ai\/stats', isAuthenticated, requireSuperAdmin,/.test(code),
   "/ai/stats requires admin");
 ok(/RoleGuard minimum="admin"/.test(page),
   "the consuming page already declared an admin minimum — the API now actually enforces it");

@@ -85,7 +85,7 @@ export const roles = pgTable("roles", {
   description: text("description"),
   permissions: jsonb("permissions").notNull(), // Array of permission strings
   isSystemRole: boolean("is_system_role").default(false), // Built-in roles vs custom
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
@@ -108,7 +108,7 @@ export const systemSecurity = pgTable("system_security", {
   lockdownUntil: timestamp("lockdown_until"), // Auto-unlock time
   securityAuditRequired: boolean("security_audit_required").default(false),
   lastSecurityAudit: timestamp("last_security_audit"),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -119,7 +119,7 @@ export const retentionPolicies = pgTable("retention_policies", {
   name: text("name").notNull(),
   description: text("description"),
   isDefault: boolean("is_default").default(false),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   iocRetentionDays: integer("ioc_retention_days").default(90),
   offenseRetentionDays: integer("offense_retention_days").default(365),
   logRetentionDays: integer("log_retention_days").default(90),
@@ -232,7 +232,7 @@ export const users = pgTable("users", {
   lastName: varchar("last_name"),
   companyName: varchar("company_name"),
   profileImageUrl: varchar("profile_image_url"),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   roleId: varchar("role_id").references(() => roles.id),
   passwordHash: text("password_hash"),
   role: text("role").default("analyst"),
@@ -278,7 +278,7 @@ export const uploadedFiles = pgTable("uploaded_files", {
   uploadedAt: timestamp("uploaded_at").defaultNow(),
   status: text("status").notNull().default("pending"),
   userId: varchar("user_id").references(() => users.id),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   bindplaneAgentId: text("bindplane_agent_id"),
   fluentbitAgentId: text("fluentbit_agent_id"),
 }, (table) => [
@@ -300,7 +300,7 @@ export const aiInsights = pgTable("ai_insights", {
   mispTags: text("misp_tags").array(),
   createdAt: timestamp("created_at").defaultNow(),
   fileId: varchar("file_id").references(() => uploadedFiles.id),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   emailSent: boolean("email_sent").default(false),
 }, (table) => [
   index("idx_ai_insights_tenant").on(table.tenantId),
@@ -318,7 +318,7 @@ export const reports = pgTable("reports", {
   generatedAt: timestamp("generated_at").defaultNow(),
   downloadUrl: text("download_url"),
   userId: varchar("user_id").references(() => users.id),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
 }, (table) => [
   index("idx_reports_tenant").on(table.tenantId),
   index("idx_reports_generated_at").on(table.generatedAt),
@@ -332,7 +332,7 @@ export const systemMetrics = pgTable("system_metrics", {
   criticalAlerts: integer("critical_alerts").notNull(),
   averageThreatScore: decimal("average_threat_score", { precision: 5, scale: 2 }).notNull(),
   recordedAt: timestamp("recorded_at").defaultNow(),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
 }, (table) => [
   // getLatestSystemMetrics does `WHERE tenant_id = ? ORDER BY recorded_at DESC
   // LIMIT 1` and a matching `WHERE tenant_id IS NULL` fallback. The table had
@@ -548,7 +548,12 @@ export const aiModelStatus = pgTable("ai_model_status", {
   processingRate: decimal("processing_rate", { precision: 5, scale: 2 }).default('0'), // requests per minute
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (table) => [
+  // The ON CONFLICT (model_id) target of every health upsert. It existed only
+  // as a leader-gated boot statement in dbOptimize, so a fresh db:push install
+  // failed every model-health persist (one warning per 5 min) until that ran.
+  uniqueIndex("idx_ai_model_status_model_id").on(table.modelId),
+]);
 
 // Model artifacts and storage
 export const modelArtifacts = pgTable("model_artifacts", {
@@ -1851,7 +1856,7 @@ export const aiQueryCache = pgTable("ai_query_cache", {
   tokenCount: integer("token_count"), // Approximate tokens used
   estimatedCost: decimal("estimated_cost", { precision: 10, scale: 6 }), // Cost in USD
   hitCount: integer("hit_count").default(1), // How many times this cache was used
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   userId: varchar("user_id").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
   lastAccessedAt: timestamp("last_accessed_at").defaultNow(),
@@ -1912,7 +1917,7 @@ export const agents = pgTable("agents", {
   type: text("type").notNull(), // 'fluentbit', 'bindplane', 'opentelemetry', 'syslog', 'custom'
   apiKey: text("api_key").unique(), // Deprecated: never persisted anymore. Kept nullable for legacy rows; auth uses apiKeyHash only.
   apiKeyHash: text("api_key_hash").notNull(), // SHA-256 of the key — the ONLY secret stored at rest
-  tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   
   // Agent metadata
   description: text("description"),
@@ -2727,7 +2732,7 @@ export const dataSources = pgTable("data_sources", {
   lastSeen: timestamp("last_seen").defaultNow(),
   eventsPerDay: integer("events_per_day").default(0),
   position: jsonb("position"), // {x: number, y: number} for visualization
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -2741,7 +2746,7 @@ export const dataSourceConnections = pgTable("data_source_connections", {
   dataFlow: integer("data_flow").default(0), // events per hour
   latency: integer("latency"), // milliseconds
   isActive: boolean("is_active").default(true),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -2757,7 +2762,7 @@ export const caseProcessingMetrics = pgTable("case_processing_metrics", {
   escalatedCases: integer("escalated_cases").default(0),
   averageResolutionTime: integer("average_resolution_time"), // minutes
   falsePositiveRate: real("false_positive_rate"), // percentage
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -2793,7 +2798,7 @@ export const customDashboards = pgTable("custom_dashboards", {
   description: text("description"),
   isShared: boolean("is_shared").default(false),
   createdBy: varchar("created_by").references(() => users.id).notNull(),
-  tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   tags: text("tags").array(), // For categorization
   layoutConfig: jsonb("layout_config").notNull(), // Grid layout configuration
   createdAt: timestamp("created_at").defaultNow(),
@@ -3859,7 +3864,7 @@ export const soarPlaybooks = pgTable("soar_playbooks", {
   // validated at the routes). Nullable → UI falls back to the default glyph.
   // A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing DBs.
   icon: text("icon"),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdBy: varchar("created_by").references(() => users.id),
   lastModifiedBy: varchar("last_modified_by").references(() => users.id),
   executionCount: integer("execution_count").default(0),
@@ -3944,7 +3949,7 @@ export const soarPlaybookExecutions = pgTable("soar_playbook_executions", {
   errorMessage: text("error_message"),
   approvedBy: varchar("approved_by").references(() => users.id),
   approvedAt: timestamp("approved_at"),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
   // No bare (playbook_id) / (tenant_id) index here: migrations/0001_performance.sql
@@ -3975,7 +3980,7 @@ export const attackPaths = pgTable("attack_paths", {
   affectedAssets: text("affected_assets").array(),
   threatActorProfile: jsonb("threat_actor_profile"), // Suspected threat actor info
   killChainPhases: text("kill_chain_phases").array(), // MITRE ATT&CK kill chain phases covered
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   generatedBy: text("generated_by").default("manual"), // manual, ai, correlation
   lastAnalyzedAt: timestamp("last_analyzed_at"),
   createdAt: timestamp("created_at").defaultNow(),
@@ -4025,7 +4030,7 @@ export const attackPathEdges = pgTable("attack_path_edges", {
 
 export const costMetrics = pgTable("cost_metrics", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   periodStart: timestamp("period_start").notNull(),
   periodEnd: timestamp("period_end").notNull(),
   periodType: text("period_type").notNull(), // daily, weekly, monthly, quarterly, yearly
@@ -4085,7 +4090,7 @@ export const threatValueEstimates = pgTable("threat_value_estimates", {
 
 export const credentialMonitoringDomains = pgTable("credential_monitoring_domains", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   domain: text("domain").notNull(), // e.g., company.com
   isVerified: boolean("is_verified").default(false),
   verificationCode: text("verification_code"),
@@ -4104,7 +4109,7 @@ export const credentialMonitoringDomains = pgTable("credential_monitoring_domain
 
 export const credentialBreaches = pgTable("credential_breaches", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   domainId: varchar("domain_id").references(() => credentialMonitoringDomains.id, { onDelete: "cascade" }),
   emailHash: text("email_hash"), // SHA-256 of email — plaintext email is never stored
   breachSource: text("breach_source").notNull(), // Name of the breach/data dump
@@ -4132,7 +4137,7 @@ export const credentialBreaches = pgTable("credential_breaches", {
 
 export const darkWebMentions = pgTable("dark_web_mentions", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   mentionType: text("mention_type").notNull(), // brand, domain, credential, executive, data_sale
   sourceType: text("source_type").notNull(), // paste_site, forum, marketplace, chat
   sourceName: text("source_name"), // Name of the source (if available)
@@ -4155,7 +4160,7 @@ export const darkWebMentions = pgTable("dark_web_mentions", {
 
 export const uebaUserProfiles = pgTable("ueba_user_profiles", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   userId: varchar("user_id"), // Internal user ID or external identity
   username: text("username").notNull(),
   email: text("email"),
@@ -4195,7 +4200,7 @@ export const uebaUserProfiles = pgTable("ueba_user_profiles", {
 
 export const uebaAnomalies = pgTable("ueba_anomalies", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   userProfileId: varchar("user_profile_id").references(() => uebaUserProfiles.id, { onDelete: "cascade" }),
   anomalyType: text("anomaly_type").notNull(), // impossible_travel, unusual_hours, excessive_access, privilege_escalation, data_hoarding, new_device, failed_auth_spike
   anomalyCategory: text("anomaly_category").notNull(), // access, authentication, data, privilege, location, timing
@@ -4233,7 +4238,7 @@ export const uebaAnomalies = pgTable("ueba_anomalies", {
 
 export const uebaRiskRules = pgTable("ueba_risk_rules", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId: varchar("tenant_id").references(() => tenants.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   description: text("description"),
   ruleCategory: text("rule_category").notNull(), // authentication, data_access, privilege, behavior, location
@@ -4344,6 +4349,11 @@ export const securityAuditEvents = pgTable("security_audit_events", {
   // whole table. The verifier reads `sealed_seq = N ORDER BY created_at, id`,
   // which is the same shape one group along.
   index("idx_security_events_seal").on(table.sealedSeq, table.createdAt, table.id),
+  // (tenant_id, created_at, id) — the paginated audit list and its per-page
+  // count(*). Without a tenant-leading composite, an MSSP database either walks
+  // (created_at, id) backwards filtering other tenants out or bitmap-scans
+  // (tenant_id) and sorts the tenant's whole audit history on every page.
+  index("idx_security_events_tenant_created").on(table.tenantId, table.createdAt, table.id),
 ]);
 
 // Tamper-evidence anchor for security_audit_events. Periodically sealed ranges

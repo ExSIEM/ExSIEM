@@ -26,7 +26,7 @@ echo "soak: pid=$PID base=$BASE duration=${DURATION}s conc=$CONC endpoints=${#EN
 
 STOP="$(mktemp)"; rm -f "$STOP"
 loadloop() { while [[ ! -f "$STOP" ]]; do for e in "${ENDPOINTS[@]}"; do curl -s -b "$COOKIE" -o /dev/null --max-time 20 "$BASE$e"; [[ -f "$STOP" ]] && break; done; done; }
-PIDS=(); for i in $(seq 1 "$CONC"); do loadloop & PIDS+=($!); done
+PIDS=(); for _ in $(seq 1 "$CONC"); do loadloop & PIDS+=($!); done
 
 printf "%-6s %-8s %-8s %-9s %-10s\n" "t(s)" "conn" "active" "rss(MB)" "stat(ms)"
 START=$(date +%s)

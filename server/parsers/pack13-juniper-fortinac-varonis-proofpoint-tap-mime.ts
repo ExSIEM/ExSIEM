@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { _kvqLoose, NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, safeIp, safePort, safeProto, safeUser } from "./common";
+import { _kvqLoose, NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
 
 
@@ -2534,6 +2534,9 @@ export function parseNeuVector(line: string): NormalizedLog | null {
 //   Nmap scan report for host / open|filtered|closed port
 export function parseNmapText(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // "ET SCAN Nmap Scripting Engine User-Agent" is an IDS signature naming Nmap,
+  // not Nmap output. See _isIdsAlertLine.
+  if (_isIdsAlertLine(line)) return null;
   if (!/\bnmap\b/i.test(line) && !/Nmap scan report/i.test(line)) return null;
   const host = line.match(/Nmap scan report for (.+)/i)?.[1]?.trim();
   const openPorts = line.match(/(\d+) open port/i)?.[1];

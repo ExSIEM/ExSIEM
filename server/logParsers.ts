@@ -17,7 +17,7 @@
  */
 
 import {
-  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _msgOrSummary, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
+  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS,
 } from "./parsers/common";
@@ -780,7 +780,15 @@ function parseJSON(line: string): NormalizedLog | null {
   // the whole point of the change.
   let obj: any = null;
   try {
-    obj = JSON.parse(candidate);
+    // `{"toString": null}` is ordinary JSON, and JSON.parse hands it back as an
+    // own data property shadowing Object.prototype.toString — so ANY coercion of
+    // that object throws. Since everything after this parse runs inside ONE try
+    // (see below), a single such field aborts the whole JSON chain: 724 of the
+    // 848 object-taking parsers throw on it, and the record loses its vendor and
+    // lands in generic `json`, which does not populate the columns rules read.
+    // Restored here as well as in _parseJsonMemo because this is the parse the
+    // object-taking parsers are actually handed.
+    obj = _restorePrimitiveCoercion(JSON.parse(candidate), candidate);
     // Azure Monitor diagnostic settings ship every log inside {"records":[…]}, and
   // nothing unwrapped it, so NSG flow logs / Key Vault audit / App Gateway WAF and
   // the rest all fell through to the generic handler with their content intact but
@@ -5000,8 +5008,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 
   // 25. Snort alert — accept the classic [**] [SID:SID:SID] shape and the
   // newer bare syslog "snort[pid]: [SID]" form (no [**] markers).
+  // The syslog test is kept identical to parseSnort's own Shape C tag test, and
+  // has to be widened with it: it named only `snort` and required a PID, so a
+  // Suricata sensor's syslog output — the same fast-alert grammar, tagged
+  // `suricata` — never reached the parser at all, and neither did Snort 3's
+  // PID-less `snort:` tag. Widening only the parser would have left the fix
+  // unreachable from here.
   if (/\[\*\*\]\s+\[\d+:\d+:\d+\]/.test(trimmed) ||
-      /\bsnort(?:[-\w]*)?\[\d+\]:\s+\[\d+:\d+:\d+\]/i.test(trimmed)) {
+      /\b(?:snort|suricata)(?:[-\w]*)?(?:\[\d+\])?:\s+\[\d+:\d+:\d+\]/i.test(trimmed)) {
     const parsed = parseSnort(trimmed);
     if (parsed) return _memoHit(parseSnort, parsed);
   }
@@ -13443,7 +13457,15 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
           // year-less traffic in the product.
           timestamp: _parseRfc3164Utc(bsd[1]) ?? new Date(),
           source: bsd[3],
-          level: "info",
+          // Was a hardcoded `info`, so this branch — the fallback for every
+          // un-vendored daemon in an estate, and by the note above the carrier of
+          // a large share of the year-less traffic — could not raise a warning no
+          // matter what the line said. `operation failed: disk error` arrived at
+          // `info`. The Go processor's inferLevel already grades exactly these
+          // lines from their text, so the same record was `error` in the firehose
+          // and `info` here; inferLevelFromText is that function's vocabulary,
+          // kept verbatim so the two lanes cannot drift.
+          level: inferLevelFromText(bsd[4]),
           category: "syslog",
           message: bsd[4],
           hostname: bsd[2],
@@ -13627,8 +13649,38 @@ function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | nu
 
 // ── Public entry point — applies action normalization across all parsers ──────
 
+/** Parsers that mean "nobody claimed this" — reaching one is a fallthrough, not
+ *  a vendor identification. */
+const _GENERIC_PARSER = /^(?:raw|kv-generic|kv|json|unknown|generic|fallback|syslog3164|syslog3164-bsd|syslog5424)$/i;
+/** `<PRI>Mon DD HH:MM:SS host tag[pid]: ` — what rsyslog/syslog-ng puts in front
+ *  of a line when a FILE log is forwarded. */
+const _RFC3164_FRAME =
+  /^<\d{1,3}>(?:\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s+\S+\s+)(?:[\w.\/-]{1,64}(?:\[\d+\])?:\s+)?/;
+
 export function parseLogLine(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {
-  const result = parseLogLineInternal(line, tenantId, sourceKey);
+  let result = parseLogLineInternal(line, tenantId, sourceKey);
+  // A file-based log — an Apache error_log, a Postgres csvlog, an Exchange
+  // message-tracking CSV, a containerd logfmt line — reaches a SIEM wrapped by
+  // rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's 565
+  // file-shaped records stopped being recognised once framed that way: the
+  // vendor parser matches on a prefix the frame now hides, and the record fell
+  // through to kv-generic. That is not an exotic transport, it is the ordinary
+  // way file logs are shipped, so the parser silently did not cover it.
+  //
+  // Retried only when nothing claimed the line, and accepted only when the
+  // retry reaches a real vendor parser — so this can turn a fallthrough into a
+  // vendor parse and can never change a line that already parsed. The ORIGINAL
+  // line stays as rawLine: what was stored must remain what was received.
+  if (_GENERIC_PARSER.test(String(result?.parserUsed ?? "")) && _RFC3164_FRAME.test(line)) {
+    const unframed = line.replace(_RFC3164_FRAME, "");
+    if (unframed && unframed !== line) {
+      let retry: NormalizedLog | undefined;
+      try { retry = parseLogLineInternal(unframed, tenantId, sourceKey); } catch { retry = undefined; }
+      if (retry && !_GENERIC_PARSER.test(String(retry.parserUsed ?? ""))) {
+        result = { ...retry, rawLine: line };
+      }
+    }
+  }
   if (result.action != null) result.action = normalizeAction(result.action);
   // ── Identity hygiene ──────────────────────────────────────────────────────
   // Vendors wrap the principal in punctuation — "(user=svc_backup)",
@@ -13845,9 +13897,35 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // Post-parse IOC sweep so every parser auto-surfaces hashes / URLs / CVEs /
   // emails into a structured field instead of leaving them in `message`.
   // Trigger-gated to stay free for trivial events (auth lines, heartbeats).
-  if (result.iocs == null) {
+  // A parser that published even one indicator used to suppress this sweep
+  // entirely, and the cost fell on the records that can least afford it: six
+  // vulnerability scanners (trivy, grype, anchore, mend, jfrog-xray,
+  // container-scan) publish the package HASH and thereby dropped the CVE — on a
+  // vulnerability finding the CVE is the indicator — and proofpoint-tap-json
+  // published the threat URL and dropped both the sender and the recipient.
+  // Merge instead: the parser's own indicators come first because they are read
+  // from named fields rather than swept out of prose, and the sweep tops up.
+  {
     const extracted = _extractIOCsFromMessage(result.message);
-    if (extracted) result.iocs = extracted;
+    if (result.iocs == null) {
+      if (extracted) result.iocs = extracted;
+    } else if (Array.isArray(result.iocs) && extracted?.length) {
+      const merged = result.iocs.map(String);
+      const have = new Set(merged);
+      for (const s of extracted) {
+        if (merged.length >= _IOC_MAX) break;
+        if (have.has(s)) continue;
+        // A message can be truncated — parseWindowsPowerShellEvent cuts its
+        // script block mid-URL — and sweeping the cut text yields
+        // `url:http://203.0`, a string that looks like an indicator, can never
+        // match, and is already covered by the full URL the parser published.
+        // Anything the sweep finds that is a strict prefix of something already
+        // here is that fragment, not a second observable.
+        if (merged.some((x) => x.length > s.length && x.startsWith(s))) continue;
+        merged.push(s); have.add(s);
+      }
+      result.iocs = merged;
+    }
   }
   // Post-parse detection-engineering field sweep — gives every parser a
   // uniform `fields` map (eventId, processName, commandLine, parentProcess,

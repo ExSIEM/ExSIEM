@@ -181,7 +181,7 @@ ok(/sourceType: \(log\.rawPayload as any\)\?\.parserUsed \|\| \(log as any\)\.so
 console.log("\n=== the route exposes the new vocabulary ===");
 const routes = read("server/routes.ts");
 const liveAt = routes.indexOf('app.get("/api/logs/live"');
-const liveBody = routes.slice(liveAt, liveAt + 2600);
+const liveBody = routes.slice(liveAt, liveAt + 3400);
 ok(/excludeFilter\s*=\s*\(req\.query\.exclude/.test(liveBody), "?exclude is parsed");
 ok(/Number\(req\.query\.minScore\)/.test(liveBody), "?minScore is parsed (validated numeric)");
 ok(/excludeFilter,\s*\n\s*minScore,\s*\n\s*sourceTypeFilter,/.test(liveBody),

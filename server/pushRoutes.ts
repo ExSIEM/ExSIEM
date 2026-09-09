@@ -38,6 +38,7 @@ export function registerPushRoutes(app: Express): void {
     res.json({ publicKey: key });
   });
 
+  const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 10;
   app.post("/api/push/subscribe", isAuthenticated, enforceTenantIsolation, async (req: any, res: Response) => {
     try {
       const { endpoint, keys } = req.body;
@@ -72,6 +73,15 @@ export function registerPushRoutes(app: Express): void {
           user_agent = EXCLUDED.user_agent
         WHERE push_subscriptions.user_id = EXCLUDED.user_id
       `);
+
+      // A user keeps at most MAX_PUSH_SUBSCRIPTIONS_PER_USER endpoints (oldest
+      // dropped): every distinct endpoint was a new row, and every high/critical
+      // offense then made the SIEM open one outbound connection per row.
+      await db.execute(sql`
+        DELETE FROM push_subscriptions WHERE user_id = ${userId} AND id IN (
+          SELECT id FROM push_subscriptions WHERE user_id = ${userId}
+          ORDER BY created_at DESC OFFSET ${MAX_PUSH_SUBSCRIPTIONS_PER_USER}
+        )`);
 
       res.json({ subscribed: true });
     } catch (err: any) {

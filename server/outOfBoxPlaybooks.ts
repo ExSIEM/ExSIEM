@@ -1747,7 +1747,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["intrusion"],
       alertSeverities: ["critical", "high"],
-      ruleNames: ["Credential Stuffing Attack", "Password Spray Attack", "Successful Login After Multiple Failures"],
+      ruleNames: ["Password Spray", "Password Spray Attack", "Brute Force Attack Detected"],
     },
     priority: 9,
     requiresApproval: false,
@@ -1911,7 +1911,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["malware"],
       alertSeverities: ["critical", "high"],
-      ruleNames: ["Ransomware File Encryption Activity Detected", "Process Injection or Hollowing Detected", "Shadow Copy Deletion Detected"],
+      ruleNames: ["Ransomware File Encryption Activity", "Process Hollowing Code Injection", "Shadow Copies"],
     },
     priority: 10,
     requiresApproval: false,
@@ -2068,7 +2068,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["phishing"],
       alertSeverities: ["critical", "high", "medium"],
-      ruleNames: ["Phishing URL Clicked by Multiple Users", "Malicious Email Attachment Detected", "Executive Email Impersonation Detected"],
+      ruleNames: ["Active Phishing Campaign - Multiple Users Clicked", "Malicious Email Attachment", "Business Email Compromise"],
     },
     priority: 8,
     requiresApproval: false,
@@ -2237,7 +2237,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["malware"],
       alertSeverities: ["critical"],
-      ruleNames: ["Ransomware File Encryption Activity Detected", "Shadow Copy Deletion Detected", "Ransomware Note Files Detected"],
+      ruleNames: ["Ransomware File Encryption Activity", "Shadow Copies", "Ransom Note"],
     },
     priority: 10,
     requiresApproval: false,
@@ -2397,7 +2397,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["intrusion"],
       alertSeverities: ["critical", "high"],
-      ruleNames: ["AWS IAM Admin Policy Attached", "Azure Global Admin Role Assigned", "GCP Primitive IAM Role Assigned"],
+      ruleNames: ["AWS IAM Admin Policy Attached", "Azure Global Admin Role Assigned", "IAM Role"],
     },
     priority: 9,
     requiresApproval: true,
@@ -2534,7 +2534,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["intrusion"],
       alertSeverities: ["critical", "high"],
-      ruleNames: ["SQL Injection Attack Detected", "Web Shell Activity Detected", "Exploit Framework Activity Detected"],
+      ruleNames: ["SQL Injection Attack Detected", "Web Shell Activity Detected", "Framework Activity Detected"],
     },
     priority: 8,
     requiresApproval: false,
@@ -2798,7 +2798,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["intrusion"],
       alertSeverities: ["critical"],
-      ruleNames: ["Log4Shell Exploitation Attempt (CVE-2021-44228)", "Spring4Shell Exploitation Attempt (CVE-2022-22965)", "MOVEit Transfer Exploitation Attempt (CVE-2023-34362)"],
+      ruleNames: ["Log4Shell Exploit Attempt", "Spring4Shell Exploitation Attempt (CVE-2022-22965)", "MOVEit Transfer Exploitation Attempt (CVE-2023-34362)"],
     },
     priority: 10,
     requiresApproval: false,
@@ -3091,7 +3091,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["policy_violation"],
       alertSeverities: ["high", "medium"],
-      ruleNames: ["Cryptomining Software Detected", "Cryptomining Pool Connection Detected", "Sustained High CPU Usage - Possible Cryptojacking"],
+      ruleNames: ["Cryptomining", "Cryptomining Activity", "Sustained High CPU Usage - Possible Cryptojacking"],
     },
     priority: 7,
     requiresApproval: false,
@@ -3346,7 +3346,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["intrusion"],
       alertSeverities: ["critical", "high"],
-      ruleNames: ["OT/ICS Protocol Anomaly Detected", "Unauthorized PLC Configuration Change", "IT-to-OT Network Lateral Movement Detected"],
+      ruleNames: ["OT/ICS Protocol Anomaly Detected", "PLC Logic or Mode Change", "IT-to-OT Network Lateral Movement Detected"],
     },
     priority: 10,
     requiresApproval: true,
@@ -3617,7 +3617,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["intrusion"],
       alertSeverities: ["critical"],
-      ruleNames: ["DCSync Attack Detected", "Golden SAML Attack Detected", "AWS Root Account Login"],
+      ruleNames: ["DCSync Attack Detected", "Golden SAML Attack", "AWS Root Account Used"],
     },
     priority: 10,
     requiresApproval: false,
@@ -3750,7 +3750,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "identity_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["Successful Login After Multiple Failures", "Login from Impossible Travel", "Credential Stuffing Attack", "Account Takeover Detected"],
+      ruleNames: ["Brute Force Attack Detected", "Impossible Travel", "Password Spray", "Account Takeover"],
       alertSeverities: ["critical", "high"],
     },
     priority: 9,
@@ -3840,7 +3840,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "vulnerability_management",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["Critical CVE Detected", "Unauthenticated RCE Vulnerability", "Log4Shell Exploitation Attempt", "MOVEit Transfer Exploitation Attempt"],
+      ruleNames: ["Critical CVE", "RCE", "Log4Shell Exploit Attempt", "MOVEit Transfer Exploitation Attempt"],
       alertSeverities: ["critical", "high"],
     },
     priority: 8,
@@ -3928,7 +3928,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "threat_containment",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["SSH Lateral Movement Chain", "Pass-the-Hash Attack Detected", "PsExec Lateral Movement", "WMI Remote Execution Detected", "SMB Lateral Movement"],
+      ruleNames: ["SSH Lateral Movement Chain", "Pass-the-Hash Attack Detected", "SMB Admin Share Lateral Movement", "WMI Remote Process Creation", "SMB Admin Share Lateral Movement"],
       alertSeverities: ["critical", "high"],
     },
     priority: 10,
@@ -4039,7 +4039,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "endpoint_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["LOLBAS Execution Detected", "Process Injection or Hollowing Detected", "Suspicious PowerShell Execution", "Encoded Command Execution Detected", "Mshta/Regsvr32 Abuse Detected"],
+      ruleNames: ["LOLBin", "Process Hollowing Code Injection", "PowerShell", "Encoded Command Execution Detected", "Regsvr32 Squiblydoo"],
       alertSeverities: ["critical", "high"],
     },
     priority: 8,
@@ -4129,7 +4129,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "identity_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["Credentials Exposed in Logs", "API Key Leaked in Code", "Password in Clear Text Detected", "Dark Web Credential Exposure", "Secret Exposed in CI/CD Pipeline"],
+      ruleNames: ["Cloud API Key Exposed in Logs", "API Key Exposed in Public Code Repository", "Cleartext Credential", "Corporate Credentials Found on Dark Web", "Secret Exposed in CI/CD Pipeline"],
       alertSeverities: ["critical", "high", "medium"],
     },
     priority: 7,
@@ -4222,7 +4222,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "network_investigation",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["DNS Tunneling Detected", "Unusual Protocol Usage Detected", "Network Beaconing Detected", "Large Unexpected Outbound Transfer", "Tor Exit Node Communication"],
+      ruleNames: ["DNS Tunneling Detected", "Protocol Running on Non-Standard Port", "Beaconing", "Anomalous Data Transfer Volume", "Tor Network"],
       alertSeverities: ["critical", "high", "medium"],
     },
     priority: 7,
@@ -4312,7 +4312,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "cloud_security",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["S3 Bucket Made Public", "Azure Blob Container Exposed", "GCS Bucket Public Access Enabled", "Cloud Storage ACL Misconfiguration"],
+      ruleNames: ["S3 Bucket Made Public", "Azure Blob Container Set to Public", "GCP Storage Bucket Made Public", "Bucket Made Public"],
       alertSeverities: ["critical", "high"],
     },
     priority: 9,
@@ -4400,7 +4400,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "threat_hunting",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["IOC Match Detected", "New Threat Campaign IOC", "APT Indicator Detected"],
+      ruleNames: ["Threat Intel IOC Hash Match", "Threat Intelligence", "APT File Staging Activity"],
       alertSeverities: ["critical", "high", "medium"],
     },
     priority: 7,
@@ -4505,7 +4505,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "identity_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["MFA Fatigue Attack Detected", "MFA Bypass Attempt", "SIM Swap Indicator", "OTP Brute Force Attempt", "Authenticator App Removal Detected"],
+      ruleNames: ["MFA Fatigue Attack Detected", "MFA Fraud or Bypass", "SIM Swap", "OTP Brute Force", "MFA Disabled"],
       alertSeverities: ["critical", "high"],
     },
     priority: 9,
@@ -4721,7 +4721,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "web_security",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["SQL Injection Attack Detected", "SQLi Payload in Web Request", "Database Error Triggered by Web Request", "Blind SQL Injection Detected"],
+      ruleNames: ["SQL Injection Attack Detected", "SQL Injection", "SQL Injection", "SQL Injection"],
       alertSeverities: ["critical", "high"],
     },
     priority: 8,
@@ -4978,7 +4978,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "incident_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["Rootkit Detected", "Kernel Module Loaded Unexpectedly", "Host-based Intrusion Detected", "Endpoint Detection Alert - Critical", "Agent Tampering Detected"],
+      ruleNames: ["Rootkit Detected", "Suspicious Kernel Module Loaded", "Host-Based Firewall Disabled", "Microsoft Defender for Endpoint Critical Alert", "EDR Agent Tampered or Disabled"],
       alertSeverities: ["critical"],
     },
     priority: 10,
@@ -5090,7 +5090,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "identity_response",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["Login from Impossible Travel", "Geographically Anomalous Login", "Multiple Country Login Detected"],
+      ruleNames: ["Impossible Travel", "Login from Unusual Country", "First Login from New Country"],
       alertSeverities: ["critical", "high"],
     },
     priority: 8,
@@ -5357,6 +5357,8 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
 
 // ── Seed function ─────────────────────────────────────────────────────────────
 
+export const CONTAINMENT_ACTIONS = new Set(["isolate_host", "block_ip", "disable_user", "run_script", "rate_limit"]);
+
 export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped: number }> {
   const { db } = await import("./db");
   const { createChildLogger } = await import("./logger");
@@ -5429,8 +5431,15 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
         for (const pb of OUT_OF_BOX_PLAYBOOKS) {
           const { steps, ...playbookData } = pb;
 
+          // A shipped playbook that isolates hosts, blocks IPs, disables users
+          // or runs scripts is seeded with the human gate ON: several packs are
+          // alert_based + requiresApproval:false with an isolate_host step whose
+          // target is the trigger log's hostname, so on a fresh install a
+          // spoofed `source` field isolated that host unattended.
+          const containment = steps.some((s: any) => CONTAINMENT_ACTIONS.has(String(s.actionType)));
           const [playbook] = await db.insert(soarPlaybooks).values({
             ...playbookData,
+            requiresApproval: containment ? true : (playbookData as any).requiresApproval,
             tenantId: tenant.id,
             isTemplate: true,
           }).returning();

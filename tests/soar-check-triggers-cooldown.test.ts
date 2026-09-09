@@ -97,7 +97,10 @@ async function main() {
     ok(execIdx > guardIdx, "the cooldown check comes BEFORE executePlaybook");
     ok(/if \(await playbookCooldownActive\(playbook\.id[\s\S]{0,400}?continue;/.test(body),
       "an active cooldown skips the playbook (continue), it does not fire");
-    ok(/import \{[^}]*playbookCooldownActive[^}]*\} from '\.\/soarEngine'/.test(rt),
+    // Either quote style: the repo writes double quotes here, so the
+    // single-quote-only pattern could never match and the assertion failed for
+    // a reason that had nothing to do with the drift it exists to catch.
+    ok(/import \{[^}]*playbookCooldownActive[^}]*\} from ['"]\.\/soarEngine['"]/.test(rt),
       "routes.ts imports playbookCooldownActive from the engine (single predicate, no drift)");
   }
 

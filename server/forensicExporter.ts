@@ -83,8 +83,15 @@ interface EvidencePayload {
   // omitted from the bundle. Part of the signed evidence so a legal/IR artifact never
   // silently presents a partial AI-analysis set as complete.
   aiInsightsTruncated: boolean;
+  // Same contract for the primary collections: each is capped at
+  // FORENSIC_COLLECTION_CAP rows and the flag is part of the signed evidence,
+  // so a bundle never silently presents a partial set as complete — and an
+  // offense with tens of thousands of stitched alerts no longer buffers
+  // hundreds of MB (serialised four times) inside one analyst request.
+  truncated: { artifacts: boolean; activities: boolean; notes: boolean; alerts: boolean };
   iocMatches: Record<string, unknown>[];
 }
+export const FORENSIC_COLLECTION_CAP = 5_000;
 
 // ─── Crypto helpers ───────────────────────────────────────────────────────────
 
@@ -257,14 +264,19 @@ const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
 // Conservative full-name pattern: two or more capitalised words separated by a space
 const NAME_RE = /\b([A-Z][a-z]{1,30})(?: [A-Z][a-z]{1,30}){1,3}\b/g;
 
-function redactPii(value: unknown): unknown {
+export const REDACT_MAX_DEPTH = 64;
+export function redactPii(value: unknown, depth = 0): unknown {
+  // rawPayload is ingest-originated JSON whose nesting is bounded only by V8's
+  // parser, not by the 10-deep request sanitizer; an unbounded walk here turned
+  // a hostile log into a RangeError → 500 on the offense's forensic export.
+  if (depth > REDACT_MAX_DEPTH) return "[REDACTED:depth]";
   if (typeof value === "string") {
     return value
       .replace(EMAIL_RE, (m) => `[REDACTED:${sha256(m).slice(0, 8)}]`)
       .replace(NAME_RE, (m) => `[REDACTED:${sha256(m).slice(0, 8)}]`);
   }
   if (Array.isArray(value)) {
-    return value.map(redactPii);
+    return value.map((v) => redactPii(v, depth + 1));
   }
   // Preserve Date instances: Object.entries(date) is [] so the generic object
   // branch below would turn every timestamp into {}, destroying createdAt /
@@ -274,7 +286,7 @@ function redactPii(value: unknown): unknown {
   }
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactPii(v)])
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactPii(v, depth + 1)])
     );
   }
   return value;
@@ -336,7 +348,9 @@ async function collectEvidence(
   const artifacts = await db
     .select()
     .from(offenseArtifacts)
-    .where(and(eq(offenseArtifacts.offenseId, offenseId), eq(offenseArtifacts.tenantId, tenantId)));
+    .where(and(eq(offenseArtifacts.offenseId, offenseId), eq(offenseArtifacts.tenantId, tenantId)))
+    .orderBy(offenseArtifacts.id)
+    .limit(FORENSIC_COLLECTION_CAP + 1);
 
   // 3. Activities
   const activities = opts.includeActivities
@@ -347,13 +361,17 @@ async function collectEvidence(
         // unique offenseId, and the offense itself is tenant-verified above (throws
         // if not owned), so this cannot reach another tenant's rows.
         .where(eq(offenseActivities.offenseId, offenseId))
+        .orderBy(offenseActivities.id)
+        .limit(FORENSIC_COLLECTION_CAP + 1)
     : [];
 
   // 4. Notes — scoped to both offenseId and tenantId
   const notes = await db
     .select()
     .from(offenseNotes)
-    .where(and(eq(offenseNotes.offenseId, offenseId), eq(offenseNotes.tenantId, tenantId)));
+    .where(and(eq(offenseNotes.offenseId, offenseId), eq(offenseNotes.tenantId, tenantId)))
+    .orderBy(offenseNotes.id)
+    .limit(FORENSIC_COLLECTION_CAP + 1);
 
   // 5. Alerts linked to this offense (or whose IOCs overlap with artifact values)
   let relatedAlerts: Record<string, unknown>[] = [];
@@ -366,8 +384,13 @@ async function collectEvidence(
           eq(alerts.tenantId, tenantId),
           eq(alerts.offenseId, offenseId)
         )
-      ) as Record<string, unknown>[];
+      )
+      .orderBy(alerts.id)
+      .limit(FORENSIC_COLLECTION_CAP + 1) as Record<string, unknown>[];
   }
+  const capped = <T,>(rows: T[]): { rows: T[]; truncated: boolean } =>
+    rows.length > FORENSIC_COLLECTION_CAP ? { rows: rows.slice(0, FORENSIC_COLLECTION_CAP), truncated: true } : { rows, truncated: false };
+  const artifactsC = capped(artifacts); const activitiesC = capped(activities); const notesC = capped(notes); const alertsC = capped(relatedAlerts);
 
   // Artifact values for this offense — used to relevance-filter both IOC matches
   // and AI insights below so nothing unrelated to the offense enters the bundle.
@@ -424,12 +447,13 @@ async function collectEvidence(
 
   return {
     offense: offense as unknown as Record<string, unknown>,
-    artifacts: artifacts as unknown as Record<string, unknown>[],
-    activities: activities as unknown as Record<string, unknown>[],
-    notes: notes as unknown as Record<string, unknown>[],
-    alerts: relatedAlerts,
+    artifacts: artifactsC.rows as unknown as Record<string, unknown>[],
+    activities: activitiesC.rows as unknown as Record<string, unknown>[],
+    notes: notesC.rows as unknown as Record<string, unknown>[],
+    alerts: alertsC.rows,
     aiInsights: insights,
     aiInsightsTruncated,
+    truncated: { artifacts: artifactsC.truncated, activities: activitiesC.truncated, notes: notesC.truncated, alerts: alertsC.truncated },
     iocMatches,
   };
 }

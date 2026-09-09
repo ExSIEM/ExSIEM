@@ -63,21 +63,27 @@ export async function snapshotPlaybookVersion(
       .where(eq(soarPlaybookSteps.playbookId, playbookId))
       .orderBy(asc(soarPlaybookSteps.stepOrder));
 
-    const [{ max }] = (await db.execute(sql`
-      SELECT COALESCE(MAX(version), 0) AS max FROM soar_playbook_versions WHERE playbook_id = ${playbookId}
-    `)).rows as Array<{ max: number }>;
-    const version = Number(max) + 1;
-
-    await db.insert(soarPlaybookVersions).values({
-      playbookId,
-      version,
-      changeSource,
-      snapshot: {
-        playbook: pick(pb as any, VERSIONED_PLAYBOOK_FIELDS),
-        steps: steps.map((s: any) => pick(s, VERSIONED_STEP_FIELDS)),
-      },
-      createdBy: userId ?? null,
-    } as any);
+    // MAX+1 then INSERT raced (UI save + step reorder fire two snapshots) and
+    // produced duplicate version numbers; revert then picked an arbitrary one.
+    // The read and the insert share one transaction under a per-playbook lock.
+    const version = await db.transaction(async (tx: any) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${playbookId}))`);
+      const [{ max }] = (await tx.execute(sql`
+        SELECT COALESCE(MAX(version), 0) AS max FROM soar_playbook_versions WHERE playbook_id = ${playbookId}
+      `)).rows as Array<{ max: number }>;
+      const v = Number(max) + 1;
+      await tx.insert(soarPlaybookVersions).values({
+        playbookId,
+        version: v,
+        changeSource,
+        snapshot: {
+          playbook: pick(pb as any, VERSIONED_PLAYBOOK_FIELDS),
+          steps: steps.map((s: any) => pick(s, VERSIONED_STEP_FIELDS)),
+        },
+        createdBy: userId ?? null,
+      } as any);
+      return v;
+    });
 
     // Prune beyond the cap — oldest first.
     await db.delete(soarPlaybookVersions).where(and(

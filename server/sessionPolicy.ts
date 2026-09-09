@@ -98,6 +98,14 @@ export function degradedSessionPolicyTenants(): Array<{ tenantId: string; since:
 
 export function invalidateSessionPolicy(tenantId: string): void {
   cache.delete(tenantId);
+  // Same fan-out as tenantGrants: a tightened idle timeout / IP binding took up
+  // to CACHE_TTL_MS to bite on every other worker.
+  try { process.send?.({ type: "SESSION_POLICY_INVALIDATE", tenantId }); } catch { /* not in cluster */ }
+}
+if (typeof process !== "undefined" && process.on) {
+  process.on("message", (msg: any) => {
+    if (msg?.type === "SESSION_POLICY_INVALIDATE" && typeof msg.tenantId === "string") cache.delete(msg.tenantId);
+  });
 }
 
 /** Test hook: forget everything, including the stale-fallback map. */

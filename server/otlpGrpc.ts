@@ -228,10 +228,37 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
     const chunks: Buffer[] = [];
     let size = 0;
     let aborted = false;
+    // Auth from the gRPC metadata (HTTP/2 headers) BEFORE a single body byte is
+    // retained: h2c on 0.0.0.0 with no limiter let an anonymous peer cost 16 MB
+    // of buffering + gunzip + protobuf decode per stream. The stream is paused
+    // (HTTP/2 flow control bounds what the peer can push meanwhile) until the
+    // verdict is in; health/reflection need no credential.
+    const remoteIp = String((stream.session?.socket as any)?.remoteAddress || "").replace(/^::ffff:/, "");
+    const pseudoReq = { headers, ip: remoteIp, socket: { remoteAddress: remoteIp } };
+    let authedTenant: string | null = null;
+    stream.pause();
+    const authP: Promise<string | null> = kind === "otlp"
+      ? deps.resolveTenant(pseudoReq).catch(() => null)
+      : Promise.resolve("n/a");
+    authP.then((t) => {
+      if (kind === "otlp" && !t) {
+        aborted = true;
+        // reply() responds with the trailers and ends the stream; body bytes
+        // that still arrive are dropped by the `aborted` guard below.
+        reply(stream, GRPC.UNAUTHENTICATED, "valid agent token (Bearer) or x-api-key metadata required");
+        return;
+      }
+      authedTenant = t;
+      stream.resume();
+    });
     stream.on("data", (c: Buffer) => {
       if (aborted) return;
       size += c.length;
-      if (size > maxBody + 5) { aborted = true; reply(stream, GRPC.RESOURCE_EXHAUSTED, "OTLP gRPC message too large"); }
+      if (size > maxBody + 5) {
+        aborted = true;
+        reply(stream, GRPC.RESOURCE_EXHAUSTED, "OTLP gRPC message too large");
+        try { stream.close(); } catch { /* already gone */ }
+      }
       else chunks.push(c);
     });
 
@@ -288,12 +315,8 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
         try { body = svc.decode(message); }
         catch (e: any) { reply(stream, GRPC.INVALID_ARGUMENT, `malformed OTLP protobuf: ${e?.message ?? String(e)}`); return; }
 
-        // Auth: build a minimal req the shared resolver understands (it reads
-        // headers.authorization / headers['x-api-key'] and req.ip only). gRPC
-        // metadata IS HTTP/2 headers, already lowercased.
-        const remoteIp = String((stream.session?.socket as any)?.remoteAddress || "").replace(/^::ffff:/, "");
-        const pseudoReq = { headers, ip: remoteIp, socket: { remoteAddress: remoteIp } };
-        const tenantId = await deps.resolveTenant(pseudoReq);
+        // The verdict was resolved from the metadata at stream open (above).
+        const tenantId = authedTenant && authedTenant !== "n/a" ? authedTenant : null;
         if (!tenantId) { reply(stream, GRPC.UNAUTHENTICATED, "valid agent token (Bearer) or x-api-key metadata required"); return; }
 
         const total = svc.count(body);

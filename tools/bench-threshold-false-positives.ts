@@ -17,6 +17,26 @@
  * the per-group cooldown. An alert row that appears is a false positive: the
  * traffic contains no attack.
  *
+ * KNOWN INTERMITTENCY — READ BEFORE BLAMING YOUR CHANGE. This bench sometimes
+ * reports `current 1 @ 60/h` where the same tree reports 0 on a re-run. The one
+ * alert is always `Database Bulk Data Export` on the "nightly-pg-dump" template,
+ * which the summary otherwise classifies as POLICY traffic and excludes; the run
+ * that fails counts it toward the defect total instead. A `cases` lookup error
+ * (`autoCreateCaseForOffense`) is logged on the same runs, so the classification
+ * appears to depend on state that is still settling rather than on the rule.
+ *
+ * It is NOT caused by a rule change. It was reproduced on the released 2.1263.0
+ * tree with every rule edit stashed, at 1 failure in 3 runs, by running
+ * bench-false-positives immediately before this bench — the closest thing to a
+ * trigger that was found. Run in isolation it passed 5 times out of 5 both with
+ * and without those edits, so isolated runs do not discriminate and a single
+ * failure is not evidence of a regression.
+ *
+ * Re-run before acting on it. If you do act, fix the CLASSIFICATION rather than
+ * the rule — `Database Bulk Data Export` firing on a nightly pg_dump is the
+ * expected POLICY outcome, and the defect is that one run in three counts it as
+ * something else. Root cause not diagnosed.
+ *
  * THE RATE IS AN ASSUMPTION, AND IT IS STATED. There is no such thing as "the"
  * benign volume; a 20-person firm and a 2,000-person firm differ by two orders
  * of magnitude. The default models a small business: EVENTS_PER_HOUR events per

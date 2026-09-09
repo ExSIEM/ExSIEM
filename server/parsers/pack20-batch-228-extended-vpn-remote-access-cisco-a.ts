@@ -9,7 +9,15 @@ import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _
 
 export function parseCiscoAnyConnectB228Syslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!line.includes("anyconnect") && !line.includes("AnyConnect") && !line.includes("ASA-") ) return null;
+  // `line.includes("ASA-")` claimed EVERY ASA syslog message, and AnyConnect is
+  // one function of an ASA among many: %ASA-6-611102 is a plain AAA
+  // authentication failure with no VPN in it, and this parser claimed it. 17
+  // corpus records belonging to other Cisco parsers matched here against 0 of
+  // its own. AnyConnect/WebVPN messages are a specific set of message IDs —
+  // 113xxx (AAA for tunnel groups), 716xxx (WebVPN session), 722xxx (SVC/
+  // AnyConnect tunnel) — so name those rather than the whole appliance.
+  const anyConnectMsgId = /%ASA-\d-(?:113\d{3}|716\d{3}|722\d{3})\b/.test(line);
+  if (!/anyconnect/i.test(line) && !anyConnectMsgId) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);

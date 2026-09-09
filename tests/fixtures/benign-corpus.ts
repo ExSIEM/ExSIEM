@@ -1992,4 +1992,119 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep  6 19:0{i}:02 esxi0{i} vmkernel: scheduled snapshot consolidation completed for vm0{i}.vmdk, no errors` },
   { id: "media-playlist-file-create", bucket: "clean", why: "A playlist file. `.play` needs a word boundary after it, which 'playlist' does not have, and file-event vocabulary beside it.",
     line: `<134>Sep  6 19:0{i}:03 fs0{i} sysmon: FileCreate TargetFilename: D:\\media\\summer-{i}.playlist` },
+
+  // ── 2.1257.0 — endpoint AV and mail security saying nothing happened ──
+  // The malware isolation trigger reads a NAMED threat and an ACTION. These
+  // lines carry one or the other, or neither, and are the overwhelming majority
+  // of what an AV actually emits.
+  { id: "defender-scan-clean", bucket: "clean", why: "A completed scan finding nothing. An action word with no threat name is not a detection — and 'No threats found' is most of what Defender ever writes.",
+    line: `<134>Sep  8 05:0{i}:00 wkstn-100{i} MsMpEng: Microsoft Defender Antivirus: No threats found. Scan completed on WKSTN-100{i}` },
+  { id: "defender-definitions-version-bump", bucket: "clean", why: "A definition update. It names a product and a version, never a threat, and the isolation trigger needs both a name and an action.",
+    line: `<134>Sep  8 05:0{i}:01 wkstn-100{i} MsMpEng: Microsoft Defender Antivirus signature definitions updated to version 1.421.88{i}.0` },
+  { id: "sandbox-verdict-no-action", bucket: "clean", why: "A detonation host calling a submitted sample malicious. That is the sandbox's JOB — a verdict with no containment action means an analyst is working, not that an endpoint needs isolating.",
+    line: `<134>Sep  8 05:0{i}:02 detonation-0{i} cuckoo: verdict=malicious sample=9f2ab{i} submitted by analyst queue` },
+  { id: "backup-removed-snapshots", bucket: "clean", why: "A backup agent removing expired snapshots. 'removed' is in the action lane; without a named threat beside it there is no detection.",
+    line: `<134>Sep  8 05:0{i}:03 bkp0{i} veeam: backup agent removed 41{i} expired snapshots from vault prod-0{i}` },
+  { id: "mail-delivered-no-threat", bucket: "clean", why: "A delivered message classified as nothing. ThreatsAndTypes is the field the phishing trigger reads, and 'None' is its usual value.",
+    line: `<134>Sep  8 05:0{i}:04 mail0{i} mdo: message delivered, ThreatsAndTypes: None, Recipient: dave@corp.example` },
+  { id: "phishing-awareness-training", bucket: "clean", why: "A training completion. The word 'phishing' in a sentence about learning is not a verdict; the rule needs a vendor verdict field or a purge action.",
+    line: `<134>Sep  8 05:0{i}:05 lms0{i} moodle: user erin completed the phishing awareness training module, score 9{i}%` },
+  // ── 2.1259.0 — Entra and Azure Monitor doing their ordinary jobs ──────
+  { id: "entra-federation-removed", bucket: "clean", why: "Converting a domain BACK to Managed is how a federation backdoor is remediated. The rule requires Federated as the new value, so the fix does not page the person making it — and ConvertTo-MgDomainManaged was dropped from the pattern for the same reason.",
+    line: `{"category":"AuditLogs","operationName":"Update domain","resultType":"success","properties":{"targetResources":[{"displayName":"corp{i}.com","modifiedProperties":[{"displayName":"AuthenticationType","oldValue":"Federated","newValue":"Managed"}]}]}}` },
+  { id: "entra-domain-verified-routine", bucket: "clean", why: "Verifying a domain the tenant owns. The federation rule needs an authentication-type change or a federation-config noun, not any mention of a domain.",
+    line: `{"category":"AuditLogs","operationName":"Verify domain","resultType":"success","properties":{"targetResources":[{"displayName":"marketing-{i}.corp.com"}]}}` },
+  { id: "entra-mfa-registration-no-location", bucket: "clean", why: "A new employee enrolling an authenticator on the corporate network. Every joiner does this; the rule's location half is what separates it from an enrolment out of nowhere, so a record with no country or address stays quiet.",
+    line: `{"category":"AuditLogs","operationName":"User registered security info","resultType":"success","properties":{"targetResources":[{"userPrincipalName":"newjoiner{i}@corp.com"}]}}` },
+  { id: "azure-workspace-created", bucket: "clean", why: "Creating a Log Analytics workspace. The log-store rule reads deletion and purge operations only — standing one up is the opposite action.",
+    line: `{"category":"Administrative","operationName":"Microsoft.OperationalInsights/workspaces/write","resultType":"Success","caller":"platform-team@corp.com","resourceId":"/subscriptions/abc/workspaces/law-dev-{i}"}` },
+  { id: "azure-workspace-query", bucket: "clean", why: "Running a query against a workspace. Reading logs is what a workspace is for; the rule needs a delete or purge on the workspace itself.",
+    line: `{"category":"Administrative","operationName":"Microsoft.OperationalInsights/workspaces/query/action","resultType":"Success","caller":"analyst{i}@corp.com"}` },
+  { id: "azure-diag-setting-written", bucket: "clean", why: "Adding a diagnostic setting so logs start flowing. The delete of one is the alertable direction and is covered by two other rules; the write is not.",
+    line: `{"category":"Administrative","operationName":"Microsoft.Insights/diagnosticSettings/write","resultType":"Success","caller":"platform-team@corp.com","resourceId":"/subscriptions/abc/diagnosticSettings/toSentinel-{i}"}` },
+
+  // ── 2.1262.0 — cross-account trust, and lifecycle events on other objects ──
+  // The root ARN in a trust POLICY names an account, not an actor. These are the
+  // two ways every IaC run writes it, and both raised a critical
+  // "AWS Root Account Used - CIS 1.1 Violation" before the actor-position fix.
+  { id: "aws-cross-account-trust-update", bucket: "clean", why: "Granting another account access to a role. `arn:aws:iam::NNN:root` here is the trust principal — the standard way to name a whole account — not the caller, who is devops.",
+    line: `{"eventSource":"iam.amazonaws.com","eventName":"UpdateAssumeRolePolicy","userIdentity":{"type":"IAMUser","userName":"devops"},"requestParameters":{"roleName":"cross-acct-{i}","policyDocument":"{\\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::99998888777{i}:root\\"}}"},"sourceIPAddress":"{ip}"}` },
+  { id: "terraform-creates-cross-account-role", bucket: "clean", why: "Terraform creating a role that trusts another account. Same root ARN in the same position, on every plan-apply that touches cross-account access.",
+    line: `{"eventSource":"iam.amazonaws.com","eventName":"CreateRole","userIdentity":{"type":"AssumedRole","userName":"terraform"},"requestParameters":{"assumeRolePolicyDocument":"{\\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::11112222333{i}:root\\"}}"},"sourceIPAddress":"{ip}"}` },
+  // Okta writes one `<object>.lifecycle.deactivate` shape for every object type.
+  // Only the user one is a user account being deactivated.
+  { id: "okta-group-lifecycle-deactivate", bucket: "clean", why: "A GROUP being deactivated during a directory tidy-up. `Okta User Account Deactivated` used to fire on this because its branch read `eventType.*lifecycle.*deactivate` without saying what was deactivated.",
+    line: `{"actor":{"alternateId":"idadmin@corp.com"},"eventType":"group.lifecycle.deactivate","target":[{"displayName":"contractors-202{i}"}],"outcome":{"result":"SUCCESS"}}` },
+  { id: "okta-password-policy-deactivate", bucket: "clean", why: "A password-age policy being retired. The MFA-removal rule requires MFA or 2FA beside the deactivation, so a policy about something else stays quiet.",
+    line: `{"actor":{"alternateId":"idadmin@corp.com"},"eventType":"policy.lifecycle.deactivate","target":[{"displayName":"Password age {i}0 days"}],"outcome":{"result":"SUCCESS"}}` },
+  // App administration that is not a backdoor.
+  { id: "entra-app-role-scoped-permission", bucket: "clean", why: "An app role assignment for an ordinary scoped permission. The rule names only the small set that grants tenant-wide reach — User.Read is what every sign-in app asks for.",
+    line: `{"category":"AuditLogs","operationName":"Add app role assignment to service principal","resultType":"success","properties":{"targetResources":[{"displayName":"intranet-app-{i}","modifiedProperties":[{"displayName":"AppRole.Value","newValue":"\\"User.Read\\""}]}]}}` },
+  { id: "aws-list-login-profile", bucket: "clean", why: "Reading whether an identity has console access. GetLoginProfile is a query; the rule reads Create and Update, which are the ones that grant it.",
+    line: `{"eventSource":"iam.amazonaws.com","eventName":"GetLoginProfile","userIdentity":{"type":"IAMUser","userName":"auditor{i}"},"requestParameters":{"userName":"svc-deploy"},"sourceIPAddress":"{ip}"}` },
+  { id: "okta-impersonation-session-end", bucket: "clean", why: "A support impersonation session ENDING. That is the safe direction; alerting on it would double every real alert, so only initiate/grant/extend are read.",
+    line: `{"actor":{"alternateId":"support{i}@corp.com"},"eventType":"user.session.impersonation.end","outcome":{"result":"SUCCESS"}}` },
+
+  // ── 2.1264.0 — two paths on one line, and a packet that never authenticated ──
+  // A Sysmon event names a SOURCE image and a TARGET image. The masquerading
+  // rule bridged a 60-character gap from one to the other, so a binary in Temp
+  // touching the real System32 lsass.exe was reported as a file masquerading as
+  // a system process — a file that does not exist.
+  { id: "sysmon-processaccess-temp-to-system", bucket: "clean", why: "A helper in Temp opening a handle to the genuine System32 svchost.exe. The source path and the system-process name belong to DIFFERENT paths on this line; masquerading means they are the same path.",
+    line: `<13>Aug  7 09:0{i}:01 WS0{i} Microsoft-Windows-Sysmon: 10 ProcessAccess: SourceImage: C:\\Users\\bob\\AppData\\Local\\Temp\\helper{i}.exe TargetImage: C:\\Windows\\System32\\svchost.exe GrantedAccess: 0x1000` },
+  { id: "sysmon-processaccess-programdata-agent", bucket: "clean", why: "A vendor agent under ProgramData opening a query-limited handle (0x1000) to services.exe — inventory, not injection. Nothing is masquerading either: the agent runs under its own name, and the system-process name on this line belongs to a different path.",
+    line: `<13>Aug  7 09:0{i}:02 WS0{i} Microsoft-Windows-Sysmon: 10 ProcessAccess: SourceImage: C:\\ProgramData\\vendor\\agent{i}.exe TargetImage: C:\\Windows\\System32\\services.exe GrantedAccess: 0x1000` },
+  // NOT PUT HERE: a firewall blocking a probe to 3389. It was, briefly, and it
+  // was wrong twice over. That traffic is RECONNAISSANCE — it is carried as a
+  // T1046 attack scenario instead — and the port-scan and deny-burst rules
+  // counting it is precisely their job, so filing it as traffic that must raise
+  // nothing put the same line on both sides of the question. What was wrong was
+  // never that it alerted; it was WHICH rule alerted, and that is what gate 872
+  // asks.
+
+  // ── 2.1266.0 — ubiquitous words, and a generic event id ───────────────
+  // 4657 is Windows' generic "a registry value was modified" — every value, in
+  // every key. It stood alone in the Run-key rule, so any audited registry write
+  // raised "Windows Run Key Modified".
+  // WHAT BELONGS HERE, AND WHAT DOES NOT. This corpus answers one question:
+  // should ANY rule fire on this line? A line that proves some rule is reading
+  // the WRONG evidence is a different question — which rule fires — and it does
+  // not belong here just because one rule got it wrong. Three releases running,
+  // a decoy was written for a misattribution and had to be withdrawn because the
+  // line was not benign at all: a blocked 3389 probe (reconnaissance), a
+  // CreateRemoteThread into services.exe (injection), and in this release a
+  // Defender-disabling registry write and an AV backdoor detection — both of
+  // which SHOULD alert, just not as the rule under investigation. Those two now
+  // live in gate 873, which asks which rule fires rather than whether one does.
+  { id: "reg-4657-tcpip-parameters", bucket: "clean", why: "A TCP/IP parameter tuned by a build script. An audited 4657 registry write with no Run key in it — 4657 alone carries no location, which is why it no longer stands as a branch on its own.",
+    line: `<13>Aug  9 11:0{i}:02 WS0{i} Microsoft-Windows-Security-Auditing: 4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters Object Value Name: EnableICMPRedirect New Value: 0` },
+  // NOT PUT HERE: OneDrive's own Run-key write. The rule fires on it, and it
+  // fires correctly — a Run-key modification is exactly what the rule reads, by
+  // design. Filing it as traffic that must raise nothing would have made the
+  // corpus contradict itself, the same way a blocked 3389 probe did in 2.1265.0.
+  // Whether threshold 1 on every installer's Run entry is the right sensitivity
+  // is a separate question from the one this release answers, which is whether
+  // the rule reads the right KEY. Gate 873 asks that directly instead.
+  // `SOFTWARE` is a registry hive and a path segment everywhere; `Backdoor:`
+  // prefixes a large share of every AV vendor's threat names. Pairing the two
+  // reported an ordinary endpoint detection as a supply-chain compromise.
+  // ── 2.1267.0 — the login that is not root, and the probe that is not access ──
+  { id: "ssh-publickey-service-account", bucket: "clean", why: "A deploy account logging in by key. Widening the root rule from `Accepted password` to `Accepted <method>` must not widen it to every successful SSH login — the user is the claim.",
+    line: `<86>Aug 11 08:0{i}:04 srv0{i} sshd[220{i}]: Accepted publickey for deploy from 10.0.0.{i} port 5102{i} ssh2: RSA SHA256:xyz` },
+  { id: "ssh-publickey-rootadm-account", bucket: "clean", why: "An account whose name merely starts with root. The trailing word boundary is what separates `root` from `rootadm` and `root-svc`.",
+    line: `<86>Aug 11 08:0{i}:05 srv0{i} sshd[220{i}]: Accepted publickey for rootadm from 10.0.0.{i} port 5102{i} ssh2` },
+  { id: "k8s-anonymous-healthz-probe", bucket: "clean", why: "A load balancer hitting /healthz unauthenticated, which is what /healthz is for. The anonymous-access rule excludes the health and version endpoints by name, and reading both field orders must not lose that exclusion.",
+    line: `<86>Aug 11 08:0{i}:08 k8s0{i} kube-apiserver: {"verb":"get","requestURI":"/healthz","user":{"username":"system:anonymous"}}` },
+  { id: "k8s-serviceaccount-list-pods", bucket: "clean", why: "A service account listing pods — the ordinary work of every controller in the cluster. Only system:anonymous and system:unauthenticated are the subject here.",
+    line: `<86>Aug 11 08:0{i}:09 k8s0{i} kube-apiserver: {"verb":"list","objectRef":{"resource":"pods"},"user":{"username":"system:serviceaccount:kube-system:default"}}` },
+
+  { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
+    line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
+
+  // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
+  // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
+  // phishing event, so alerting on it is correct and this bench — which counts
+  // ANY alert on a clean line — would call the right answer a false positive.
+  // What was wrong was alerting as a VULNERABILITY SCAN, which is a question
+  // about which rule fires, not whether one does. Gate 869 asks it that way.
 ];

@@ -18,6 +18,19 @@ import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { csvCell } from "@/lib/csv";
+import { localInputToIso } from "@/lib/dates";
+
+/** ISO → the local wall-clock value a datetime-local input displays. The old
+ *  `.slice(0, 16)` of the ISO string showed (and round-tripped) UTC, so the
+ *  GDPR 72 h / HIPAA 60-day deadlines were computed from a time off by the
+ *  browser's UTC offset. */
+function isoToLocalInput(v: string | undefined | null): string {
+  if (!v) return "";
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 import {
   AlertTriangle,
   Shield,
@@ -263,8 +276,8 @@ function StepIncidentDetails({ form, onChange }: StepProps) {
           <Label className="text-sm font-medium text-foreground/80 mb-1 block">Breach Discovered At</Label>
           <Input
             type="datetime-local"
-            value={form.breachDiscoveredAt ? form.breachDiscoveredAt.toString().slice(0, 16) : ""}
-            onChange={e => onChange({ breachDiscoveredAt: e.target.value })}
+            value={isoToLocalInput(form.breachDiscoveredAt)}
+            onChange={e => onChange({ breachDiscoveredAt: localInputToIso(e.target.value) ?? "" })}
            
           />
         </div>
@@ -272,8 +285,8 @@ function StepIncidentDetails({ form, onChange }: StepProps) {
           <Label className="text-sm font-medium text-foreground/80 mb-1 block">Breach Occurred At (estimate)</Label>
           <Input
             type="datetime-local"
-            value={form.breachOccurredAt ? form.breachOccurredAt.toString().slice(0, 16) : ""}
-            onChange={e => onChange({ breachOccurredAt: e.target.value })}
+            value={isoToLocalInput(form.breachOccurredAt)}
+            onChange={e => onChange({ breachOccurredAt: localInputToIso(e.target.value) ?? "" })}
            
           />
         </div>

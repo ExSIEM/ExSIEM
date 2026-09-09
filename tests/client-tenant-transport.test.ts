@@ -153,8 +153,8 @@ console.log("\ncentral transport helpers:");
 
   // A workspace switch must DROP cached data, not merely mark it stale —
   // cache keys are request URLs and carry no tenant identity.
-  ok(/export function setSelectedTenant[\s\S]{0,1500}?queryClient\.clear\(\)/.test(qc),
-    "switching workspace clears the query cache (no cross-tenant cache reuse)");
+  ok(/export function setSelectedTenant[\s\S]{0,1800}?queryClient\.removeQueries\(\{ predicate: \(q\) => String\(q\.queryKey\[0\] \?\? ""\) !== "\/api\/auth\/user" \}\)/.test(qc),
+    "switching workspace drops the query cache (no cross-tenant cache reuse) — only the user-scoped auth identity survives");
 }
 
 // ── 4. EventSource is a transport too, and it cannot send headers ───────────

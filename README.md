@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1253.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1269.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,9 +33,9 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,344 detection rules mapped to MITRE ATT&CK
-(1,282 out-of-box · 47 cloud · 31 AI/MCP), of which **1,323 are enabled on a fresh
-install** — 21 ship switched off because they need tuning to your environment
+**In the box:** 3,885 log parsers · 1,340 detection rules mapped to MITRE ATT&CK
+(1,283 out-of-box · 42 cloud · 31 AI/MCP), of which **1,325 are enabled on a fresh
+install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
 Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL ·
@@ -133,9 +133,22 @@ benchmarks, and a public changelog where every defect found is root-caused in
 writing — including the embarrassing ones. Don't take the process on faith
 either: the receipts are all in this repo.
 
+**The receipts, most recent first.** Every external audit and internal sweep is
+triaged in writing against the code as it stood: each finding is reproduced
+before it is touched, fixed with a gate in `tests/`, and the gate is shown to
+fail with the defect reintroduced. Findings that do not reproduce are recorded
+as not reproducing, with the evidence.
+
+| Document | What it covers |
+|---|---|
+| [V17_SECURITY_DEFECT_SWEEP.md](V17_SECURITY_DEFECT_SWEEP.md) | Six-surface internal sweep (September 2026): LDAP broken in production by an ESM interop trap, SSRF/port-scan test endpoints, ingest DoS bounds and auth-before-body, boot-time master-key strength, atomic MFA backup codes, plus what was reviewed and found clean |
+| [V16_AUDIT_REMEDIATION.md](V16_AUDIT_REMEDIATION.md) | External codebase scan (September 2026): whole-file backup encryption (format 4.0), 16-byte AES-GCM tags everywhere, dependency advisories, proxy/HSTS/lint hardening, native add-on builds |
+| [V15_AUDIT_REMEDIATION.md](V15_AUDIT_REMEDIATION.md) · [V14](V14_AUDIT_REMEDIATION.md) · [V13](V13_AUDIT_REMEDIATION.md) · [V12](V12_AUDIT_TRIAGE.md) · [V11](V11_AUDIT_TRIAGE.md) · [B50](B50_AUDIT_REMEDIATION.md) | Earlier SOC-acceptance and build audits, same method |
+| [CHANGELOG.md](CHANGELOG.md) | Every release, every root cause |
+
 ## Quick Start
 
-**Ubuntu 24.04 LTS, one command** (installs and configures everything, including PostgreSQL):
+**Ubuntu 24.04 LTS or 26.04 LTS, one command** (installs and configures everything, including PostgreSQL):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
@@ -188,7 +201,82 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1253.0):** Correcting the previous release. The pivot audit it introduced reported seventeen rules as unable to fire; it was checking against a partial picture of how logs are processed, and every one of those rules works. Three rules edited on that finding are restored, the audit now checks both processing paths and reports leads rather than failing a build, and test coverage was added for the five vendor formats it was missing. Closing that gap then exposed the real defect underneath: four rules that count repositories, files, hosts and patients could not match a single event from the product they target — including one that demanded a total in the log line, which is the very total the rule itself is there to compute.
+> **Latest (2.1269.0)** — **A column trusted by index, and indicators suppressed.**
+> PAN-OS column 31 is the URL on a THREAT record and a byte count on a TRAFFIC
+> one, and it was read without the validation its two neighbours already had —
+> so `8452` arrived as `fields.requestUrl`. A SharePoint anonymous-link event
+> published the *site* rather than the document that left the tenant. And any
+> parser that published one indicator switched the post-parse sweep off
+> entirely: six vulnerability scanners published the package hash and thereby
+> dropped the CVE, which on a vulnerability finding is the indicator.
+
+> **2.1268.0** — **The authentication method, and a serialiser's field order.** sshd writes `Accepted <method> for <user>`, and every branch of the CRITICAL `Root Login Detected` required that method to be `password` — so the one configuration it detected is the one most estates have already turned off, while `Accepted publickey for root from 45.9.148.99` matched nothing at all. Separately, a Kubernetes audit record serialises verb → objectRef → user, so the identity TRAILS the action; both `system:anonymous` branches required it to come first, and an unauthenticated pod creation in `kube-system` was invisible. Both replayed through the live pipeline as a MISS before the fix. And a rule that deliberately absorbed the Docker forms when it took over three retired rules still titled its alert "Privileged **Kubernetes** Container Deployed" — on hosts that may run no Kubernetes at all. Detection efficacy **1,237/1,237** at a **0.00%** false-positive rate.
+
+> **2.1267.0** — **One JSON field that cost a record its vendor.**
+> `{"toString": null}` is ordinary JSON, and JSON.parse returns it as a property
+> that shadows `Object.prototype.toString` — so any coercion of that object
+> throws, and 724 of the 848 object-taking parsers do. Because the whole JSON
+> dispatch chain runs inside one try, the throw dropped the record into generic
+> `json`: a Suricata alert lost its vendor to a poisoned `dest_port`, CloudTrail
+> to `eventTime`, Okta to `published`. Fixed at the dispatcher's parse, keeping
+> the logged values intact; throw-caused identity loss falls 2698 → 94.
+
+> **2.1266.0** — **A generic event id, and two words that are everywhere.** `4657` is Windows' "a registry value was modified" — every value, in every key — and it stood alone as the first branch of `Windows Registry Run Key Persistence`, so on any estate with registry auditing enabled every audited write raised "Windows Run Key Modified". The rest of that rule is built on the location being the whole claim; this branch was the one place it was missing. Separately, `SOFTWARE` is a registry hive and a path segment in half the estate while `Backdoor:` prefixes a large share of every AV vendor's threat names — pairing them across sixty characters reported an ordinary endpoint detection as a signed supply-chain compromise, at critical. And `Rogue Domain Controller Detected` waited for Active Directory to write "unauthorised", which it never does: DCShadow now reads the registration itself — `DS-Install-Replica`, the `GC/` SPN, the `nTDSDSA` object. Detection efficacy **1,233/1,233** at a **0.00%** false-positive rate.
+
+> **2.1265.0** — **Two alerts that named something that had not happened.** A Sysmon line carries a SOURCE image and a TARGET image, and `Process Masquerading as System Process` bridged a 60-character gap from one to the other — so a loader in `\Temp\` opening a handle to the genuine `C:\Windows\System32\lsass.exe` raised a CRITICAL alert describing a file that does not exist. And a blocked packet is not a failed logon: `filter block in … to 10.0.4.12:3389` raised "RDP Brute Force - Repeated Failed Logons", sending the analyst to check account lockouts for a connection that never reached authentication — on every internet-facing firewall, because 3389 is scanned around the clock. That lane could only be removed because the rules that mean it were widened first: `Firewall Deny Burst` and the port-scan rule knew `action=deny` and `blocked` but not pfsense's `filter block` or a bare iptables `DENY`, which is why the traffic had been reaching the RDP rule and nothing else. Detection efficacy **1,228/1,228** at a **0.00%** false-positive rate.
+
+> **2.1264.0** — **Identity guards that named no identity.** A parser gated on
+> `SEP\b` case-insensitively, so `Sep` — the month — satisfied it: 75 of the
+> corpus's dated records are claimed as Symantec Endpoint Protection once
+> re-dated to September, each then asserting a risk verdict no device wrote.
+> parseAuthLog's guard was the RFC-3164 shape and nothing else — every BSD
+> syslog line — and it accepted 157 records across 93 program tags; the daemon
+> set it should have tested was already declared five lines above it. Three JSON
+> parsers used a generic key (`threat_type`, `uid`, `threat_id`) as their
+> identity, and the un-vendored syslog fallback could not raise a level at all.
+
+> **2.1263.0** — **A token in a log is not always the event it names.** `arn:aws:iam::NNN:root` is how you name a whole ACCOUNT as a trust-policy principal, so every Terraform run touching a cross-account role raised a critical "AWS Root Account Used — CIS 1.1 Violation" against an actor who was never root. The same shape twice more: `assumeRolePolicyDocument` is a parameter name every `CreateRole` carries, and it counted each created role toward a critical IAM-role-chaining threshold; and Okta writes one `<object>.lifecycle.deactivate` for policies, groups and apps alike, so deactivating an MFA policy alerted as a user account being disabled — an alert naming the wrong object, which sends the analyst looking for a person who is fine. Four events nothing in the library read at all are now covered: app-only Graph permission grants, Okta admin impersonation, AWS console passwords set on existing identities, and MFA sign-on policies switched off. Detection efficacy **1,223/1,223** at a **0.00%** false-positive rate.
+
+> **2.1262.0** — **Things in the indicator column that are not indicators.**
+> `iocs` is matched against threat intel and pivoted on, so an entry that is not
+> an observable is worse than a missing one — it looks like a lead and can never
+> match. XML namespace URIs were being published as URL indicators (one on every
+> Windows event and every SAML assertion in an estate), along with loopback and
+> RFC1918 URLs, URLs carrying the punctuation that followed them in prose,
+> Kerberos principals filed as email addresses, and — from Proofpoint TAP — a
+> deep link into Proofpoint's own dashboard published as the threat URL.
+
+> **2.1261.0** — **The rules read the attacker's tooling, not the cloud's own audit log.** `Federated Identity Provider Hijacking` is T1484.002 at critical — add your own federation trust to an Entra tenant, then mint a token for any user in it — and every branch of it named a PowerShell cmdlet. The same backdoor installed from the portal or the Graph API leaves only `Update domain` with AuthenticationType moving to Federated, which matched nothing: replayed through the live pipeline, MISS. Also fixed: `\bipAddress` never matched Azure, which writes `callerIpAddress`, leaving a critical MFA-enrolment rule unsatisfiable on real records; `Admin deleted security info` — an attacker removing the victim's MFA method — matched no rule; and Azure's log STORE (Log Analytics workspace, tables, collection rules) could be destroyed with nothing firing, because "Activity Logs are immutable" had been read as "the logs cannot be attacked". Five Azure rules that shipped disabled were retired, one of them on a recorded reason that was simply false. Detection efficacy **1,218/1,218** at a **0.00%** false-positive rate.
+
+> **2.1260.0** — **The vendor said how bad it was.** Three vendors' TOP severity
+> band — Defender's `Severe`, Zabbix's `Disaster`, SonarQube's `Blocker` — fell
+> through the shared severity map to `info`, which is why four parsers had each
+> special-cased the word themselves; a BLOCKER SQL-injection finding graded
+> `error` as JSON and `info` over syslog. Suricata's syslog output was not
+> recognised as an IDS alert at all (the tag test named only `snort`, and
+> required a PID), so a `[Priority: 1]` ET TROJAN alert arrived with no vendor,
+> no sid and no classification. And three parsers keyed on a tool name claimed
+> the IDS alert *about* that tool as if it were the tool's own log.
+
+> **2.1259.0** — **Values that arrive escaped now arrive decoded.** CEF
+> extension values were never unescaped (the header always was), so a
+> spec-conforming emitter's Windows paths and `DOMAIN\user` values were stored,
+> displayed and rule-matched with their separators doubled. Sysmon's XML
+> `<Data>` command lines were not entity-decoded, so `cmd /c "x" && y` reached
+> the `message` column — which 1412 of the 1440 shipped rule conditions read —
+> spelled `cmd /c &quot;x&quot; &amp;&amp; y`, which no rule can match. And the
+> Windows decoder ran over its own output, turning a command line whose literal
+> text was `&lt;script&gt;` into `<script>` — markup the host never logged.
+
+> **2.1258.0** — **Microsoft Defender was invisible.** Its `Trojan:Win32/Wacatac.B!ml` threat-naming convention matched no rule anywhere in the library, so the most widely deployed endpoint AV on earth could quarantine a trojan and the SIEM said nothing — confirmed by replaying two real Defender lines through the live pipeline, both missed. The malware isolation trigger now reads what a product writes (a named threat AND the action it took, with an analyst's `false_positive` verdict overriding both); the phishing trigger reads Defender for Office 365's ZAP purge, `DeliveryAction` and Proofpoint TAP verdicts instead of the word "confirmed", which no vendor emits. `\bZAP\b` was also a name collision — Microsoft's ZAP is zero-hour auto purge, OWASP ZAP is a web proxy, and a mail quarantine was alerting as a vulnerability scan. And a rule was found passing on a **mis-parse**: `Execution from Temporary Directory` demanded `exe=/tmp/` unquoted, which real auditd never writes. Detection efficacy **1,212/1,212** at a **0.00%** false-positive rate.
+
+> **2.1257.0**: File-based logs stopped being recognised once a forwarder wrapped them in a syslog frame — an Apache error_log, a Postgres csvlog or a containerd line shipped through rsyslog fell through to the generic parser. Sixteen of the corpus's 565 file-shaped records did this; four remain, and each still parses via a sibling.
+
+> **2.1256.0**: The AnyConnect parser's guard was `line.includes("ASA-")`, so it claimed every ASA syslog message — including a plain AAA failure and a `write mem` command. The canonical-slot ratchet also drops from 7 to 0: its seven tolerated gaps were adjudicated in prose long ago, and are now encoded, so a new one fails immediately.
+
+> **2.1255.0**: The automated response playbooks were mostly unwired. They start themselves by matching an alert's title, and detection rules have been renamed steadily over many releases while the playbooks kept the old names — so 59 of 88 triggers matched nothing at all, and four playbooks, including phishing response and account takeover, could never start under any circumstances. This is quieter than a broken detection rule: the rule still fires and the alert still appears, but the containment that is supposed to follow it simply never happens. All 88 triggers now resolve and all 24 playbooks are wired.
+
+> **2.1253.0**: Correcting the previous release. The pivot audit it introduced reported seventeen rules as unable to fire; it was checking against a partial picture of how logs are processed, and every one of those rules works. Three rules edited on that finding are restored, the audit now checks both processing paths and reports leads rather than failing a build, and test coverage was added for the five vendor formats it was missing. Closing that gap then exposed the real defect underneath: four rules that count repositories, files, hosts and patients could not match a single event from the product they target — including one that demanded a total in the log line, which is the very total the rule itself is there to compute.
 
 > **2.1252.0**: The MikroTik parser's vendor test was `/mikrotik|RouterOS|/` — an alternation ending in an empty alternative, so it matched every string ever passed to it. Two more guards tested a verdict word or a bare `type=` rather than the vendor's own grammar, together claiming 240 corpus records belonging to other products.
 
@@ -5829,12 +5917,12 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 ## Install on Ubuntu
 
 **Prerequisites — you do NOT need to install PostgreSQL (or Node.js) yourself.** The only things required up front are:
-- **Ubuntu 24.04 LTS**, with `sudo`/root. This is the only release the installer accepts — see the note below.
+- **Ubuntu 24.04 LTS or 26.04 LTS**, with `sudo`/root. These two releases are the whole supported set — no interim releases, no "or newer" — see the note below.
 - **Internet access** so the installer can `apt-get` its dependencies (or a configured local APT mirror on air-gapped hosts).
 
-The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL 16 installed and running first.)
+The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL installed and running first — 16 on 24.04, 18 on 26.04, whichever the release ships.)
 
-**Ubuntu 24.04 LTS — one command, fully automated:**
+**Ubuntu 24.04 LTS / 26.04 LTS — one command, fully automated:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
@@ -5847,11 +5935,11 @@ cd ExSIEM-fixed-main
 sudo bash install.sh
 ```
 
-The installer automatically sets up everything: **Node.js 22**, **PostgreSQL 16** (+ optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
+The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
 
 For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
-> **Ubuntu 24.04 LTS required — and only 24.04 LTS.** 22.04 is not supported (it ran into too many TimescaleDB / glibc / Node version mismatches), and neither are the interim releases (24.10, 25.04, 25.10) or a future LTS. The installer matches 24.04 exactly rather than accepting "24.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every 24.04 point release (24.04.1 … 24.04.4) is the same release and is accepted. Widening this is a deliberate decision to test and support another release. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
+> **Ubuntu 24.04 LTS or 26.04 LTS required — and nothing else.** 22.04 is not supported (it ran into too many TimescaleDB / glibc / Node version mismatches), and neither are the interim releases (24.10, 25.04, 25.10, 26.10) or a future LTS. The installer matches an explicit list of releases rather than accepting "24.04 or newer": a floor silently claims support for releases nobody has tested, and the interim ones ship newer glibc/Node/PostgreSQL combinations and reach end-of-life nine months after release. Every point release (24.04.1 … 24.04.4, 26.04.x) is the same release and is accepted. 26.04 was added deliberately: it ships **PostgreSQL 18** (24.04 ships 16), and the schema push, the SQL migrations, the fresh-database smoke test and a server boot were exercised against PostgreSQL 18.3 from the 26.04 archive before the release was accepted — see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md) for exactly what was and was not verified. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. TimescaleDB is optional: when Timescale has not yet published an apt channel for the host's release the installer tries the previous LTS channel (same PostgreSQL builds) and warns that it did; when no channel or package exists it says so and continues on plain PostgreSQL; and after preloading the library it proves PostgreSQL came back, restoring `postgresql.conf` if it did not. `EXSIEM_SKIP_TIMESCALEDB=1` skips the step and `EXSIEM_TSDB_CODENAME=<codename>` pins the channel (see [CONTRIBUTING.md](CONTRIBUTING.md#installer-environment-overrides)). A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
 > **Minimal images work — there is nothing to install first.** The installer identifies the host from `/etc/os-release`, which every Ubuntu image carries. It previously relied on `lsb_release`, an *optional* package that cloud, container and debootstrap images leave out, so a genuine Ubuntu 24.04 host was refused with "Ubuntu 24.04 LTS or newer required" and pointed at an `EXSIEM_ALLOW_UNSUPPORTED_OS` override — on a fully supported OS. You do **not** need to `apt install lsb-release` before running `install.sh`.
 
@@ -5948,11 +6036,11 @@ sudo bash install.sh --mode database \
 
 ### What the Installer Does
 
-1. Checks the Ubuntu version (24.04 LTS exactly) and root access
+1. Checks the Ubuntu version (24.04 LTS or 26.04 LTS, nothing else) and root access
 2. Installs system packages: `curl`, `git`, `jq`, `ufw`, `certbot`, `nginx`
 3. Installs **Node.js 22** via NodeSource APT, falls back to Snap, then binary download for air-gapped
 4. Installs **PM2** globally for process management
-5. Installs **PostgreSQL 16** and attempts **TimescaleDB** (non-fatal if unavailable)
+5. Installs **PostgreSQL** (the release's own major: 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for that major — non-fatal: if Timescale has not published a channel for the release yet it tries the previous LTS channel and says so, and if the library will not load it restores `postgresql.conf` and restarts PostgreSQL rather than leaving it down
 6. Creates PostgreSQL user and database; applies performance tuning to `postgresql.conf`
 7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
 8. Copies app files, runs `npm install --production`, runs `npm run db:push`
@@ -5978,6 +6066,10 @@ sudo exsiem-update
 ```
 
 To roll back a bad update: `sudo exsiem-rollback <timestamp>` (timestamp is printed at the end of each update run).
+
+The **Update** button in the web UI runs the same helper. The service is sandboxed with `NoNewPrivileges`, so it cannot `sudo`; instead it drops a marker in `/var/lib/exsiem` and a root-owned systemd path unit (`exsiem-update.path`, installed by `install.sh`) runs `exsiem-update` and streams its output back. The same mechanism backs one-click certificate installs when the installer was run with `--enable-cert-ui`.
+
+Three behaviours changed in the sixth review round that an operator upgrading from an earlier release should know about. **Agent upgrade manifests** are no longer signed with the master key when `AGENT_MANIFEST_SIGNING_KEY` is unset: the fallback is a key derived from it, so an agent's `UPDATE_VERIFY_TOKEN` must be that derived value (a superadmin reads it from `GET /api/agents/manifest-key`) or, better, a dedicated `AGENT_MANIFEST_SIGNING_KEY`; agents that were handed `FIELD_ENCRYPTION_KEY` stop verifying until re-issued. **Shipped SOAR playbooks that isolate hosts, block IPs, disable users or run scripts** are seeded with approval required on new installs, and automation refuses to act on the SIEM host, critical assets, ExSIEM admin accounts and anything in `SOAR_PROTECTED_TARGETS`. **HSTS `preload`** is no longer implied: set `HSTS_PRELOAD=true` once every subdomain serves HTTPS. See `docs/CONFIGURATION.md` for each setting.
 
 Or update from the UI: **Settings → System → Check for Updates**.
 
@@ -6330,7 +6422,7 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 > repo/zip, so install and start it **before** `npm run db:push` (which connects to the DB to create the tables), then point
 > `DATABASE_URL` at it. On Ubuntu:
 > ```bash
-> sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib   # PostgreSQL 16 on 24.04
+> sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib   # PostgreSQL 16 on 24.04, 18 on 26.04
 > sudo systemctl enable --now postgresql
 > sudo -u postgres psql -c "CREATE USER exsiem WITH PASSWORD 'exsiem';"
 > sudo -u postgres psql -c "CREATE DATABASE exsiem OWNER exsiem;"
@@ -6342,6 +6434,9 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 git clone https://github.com/Arkus626/ExSIEM-fixed.git
 cd ExSIEM-fixed
 cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
+# SESSION_SECRET and FIELD_ENCRYPTION_KEY must each be >= 32 characters with >= 8 distinct
+# characters (openssl rand -base64 48). Production refuses to boot on a weaker value and
+# names the variable; see docs/CONFIGURATION.md#field_encryption_key.
 npm install
 npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
@@ -6850,7 +6945,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,266 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,267 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7035,7 +7130,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,266 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,267 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7212,11 +7307,11 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,266 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,267 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
-**47 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
+**42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
-- **15 Azure AD rules**: MFA disabled, impossible travel, token theft indicators, suspicious OAuth app consent, and more
+- **10 Azure rules**: MFA disabled, storage container made public, OAuth app consent, log-store destruction (Log Analytics workspace, table or collection-rule deletion), and more
 - **10 GCP Audit rules**: service account key creation, project-level IAM changes, public Cloud Storage bucket, and more
 
 **60 MITRE Techniques** across all 14 tactics.
@@ -8974,6 +9069,8 @@ Agent package inventory is correlated against the [OSV.dev](https://osv.dev) fee
 | `POST` | `/api/backups` | Trigger manual backup |
 | `GET` | `/api/backups/:id/download` | Download backup archive |
 | `GET` | `/api/exports/:tableName` | Export table as CSV (e.g. `/api/exports/security_logs`) |
+
+**Secure (passphrase) backups are encrypted as a whole.** The archive on disk is a small cleartext envelope (format, version, backup id, KDF parameters, salt, IV) plus one AES-256-GCM ciphertext covering every record — offenses, alerts, IOCs, rules, login and audit events, users — with the credential columns additionally field-encrypted and the body HMAC'd inside it. A wrong passphrase fails before anything is decrypted; a single modified byte fails authentication with no output. Earlier backups (formats 2.x/3.0) encrypted only six credential columns and left the operational records readable: they still verify and restore, and every verify or restore of one now warns that it is *plaintext-bearing* — re-take them. Details in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#backups).
 
 ---
 

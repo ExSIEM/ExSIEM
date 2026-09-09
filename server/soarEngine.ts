@@ -44,7 +44,7 @@ import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
-import { dispatchContainment } from "./containmentDispatch";
+import { dispatchContainment, recordContainmentLease } from "./containmentDispatch";
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./soarExecutionSurface";
@@ -60,6 +60,27 @@ import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf } from "./
 // secret). Mirrors the integration-connector and pollCredentials handling.
 const SOAR_SECRET_KEYS = ["apiToken", "apiKey", "authToken", "token", "secret", "apiSecret", "password", "authHeader", "botToken", "webhookUrl", "clientSecret", "routingKey"] as const;
 const SOAR_MASK = "••••••••";
+/**
+ * What leaves the building by default. The auto path's triggerData is the
+ * whole entity (alert row, sourceLogIds, metadata); an api_call with no
+ * authored body and every send_notification spread all of it into the
+ * outbound payload. Only these fields go unless the author asks for more.
+ */
+const TRIGGER_PROJECTION_KEYS = ["id", "title", "message", "description", "severity", "category", "source", "sourceIp", "destinationIp", "hostname", "username", "user", "ruleName", "timestamp", "createdAt", "status", "offenseId", "alertId", "eventType", "autoTriggered"] as const;
+export function triggerProjection(td: any): Record<string, any> {
+  if (!td || typeof td !== "object") return {};
+  const out: Record<string, any> = {};
+  for (const k of TRIGGER_PROJECTION_KEYS) if (td[k] !== undefined) out[k] = td[k];
+  return out;
+}
+// Credentials embedded in a URL (userinfo, ?api_key=… / token= / …) are masked
+// on read like the named secret keys are.
+const URL_SECRET_PARAM = /([?&](?:key|token|api_key|apikey|access_token|password|secret|sig|signature)=)[^&#]*/gi;
+export function maskUrlSecrets(v: string): string {
+  let out = v.replace(URL_SECRET_PARAM, `$1${SOAR_MASK}`);
+  out = out.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/i, `$1${SOAR_MASK}@`);
+  return out;
+}
 function _mapSensitiveHeaders(headers: any, fn: (v: string) => string): any {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) return headers;
   const out: Record<string, any> = { ...headers };
@@ -78,6 +99,41 @@ export function encryptActionConfigSecrets(cfg: any): any {
   if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, (v) => (v && v !== SOAR_MASK && !isEncrypted(v)) ? encryptField(v) : v);
   return out;
 }
+/**
+ * How many encryptField() calls a set of playbook steps would cost. Each is a
+ * synchronous scrypt (~40 ms here) with a fresh salt, so the field-key cache
+ * never hits; a 10 MB import with thousands of steps × twelve secret keys could
+ * block the event loop for minutes. Routes refuse a write whose budget exceeds
+ * MAX_PLAYBOOK_SECRET_FIELDS before encrypting anything.
+ */
+export const MAX_PLAYBOOK_STEPS = 50;
+export const MAX_PLAYBOOK_SECRET_FIELDS = 100;
+export function countActionConfigSecrets(steps: unknown): number {
+  if (!Array.isArray(steps)) return 0;
+  let n = 0;
+  for (const s of steps) {
+    const cfg = (s as any)?.actionConfig;
+    if (!cfg || typeof cfg !== "object") continue;
+    for (const k of SOAR_SECRET_KEYS) {
+      const v = cfg[k];
+      if (typeof v === "string" && v && v !== SOAR_MASK && !isEncrypted(v)) n++;
+    }
+    if (cfg.headers && typeof cfg.headers === "object") {
+      for (const [hk, hv] of Object.entries(cfg.headers)) {
+        if (typeof hv === "string" && hv && hv !== SOAR_MASK && !isEncrypted(hv) && isSensitiveHeaderName(hk)) n++;
+      }
+    }
+  }
+  return n;
+}
+export function playbookStepsBudgetProblem(steps: unknown): string | null {
+  if (steps == null) return null;
+  if (!Array.isArray(steps)) return "steps must be an array";
+  if (steps.length > MAX_PLAYBOOK_STEPS) return `too many steps (${steps.length}); a playbook may have at most ${MAX_PLAYBOOK_STEPS}`;
+  const secrets = countActionConfigSecrets(steps);
+  if (secrets > MAX_PLAYBOOK_SECRET_FIELDS) return `too many secret fields to encrypt in one request (${secrets}); the cap is ${MAX_PLAYBOOK_SECRET_FIELDS}`;
+  return null;
+}
 export function decryptActionConfigSecrets(cfg: any): any {
   if (!cfg || typeof cfg !== "object") return cfg;
   const out: Record<string, any> = { ...cfg };
@@ -94,6 +150,9 @@ export function redactActionConfigSecrets(cfg: any): any {
   for (const k of SOAR_SECRET_KEYS) {
     if (typeof out[k] === "string" && out[k]) out[k] = SOAR_MASK;
   }
+  for (const k of ["apiUrl", "url", "endpoint", "baseUrl"]) {
+    if (typeof out[k] === "string" && out[k]) out[k] = maskUrlSecrets(out[k]);
+  }
   if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, () => SOAR_MASK);
   return out;
 }
@@ -107,8 +166,17 @@ export function mergeActionConfigSecrets(incoming: any, existingDecrypted: any):
   // step editor is content_developer and can /execute; if the step's URL moves
   // to a new host while its token stays masked, executing it would send the
   // admin-entered bearer token to that host. Repointing means re-entering.
+  // "Moved" means the editor supplied a REAL, different target. A blank field
+  // or one that still carries the mask is "not provided" — the UI masks these
+  // on read, so an operator who edits only the title resubmits them masked.
+  // Treating that as a move wiped every stored secret on an unrelated save:
+  // the step then failed at execution with no credential and no explanation.
+  // (redactActionConfigSecrets also masks credentials embedded in a target
+  // URL's userinfo/query, so a resubmitted target can be partially masked.)
+  const carriesMask = (v: any) => typeof v === "string" && v.includes(SOAR_MASK);
+  const notSupplied = (v: any) => blank(v) || carriesMask(v);
   const targetMoved = SOAR_TARGET_KEYS.some(
-    (k) => out[k] !== undefined && existingDecrypted[k] !== undefined && String(out[k]) !== String(existingDecrypted[k]),
+    (k) => !notSupplied(out[k]) && existingDecrypted[k] !== undefined && String(out[k]) !== String(existingDecrypted[k]),
   );
   if (targetMoved) {
     for (const k of SOAR_SECRET_KEYS) if (out[k] === SOAR_MASK) out[k] = "";
@@ -121,6 +189,11 @@ export function mergeActionConfigSecrets(incoming: any, existingDecrypted: any):
   }
   for (const k of SOAR_SECRET_KEYS) {
     if (blank(out[k]) && typeof existingDecrypted[k] === "string" && existingDecrypted[k]) out[k] = existingDecrypted[k];
+  }
+  // A target URL that came back still masked must be restored, never stored:
+  // saving the masked string would overwrite the real endpoint with bullets.
+  for (const k of SOAR_TARGET_KEYS) {
+    if (notSupplied(out[k]) && typeof existingDecrypted[k] === "string" && existingDecrypted[k]) out[k] = existingDecrypted[k];
   }
   if (out.headers && typeof out.headers === "object" && existingDecrypted.headers && typeof existingDecrypted.headers === "object") {
     const eh = existingDecrypted.headers as Record<string, any>;
@@ -281,6 +354,12 @@ export function resolveGotoStepIndex(
 // ALWAYS took the false branch, making the trueAction/escalate branch dead code.
 // Supported ops: > < >= <= == === != !== contains. Paths resolve against context
 // first, then context.triggerData. Returns false on an unparseable expression.
+/** Stable digest of the ordered step set an approver is signing off on. */
+export function playbookStepsHash(steps: any[]): string {
+  const canon = steps.map((s: any) => ({ t: s.actionType, c: s.actionConfig ?? {}, ok: s.onSuccess ?? null, fail: s.onFailure ?? null }));
+  return createHash("sha256").update(JSON.stringify(canon)).digest("hex");
+}
+
 export function evaluateConditionExpr(condition: string, context: Record<string, any>): boolean {
   const m = String(condition).trim().match(/^(.+?)\s*(>=|<=|===|!==|==|!=|>|<|\bcontains\b)\s*(.+)$/);
   if (!m) return false;
@@ -367,7 +446,10 @@ export const CONFIG_KEY_ALIASES: Record<string, Record<string, string>> = {
 export const ADVISORY_CONFIG_KEYS: Record<string, string[]> = {
   // No effector accepts a lease/TTL: dispatchContainment's agent action protocol
   // carries verb+target+reason only, so a block is held until it is lifted.
-  block_ip: ["duration", "direction", "scope", "blockLists", "addToWatchlist", "addToThreatFeed",
+  // "duration" is NOT listed: it is enforced now (containment_leases + the
+  // lease sweep in containmentDispatch), so echoing it as unenforceable would
+  // be the opposite of honest.
+  block_ip: ["direction", "scope", "blockLists", "addToWatchlist", "addToThreatFeed",
     "emergency", "comment", "protocol", "threat_intel_score", "preserve_ot_to_ot"],
   // ioc_entries has no expiry column, so a TTL cannot be honoured on a watchlist row.
   add_to_watchlist: ["ttlDays", "reason"],
@@ -458,6 +540,16 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
   // Reconcile the vocabulary the playbook was AUTHORED in with the keys the
   // executors read, and collect the authored intent nothing here can enforce.
   const { config, declaredNotEnforced } = normalizeActionConfig(step.actionType, resolved);
+  // The same vocabulary reconciliation applied to the AUTHORED config, with no
+  // {{…}} interpolation. Two decisions must be made on what the author wrote
+  // rather than on what the trigger data expanded to — which script runs, and
+  // which branch a condition takes — but they still need the alias map (a
+  // playbook may author `script:` for `scriptName:`), so they read this rather
+  // than step.actionConfig raw.
+  const authoredConfig = normalizeActionConfig(
+    step.actionType,
+    decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>),
+  ).config;
 
   try {
     let output: any;
@@ -503,6 +595,16 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         for (const oneIp of ips) {
           const oc = await dispatchContainment(context.tenantId, "block_ip", oneIp, { reason, requestedBy: null });
           results.push({ ip: oneIp, effected: oc.effected, via: oc.via, detail: oc.detail });
+          // The authored `duration` is now enforced: an effected block records a
+          // lease and the leader-gated sweep lifts it. Absent/"permanent" holds.
+          if (oc.effected) {
+            const ms = parseAuthoredDuration(config.duration);
+            if (ms) await recordContainmentLease({
+              tenantId: context.tenantId, verb: "block_ip", target: oneIp, via: oc.via,
+              connectorId: (oc as any).connectorId ?? null, reason,
+              expiresAt: new Date(Date.now() + ms),
+            });
+          }
         }
         const effectedIps = results.filter(r => r.effected).map(r => r.ip);
         const missed = results.filter(r => !r.effected);
@@ -552,6 +654,14 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // connector (CrowdStrike contain / Defender isolate / S1 disconnect).
         const isoReason = config.reason || `SOAR playbook "${context.playbookName}" isolate_host`;
         const iso = await dispatchContainment(context.tenantId, "isolate_host", host, { reason: isoReason, requestedBy: null });
+        if (iso.effected) {
+          const isoMs = parseAuthoredDuration(config.duration);
+          if (isoMs) await recordContainmentLease({
+            tenantId: context.tenantId, verb: "isolate_host", target: host, via: iso.via,
+            connectorId: (iso as any).connectorId ?? null, reason: isoReason,
+            expiresAt: new Date(Date.now() + isoMs),
+          });
+        }
         if (context.tenantId) {
           await db.insert(alerts).values({
             tenantId: context.tenantId,
@@ -670,7 +780,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const rawTemplate = typeof config.template === "string" ? config.template.trim() : "";
         const templateBody = /\s/.test(rawTemplate) ? rawTemplate : undefined;
         const payload = {
-          ...context.triggerData,
+          ...triggerProjection(context.triggerData),
           // `subject`/`template` are the aliases the out-of-box playbooks use for
           // title/message; accept them so the operator-authored content isn't dropped.
           title: config.title || config.subject || context.triggerData?.title || `SOAR Alert: ${context.playbookName}`,
@@ -913,7 +1023,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const resp = await safeFetchJson(url, {
           method,
           headers: safeHeaders,
-          body: method !== "GET" ? JSON.stringify(config.body || context.triggerData || {}) : undefined,
+          body: method !== "GET" ? JSON.stringify(config.body || triggerProjection(context.triggerData)) : undefined,
           timeoutMs: config.timeoutMs || 30000,
           signal,
         });
@@ -1077,8 +1187,13 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // escalate). This is what the out-of-box playbooks author; the legacy
         // field/operator/value shape (B, below) never handled it, so the branch
         // was dead. `config` is already {{}}-resolved (resolveConfig at the top).
-        if (typeof config.condition === "string" && config.condition.trim()) {
-          const match = evaluateConditionExpr(config.condition, context);
+        // Evaluate the AUTHORED condition: interpolating {{triggerData.title}}
+        // first let an alert titled "0 > 1 x" rewrite the operator of the
+        // expression and flip the branch. resolvePath handles the paths.
+        const authoredCondition = (authoredConfig as any)?.condition;
+        const conditionExpr = typeof authoredCondition === "string" && authoredCondition.trim() ? authoredCondition : config.condition;
+        if (typeof conditionExpr === "string" && conditionExpr.trim()) {
+          const match = evaluateConditionExpr(conditionExpr, context);
           const branch = (match ? config.trueAction : config.falseAction) || "continue";
           output = { condition: config.condition, match, branch };
           if (branch === "skip_next") {
@@ -1160,7 +1275,12 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // already reconciled); accept it as a fallback. The allowlist is a BARE name (the
         // engine appends .sh under SOAR_SCRIPTS_DIR), so strip any directory and extension
         // the editor's path-style value may carry before validating.
-        const scriptName = String(config.scriptName || config.target || "")
+        // Read from the AUTHORED config: a step written as scriptName
+        // "{{triggerData.category}}" let log data choose which allow-listed
+        // script runs.
+        const authoredName = String(authoredConfig.scriptName || authoredConfig.target || "");
+        if (authoredName.includes("{{")) throw new Error("run_script scriptName must be a literal, not a template");
+        const scriptName = authoredName
           .replace(/^.*[\\/]/, "")   // drop any directory prefix
           .replace(/\.[^.]+$/, "");  // drop a trailing extension (engine adds .sh)
         if (!/^[a-zA-Z0-9_\-]+$/.test(scriptName)) {
@@ -1184,7 +1304,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // rejects by design); an array still passes through untouched.
         const rawArgs = config.args;
         const args: string[] = Array.isArray(rawArgs)
-          ? rawArgs.map((a: any) => String(a))
+          ? rawArgs.map((a: any) => String(a)).filter((a: string) => !a.startsWith("{{"))
           : rawArgs && typeof rawArgs === "object"
             ? Object.entries(rawArgs)
                 .filter(([, v]) => v !== undefined && v !== null && !String(v).startsWith("{{"))
@@ -1592,7 +1712,9 @@ export async function executePlaybook(
       status: "waiting_approval",
       startedAt: new Date(),
       totalSteps: steps.length,
-      inputData: inputData || {},
+      // The approver signs off on THIS step set: the hash is recomputed at
+      // resume and a playbook edited between queue and approval is refused.
+      inputData: { ...(inputData || {}), _approval: { stepsHash: playbookStepsHash(steps) } },
       tenantId: playbook.tenantId,
     }).returning();
     slog.info(`Playbook "${playbook.name}" queued pending approval (trigger=${triggerSource})`);
@@ -1602,6 +1724,13 @@ export async function executePlaybook(
   // Create execution record — or, when resuming an approved waiting_approval
   // execution, reuse that same record so the analyst's approved item proceeds
   // to running→completed in place (instead of spawning a parallel execution).
+  //
+  // The cap and its lock are resolved ONCE, above the branch, because BOTH
+  // branches have to honour them. They used to be computed inside the
+  // non-resume branch only, which left the resume path — every manual approval
+  // and every auto-trigger — with no concurrency limit at all.
+  const maxConcurrent = concurrencyCapOf(playbook);
+  const lockKey = concurrencyLockKey(playbookId);
   let execution: typeof soarPlaybookExecutions.$inferSelect;
   if (existingExecutionId) {
     // Defense-in-depth: the resume update must ONLY promote a row that is genuinely
@@ -1618,15 +1747,50 @@ export async function executePlaybook(
     // ('approved','running') + playbookId + tenantId keeps the engine fail-closed (an
     // arbitrary / not-yet-approved / other-tenant id updates zero rows → throw) while
     // still driving both real resume paths to running.
-    const [resumed] = await db.update(soarPlaybookExecutions)
-      .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
-      .where(and(
-        eq(soarPlaybookExecutions.id, existingExecutionId),
-        inArray(soarPlaybookExecutions.status, ["approved", "running"]),
-        eq(soarPlaybookExecutions.playbookId, playbookId),
-        eq(soarPlaybookExecutions.tenantId, playbook.tenantId),
-      ))
-      .returning();
+    const approvedHash = (inputData as any)?._approval?.stepsHash;
+    if (typeof approvedHash === "string" && approvedHash !== playbookStepsHash(steps)) {
+      await db.update(soarPlaybookExecutions)
+        .set({ status: "failed", completedAt: new Date(), errorMessage: "playbook steps changed after approval — re-run and approve the current version" })
+        .where(and(eq(soarPlaybookExecutions.id, existingExecutionId), eq(soarPlaybookExecutions.tenantId, playbook.tenantId)));
+      throw new Error("Playbook steps changed after approval; execution refused");
+    }
+    // maxConcurrentExecutions applies HERE too. It did not, and a playbook that
+    // requires approval is exactly the kind that runs containment: queue ten
+    // alerts, approve all ten, and a playbook declared maxConcurrentExecutions:1
+    // ran ten isolate_host actions at once. The count runs under the same
+    // per-playbook advisory lock the insert path takes, so two approvals racing
+    // cannot both read the same total; it excludes this execution's own row,
+    // because the auto-trigger path pre-inserts it as 'running' before resuming.
+    let resumed: typeof soarPlaybookExecutions.$inferSelect | null = null;
+    await db.transaction(async (tx: any) => {
+      if (maxConcurrent > 0) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
+        // Age-bounded like the insert path: a row stranded 'running' by a worker
+        // crash must not hold a slot until the next leader restart.
+        const countRes = await tx.execute(sql`
+          SELECT COUNT(*)::int AS running FROM soar_playbook_executions
+          WHERE playbook_id = ${playbookId} AND status = 'running'
+            AND id <> ${existingExecutionId}
+            AND started_at >= NOW() - INTERVAL '6 hours'
+        `);
+        const runningCount = Number((countRes as any).rows?.[0]?.running ?? 0);
+        if (runningCount >= maxConcurrent) {
+          // Thrown, not swallowed: the row stays 'approved' so the analyst's
+          // decision survives and the run can be resumed when a slot frees.
+          throw new Error(`Concurrent execution limit reached (${maxConcurrent}) for this playbook`);
+        }
+      }
+      const [row] = await tx.update(soarPlaybookExecutions)
+        .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
+        .where(and(
+          eq(soarPlaybookExecutions.id, existingExecutionId),
+          inArray(soarPlaybookExecutions.status, ["approved", "running"]),
+          eq(soarPlaybookExecutions.playbookId, playbookId),
+          eq(soarPlaybookExecutions.tenantId, playbook.tenantId),
+        ))
+        .returning();
+      resumed = row ?? null;
+    });
     if (!resumed) throw new Error("Execution record not found, not approved/running, or not owned by this playbook/tenant");
     execution = resumed;
   } else {
@@ -1635,10 +1799,6 @@ export async function executePlaybook(
     // lock, two concurrent callers both see runningCount=0, both pass the guard, and
     // both insert — violating the limit. pg_advisory_xact_lock serialises per
     // playbook and releases automatically when the transaction commits.
-    const maxConcurrent = (playbook as any).maxConcurrentExecutions ?? 1;
-    const lockKey = parseInt(
-      createHash("sha256").update(`soar:concurrent:${playbookId}`).digest("hex").slice(0, 15), 16
-    ) % 9007199254740991;
     let created: typeof soarPlaybookExecutions.$inferSelect | null = null;
     await db.transaction(async (tx: any) => {
       if (maxConcurrent > 0) {
@@ -2310,9 +2470,7 @@ export async function checkPlaybookTriggers(
           // Lock ordering is consistent (lockInt then concLockKey for every caller), so
           // no deadlock; the first tx through inserts its 'running' row and commits,
           // releasing the xact lock, and the next tx then sees that committed row.
-          const concLockKey = parseInt(
-            createHash("sha256").update(`soar:concurrent:${playbook.id}`).digest("hex").slice(0, 15), 16
-          ) % 9007199254740991;
+          const concLockKey = concurrencyLockKey(playbook.id);
           await tx.execute(sql`SELECT pg_advisory_xact_lock(${concLockKey})`);
 
           // Re-check cooldown from DB to handle burst triggers within same tick
@@ -2330,7 +2488,7 @@ export async function checkPlaybookTriggers(
             const coolRes = await tx.execute(sql`
               SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id}
-                AND status IN ('running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
+                AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
             `);
             const lastExec = coolRes.rows?.[0]?.last_exec;
             if (lastExec && (Date.now() - new Date(lastExec as string).getTime()) < playbook.cooldownMinutes * 60_000) {
@@ -2344,7 +2502,7 @@ export async function checkPlaybookTriggers(
           // so without this an attacker driving many distinct-entity alerts spawns
           // unbounded concurrent runs of a playbook declared maxConcurrentExecutions:N
           // — an action storm (block_ip/isolate_host/webhook).
-          const maxConc = (playbook as any).maxConcurrentExecutions ?? 0;
+          const maxConc = concurrencyCapOf(playbook);
           if (maxConc > 0) {
             // The playbook-level concLockKey lock acquired above (before the cooldown
             // read) already serialises every entity of this playbook, so the COUNT(*)
@@ -2466,6 +2624,28 @@ export async function checkPlaybookTriggers(
   }
 }
 
+// ── Concurrency cap: one definition, three callers ───────────────────────────
+//
+// `maxConcurrentExecutions` was read in two places with DIFFERENT defaults for a
+// NULL column: `?? 1` on the manual insert path, `?? 0` (meaning unlimited) on
+// the auto-trigger path. So a playbook whose column was never set was capped at
+// one when a human ran it and uncapped when an alert storm did — the wrong way
+// round for an engine that isolates hosts. The schema's own default is 1; that
+// is now what a NULL means everywhere, and a playbook that genuinely wants no
+// cap sets 0 explicitly.
+function concurrencyCapOf(playbook: any): number {
+  const raw = playbook?.maxConcurrentExecutions;
+  return raw === null || raw === undefined ? 1 : Number(raw);
+}
+
+/** The per-playbook advisory key every concurrency gate serialises on. All three
+ *  paths must derive it identically or they do not exclude each other. */
+function concurrencyLockKey(playbookId: string): number {
+  return parseInt(
+    createHash("sha256").update(`soar:concurrent:${playbookId}`).digest("hex").slice(0, 15), 16
+  ) % 9007199254740991;
+}
+
 // ── Cooldown parity for out-of-engine trigger paths ──────────────────────────
 // The auto-trigger path (checkPlaybookTriggers) enforces playbook.cooldownMinutes
 // under an advisory lock inside its dedup transaction. The manual
@@ -2487,7 +2667,7 @@ export async function playbookCooldownActive(
   const coolRes = await executor.execute(sql`
     SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
     WHERE playbook_id = ${playbookId}
-      AND status IN ('running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
+      AND status IN ('waiting_approval', 'approved', 'running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
   `);
   const lastExec = (coolRes as any).rows?.[0]?.last_exec;
   return !!lastExec && (Date.now() - new Date(lastExec as string).getTime()) < cooldownMinutes * 60_000;

@@ -20,11 +20,13 @@ function liveEventsPerSecond(): number {
 import { reattributeUnknownSources, countUnknownSources } from "../unknownSourceReattribution";
 import { isIpOrCidr, blankToUndefined, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
 import { isAuthenticated } from "../auth";
-import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
+import { requireContentDev, requireAdmin, requireAnalyst, effectiveRoleFor } from "../rbac";
 import { canViewPlatformTelemetry, telemetryScopeFor } from "../platformTelemetryScope";
 import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
 import { isSafeRegex } from "../customParserEngine";
+import { backtestCorrelationRule, backtestDays } from "../ruleBacktest";
+import { recordAlertFeedback, correlationRuleStats } from "../alertFeedback";
 import { isValidIp } from "../activeResponse";
 import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
@@ -296,6 +298,11 @@ const complianceReportSchema = z.object({
   frameworkVersion: z.string().max(50).optional(),
   isScheduled: z.boolean().optional().default(false),
   scheduleFrequency: z.enum(['daily', 'weekly', 'monthly', 'quarterly', 'annually']).optional(),
+  // The scheduler emails `email_recipients`, but no request could ever set the
+  // column (zod stripped it; there was no PATCH route) — every scheduled
+  // compliance report was generated and "dispatched" to nobody. Admin-only at
+  // the route (a recipient list is a mail-out of the tenant's attestation).
+  emailRecipients: z.array(z.string().email().max(254)).max(50).optional(),
 });
 
 const complianceGenerateSchema = z.object({
@@ -436,7 +443,7 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     if (!(isSuperAdmin && viewAllTenants)) {
       conditions.push(eq(logIngestionSources.tenantId, tenantId!));
     }
-    if (search) conditions.push(ilike(logIngestionSources.name, `%${search}%`));
+    if (search) conditions.push(ilike(logIngestionSources.name, `%${escapeLike(String(search))}%`));
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
     if (status) conditions.push(eq(logIngestionSources.status as any, status));
 
@@ -1500,8 +1507,8 @@ router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenan
     if (status && status !== 'all') conditions.push(eq(alerts.status, status as any));
     if (search) conditions.push(
       or(
-        ilike(alerts.title, `%${search}%`),
-        ilike(alerts.description, `%${search}%`)
+        ilike(alerts.title, `%${escapeLike(String(search))}%`),
+        ilike(alerts.description, `%${escapeLike(String(search))}%`)
       )
     );
 
@@ -2427,8 +2434,8 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       ? and(
           eq(correlationRules.tenantId, tenantId),
           or(
-            ilike(correlationRules.name, `%${search}%`),
-            ilike(correlationRules.description, `%${search}%`),
+            ilike(correlationRules.name, `%${escapeLike(String(search))}%`),
+            ilike(correlationRules.description, `%${escapeLike(String(search))}%`),
           ),
         )
       : eq(correlationRules.tenantId, tenantId);
@@ -2798,140 +2805,11 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
 router.post("/correlation-rules/:id/backtest", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = requestTenantId(req);
-    const ruleId = req.params.id;
-    const days = Math.min(Math.max(parseInt(String(req.body?.days ?? 7), 10) || 7, 1), 90);
-
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-
-    const [rule] = await db
-      .select()
-      .from(correlationRules)
-      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId)));
-
-    if (!rule) return res.status(404).json({ error: "Correlation rule not found" });
-
-    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-
-    // Fetch logs for the tenant in the time window
-    const logs = await db
-      .select({
-        id: securityLogs.id,
-        timestamp: securityLogs.timestamp,
-        source: securityLogs.source,
-        message: securityLogs.message,
-        level: securityLogs.level,
-        category: securityLogs.category,
-        sourceIp: securityLogs.sourceIp,
-        threatScore: securityLogs.threatScore,
-      })
-      .from(securityLogs)
-      .where(
-        and(
-          eq(securityLogs.tenantId, tenantId),
-          sql`${securityLogs.timestamp} >= ${since}`
-        )
-      )
-      .orderBy(desc(securityLogs.timestamp))
-      .limit(50000);
-
-    const totalEvents = logs.length;
-
-    // Apply conditions from correlation rule
-    const conditions = (rule.conditions ?? []) as any[];
-    const ruleLogic = (rule.ruleLogic ?? {}) as any;
-    const timeWindowMs = (rule.timeWindowMinutes ?? 5) * 60 * 1000;
-
-    let matchingLogs = [...logs];
-
-    for (const cond of conditions) {
-      const field = cond.field as string;
-      const op = cond.operator as string;
-      const val = String(cond.value ?? "").toLowerCase();
-      // Compile the regex once per condition instead of once per log row
-      // — for a 10k-log match the prior implementation did 10k RegExp
-      // constructions for the same constant pattern.
-      let condRegex: RegExp | null = null;
-      if (op === "regex") {
-        // Guard against ReDoS — this runs against every matching log row.
-        try { condRegex = isSafeRegex(val) ? new RegExp(val, "i") : null; } catch { condRegex = null; }
-      }
-      matchingLogs = matchingLogs.filter((l) => {
-        const raw = String((l as any)[field] ?? "").toLowerCase();
-        if (op === "equals") return raw === val;
-        if (op === "contains") return raw.includes(val);
-        if (op === "regex") return condRegex ? condRegex.test(raw) : false;
-        if (op === "startsWith") return raw.startsWith(val);
-        return true;
-      });
-    }
-
-    // Also apply ruleLogic pattern if present
-    if (ruleLogic?.pattern && isSafeRegex(ruleLogic.pattern)) {
-      try {
-        const re = new RegExp(ruleLogic.pattern, "i");
-        matchingLogs = matchingLogs.filter(
-          (l) => re.test(l.message || "") || re.test(l.source || "")
-        );
-      } catch {
-        // Invalid regex — skip
-      }
-    }
-
-    const matchingEvents = matchingLogs.length;
-    const thresholdCount = ruleLogic?.threshold ?? 1;
-
-    // Sliding window to count alert firings
-    let wouldHaveFired = 0;
-    if (matchingEvents > 0) {
-      const ascending = [...matchingLogs].reverse();
-      let windowStart = ascending[0].timestamp!.getTime();
-      let windowEnd = windowStart + timeWindowMs;
-      let countInWindow = 0;
-      for (const l of ascending) {
-        const t = l.timestamp!.getTime();
-        if (t > windowEnd) {
-          if (countInWindow >= thresholdCount) wouldHaveFired++;
-          windowStart = t;
-          windowEnd = t + timeWindowMs;
-          countInWindow = 1;
-        } else {
-          countInWindow++;
-        }
-      }
-      if (countInWindow >= thresholdCount) wouldHaveFired++;
-    }
-
-    const matchRate = totalEvents > 0 ? ((matchingEvents / totalEvents) * 100).toFixed(2) + "%" : "0%";
-
-    let recommendation: string;
-    if (matchingEvents === 0) {
-      recommendation = "No matches — rule will not fire. Verify conditions match your log format.";
-    } else if (wouldHaveFired > days * 20) {
-      recommendation = `Too noisy (${(wouldHaveFired / days).toFixed(0)} alerts/day) — tune threshold or tighten conditions.`;
-    } else if (wouldHaveFired > 0) {
-      recommendation = `Enable — would have generated ${wouldHaveFired} alert(s) over ${days} days (avg ${(wouldHaveFired / days).toFixed(1)}/day).`;
-    } else {
-      recommendation = `Tune — ${matchingEvents} log matches but threshold not reached. Lower threshold or broaden conditions.`;
-    }
-
-    const sampleMatches = matchingLogs.slice(0, 5).map((l) => ({
-      timestamp: l.timestamp,
-      source: l.source,
-      message: l.message,
-    }));
-
-    res.json({
-      ruleId,
-      ruleName: rule.name,
-      period: `${days} days`,
-      totalEvents,
-      matchingEvents,
-      matchRate,
-      wouldHaveFired,
-      avgMatchesPerDay: parseFloat((matchingEvents / days).toFixed(1)),
-      sampleMatches,
-      recommendation,
-    });
+    // Shared with /api/correlation-rules/:id/backtest (server/ruleBacktest.ts).
+    const result = await backtestCorrelationRule(tenantId, req.params.id, backtestDays(req.body?.days));
+    if (!result) return res.status(404).json({ error: "Correlation rule not found" });
+    res.json(result);
   } catch (error: any) {
     siemLog.error(`Error running correlation rule backtest: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Correlation rule backtest failed" });
@@ -3547,6 +3425,9 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
+    if (validation.data.emailRecipients?.length && effectiveRoleFor(req) !== "superadmin" && effectiveRoleFor(req) !== "admin") {
+      return res.status(403).json({ error: "Only an admin may set email recipients for a compliance report" });
+    }
     
     const [report] = await db.insert(complianceReports).values({
       sections: [],
@@ -3565,6 +3446,35 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
   } catch (error: any) {
     siemLog.error(`Error creating compliance report: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create report" });
+  }
+});
+
+// PATCH /api/siem/compliance-reports/:id — name/description/schedule/recipients.
+// Recipients are admin-only: the scheduler mails the tenant's attestation to them.
+const compliancePatchSchema = complianceReportSchema.partial();
+router.patch("/compliance-reports/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    const userId = (req.user as any)?.id;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const validation = compliancePatchSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+    }
+    const role = effectiveRoleFor(req);
+    if (validation.data.emailRecipients !== undefined && role !== "superadmin" && role !== "admin") {
+      return res.status(403).json({ error: "Only an admin may change the email recipients of a compliance report" });
+    }
+    const [updated] = await db.update(complianceReports)
+      .set({ ...validation.data, updatedAt: new Date() } as any)
+      .where(and(eq(complianceReports.id, req.params.id), eq(complianceReports.tenantId, tenantId)))
+      .returning();
+    if (!updated) return res.status(404).json({ error: "Report not found" });
+    auditLog(SecurityEvents.DATA_MODIFIED, { userId, action: 'compliance_report_updated', reportId: updated.id, changed: Object.keys(validation.data), tenantId });
+    res.json(updated);
+  } catch (error: any) {
+    siemLog.error(`Error updating compliance report: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to update report" });
   }
 });
 
@@ -3656,6 +3566,11 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
     const periodEnd = validation.data.periodEnd
       ? new Date(validation.data.periodEnd)
       : new Date();
+    // The schema only says "string": an unparseable period reached the run as
+    // Invalid Date and failed inside the generator instead of at the request.
+    if (isNaN(periodStart.getTime()) || isNaN(periodEnd.getTime()) || periodEnd <= periodStart) {
+      return res.status(400).json({ error: "periodStart/periodEnd must be valid dates with periodEnd after periodStart" });
+    }
 
     const run = await createComplianceRun(req.params.id, tenantId, userId, periodStart, periodEnd);
 
@@ -5417,7 +5332,11 @@ router.post("/ai-models/:id/test", isAuthenticated, requireAdmin, enforceTenantI
     // tenant's log_search assignment, so "test model X" reported whichever model
     // that assignment resolved to — a broken X tested green off a different row.
     const model = await storage.getAiModel(id);
-    if (!model || (model.tenantId != null && model.tenantId !== tenantId)) {
+    // A platform-global model (tenantId null) is readable by every tenant, but
+    // TESTING it spends the platform's shared credentials/quota — superadmin
+    // only, the same rule PATCH/DELETE on these rows already apply.
+    const isSuperAdmin = (req as any).isSuperAdmin === true;
+    if (!model || (model.tenantId == null ? !isSuperAdmin : model.tenantId !== tenantId)) {
       return res.status(404).json({ error: "Model not found" });
     }
     const testResult = await aiModelProvider.testModel(model);
@@ -6019,52 +5938,19 @@ router.post("/alerts/:id/feedback", isAuthenticated, requireAnalyst, enforceTena
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     const { isFalsePositive, reason } = req.body;
-
     if (typeof isFalsePositive !== "boolean") {
       return res.status(400).json({ error: "isFalsePositive (boolean) is required" });
     }
-
-    const newStatus = isFalsePositive ? "false_positive" : "resolved";
-
-    const [updated] = await db.update(alerts)
-      .set({
-        status: newStatus as any,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)))
-      .returning();
-
-    if (!updated) {
-      return res.status(404).json({ error: "Alert not found" });
-    }
-
-    // Update FP count on the correlation rule if linked
-    if (isFalsePositive && updated.correlationRuleId) {
-      await db.execute(sql`
-        UPDATE correlation_rules
-           SET false_positive_count = COALESCE(false_positive_count, 0) + 1
-         WHERE id = ${updated.correlationRuleId}
-           AND tenant_id = ${tenantId}
-      `);
-    }
-
-    // Insert an alert note recording the feedback
-    await db.execute(sql`
-      INSERT INTO alert_notes (id, alert_id, user_id, note_type, content, created_at)
-      VALUES (gen_random_uuid(), ${req.params.id}, ${userId ?? null},
-              'action',
-              ${`Marked as ${isFalsePositive ? "false positive" : "true positive"}${reason ? ": " + reason : ""}`},
-              NOW())
-    `);
-
-    auditLog(SecurityEvents.ALERT_UPDATED, { userId,
-      alertId: req.params.id,
-      isFalsePositive,
-      reason,
-      tenantId,
+    // Shared with /api/alerts/:id/feedback (server/alertFeedback.ts): status,
+    // metadata.feedback, the rule's FP counter and the alert note move together.
+    const r = await recordAlertFeedback({
+      tenantId, alertId: req.params.id, isFalsePositive,
+      reason: typeof reason === "string" ? reason : null,
+      userId, userEmail: (req.user as any)?.email ?? (req.user as any)?.claims?.email ?? null,
     });
-
-    res.json({ success: true, status: newStatus, isFalsePositive });
+    if (!r.found) return res.status(404).json({ error: "Alert not found" });
+    auditLog(SecurityEvents.ALERT_UPDATED, { userId, alertId: req.params.id, isFalsePositive, reason, tenantId });
+    res.json({ success: true, status: r.status, isFalsePositive });
   } catch (err: any) {
     siemLog.error(`Alert feedback error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to record feedback" });
@@ -6075,42 +5961,10 @@ router.post("/alerts/:id/feedback", isAuthenticated, requireAnalyst, enforceTena
 router.get("/correlation-rules/:id/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-
-    const [rule] = await db.select({
-      id: correlationRules.id,
-      name: correlationRules.name,
-      triggerCount: correlationRules.triggerCount,
-      falsePositiveCount: correlationRules.falsePositiveCount,
-      lastTriggered: correlationRules.lastTriggered,
-    }).from(correlationRules)
-      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
-      .limit(1);
-
-    if (!rule) return res.status(404).json({ error: "Rule not found" });
-
-    const tc = rule.triggerCount ?? 0;
-    const fp = rule.falsePositiveCount ?? 0;
-    const fpRate = tc > 0 ? fp / tc : 0;
-
-    // Alerts generated by this rule in last 24h
-    const since24h = new Date(Date.now() - 86_400_000);
-    const [dailyRow] = await db.select({ n: count() })
-      .from(alerts)
-      .where(and(
-        eq(alerts.tenantId, tenantId),
-        eq(alerts.correlationRuleId, req.params.id),
-        gte(alerts.createdAt, since24h),
-      ));
-
-    res.json({
-      ruleId: rule.id,
-      ruleName: rule.name,
-      truePositives: tc - fp,
-      falsePositives: fp,
-      fpRate: parseFloat(fpRate.toFixed(4)),
-      lastFired: rule.lastTriggered,
-      avgDailyAlerts: Number(dailyRow?.n ?? 0),
-    });
+    // Shared with /api/correlation-rules/:id/stats (server/alertFeedback.ts).
+    const stats = await correlationRuleStats(tenantId, req.params.id);
+    if (!stats) return res.status(404).json({ error: "Rule not found" });
+    res.json(stats);
   } catch (err: any) {
     siemLog.error(`Correlation rule stats error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch rule stats" });
@@ -6261,12 +6115,18 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
          AND status IN ('open', 'investigating', 'escalated')
     `).then((r: any) => r.rows ?? r);
 
-    // Detection rules enabled/disabled
+    // Correlation rules enabled/disabled — the rules the realtime pipeline
+    // actually evaluates. This counted `detection_rules`, a table nothing
+    // evaluates against logs (zeroTrustEngine and reportGenerator say so and
+    // were fixed); every tenant is seeded with six enabled rows there, so a
+    // brand-new tenant with zero correlation rules attested SOC2 CC7.2 / HIPAA
+    // 164.312(c)(1) / NIST DE.CM as PASS. evaluateComplianceRun in this same
+    // file already reads correlationRules.isEnabled; the two must agree.
     const drRows = await db.execute(sql`
-      SELECT is_enabled, COUNT(*) as n FROM detection_rules
+      SELECT is_enabled, COUNT(*) as n FROM correlation_rules
        WHERE tenant_id = ${effectiveTenant}
        GROUP BY is_enabled
-    `).then((r: any) => r.rows ?? []).catch(() => []);
+    `).then((r: any) => r.rows ?? []);
     let enabledRules = 0, disabledRules = 0;
     for (const row of drRows as any[]) {
       if (row.is_enabled) enabledRules += Number(row.n ?? 0);

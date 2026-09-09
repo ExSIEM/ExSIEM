@@ -107,7 +107,20 @@ class WebSocketManager {
       // is a statistical certainty. A no-op destroy guard makes it a non-event.
       socket.on("error", () => { try { socket.destroy(); } catch { /* already gone */ } });
 
-      const url = new URL(request.url || "", `http://${request.headers.host}`);
+      // The URL parse runs BEFORE authentication. `new URL()` throws on any
+      // Host header Node accepts but WHATWG rejects (`x:99999`, `a b`, `[::1`),
+      // and a throw here escapes the 'upgrade' emitter to uncaughtException —
+      // which exits the worker for anything that is not a socket reset. One
+      // raw unauthenticated request per worker kill. The base host is
+      // irrelevant to the pathname check, so parse against a fixed one.
+      let url: URL;
+      try {
+        url = new URL(request.url || "", "http://placeholder.invalid");
+      } catch {
+        socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+        socket.destroy();
+        return;
+      }
 
       if (url.pathname !== "/ws") {
         socket.write("HTTP/1.1 404 Not Found\r\n\r\n");

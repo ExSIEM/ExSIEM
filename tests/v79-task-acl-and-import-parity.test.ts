@@ -57,7 +57,9 @@ import { AI_TASK_TYPES, insertNetworkSegmentSchema } from "../shared/schema";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const T = "v79acl00-2222-3333-4444-555566660000";
 const U = "v79user0-0000-0000-0000-000000000001";
-const AI_PORT = 5099;
+// Assigned by startMock from the port the kernel actually handed out — a
+// hard-coded number cannot run beside another copy of this test.
+let AI_PORT = 0;
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -67,7 +69,7 @@ function ok(cond: boolean, label: string) {
 }
 
 /** A model endpoint that always answers, so "was a model invoked" is observable. */
-function startMockModel(): http.Server {
+async function startMockModel(): Promise<http.Server> {
   const srv = http.createServer((req, res) => {
     let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
       res.writeHead(200, { "content-type": "application/json" });
@@ -77,7 +79,8 @@ function startMockModel(): http.Server {
       }));
     });
   });
-  srv.listen(AI_PORT, "127.0.0.1");
+  await new Promise<void>((res) => srv.listen(0, "127.0.0.1", () => res()));
+  AI_PORT = (srv.address() as any).port;
   return srv;
 }
 
@@ -89,7 +92,7 @@ async function main() {
 
   console.log("\n══ v79 task-ACL and import-parity gate ══");
 
-  const mock = startMockModel();
+  const mock = await startMockModel();
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, 'v79acl', 'v79@test') ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO users (id, email, role, tenant_id) VALUES (${U}, ${"v79-" + Date.now() + "@test"}, 'analyst', ${T}) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`DELETE FROM ai_task_user_access WHERE user_id = ${U}`).catch(() => {});

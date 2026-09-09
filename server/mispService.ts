@@ -1,6 +1,6 @@
 import type { MispConfiguration } from "@shared/schema";
 import { createChildLogger } from "./logger";
-import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
+import { isPublicFetchUrlSafe, safeFetchJson, privateOutboundAllowed, isMetadataHost } from "./lib/ssrfGuard";
 const mispLog = createChildLogger("misp");
 
 // Feed-poisoning guard for ingested IOC values. A hostile/spoofed/compromised MISP
@@ -112,8 +112,12 @@ function isAllowedMispUrl(raw: string): boolean {
     /^fc[0-9a-f]{2}:/i,                   // IPv6 ULA fc00::/7
     /^fd[0-9a-f]{2}:/i,                   // IPv6 ULA fd00::/8
   ];
-  if (privateRanges.some(p => p.test(h))) return false;
   if (h === 'metadata.google.internal' || h === '169.254.169.254') return false;
+  // EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS is honoured by the fetch layer; an
+  // on-prem MISP at 10.x could never be configured because this lexical
+  // pre-check rejected it unconditionally. Metadata hosts stay refused.
+  if (privateOutboundAllowed()) return !isMetadataHost(h);
+  if (privateRanges.some(p => p.test(h))) return false;
   return true;
 }
 

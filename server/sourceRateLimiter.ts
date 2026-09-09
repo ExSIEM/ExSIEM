@@ -94,6 +94,15 @@ export function checkSourceRate(source: string, tenantId?: string): RateResult {
   // sweep every 5 s, and the loop below still enforces the hard bound. The per-event
   // path is now O(1) amortized with the same memory guarantee.
   if (sourceBuckets.size >= MAX_SOURCES && !sourceBuckets.has(key)) {
+    // Evict the oldest ALLOWED bucket: dropping a bucket in 'block'/'flood'
+    // re-created that source as 'allow' on its next event, so a forged-name
+    // flood could lift its own block. Bounded scan (at most 64 entries) so
+    // the hot path stays O(1) amortised.
+    let scanned = 0;
+    for (const [k, b] of sourceBuckets) {
+      if (sourceBuckets.size < MAX_SOURCES) break;
+      if (b.verdict === 'allow' || ++scanned > 64) sourceBuckets.delete(k);
+    }
     while (sourceBuckets.size >= MAX_SOURCES) {
       const oldest = sourceBuckets.keys().next().value;
       if (oldest === undefined) break;

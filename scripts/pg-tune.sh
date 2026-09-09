@@ -82,7 +82,11 @@ echo ""
 
 # Backup original config, keeping only the 5 most recent. One backup per run
 # date meant a config edited across months accumulated a dated copy for each.
-cp "$PG_CONF" "${PG_CONF}.bak.$(date +%Y%m%d)"
+# One backup per RUN (seconds), not per day: a second run the same day used to
+# overwrite the "original" with the already-tuned file, so the failure path
+# below restored a tuned config as if it were the pristine one.
+PG_BAK="${PG_CONF}.bak.$(date +%Y%m%d%H%M%S)"
+cp "$PG_CONF" "$PG_BAK"
 ls -1t "${PG_CONF}".bak.* 2>/dev/null | tail -n +6 | xargs -r rm -f 2>/dev/null || true
 
 # Remove the block a PREVIOUS run of this script appended, so re-tuning REPLACES
@@ -107,6 +111,25 @@ if [[ "${LEGACY_BLOCKS:-0}" -gt 0 ]]; then
 fi
 
 # Apply tuning via appending to conf (PostgreSQL uses last value)
+# shared_preload_libraries is ASSIGNED, not merged, by a config line — and the
+# installer's install_timescaledb step had already put `timescaledb` on the
+# active line. This block's `= 'pg_stat_statements'` (last value wins) then
+# silently knocked TimescaleDB out on every fresh standalone install: the
+# installer printed "TimescaleDB enabled" and the app booted without hypertables.
+# Merge into whatever is already preloaded instead.
+_existing_preload=$(
+  { grep -hE "^[[:space:]]*shared_preload_libraries[[:space:]]*=" "$PG_CONF" "$(dirname "$PG_CONF")"/conf.d/*.conf 2>/dev/null || true; } \
+    | tail -1 | sed -E "s/^[^=]*=[[:space:]]*'?([^'#]*)'?.*$/\1/" | tr -d '[:space:]'
+)
+PRELOAD_LIBS="pg_stat_statements"
+if [[ -n "$_existing_preload" ]]; then
+  IFS=',' read -ra _preload_arr <<< "$_existing_preload"
+  for _lib in "${_preload_arr[@]}"; do
+    [[ -n "$_lib" && "$_lib" != "pg_stat_statements" ]] && PRELOAD_LIBS="${_lib},${PRELOAD_LIBS}"
+  done
+fi
+echo "shared_preload_libraries will be: ${PRELOAD_LIBS}"
+
 cat >> "$PG_CONF" << PGCONF
 
 # >>> ExSIEM tuning (managed) >>>
@@ -117,8 +140,8 @@ cat >> "$PG_CONF" << PGCONF
 # ═══════════════════════════════════════════════════════════════
 
 # Store and compare timestamps in UTC. The app writes UTC instants into
-# `timestamp without time zone` columns; a server on local time makes every
-# `WHERE timestamp > NOW() - interval ...` off by the UTC offset, and makes
+# 'timestamp without time zone' columns; a server on local time makes every
+# "WHERE timestamp > NOW() - interval ..." off by the UTC offset, and makes
 # DB-side defaults disagree with app-inserted values. A SIEM correlating
 # hosts across zones needs one clock, and UTC is it.
 timezone = 'UTC'
@@ -175,7 +198,7 @@ max_parallel_maintenance_workers = $(($(nproc) / 4 > 0 ? $(nproc) / 4 : 1))
 # is not a trusted extension, so ExSIEM's non-superuser application role gets
 # "permission denied to create extension". This script runs as postgres, so it is
 # the only place the extension can actually be created on a normal deployment.
-shared_preload_libraries = 'pg_stat_statements'
+shared_preload_libraries = '${PRELOAD_LIBS}'
 pg_stat_statements.max = 10000
 pg_stat_statements.track = top
 
@@ -266,7 +289,7 @@ if sudo -u postgres psql -c "SELECT 1;" >/dev/null 2>&1; then
   fi
 else
   echo "❌ PostgreSQL failed to start — restoring backup"
-  cp "${PG_CONF}.bak.$(date +%Y%m%d)" "$PG_CONF"
+  cp "$PG_BAK" "$PG_CONF"
   _pg_restart
   echo "Restored original config"
   exit 1

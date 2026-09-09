@@ -132,7 +132,20 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // being blocked raised one, under a title asserting a breadth nobody had
       // checked. The evidence-overlap audit scored the pair 1.00; the threshold rules
       // are excluded from the multiplicity bench, so nothing else would have.
-      { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(\\bdeny|\\bblock|\\bdrop)|disposition\\s*=\\s*block|\\b(denied|blocked|rejected)\\b)" },
+      //
+      // THE VERBS WERE ONLY RECOGNISED IN SOME VENDORS' SPELLINGS. `action=deny`
+      // and `blocked` were here; pfsense's `filter block in on igb0` and a bare
+      // iptables `DENY` prefix were not, so neither reached this rule — they
+      // reached `RDP Brute Force - Repeated Failed Logons` instead, whose own
+      // block/deny lane then reported blocked packets as failed logons.
+      // Widening this had to come FIRST: removing that lane without it would
+      // have dropped the traffic entirely rather than moving it. The past-tense
+      // forms stay and the bare action verbs join them, which is how pfsense,
+      // iptables and ipfw all write it; the port/proto condition below is what
+      // stops a bare verb matching ordinary prose. The same edit is applied to
+      // the port-scan rule beside this one, which shares these conditions
+      // verbatim and differs only in what it aggregates.
+      { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(\\bdeny|\\bblock|\\bdrop)|disposition\\s*=\\s*block|filter\\s+block\\b|\\bblock\\s+(in|out)\\b|\\b(denied|blocked|rejected|deny|drop|reject)\\b)" },
       { field: "message", operator: "regex", value: "(?i)(dpt=|dport=|dst_?port|destination\\s*port|proto=tcp|proto=udp|\\btcp\\b|\\budp\\b)" },
     ],
     ruleLogic: { threshold: 15, groupBy: "sourceIp" },
@@ -151,7 +164,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // Same discipline: the DISTINCT-port count is what makes this a scan, so
       // the condition must still require a deny verdict — not merely the
       // presence of a destination-port field.
-      { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(\\bdeny|\\bblock|\\bdrop)|disposition\\s*=\\s*block|\\b(denied|blocked|rejected)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(\\bdeny|\\bblock|\\bdrop)|disposition\\s*=\\s*block|filter\\s+block\\b|\\bblock\\s+(in|out)\\b|\\b(denied|blocked|rejected|deny|drop|reject)\\b)" },
       { field: "message", operator: "regex", value: "(?i)(dpt=|dport=|dst_?port|destination\\s*port|proto=tcp|proto=udp|\\btcp\\b|\\budp\\b)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "port" },
@@ -238,9 +251,23 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // rdp.*brute.*force.*attack. The lane it did NOT have is the retired
       // rule's: a firewall counting blocked connections to 3389, which is the
       // same attack seen from the network instead of the host. DPT=3389 and the
-      // BLOCK/DROP/DENY verbs are carried across so that lane survives the
+      // BLOCK/DROP/DENY verbs were carried across so that lane survived the
       // merge.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4625\\b|failed to log on|logon failure|authentication failure|invalid credential|\\bBLOCK\\b|\\bDROP\\b|\\bDENY\\b|\\brejected\\b)" },
+      //
+      // THAT LANE IS NOW GONE, because a blocked packet is not a failed logon
+      // and this rule says it is. `filter block in on igb0 … to 10.0.4.12:3389`
+      // raised "RDP Brute Force - Repeated Failed Logons" — an alert telling the
+      // analyst to go and look at account lockouts for a connection that never
+      // reached authentication at all. Every internet-facing firewall logs this
+      // continuously: 3389 is scanned around the clock, and at threshold 8 per
+      // source a single scanner tripped it.
+      //
+      // The traffic is not lost, it is moved to the rules that mean it:
+      // `Firewall Deny Burst From One Source` and `Port Scan - Single Source
+      // Hitting Many Destination Ports`, both widened in this same release to
+      // recognise pfsense and bare-iptables spellings, which is the only reason
+      // they were not already catching it. Checked by replay before and after.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4625\\b|failed to log on|logon failure|authentication failure|invalid credential)" },
       { field: "message", operator: "regex", value: "(?i)(logon\\s*type:?\\s*(10|7)\\b|\\brdp\\b|remote.?desktop|termservice|terminal.?serv|:3389\\b|port\\s*3389|DPT=3389\\b|dport=3389\\b)" },
     ],
     ruleLogic: { threshold: 8, groupBy: "sourceIp" },

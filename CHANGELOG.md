@@ -3,6 +3,686 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1269.0] - 2026-09-09
+
+### Fixed — parsers: a column trusted by index, and indicators suppressed
+
+Four findings, all from one question: when a parser holds the right value, does
+it survive into the column that is read?
+
+- **PAN-OS column 31 was trusted by index.** The parser's own note says these late
+  columns are validated "rather than trusted by index alone… the field is omitted
+  instead of being labelled as something it is not" — `severity` is checked
+  against PAN-OS's five words, `threatid` against being a bare number, and `misc`
+  not at all. Column 31 is `misc` on THREAT/WILDFIRE and a byte count on TRAFFIC,
+  so a TRAFFIC record put `8452` into `fields.requestUrl` and `uri=8452` into the
+  message. Nine corpus records carried a non-URL there.
+- **A WILDFIRE file name is not a requested URL.** The same column holds the
+  submitted file on a WildFire verdict; `invoice.exe` now goes to `fileName`.
+- **SharePoint published the site, not the document.** On `AnonymousLinkCreated`
+  the only URL indicator came from the sweep over `message`, which carries `site=`
+  and the bare file name — so the column got `…/sites/finance` instead of
+  `…/sites/finance/Shared Documents/Q3-Forecast.xlsx`. The sweep could not have
+  found the document anyway: SharePoint and OneDrive paths contain spaces and the
+  URL matcher stops at whitespace. The parser already held `ObjectId` and now
+  publishes it, with spaces encoded.
+- **A parser publishing one indicator suppressed the whole sweep.** The post-parse
+  step read `if (result.iocs == null)`. Six vulnerability scanners (trivy, grype,
+  anchore, mend, jfrog-xray, container-scan) publish the package hash and thereby
+  dropped the CVE; proofpoint-tap-json published the threat URL and dropped both
+  the sender and the recipient. They are merged now — with one guard: a message
+  can be truncated mid-URL, and sweeping the cut text yields `url:http://203.0`,
+  so anything the sweep finds that is a strict prefix of an indicator already
+  present is a fragment, not a second observable.
+
+Each fix was reverted individually and shown to fail. A full IOC dump over all
+3198 corpus records shows exactly nine rows changed, every one an addition of the
+right kind; a full routing dump shows zero.
+
+Investigated and left alone, with the evidence: `fields.requestUrl` is filled from
+any `url`/`uri` key, so seven scanner parsers file a *reference* there (mend.io's
+advisory page, a CWE definition, a CIS benchmark). The malicious URLs in the same
+position sit under the same key name, so key alone cannot separate them — and a
+rule requiring the record to be HTTP-request shaped was measured and discarded
+because it would have stripped `requestUrl` from Suricata, Zeek, Imperva and
+Corelight records carrying real request paths.
+
+## [2.1268.0] - 2026-09-09
+
+### The login method, a field order, and a title that named the wrong runtime
+
+**A hardened host does not use a password, and that is all this rule read.**
+Every branch of `Root Login Detected` — critical, and about exactly one thing —
+required the literal word `password`. sshd's format is
+`Accepted <method> for <user>`, and a host running `PermitRootLogin
+prohibit-password` with password auth disabled emits
+`Accepted publickey for root from 45.9.148.99 port 51022 ssh2`. That matched
+nothing. The one configuration the rule detected is the one most estates have
+already turned off. The method is now read as a token rather than enumerated, so
+publickey, keyboard-interactive/pam, gssapi-with-mic and hostbased all land the
+same way, and a trailing word boundary keeps `root` from matching `rootadm`.
+
+**A Kubernetes audit record puts the identity last.** The event serialises
+verb → objectRef → user, so a real line reads
+`{"verb":"create","objectRef":{"resource":"pods","namespace":"kube-system"},
+"user":{"username":"system:anonymous"}}`. Both `system:anonymous` branches of
+`Kubernetes API Server Anonymous Access` required the identity to come FIRST, so
+an unauthenticated pod creation in kube-system matched nothing — in a critical
+rule, for the most serious thing that endpoint can report. The reverse direction
+was added rather than the gaps widened, because widening alone would let the two
+halves come from different records in a batched line. This is the same ordering
+assumption the supply-chain rule already records: a serialiser's field order is
+not a fact about the attack. The `/healthz` exclusion is preserved — an
+unauthenticated health probe is what that endpoint is for.
+
+**A title that named the wrong runtime.** `Kubernetes Privileged Container
+Deployment` deliberately absorbed the Docker forms when it took over three
+retired rules — `docker run --privileged` is one of its branches — so
+`dockerd: container create image=alpine:latest privileged=true` fires it on a
+host that may have no Kubernetes at all, and the analyst was told a Kubernetes
+container had been deployed. Only the alert title changed: the rule NAME is a
+stable identifier that three retirement mappings and a gate point at, and
+renaming it would buy an analyst nothing they can see. No playbook binds the
+title — checked before changing it.
+
+Verification ledger: PROVEN **708** and UNTESTED **616** both held while two
+rules changed shape. Detection efficacy **1,237/1,237**. False-positive rate
+**0.00%**. Alert multiplicity **1.40** across **1,128** detected scenarios. Gate
+874 pins all three fixes, including the 500-character cap on each pattern it
+reads. Reintroducing the root-login defect one branch at a time did NOT turn the
+gate red — the rule had two branches carrying the fix — so the mutation was
+redone by restoring the original pattern verbatim, which did.
+
+## [2.1267.0] - 2026-09-09
+
+### Fixed — parsers: one JSON field that cost a record its vendor
+
+`{"toString": null}` is ordinary, valid JSON. `JSON.parse` hands it back as an own
+data property that shadows `Object.prototype.toString`, so any coercion of that
+object throws — and parsers coerce constantly (`String(obj.timestamp)`, template
+literals, `.toLowerCase()`). 724 of the 848 object-taking parsers throw on it.
+
+Nothing crashes; what is lost is the record's **identity**. Everything after the
+dispatcher's `JSON.parse` runs inside one `try`, so the throw aborts the whole
+JSON chain and the record lands in generic `json`, which does not populate the
+columns detection rules read.
+
+Poisoning one field of each JSON corpus record in turn, **2698 probes** ended with
+the record no longer routing to its own parser *because the parser threw*, against
+436 where the guard simply declined. The throw does not need the poisoned key to
+be the parser's identity: a Suricata alert lost `suricata` on its `dest_port`,
+CloudTrail lost `cloudtrail` on `eventTime`, Okta lost `okta` on `published`. So
+anyone able to influence one field of a logged JSON payload — a webhook body, an
+API record, a SaaS audit entry with a user-named custom field — could make their
+own event arrive with no vendor.
+
+The fix restores coercion at the dispatcher's parse using `Symbol.toPrimitive`,
+which outranks `toString`/`valueOf`, cannot be expressed in JSON so it can never
+collide with a logged key, and is non-enumerable — the logged values stay
+readable, `Object.keys` is unchanged, and the object still round-trips through
+`JSON.stringify`. Only records carrying one of those keys pay anything.
+
+After: throw-caused identity loss **2698 → 94**, with legitimate guard declines
+unchanged (436 → 435). A full routing dump over all 3198 clean corpus records
+shows **zero** rows changed — the fix is inert on well-formed input.
+
+The same restoration was applied to the shared JSON memo and then **removed**: 1121
+line-taking parsers use it and not one throws on such a record, so reverting it
+left the gate green. Code that cannot be shown to matter was not shipped; the memo
+carries a note explaining why.
+
+Clean negatives recorded so they are not re-run blind: no shared `/g` regex
+carries `lastIndex` between calls (an initial sweep reported 15, every one a
+same-named but anchored regex in another file), and no parser throws on degenerate
+line input — empty, truncated JSON, 70k characters, a lone surrogate, format
+specifiers.
+
+## [2.1266.0] - 2026-09-09
+
+### A generic event id, two ubiquitous words, and a rule waiting for a word nothing writes
+
+**4657 is not about Run keys.** It is Windows' generic "a registry value was
+modified" — every value, every key — and it was the first alternative of
+`Windows Registry Run Key Persistence`, standing on its own. So a Defender policy
+write raised "Windows Run Key Modified" at high severity, and on any estate with
+registry auditing enabled so did every other audited write. The rest of that
+pattern is built on the principle its own header states — the location is the
+whole claim — and this branch was the one place it was missing. Fixed by folding
+4657's wording (`value was modified`) into the write-verb group that is already
+paired with the Run path: shorter than pinning the event id to the path, and a
+genuine 4657 on a Run key still fires.
+
+**`SOFTWARE` and `Backdoor` are both everywhere.** `Signed Software Update with
+Malicious Payload` paired them across sixty characters, and `SOFTWARE` is a
+registry hive and a path segment in half of Windows while `Backdoor:` prefixes a
+large share of every AV vendor's threat names. So
+`Defender scanned C:\Program Files\Common Files\SOFTWARE\updater.exe and found
+Backdoor:Win32/Emotet` — an ordinary endpoint detection — was reported as a
+signed update delivering a supply-chain payload, at critical. The trigger now
+names the artefact rather than the industry: `signed <package|update|install>`,
+or `software`/`firmware`/`driver` immediately followed by `update`. A backslash is
+not in the separator class, so a `…\SOFTWARE\updater.exe` path no longer reads as
+"software update".
+
+That fix ran the pattern to 501 characters on the first attempt — one over the
+cap, which does not degrade a rule but **disables** it, and the genuine
+supply-chain line stopped matching. Three verb lists lost their least
+load-bearing alternative to pay for it.
+
+**DCShadow was waiting for a word Active Directory never writes.** Four of the six
+branches of `Rogue Domain Controller Detected` required "unauthorised", "not
+approved" or "unapproved" — the conclusion the rule exists to reach. It now reads
+the registration itself: 4662 granting `DS-Install-Replica`, an `nTDSDSA` object
+appearing under Sites, `IDL_DRSAddEntry`, and the SPNs a machine account must gain
+to be treated as a domain controller (`GC/` and the DRS interface GUID). A planned
+DC promotion will also raise this, and that is intended rather than overlooked —
+recorded in the rule so the next reader does not "fix" it back.
+
+**A recurring mistake in the benign corpus, named so it stops.** For the third
+release running, a decoy written to demonstrate a misattribution had to be
+withdrawn because the line was not benign at all — this time a Defender-disabling
+registry write and an AV backdoor detection, both of which *should* alert, just
+not as the rule under investigation. The corpus answers one question: should ANY
+rule fire? Which rule fires is a different question and belongs in the gate. That
+distinction is now written at the head of the section, alongside the two earlier
+cases (a blocked 3389 probe, a CreateRemoteThread into services.exe).
+
+Verification ledger: PROVEN **708** and UNTESTED **616** both held while three
+rules changed shape. Detection efficacy **1,233/1,233**. False-positive rate
+**0.00%**. Alert multiplicity **1.40** across **1,124** detected scenarios. Gate
+873 pins all three fixes, including the 500-character cap on each pattern it
+reads, and every one was shown to fail by reintroducing the defect.
+
+## [2.1265.0] - 2026-09-09
+
+### Two misattributions: an alert naming the wrong thing is worse than no alert
+
+Both defects here fired at CRITICAL or HIGH under a name that did not describe
+the event. That is worse than silence, because the analyst acts on the name.
+
+**One line, two paths.** A Sysmon ProcessAccess or CreateRemoteThread record
+names a SourceImage and a TargetImage. `Process Masquerading as System Process`
+allowed `[^\n]{0,60}` between the suspicious directory and the system-process
+name, so the two halves could come from different paths — a loader in
+`\AppData\Local\Temp\` touching the real `C:\Windows\System32\lsass.exe` was
+reported as a file masquerading as a system process, describing a file that does
+not exist. An EDR agent under `\ProgramData\` did the same against
+`services.exe`. The gap now forbids whitespace, which is what always separates
+two paths on one line and never appears inside one; nesting still works, so
+`\Public\Downloads\sub\svchost.exe` is still caught. This is the third variant of
+this bug in the same rule — the header already records `lsass.exe.*Temp` matching
+a procdump output path, and a first branch with no path test at all.
+
+**A blocked packet never authenticated.** `RDP Brute Force - Repeated Failed
+Logons` treated `BLOCK`, `DROP`, `DENY` and `rejected` as failed logons. The lane
+was deliberate — carried over from a retired rule so that "a firewall counting
+blocked connections to 3389" survived a merge — but the rule's name and
+description promise Windows 4625 at logon type 10, and 3389 is scanned around the
+clock, so at threshold 8 per source a single scanner tripped it on any
+internet-facing firewall.
+
+Removing it required fixing something else first. `Firewall Deny Burst From One
+Source` and `Port Scan - Single Source Hitting Many Destination Ports` — which
+share their conditions verbatim and differ only in what they aggregate —
+recognised `action=deny` and `blocked`, but not pfsense's `filter block in on
+igb0` or a bare iptables `DENY`. That is *why* the traffic had been reaching the
+RDP rule and nothing else, and deleting the lane without widening these would
+have dropped it rather than moved it. Verified by replay before and after: the
+blocked probe now reaches both firewall rules in all three vendors' spellings,
+and a genuine 4625 still reaches the RDP rule.
+
+**A benign-corpus entry was withdrawn as wrong.** A blocked probe to 3389 was
+briefly filed as clean traffic, which put the same line on both sides of the
+question: it is reconnaissance, and the port-scan rules counting it is their job.
+It ships as a T1046 attack scenario instead. A second decoy asserted that a
+CreateRemoteThread into `services.exe` was benign; it is not, and
+`Fileless Malware - Process Injection` was right to fire on it. Replaced with a
+query-limited ProcessAccess, which is what an inventory agent actually does.
+
+**Pre-existing bench intermittency documented, not fixed.**
+`bench-threshold-false-positives` occasionally reports one alert where a re-run
+reports none; the alert is always `Database Bulk Data Export` on the nightly
+pg_dump template, which the summary otherwise classifies as POLICY and excludes.
+It was reproduced on the released 2.1263.0 tree with every rule edit stashed, so
+it predates this batch. Root cause not diagnosed — recorded in the tool's header
+with the trigger and the evidence rather than left for the next session to
+rediscover.
+
+Verification ledger: PROVEN **708** and UNTESTED **616** both held while two rules
+changed shape. Detection efficacy **1,228/1,228**. False-positive rate **0.00%**.
+Alert multiplicity **1.41** across **1,119** detected scenarios. Gate 872 pins
+both fixes and the widening that made the second one possible; all three were
+shown to fail by reintroducing the defect.
+
+## [2.1264.0] - 2026-09-09
+
+### Fixed — parsers: identity guards that named no identity
+
+Six guards that tested a shape many sources share, so only dispatch order stood
+between them and another vendor's record. Found by calling every exported parser
+directly over the corpus and asking which accept a line a different vendor wins.
+
+- **A guard matched the month, and this one reaches.** `parseSymantecSEP` gated on
+  `SEP\b` case-insensitively, so `Sep` satisfied it. The same defect was closed in
+  `parseSymantecEP` last release, where a dispatch pre-filter contained it; this
+  parser has none above it. 75 of the 302 corpus records naming another month are
+  claimed here once re-dated to September — taken from Proofpoint TAP, CyberArk
+  PAS, Cisco ASA, ESET, Cofense, HarfangLab, Windows Defender, strongSwan and
+  Snare — and because the message is built from this parser's template, each then
+  asserts a risk verdict no device wrote.
+- **`parseAuthLog`'s guard was the RFC-3164 shape and nothing else** — every BSD
+  syslog line. It accepts 157 records belonging to other vendors across 93
+  program tags (kernel, postfix/smtpd, slapd, RT_FLOW, named, filterlog, haproxy,
+  dhcpd), against the 15 it legitimately wins. auth.log's identity is the set of
+  daemons that write to it, and `AUTH_PROGRAM_RE` — declared five lines above the
+  function for this exact question — was never consulted.
+- **Three JSON parsers used a generic key as their identity**: `threat_type`
+  (IntSights), a bare `uid` (Corelight — Teleport audit events carry one) and
+  `threat_id` (IriusRisk). Each claimed other vendors' records and won none of
+  its own.
+- **The un-vendored syslog fallback could not raise a level.** `syslog3164-bsd`
+  hardcoded `info`, so `operation failed: disk error` arrived below the alerting
+  floor while the Go firehose graded the same line `error` from its own
+  `inferLevel`. The Node side now carries that vocabulary verbatim, pinned by a
+  new lockstep assertion.
+
+Each fix was reverted individually and shown to fail. Two of the new
+BSD-syslog assertions failed on an unreverted tree — that is how the September
+defect was found.
+
+Two source-shape sweeps in this round produced false positives and were corrected
+before anything was changed; re-run with correct function boundaries, the
+`&&`/`||` operator checked and behavioural confirmation required, the sweep
+returns exactly the three JSON parsers above. Direction was checked and is clean:
+1495 corpus records carry a labelled source and destination and no parser inverts
+them; 75 carry labelled ports and none puts the wrong one in `port`.
+
+## [2.1263.0] - 2026-09-09
+
+### Three token collisions, and four events nothing was reading
+
+Every fix here came from replaying a real record through the live pipeline and
+looking at which rule fired — including the ones that fired on the wrong thing.
+
+**`arn:aws:iam::NNN:root` is not an actor.** It is also how an entire account is
+named as a trust-policy principal, which is the ordinary way cross-account access
+is granted. `UpdateAssumeRolePolicy by devops` and `CreateRole by terraform` both
+raised **"AWS Root Account Used — CIS 1.1 Violation"** at critical, on every IaC
+run that touched a cross-account role. The parsed message does not even contain
+the word root — the match came through the raw line, which a positive `message`
+test is widened to. Now scoped to the actor position in both renderings: the
+parser puts the caller after `by `, and raw CloudTrail states the type outright.
+
+**`assumeRolePolicyDocument` is a parameter name, not the AssumeRole action.**
+`CreateRole` carries it, and a CI runner is itself an assumed role — so it
+satisfied the other half of both role-chaining rules on every role it created. A
+Terraform apply making three roles raised a **critical** "IAM Role Chaining
+Privilege Escalation". A trailing `\b` is the whole fix: `assumeRolePolicyDocument`
+has a word character after `assumeRole`, while `"eventName":"AssumeRole"` and
+`sts:AssumeRole` are followed by punctuation. Found because a benign decoy written
+for the root-ARN fix turned up in the threshold-rules-counting-benign-traffic list
+— the only place in the suite that names them.
+
+**Okta uses one `<object>.lifecycle.deactivate` shape for everything.** Reading it
+without saying which object meant that deactivating a sign-on POLICY, a GROUP or
+an APP all raised "Okta User Account Deactivated" — worse than no alert, because
+the analyst goes looking for a disabled person. Scoped to `user.`, and the MFA
+policy case moved to `MFA Requirement Removed from a User Account`, which is the
+rule that means it.
+
+**Four events nothing in the library read at all**, each confirmed MISS by replay
+before the change:
+
+- **App-only Graph permission grants.** `Service Principal / App Registration
+  Abuse` was six prose branches, three of which required the log to contain
+  "unauthorised" or "anomaly" — a conclusion, not something Entra writes. It now
+  reads the audit operations, including `Add app role assignment to service
+  principal` carrying a tenant-wide permission: how a tenant is backdoored with
+  no user ever consenting to anything.
+- **Okta admin impersonation** (`user.session.impersonation.initiate`) — a
+  support feature that is also a complete authentication bypass for anyone who
+  reaches an admin account. The `.end` spelling is deliberately excluded.
+- **AWS console password set on an existing identity** (`CreateLoginProfile`) —
+  turning a machine identity into a browser login that survives key rotation.
+- **Okta MFA sign-on policy deactivated** tenant-wide.
+
+A speculative `(KeyCredential|PasswordCredential)` branch was written and then
+removed: `KeyCredential` is an Entra app certificate, but `msDS-KeyCredentialLink`
+is the Active Directory attribute Windows Hello writes on every enrolment. It
+fired on the Windows Hello decoy at 100/100, and that token already belongs to
+`Shadow Credentials Added to Account`, which is the rule that means it.
+
+Verification ledger: PROVEN 705 → **708**, UNTESTED 617 → **616**, threshold rules
+counting benign traffic back to **14** after briefly reaching 16. Detection
+efficacy **1,223/1,223**. False-positive rate **0.00%**. Alert multiplicity
+**1.41** across **1,116** detected scenarios. Gate 871 pins all seven fixes and
+each was shown to fail by reintroducing its defect — one of which exposed a defect
+in the gate itself: its helper took a rule's FIRST condition value, which for
+`AWS STS Assume Role Chaining` is a `contains` on "amazonaws.com", so every
+assertion under it had been testing the wrong string.
+
+## [2.1262.0] - 2026-09-09
+
+### Fixed — parsers: things in the indicator column that are not indicators
+
+`iocs` is a persisted column read by ExQL search, the attack-chain predictor and
+threat-intel matching. An entry that is not an observable is worse than a missing
+one: it looks like a lead, it is shareable, and it can never match. Eight corpus
+records change and no real indicator is lost.
+
+- **Schema and namespace URIs.** `http://schemas.microsoft.com/win/2004/08/events/event`
+  is on every Windows EVTX XML record and the xmlsoap claim URIs on every SAML
+  assertion — 13 of the corpus's 117 URLs — so this attached one meaningless
+  indicator to every Windows event and every federated logon. The scheduled-task
+  reader already declined to sweep its blob for exactly this reason; that
+  judgement now lives at the shared extractor.
+- **Loopback and RFC1918 URLs.** An nginx upstream at `127.0.0.1:8080` and a Loki
+  line's `10.4.2.19:8080` describe this estate's own plumbing; neither can be
+  matched against a feed or shared.
+- **Punctuation swept up with the URL.** The matcher stops at whitespace, so a URL
+  written inside prose kept its closing character — `https://snyk.io)` is not a
+  URL anyone can fetch. A `)` is trimmed only when the URL contains no `(`, so a
+  genuinely parenthesised path survives.
+- **Kerberos principals filed as email addresses.** The email matcher takes
+  `user@REALM` as readily as an address, and `.local` (mDNS) and `.internal`
+  (private use) cannot be delivered to, so `jdoe@corp.local` and a PAM session's
+  `root@db01.internal` were published as threat indicators. The RFC 2606
+  documentation names are deliberately **not** filtered: the corpus uses them as
+  stand-ins for real domains, so covering them would measure the fixtures rather
+  than the product.
+- **Proofpoint TAP published its own console link as the threat URL.** `threatUrl`
+  is a TAP Dashboard deep link on the documented `threatsInfoMap[]` shape (where
+  the observable is `threat`) and the malicious link itself on the flatter
+  per-message shape. Reading the field name gets one of the two wrong either way,
+  so the host decides — a `threatUrl` on Proofpoint's own domain is a console
+  link, and publishing it put `proofpoint.com` into the column that is matched
+  against threat intel.
+
+Each fix was reverted individually and shown to fail. The Proofpoint gate did not
+go red on its first attempt — a hand-built object routed through the dispatcher
+reaches the *other* Proofpoint parser, so the assertion passed without running the
+changed code; it is now asserted against `parseProofpointTAPJson` directly.
+
+Recorded and not changed: 207 of the corpus's 328 indicators are email addresses,
+most of them the authenticated user's own UPN — the actor, which already has a
+column. Deciding that is not an indicator would change 200+ rows across 103
+parsers, a larger judgement than the present evidence supports.
+
+## [2.1261.0] - 2026-09-09
+
+### Entra and Azure Monitor, read from the audit log instead of the attacker's shell
+
+Every fix below was found the same way: replay a real Azure record through the
+live pipeline and see what fires. Six replayed as MISS.
+
+**`Federated Identity Provider Hijacking` only worked against attackers who chose
+PowerShell.** It is T1484.002 at critical — add your own federation trust to a
+tenant and you can mint a token for any user in it — and every branch named a
+cmdlet (`Set-MsolDomainFederationSettings`, `AADInternals`). Installed from the
+Entra portal or the Graph API, the only trace is the tenant's audit log:
+`Update domain` (or `Set domain authentication`) with AuthenticationType moving
+Managed → Federated. That matched nothing.
+
+The direction has to be *enforced*, not asserted. A first attempt matched
+`"oldValue":"Federated","newValue":"Managed"` too — the remediation — and the
+false-positive bench caught it firing critical on the fix at 100/100. Both
+renderings are now handled, because a positive `message` test is widened to the
+raw line as well as the parsed message: the parsed message flattens to the new
+value alone, the raw record carries both. `ConvertTo-MgDomainManaged` was dropped
+from the cmdlet list for the same reason.
+
+**`\bipAddress` never matched Azure**, which spells it `callerIpAddress` — there
+is no word boundary between the `r` and the `I`. That made the location half of
+`Azure MFA Registration from Suspicious Location` unsatisfiable on real records
+on both ingest paths, so a critical rule was unreachable. Fixed by naming the
+field as vendors spell it, not by deleting the location requirement: every new
+joiner enrols a method, and the location is what makes this worth waking someone.
+
+**`Admin deleted security info` matched no rule at all.** That is the step that
+makes an account takeover stick — quieter than disabling MFA policy-wide, and it
+survives a password reset. `MFA Requirement Removed from a User Account` carried
+only the rarer `Disable Strong Authentication` spelling.
+
+**Azure's log store could be destroyed silently.** `Azure Audit Log Cleared` had
+shipped disabled for years on `contains "Delete ActivityLog"`, an operation Azure
+does not emit. The recorded reason — Activity Logs are immutable — was true, and
+the conclusion drawn from it was wrong: what an attacker destroys is where the
+logs were *exported*. Deleting the Log Analytics workspace takes the history with
+it, `purge/action` erases rows, and deleting the data collection rule stops
+collection at the source. All three missed everywhere in the library. Re-enabled
+on a real condition, and deliberately with no `source` gate — on the pushed ingest
+path `source` falls back to the log source's *configured name*, so
+`source contains "azure"` is a bet on what the customer typed.
+
+**Five disabled Azure rules retired.** Four were duplicates of a live rule that
+already fires on the same record, checked by replay rather than by reading — and
+one of the recorded reasons was simply false: `Azure AD Global Admin Added` was
+disabled because "the role name lives in properties.targetResources", but the
+parser flattens it into the message and the rule would have worked. Two more were
+disabled for reasons that ignored the message/raw widening. The fifth,
+`Azure AD Password Reset for Admin`, has no survivor: "for Admin" is not decidable
+from a record that carries only a UPN, and unscoped it would be helpdesk noise at
+critical severity.
+
+**`tools/rule-firing-probe.ts` corrected.** Shipped last release claiming to model
+both ingest paths, it routed anything starting with `{` to `normalizeLog` *alone*,
+skipping `parseLogLine`'s JSON parsers — which is where a vendor record gets its
+`source`, `category` and flattened `message`. Azure records came back blank and
+every azure-scoped rule read as unable to fire: the same false-dead conclusion the
+tool exists to prevent. Both paths are now evaluated for JSON and the union
+reported, tagged `[parsed]` / `[pushed]`, with the pushed model mirroring
+`productionSiem` field by field.
+
+Verification ledger: PROVEN 704 → **705**, UNTESTED **617** unchanged, rules
+1,338 (−5 retired, +1 re-enabled). Detection efficacy **1,218/1,218**.
+False-positive rate **0.00%**. Alert multiplicity **1.41** across **1,111**
+detected scenarios. Gate 870 pins all six fixes and every one was shown to fail by
+reintroducing the defect — including one mutation that exposed a defect in the
+gate itself: it sliced the rule block only as far as `ruleLogic`, so re-disabling
+the rule left its enabled-check untouched and passing.
+
+## [2.1260.0] - 2026-09-09
+
+### Fixed — parsers: the vendor said how bad it was
+
+Four things that answered "how severe is this" with something other than what
+the record said, plus one guard that matched a month.
+
+- **The severity pass-list missed three vendors' top band.** `severe` is the
+  highest threat severity Microsoft Defender assigns (Low/Moderate/High/Severe)
+  and Symantec Endpoint Protection's worst; `disaster` is Zabbix's top trigger
+  severity; `blocker` is SonarQube's. All three defaulted to `info`. That they
+  belong at `error` is the answer four shipped parsers had already reached alone,
+  each having had to special-case the word because the shared function did not
+  know it — and the gap was visible as a contradiction inside the tree:
+  `sonarqube-json` graded a BLOCKER SQL-injection finding `error` while
+  `parseSonarQubeB316Syslog` graded the same finding `info`, purely by transport.
+- **The second band of three non-CEF scales was missing too.** `major` (ITU-T
+  X.733, the alarm severity of essentially every network, OT and NMS platform),
+  `important` (Microsoft/Red Hat security ratings) and `average` (Zabbix) all sat
+  at `info` — below `warning`, which all three scales rank beneath them. `minor`
+  is deliberately left at `info` and pinned as a decision: X.733 has five bands
+  and this map has four, so one boundary folds. Both the Node and Go lanes
+  changed together.
+- **Suricata's syslog output was not recognised as an IDS alert.** The tag test
+  required the program name to be literally `snort` and a PID to be present, so
+  Suricata's `outputs: - syslog:` — the same fast-alert grammar — matched none of
+  it, and neither did Snort 3's PID-less tag. A `[Priority: 1]` ET TROJAN alert
+  reached storage with no vendor, no `ids` category, no signature id, no
+  classification, none of the src/dst/port/proto, and no priority-derived level.
+- **Three parsers claimed the IDS alert about their own tool.** IDS signatures
+  name what they detect, and those names are tool names, so `parseMetasploit`,
+  `parseNmapText` and `parseNikto` each claimed one. The Metasploit parser
+  composes its message from a template, so a Priority-1 bind-shell detection
+  became a sentence no device wrote, graded `info`, with a `sourceIp` the alert
+  never carried.
+- **A guard matched the month.** `parseSymantecEP`'s `sep\b` was
+  case-insensitive, so `Sep  9` satisfied it. This does **not** reproduce through
+  `parseLogLine` — the dispatch pre-filter does not carry that alternative and no
+  corpus record changes — so it closes a trap rather than a live defect.
+
+Two `security-regression` assertions were reworked rather than patched: they
+pinned the pass-list alternations verbatim, so adding a word to either broke them
+while every mapping they check was still correct. They now read membership out of
+the band, and a new assertion compares the Go and Node word lists directly.
+
+Investigated and left alone, with the evidence: 363 corpus records grade a
+`severity=high` line at `info`, but they are one synthetic boilerplate line
+replicated per template parser, not vendor records; 358 parsers are unmoved by an
+injected `severity=`, but the injection adds a field those vendors do not emit;
+and exactly one non-boilerplate record declares an error-tier severity while
+grading below error, which is too thin to justify raising level at the choke
+point, so none was built.
+
+## [2.1259.0] - 2026-09-08
+
+### Fixed — parsers: escaped on the wire, decoded on arrival
+
+CEF and Windows EVTX XML each define an escaping scheme because each uses,
+inside its values, a character that also separates its fields — `=` for CEF,
+`<` and `&` for XML. Four call sites read the escaped form and stored it
+verbatim, reporting a value the source host never held.
+
+- **CEF extension values were never unescaped.** `parseCEF` unescaped the
+  header (`\|`, `\\`) and stopped, so the asymmetry sat inside one function.
+  Nine corpus records carry the conforming form: `fields.filePath` read
+  `C:\\Downloads\\setup.exe`, a Kaspersky `message` read `path=C:\\temp\\svc.exe`.
+  `\=` — the escape that exists because `=` is CEF's own separator — was passed
+  through too, so a WAF `msg=` naming `rule\=SQLi-42` reported the backslash as
+  part of the rule name. `\n`, `\r` and `\t` are deliberately left alone: a
+  non-conforming emitter writes `C:\new` and `C:\temp`, and decoding those would
+  invent a newline inside a file path.
+- **CEF `filePath` was refilled from the escaped raw line.** The post-parse
+  detection sweep reads the line as received and parser fields win the merge, so
+  the corrected value existed for one function call and was then overwritten by
+  the doubled one. `parseCEF` now files the key itself.
+- **Sysmon XML `<Data>` values were not entity-decoded.** The Windows Security
+  parser has decoded them since its own IOC-fragment fix; Sysmon — the source
+  carrying a command line on every process-create — did not. `cmd /c "x" && y`
+  reached storage as `cmd /c &quot;x&quot; &amp;&amp; y`, and 1412 of the 1440
+  shipped rule conditions are matched against `message`, so no LOLBin,
+  encoded-PowerShell or chained-command rule could match it.
+- **The Windows entity decoder ran over its own output.** Chained replaces
+  decode what they just produced: a command line whose real text is the literal
+  `&lt;script&gt;` ships as `&amp;lt;script&amp;gt;` and arrived as `<script>` —
+  markup minted at parse time and stored as if the host had logged it. The
+  shared decoder consumes each reference once, handles the numeric references
+  Windows uses for an embedded CRLF, and leaves a lone surrogate half as written.
+
+Gate `3ec` covers all four, and each call site was reverted individually and
+shown to fail on its own assertions. Rule firings, measured against a worktree
+control on the same base commit, are unchanged: 711 firings / 176 rules over
+message conditions and 668 / 177 over all condition fields.
+
+Eight non-CEF records also reach output with doubled backslashes (Trellix EPO,
+McAfee ENS, ESET, Defender, Symantec, ISE). Those are plain-text syslog with no
+escaping spec, and the same Trellix EPO parser has one corpus record written
+with single backslashes and another with double — fixture inconsistency, not
+parser behaviour. They are left alone; collapsing them would corrupt the literal
+content of a conforming record.
+
+## [2.1258.0] - 2026-09-08
+
+### Rules that read vendor output instead of an analyst's conclusion
+
+**Microsoft Defender was undetected.** Its `Family:Platform/Name` threat naming —
+`Trojan:Win32/Wacatac.B!ml`, `Ransom:Win32/Conti.A` — matched nothing anywhere in the
+shipped library. Both real Defender formats were replayed through the live pipeline
+before the change and both missed.
+
+- **`Malware Infection Confirmed - Isolation Trigger`** required the literal word
+  `confirmed` in every branch — a conclusion an analyst reaches, not a string any AV
+  writes. It now reads two conditions about one event: the product NAMED a threat, and
+  the product ACTED. A name with no action is a sandbox opinion (`verdict=malicious` on
+  a detonation host is routine there); an action with no name is a definition update.
+  A third condition suppresses it outright when a human has already ruled — SentinelOne
+  carries `analystVerdict` beside `threatName` and `mitigationStatus`, and isolating an
+  endpoint over a dismissed detection is noise that is provably wrong the moment it
+  fires. The coverage could not be folded into `Named Malware Family Reported by
+  Endpoint Security`: that pattern is already 425 of the 500 characters the regex shape
+  gate allows.
+
+- **`Phishing Email Confirmed - Auto-Remediation Trigger`** had the same defect, plus
+  `.*` chains that made it an ordering assertion no vendor honours. It now reads
+  Defender for Office 365's ZAP purge and `DeliveryAction`, `ThreatsAndTypes`, and
+  Proofpoint TAP verdicts.
+
+- **`Unauthorized Privileged Access - Revoke Trigger` retired.** The other four SOAR
+  triggers each read a verdict some product genuinely emits. No OS or IdP emits a
+  verdict that a privilege escalation was *unauthorised* — that judgement needs context
+  the log line does not carry. `Sudo Privilege Escalation Attempt` and `User Added to
+  Admin Group` fire on the evidence itself, and no playbook loses a binding: none
+  referenced a `SOAR:` title.
+
+**A product name is not a token.** `\bZAP\b` in `Web Application Vulnerability Scanner`
+meant OWASP ZAP, the web proxy. Microsoft Defender for Office 365 writes the same three
+letters for zero-hour auto purge, a mail remediation action — so
+`mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` alerted as a
+vulnerability scan against the recipient's mail host. The `rules:collide` audit cannot
+find this class and never will: it asks whether a token appears inside a longer *word*,
+and both products spell it as the standalone word ZAP. The collision is in meaning, not
+spelling.
+
+**A rule was passing on a mis-parse.** `Execution from Temporary Directory` matched
+`exe=\/tmp\/` — with no quote — while real auditd writes `exe="/tmp/.x/kdevtmpfsi"`.
+It stayed green only because the syslog-framed form fell through to kv-generic, which
+strips quotes on the way to `message`. When the auditd parser began claiming that line
+(a strictly better parse: right vendor, right category, `processName` populated), the
+alert stopped. The `/dev/shm` branch beside it had allowed for the quote all along; the
+`/tmp` branches never had. Its unbounded `.*` runs are bounded at the same time. The
+three sibling `key=` rules were checked against real quoted auditd records and each
+already fires through another branch — stated as verified, not assumed.
+
+**`Virtual Machine Mass Snapshot Deletion` counted every backup product's nightly
+retention.** Its exclusion named one vendor's scheduler (AWS DLM), but Veeam, Azure
+Backup and vSphere all expire restore points on a timer, and
+`veeam: backup agent removed 411 expired snapshots` satisfied the Veeam branch and
+started a counter that runs every night in every environment that has a backup product.
+Retention has its own vocabulary and destruction does not borrow it — an attacker wiping
+restore points does not call them *expired*.
+
+Verification ledger: PROVEN 702 → **704**, UNTESTED 620 → **617** (critical 29 → **27**),
+threshold rules counting benign traffic 15 → **14**. Detection efficacy **1,212/1,212**.
+False-positive rate **0.00%**. Alert multiplicity **1.41** across **1,105** detected
+scenarios. Gate 869 pins all six fixes and every one was shown to fail by reintroducing
+the defect.
+
+## [2.1257.0] - 2026-09-08
+
+### Fixed
+
+- **File logs were not recognised once syslog-framed.** An Apache `error_log`, a Postgres csvlog, an Exchange message-tracking CSV, a containerd logfmt line and an exim mainlog all reach a SIEM wrapped by rsyslog or syslog-ng in an RFC-3164 frame. Sixteen of the corpus's 565 file-shaped records stopped being recognised that way and fell through to the generic parser — not an exotic transport, but the ordinary way file logs are shipped. If nothing claims a line and it carries a frame, the parse is now retried on the unframed body and accepted only if a real vendor parser claims it: purely additive, and the original line is still what gets stored as `rawLine`.
+- **An amavis virus quarantine was filed as an Exchange message-trace row.** The message-trace guard reduced to "has an `@`, six commas and a Deliver/Fail-ish word", which `{DiscardedInbound,Quarantined}` plus two addresses satisfies. A real trace row always carries a Received timestamp column; that is now required.
+
+The four records still affected are not losses — each parses via a sibling parser of the same product.
+
+## [2.1256.0] - 2026-09-08
+
+### Fixed
+
+- **The AnyConnect guard claimed every ASA syslog message.** `%ASA-6-611102` is a plain AAA authentication failure with no VPN in it, and `%ASA-5-111008` is someone running `write mem`; both matched. AnyConnect and WebVPN messages are a specific set of IDs — 113xxx, 716xxx, 722xxx — which are now named instead of the whole appliance. 17 corpus records belonging to other Cisco parsers matched here against 0 of its own.
+
+### Changed
+
+- **The canonical-slot ratchet drops from 7 to 0.** Its seven tolerated gaps had already been adjudicated in the gate's own header — a placeholder username, an `http.hostname` that is really a Host header, a threat-actor name, and guard-derived fixtures whose values are `"x"`/`"v1"`. Those judgements are now encoded structurally rather than left to a numeric allowance, which matters because a ceiling of 7 tolerates seven *new* real gaps appearing as old ones are fixed. Verified by injecting a genuine gap and watching the gate fail on it.
+
+Two sweeps returned nothing and are recorded rather than acted on: every parser regex was checked for the empty-alternative defect found last round (the MikroTik one was unique), and 3681 sites that take the first key *present* rather than the first key *valid* were measured but left alone — no corpus record demonstrates the failure on a real vendor payload.
+
+## [2.1255.0] - 2026-09-08
+
+### Fixed
+
+- **Automated response playbooks were bound to alert titles that no longer exist.** A playbook starts itself when an alert's title matches one of the names it lists. Detection rules have been renamed steadily across releases and the playbooks were never updated, so 59 of 88 bindings matched nothing. Four playbooks had no working binding at all and could never start: Phishing Email Response, Account Takeover Response, Impossible Travel Response, and the IOC Campaign Sweep hunt. Only two of the twenty-four were fully wired.
+
+  This fails more quietly than a broken detection rule. The rule still fires, the alert still appears on the dashboard, and nothing indicates that the isolation, password reset or mail quarantine that should have followed never ran.
+
+  All 88 bindings now resolve and all 24 playbooks are fully wired. Most point at a distinctive fragment of the title rather than one exact string — "Impossible Travel" covers all three impossible-travel alerts, "Malicious Email Attachment" covers both the blocked and the executed variants — which is also what keeps them working through the next rename.
+
+### Notes
+
+- A check now fails the build if any playbook names a title nothing produces, or if a playbook is left with no working trigger. It also pins the matching behaviour the check depends on, so a change to how playbooks are matched cannot silently invalidate it.
+- Detection efficacy 1,206 of 1,206 scenarios. False-positive rate 0.00%. Alert multiplicity 1.41 over 1,099 detections. 702 rules proven against real vendor lines, none noisy.
+
 ## [2.1253.0] - 2026-09-07
 
 ### Fixed

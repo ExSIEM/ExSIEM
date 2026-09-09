@@ -36,12 +36,15 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"crypto/tls"
 	"github.com/arkus626/exsiem/go-processor/internal/config"
 	"github.com/arkus626/exsiem/go-processor/internal/mitre"
 	"github.com/arkus626/exsiem/go-processor/internal/parser"
 	"github.com/arkus626/exsiem/go-processor/internal/writer"
 	"github.com/google/uuid"
 	kafka "github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/sasl/plain"
+	"github.com/segmentio/kafka-go/sasl/scram"
 )
 
 // ── Message types (must match kafkaClient.ts) ────────────────────────────────
@@ -96,7 +99,11 @@ var (
 	// Kafka ReadMessage failures. Printed before, never counted — a broker the
 	// consumer could not reach looked identical to an idle topic in /health.
 	statKafkaErrors atomic.Int64
-	startTime       = time.Now()
+	// statSkipped counts messages with no line/tenant; statDetectionPublishErrors
+	// counts detections that were counted but never reached the topic.
+	statSkipped                atomic.Int64
+	statDetectionPublishErrors atomic.Int64
+	startTime                  = time.Now()
 )
 
 // ── Processor goroutine ───────────────────────────────────────────────────────
@@ -116,6 +123,9 @@ func (p *processor) processMessage(msg kafka.Message) {
 		return
 	}
 	if raw.Line == "" || raw.TenantID == "" {
+		// Counted: a producer emitting empty lines or no tenant used to vanish
+		// with no trace in /health.
+		statSkipped.Add(1)
 		return
 	}
 
@@ -223,11 +233,15 @@ func (p *processor) publishDetection(d DetectionMessage) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = p.producer.WriteMessages(ctx, kafka.Message{
+	if err := p.producer.WriteMessages(ctx, kafka.Message{
 		Topic: "exsiem.detections",
 		Key:   []byte(d.TenantID),
 		Value: b,
-	})
+	}); err != nil {
+		// statDetected was already incremented: without this counter a lost
+		// detection looked delivered.
+		statDetectionPublishErrors.Add(1)
+	}
 }
 
 // ── Ollama AI classification ──────────────────────────────────────────────────
@@ -292,7 +306,10 @@ func main() {
 	fmt.Printf("  Kafka:      %v\n", cfg.KafkaBrokers)
 	fmt.Printf("  ClickHouse: %s\n", cfg.ClickHouseURL)
 	fmt.Printf("  Batch size: %d rows, flush every %dms, %d concurrent inserters\n", cfg.BatchSize, cfg.BatchFlushMs, cfg.Flushers)
-	fmt.Printf("  AI sample:  %.1f%%\n", cfg.AISampleRate*100)
+	// AI classification is NOT implemented on this lane (classifyWithOllama
+	// returns nil unconditionally); say so instead of advertising a sample rate.
+	fmt.Printf("  AI sample:  not implemented on the Go lane (AI_SAMPLE_RATE=%.1f%% ignored; Node enriches)\n", cfg.AISampleRate*100)
+	fmt.Printf("  Kafka TLS:  %v  SASL: %v  start offset: %s\n", cfg.KafkaSSL, cfg.KafkaSASLUser != "", cfg.KafkaStartOffset)
 	fmt.Printf("  GOMAXPROCS: %d\n", runtime.GOMAXPROCS(0))
 
 	// Initialize ClickHouse batch writer
@@ -311,6 +328,11 @@ func main() {
 	// Topic here made BOTH WriteMessages calls fail synchronously — detections were
 	// dropped and every punt fell through to a silent raw store (statPunted never
 	// incremented, no forward to the Node full-parse lane). Route per-message instead.
+	dialer, err := kafkaDialer(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Kafka transport config failed: %v\n", err)
+		os.Exit(1)
+	}
 	producer := &kafka.Writer{
 		Addr:                   kafka.TCP(cfg.KafkaBrokers...),
 		Balancer:               &kafka.Hash{},
@@ -319,6 +341,7 @@ func main() {
 		RequiredAcks:           kafka.RequireOne,
 		Compression:            kafka.Lz4,
 		AllowAutoTopicCreation: true,
+		Transport:              &kafka.Transport{TLS: dialer.TLS, SASL: dialer.SASLMechanism},
 	}
 	defer producer.Close()
 
@@ -338,8 +361,12 @@ func main() {
 				MinBytes:       10 * 1024,        // 10 KB
 				MaxBytes:       10 * 1024 * 1024, // 10 MB
 				CommitInterval: time.Second,
-				StartOffset:    kafka.LastOffset,
+				// Where a group with no committed offset starts. LastOffset skipped
+				// the whole backlog for a first deploy, a renamed group, or an outage
+				// longer than the broker's offset retention — and counted nothing.
+				StartOffset:    startOffsetFor(cfg.KafkaStartOffset),
 				GroupBalancers: []kafka.GroupBalancer{kafka.RoundRobinGroupBalancer{}},
+				Dialer:         dialer,
 			})
 			defer reader.Close()
 
@@ -462,7 +489,11 @@ func main() {
 			}
 			recentDrop := !lastDropAt.IsZero() && now.Sub(lastDropAt) < 5*time.Minute
 			healthMu.Unlock()
-			stalled := statProcessed.Load() > 0 && stats["last_flush_unix"] > 0 &&
+			// Stalled = rows are WAITING and nothing has flushed for 5 minutes. The
+			// old test ignored whether anything was pending, so a healthy processor
+			// on a quiet topic flipped to 503 five minutes after its last message
+			// and a liveness probe restart-looped it precisely when idle.
+			stalled := stats["inflight"] > 0 && stats["last_flush_unix"] > 0 &&
 				now.Sub(time.Unix(stats["last_flush_unix"], 0)) > 5*time.Minute
 			status := "ok"
 			if recentDrop || stalled {
@@ -470,15 +501,20 @@ func main() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 			json.NewEncoder(w).Encode(map[string]any{
-				"status":            status,
-				"degraded_reason":   map[string]bool{"recent_drops": recentDrop, "writer_stalled": stalled},
-				"kafka_read_errors": statKafkaErrors.Load(),
-				"uptime_sec":        uptime,
-				"processed":         statProcessed.Load(),
-				"detected":          statDetected.Load(),
-				"errors":            statErrors.Load(),
-				"ch_inserted":       stats["inserted"],
-				"ch_dropped":        stats["dropped"],
+				"status":                   status,
+				"degraded_reason":          map[string]bool{"recent_drops": recentDrop, "writer_stalled": stalled},
+				"kafka_read_errors":        statKafkaErrors.Load(),
+				"skipped_empty":            statSkipped.Load(),
+				"detection_publish_errors": statDetectionPublishErrors.Load(),
+				"spooled":                  stats["spooled"],
+				"spool_replayed":           stats["spool_replayed"],
+				"spool_dropped":            stats["spool_dropped"],
+				"uptime_sec":               uptime,
+				"processed":                statProcessed.Load(),
+				"detected":                 statDetected.Load(),
+				"errors":                   statErrors.Load(),
+				"ch_inserted":              stats["inserted"],
+				"ch_dropped":               stats["dropped"],
 				"custom_parsers": map[string]any{
 					"loaded":  cpLoaded,
 					"skipped": cpSkipped,
@@ -525,4 +561,43 @@ func newHealthServer(addr string, handler http.Handler) *http.Server {
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+}
+
+// startOffsetFor maps the KAFKA_START_OFFSET setting to kafka-go's constants.
+func startOffsetFor(v string) int64 {
+	if v == "latest" {
+		return kafka.LastOffset
+	}
+	return kafka.FirstOffset
+}
+
+// kafkaDialer builds the reader dialer (and the producer's transport settings)
+// from KAFKA_SSL / KAFKA_SASL_* — the same names the Node client honours. With
+// none set the lane is plaintext and unauthenticated, as before.
+func kafkaDialer(cfg *config.Config) (*kafka.Dialer, error) {
+	d := &kafka.Dialer{Timeout: 10 * time.Second, DualStack: true}
+	if cfg.KafkaSSL {
+		d.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	if cfg.KafkaSASLUser != "" {
+		switch cfg.KafkaSASLMechanism {
+		case "plain":
+			d.SASLMechanism = plain.Mechanism{Username: cfg.KafkaSASLUser, Password: cfg.KafkaSASLPassword}
+		case "scram-sha-256":
+			m, err := scram.Mechanism(scram.SHA256, cfg.KafkaSASLUser, cfg.KafkaSASLPassword)
+			if err != nil {
+				return nil, err
+			}
+			d.SASLMechanism = m
+		case "scram-sha-512":
+			m, err := scram.Mechanism(scram.SHA512, cfg.KafkaSASLUser, cfg.KafkaSASLPassword)
+			if err != nil {
+				return nil, err
+			}
+			d.SASLMechanism = m
+		default:
+			return nil, fmt.Errorf("unsupported KAFKA_SASL_MECHANISM %q (plain, scram-sha-256, scram-sha-512)", cfg.KafkaSASLMechanism)
+		}
+	}
+	return d, nil
 }

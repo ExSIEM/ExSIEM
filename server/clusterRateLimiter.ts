@@ -295,6 +295,9 @@ export class ClusterRateLimiter {
     return out;
   }
 
+  /** Drop one key's local count (express-rate-limit `resetKey`). */
+  forget(key: string): void { this.local.delete(key); }
+
   /** Test hook: drop all state. */
   _reset(): void { this.local.clear(); this.cluster.clear(); }
 }

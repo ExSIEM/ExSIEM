@@ -36,7 +36,7 @@ async function main() {
   const { requireContentDev } = await import("../server/rbac");
   const { resolveAgentConfig, effectiveConfigUpdatedAt } = await import("../server/agentConfig");
   const { buildAgentVersionManifest, canonicalManifest } = await import("../server/agentVersion");
-  const { agentSecretHmac } = await import("../server/activeResponse");
+  const { agentManifestHmac: agentSecretHmac } = await import("../server/activeResponse");
   const { AGENT_VERSION, RUNTIME_JS } = await import("../server/agentInstaller");
 
   // ── Group CRUD + tenant isolation ─────────────────────────────────────────

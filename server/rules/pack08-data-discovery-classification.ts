@@ -423,7 +423,23 @@ export const RULES_PACK08: SeedRule[] = [
       // thing a threat-intel feed lists rather than something a customer's own
       // pipeline writes, and the hash-mismatch and stolen-certificate branches beside
       // them are what fires on a compromise happening here.
-      { field: "message", operator: "regex", value: "(?i)((sign\\w{0,3}|software|firmware|package|update)[^\\n]{0,60}(backdoor|trojani[sz]ed|tamper|unexpected[\\s_-]?(hash|payload|artifact))|(hash|checksum|digest)[^\\n]{0,50}(differ|mismatch|does not match)[^\\n]{0,60}(artifact|build|pipeline)|code[\\s_-]?signing[\\s_-]?cert\\w{0,7}[^\\n]{0,50}(stolen|compromis|revok|abuse)|(SolarWinds|SUNBURST|\\b3CX\\b|xz-utils)[^\\n]{0,50}(supply[\\s_-]?chain|backdoor|compromis|trojani[sz]ed)|(update[\\s_-]?server|build[\\s_-]?pipeline)[^\\n]{0,50}(compromis|poison))" },
+      // `software` AND `backdoor` ARE BOTH UBIQUITOUS. The first branch paired
+      // them across 60 characters, and `SOFTWARE` is a Windows registry hive and
+      // a path segment in half the estate while `Backdoor:` prefixes a large
+      // share of every AV vendor's threat names. So
+      // `Defender scanned C:\Program Files\Common Files\SOFTWARE\updater.exe and
+      // found Backdoor:Win32/Emotet` — an ordinary endpoint detection — was
+      // reported as a SIGNED UPDATE DELIVERING A SUPPLY-CHAIN PAYLOAD, at
+      // critical. Replayed through the live pipeline; it fired.
+      //
+      // The trigger now has to name the artefact, not just the industry:
+      // `signed <package|update|installer>`, or `software/firmware/driver
+      // update` as adjacent words. A backslash is not in the separator class, so
+      // a `…\SOFTWARE\updater.exe` path no longer reads as "software update".
+      // Trims elsewhere pay for it — three verb lists lost their least
+      // load-bearing alternative — because the pattern was 486 of 500 characters
+      // and a rejected pattern disables the rule outright.
+      { field: "message", operator: "regex", value: "(?i)((sign\\w{0,3}[^\\n]{0,20}(packag|updat|install)|(software|firmware|driver)[\\s_-]updat)[^\\n]{0,60}(backdoor|trojani[sz]ed|tamper|unexpected[\\s_-]?(hash|payload|artifac))|(hash|checksum|digest)[^\\n]{0,50}(differ|mismatch|not match)[^\\n]{0,60}(artifac|build|pipelin)|code[\\s_-]?signing[\\s_-]?cert\\w{0,7}[^\\n]{0,50}(stolen|compromis|revok)|(SolarWinds|SUNBURST|3CX|xz-utils)[^\\n]{0,50}(supply[\\s_-]?chain|backdoor|compromis)|(update[\\s_-]?server|build[\\s_-]?pipeline)[^\\n]{0,50}(compromis|poison))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

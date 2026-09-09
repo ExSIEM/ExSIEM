@@ -138,7 +138,8 @@ bash -n "$TMP/guards.sh" && ok "the extracted guard functions parse" || no "extr
 # guard, was wrong. Keep die exiting.)
 guard() {
   ( set -uo pipefail
-    RED=''; NC=''
+    # Read by the sourced installer snippet below (exported so a subshell sees them too).
+    export RED='' NC=''
     die() { echo "DIE: $*" >&2; exit 1; }
     # shellcheck source=/dev/null
     source "$TMP/guards.sh"

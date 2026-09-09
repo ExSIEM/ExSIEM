@@ -149,7 +149,10 @@ async function main() {
     const routes = read("server/routes.ts");
     ok(/let testEndpoint = normalizeOpenAiCompatibleBaseUrl\(model\.endpoint\)/.test(routes),
       "the Test route starts from the same normalized base — Test and inference cannot diverge");
-    ok(/if \(!\/\\\/api\\\/chat\$\/i\.test\(testEndpoint\)\)/.test(routes),
+    // The check moved from the raw endpoint string to the parsed URL pathname,
+    // so a query string or fragment can no longer disguise an /api/chat URL.
+    ok(/const ollamaPath = \(\(\) => \{ try \{ return new URL\(testEndpoint\)\.pathname; \}/.test(routes) &&
+       /if \(!\/\\\/api\\\/chat\$\/i\.test\(ollamaPath\)\)/.test(routes),
       "the Ollama test path is untouched by the OpenAI normalization");
   }
 

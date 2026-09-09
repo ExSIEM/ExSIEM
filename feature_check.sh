@@ -279,7 +279,6 @@ PLAYBOOK=$(curl -sb /tmp/alice_cookies.txt -X POST "$BASE/api/soar/playbooks" \
   -d '{"name":"Auto-Block Malicious IP","description":"Block confirmed C2 IPs","category":"threat_response","triggerType":"offense_based","triggerConditions":{"severity":["critical","high"]},"isEnabled":true,"priority":9,"steps":[{"name":"Create ticket","actionType":"create_ticket","actionConfig":{"title":"Block Malicious IP","priority":"high"}}]}' \
   2>/dev/null)
 check "Create SOAR playbook" '"id"' "$PLAYBOOK"
-PLAYBOOK_ID=$(echo "$PLAYBOOK" | python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" 2>/dev/null || echo "")
 
 PLAYBOOKS=$(curl -sb /tmp/alice_cookies.txt "$BASE/api/soar/playbooks" 2>/dev/null)
 PB_COUNT=$(echo "$PLAYBOOKS" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d) if isinstance(d,list) else 0)" 2>/dev/null || echo "0")

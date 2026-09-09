@@ -308,7 +308,7 @@ ok(/app\.get\('\/api\/health\/detailed',\s*apiLimiter,\s*isAuthenticated,\s*requ
   "…admin-gated, because it is exactly the detail the unauthenticated probe withholds");
 ok(/res\.status\(statusCode\)\.json\(\{\s*status: healthData\.status,\s*timestamp: healthData\.timestamp\s*\}\)/.test(healthSrc),
   "…while the PUBLIC probe body stays status + timestamp only");
-ok(/buildHealthData\(\)/.test(healthSrc) && (healthSrc.match(/await buildHealthData\(\)/g) ?? []).length >= 2,
+ok((healthSrc.match(/await memoisedHealthData\(\)/g) ?? []).length >= 2 && (healthSrc.match(/= buildHealthData\(\);/g) ?? []).length === 1 && !/await buildHealthData\(\)/.test(healthSrc),
   "…and both are built from ONE call, so the operator view cannot drift from the status the probe reports");
 ok(!/remain available to operators on the admin-gated \/api\/metrics route/.test(healthSrc),
   "…and the comment no longer points operators at /api/metrics, which carries none of these fields");

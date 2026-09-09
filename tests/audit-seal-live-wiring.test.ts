@@ -26,10 +26,13 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import crypto from "crypto";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@127.0.0.1:5432/exsiem";
-const PORT = 5181;
+// The server is spawned as a child and told which port to bind; the kernel
+// picks it. A hard-coded number cannot run beside another copy of this test.
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const ADMIN = { email: `audit-wiring-${crypto.randomBytes(3).toString("hex")}@example.test`, password: "Adm1n!Pass23" };
 

@@ -370,6 +370,11 @@ function createSelfUpdate(opts = {}) {
     }
   }
 
+  /** True while an upgrade marker is present (a swap not yet confirmed healthy). */
+  function hasPendingUpgrade() {
+    try { return !!readMarker(); } catch { return false; }
+  }
+
   // Called once the agent is HEALTHY (e.g. after a successful heartbeat/config
   // pull). Commits the upgrade: clears the marker + backup.
   function confirmUpgrade() {
@@ -392,7 +397,7 @@ function createSelfUpdate(opts = {}) {
     }
   }
 
-  return { check, onStartup, confirmUpgrade, currentVersion };
+  return { check, onStartup, confirmUpgrade, currentVersion, hasPendingUpgrade };
 }
 
 module.exports = {

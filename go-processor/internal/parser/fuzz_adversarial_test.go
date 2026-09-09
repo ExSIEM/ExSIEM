@@ -18,8 +18,8 @@ func safeParse(t *testing.T, label, line string) {
 	}()
 	start := time.Now()
 	_ = Parse(line)
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("Parse hung on %s: %v", label, d)
+	if budget := 2 * time.Second * timeBudgetFactor; time.Since(start) > budget {
+		t.Fatalf("Parse hung on %s: %v (budget %v)", label, time.Since(start), budget)
 	}
 }
 

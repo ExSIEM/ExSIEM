@@ -38,13 +38,14 @@ const ALPHA_MM =
   // Flajolet's bias constant α_m * m^2, specialized for m=16384.
   (0.7213 / (1 + 1.079 / M)) * M * M;
 
+const TEXT_ENCODER = new TextEncoder();
 function murmur3_32(key: string, seed: number): number {
   // Standard MurmurHash3 x86 32-bit. Operates on UTF-8 bytes.
   let h1 = seed >>> 0;
   const c1 = 0xcc9e2d51;
   const c2 = 0x1b873593;
   // Encode to UTF-8 once.
-  const bytes = new TextEncoder().encode(key);
+  const bytes = TEXT_ENCODER.encode(key);
   const len = bytes.length;
   const nblocks = len >>> 2;
 

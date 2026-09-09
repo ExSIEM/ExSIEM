@@ -48,7 +48,10 @@ function hash2(s: string): [number, number] {
     h1 ^= c;
     h1 = Math.imul(h1, 0x01000193);
     h2 ^= c;
-    h2 = Math.imul(h2, 0x100000001b3 | 0);
+    // The 64-bit FNV prime `| 0` was 0x1b3 — a tiny odd multiplier with poor
+    // avalanche, so the k=8 double-hashed indices were more correlated than the
+    // <1 % false-positive sizing assumed. Use the 32-bit prime with a different seed.
+    h2 = Math.imul(h2, 0x01000193);
     // Rotate h2 a bit so the two streams diverge.
     h2 = ((h2 << 1) | (h2 >>> 31)) >>> 0;
   }

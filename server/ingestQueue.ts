@@ -27,6 +27,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { clampEventTimestamp } from "./batchLogWriter";
 import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
 
@@ -110,7 +111,10 @@ export async function enqueueToIngestQueue(rows: IngestQueueRow[]): Promise<{ en
   const ids          = rows.map(r => r.id ?? null);
   const timestamps   = rows.map(r => {
     const t = r.timestamp instanceof Date ? r.timestamp : (r.timestamp ? new Date(r.timestamp) : new Date());
-    return isNaN(t.getTime()) ? new Date() : t;
+    // Same plausibility window batchLogWriter.normalize() applies: in queue
+    // mode HEC/OTLP/agent timestamps reached security_logs unclamped (a 1970
+    // row expired on the next ClickHouse TTL merge; a year-2200 row never did).
+    return clampEventTimestamp(t);
   });
   const sources      = rows.map(r => r.source ?? "");
   const levels       = rows.map(r => r.level ?? "info");

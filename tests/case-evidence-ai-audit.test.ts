@@ -53,8 +53,8 @@ ok(/"case_attachments",/.test(drizzleConfig),
     "…and BOTH the declared MIME and the extension must be allowlisted (either alone is attacker-controlled)");
   // (Plus the per-user upload limiter and a multer error → 400/413 wrapper;
   // the auth stack itself is unchanged.)
-  ok(/app\.post\("\/api\/cases\/:id\/attachments", apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseAttachmentSingle/.test(upload),
-    "the upload route carries the same auth stack as every other case write");
+  ok(/app\.post\("\/api\/cases\/:id\/attachments", apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseOwnershipGate, caseAttachmentSingle/.test(upload),
+    "the upload route carries the same auth stack as every other case write, plus the ownership check BEFORE the multipart body is buffered");
   ok(/getCaseWithAccessCheck/.test(upload),
     "…with the uniform-404 access check before touching storage");
   ok(/await db\.insert\(caseEvidence\)\.values\(\{\s*id: evidenceId/.test(upload) && /evidenceType: "file"/.test(upload),
@@ -73,7 +73,7 @@ ok(/"case_attachments",/.test(drizzleConfig),
 }
 ok(/const \[att\] = await db\.select\(\)\.from\(caseAttachments\)\s*\n?\s*\.where\(and\(eq\(caseAttachments\.evidenceId, evidenceId\)/.test(caseRoutes),
   "deleting file evidence cascades to its attachment (metadata row + best-effort object)");
-ok(/snapshot: \{ case: caseJson, evidence: evRows, activities: acRows, attachments: atRows \}/.test(caseRoutes) &&
+ok(/snapshot: \{ case: caseJson, evidence: evRows, activities: acRows, attachments: atRows, infoRequests: irRows \}/.test(caseRoutes) &&
    /jsonb_populate_record\(NULL::case_attachments/.test(caseRoutes),
   "the deletion snapshot carries attachments and restore rehydrates them (stored objects stay put, so downloads survive)");
 ok(/evidence: evidenceWithFiles/.test(caseRoutes),

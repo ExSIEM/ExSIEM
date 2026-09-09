@@ -2149,7 +2149,7 @@ export default function OffenseDetail() {
               {/* SOAR One-Click Actions */}
               <SoarActionsPanel
                 offenseId={offense.id}
-                sourceIp={(offense as any).sourceIp}
+                sourceIp={(offense as { sourceIp?: string | null }).sourceIp ?? undefined}
                 alertTitle={offense.title}
               />
             </div>

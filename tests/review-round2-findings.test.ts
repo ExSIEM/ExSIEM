@@ -66,7 +66,9 @@ async function main() {
   {
     const cr = strip(read("server/caseRoutes.ts"));
     ok(/const superadminReach = !!req\.isSuperAdmin && \(!!req\.viewAllTenants \|\| !req\.tenantId\);/.test(cr), "case access uses the assertTenantAccess rule for superadmins");
-    ok(/apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseAttachmentSingle/.test(cr), "case attachment upload carries the per-user upload limiter and maps multer errors");
+    // caseOwnershipGate runs between isolation and multer so the tenant check
+    // happens BEFORE the 25 MB body is buffered; the limiter stack is unchanged.
+    ok(/apiLimiter, uploadLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, caseOwnershipGate, caseAttachmentSingle/.test(cr), "case attachment upload carries the per-user upload limiter and maps multer errors");
     ok(/err\?\.code === "LIMIT_FILE_SIZE" \? 413 : 400/.test(cr), "…oversize → 413, wrong type → 400 (not 500)");
     ok(/updates\.tags = Array\.isArray\(tags\) \? tags\.filter/.test(cr), "PATCH tags is a string array, never arbitrary JSON");
     ok(/resolutionNotes\.length > 20000/.test(cr), "resolutionNotes is length-capped like description");
@@ -191,7 +193,8 @@ async function main() {
     const src = read("tools/db-push.cjs");
     ok(/const before = await snapshotIndexes\(url\);/.test(src) && src.indexOf("const before = await snapshotIndexes") < src.indexOf('["drizzle-kit", "push"'), "indexes are snapshotted BEFORE the push");
     ok(/await restoreDroppedIndexes\(url, before\);/.test(src) && src.indexOf("await restoreDroppedIndexes") > src.indexOf("prompts require a TTY terminal"), "…and re-created after it (past the TTY-abort check)");
-    ok(/CREATE \$\{u \|\| ""\}INDEX IF NOT EXISTS /.test(src), "re-creation is idempotent (IF NOT EXISTS)");
+    // CONCURRENTLY was added so a restore cannot hold a write lock on a large table.
+    ok(/CREATE \$\{u \|\| ""\}INDEX CONCURRENTLY IF NOT EXISTS /.test(src), "re-creation is idempotent (IF NOT EXISTS) and concurrent");
     ok(/if \(require\.main === module\)/.test(src), "the tool does not run on import");
   }
 

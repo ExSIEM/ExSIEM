@@ -618,7 +618,10 @@ const REMOTE_CONFIG_KEYS = [
   // signed — the fleet-wide toggle keeps working for an operator who has
   // provisioned the token, and is inert for a server that has not.
   "enableAutoUpgrade", "upgradeCheckSecs",
-  "enableSelfProtection", "selfProtectionIntervalSecs",
+  // enableSelfProtection is local-only like updateVerifyToken: the anti-tamper
+  // loop must not be switchable off over the channel it distrusts. The
+  // interval stays pushable.
+  "selfProtectionIntervalSecs",
   "enableMtls",
   "enableCloudMetadata", "cloudMetadataRefreshSecs",
 ];
@@ -643,15 +646,27 @@ function loadRuntimeConfigOverlay() {
   }
 }
 
+// Security flags a remote disable of is reported as tamper (see pullRemoteConfig).
+const SECURITY_ENABLE_KEYS = new Set([
+  "enableFim", "enableLocalDetection", "enableThreatScan", "enableNetworkMonitor",
+  "enableCredentialGuard", "enableRootCheck", "enablePersistenceMonitor", "enableDnsMonitor",
+  "enableWhodata", "enableProcTree", "enableCryptoMine", "enableUsbMonitor", "enableFirewallMonitor",
+  "enableDecoy", "enableKernelTelemetry",
+]);
+
 function persistRuntimeConfig(configUpdatedAt) {
   try {
     const subset = {};
     for (const key of REMOTE_CONFIG_KEYS) subset[key] = config[key];
+    // 0600: the pushed state names the honeytoken files, decoy ports, FIM
+    // paths and detection regexes — a local user who could read it could
+    // evade all of them. Mode applies on create only, so chmod after.
     fs.writeFileSync(
       RUNTIME_CONFIG_PATH,
       JSON.stringify({ config: subset, configUpdatedAt }),
-      "utf8",
+      { encoding: "utf8", mode: 0o600 },
     );
+    try { fs.chmodSync(RUNTIME_CONFIG_PATH, 0o600); } catch { /* windows / unsupported */ }
   } catch (e) {
     console.warn("[config] Failed to persist runtime config:", e.message);
   }
@@ -2497,7 +2512,8 @@ function loadFimBaseline() {
 
 function saveFimBaseline() {
   try {
-    fs.writeFileSync(FIM_BASELINE_PATH, JSON.stringify(fimBaseline), "utf8");
+    fs.writeFileSync(FIM_BASELINE_PATH, JSON.stringify(fimBaseline), { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(FIM_BASELINE_PATH, 0o600); } catch { /* windows / unsupported */ }
   } catch (e) {
     console.warn("[fim] Failed to persist baseline:", e.message);
   }
@@ -2975,18 +2991,24 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
       // Downloads (Node runtime, sidecars) are larger than API bodies, so use a
       // generous, configurable cap (default 256 MB).
       const MAX_DOWNLOAD_BYTES = Number(config.maxDownloadBytes) > 0 ? Number(config.maxDownloadBytes) : 256 * 1024 * 1024;
-      const chunks = [];
+      // Stream to disk: buffering the whole body held up to 256 MB in the root
+      // process per file before the sha256 check.
       let total = 0;
+      let out;
+      try {
+        const dir = path.dirname(destPath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        out = fs.createWriteStream(destPath, { mode: 0o600 });
+      } catch (e) { res.resume(); reject(e); return; }
+      out.on("error", (e) => { req.destroy(e); reject(e); });
       res.on("data", (c) => {
         total += c.length;
         if (total > MAX_DOWNLOAD_BYTES) { req.destroy(new Error(`Download exceeds ${Math.round(MAX_DOWNLOAD_BYTES / 1048576)} MB cap`)); return; }
-        chunks.push(c);
+        if (!out.write(c)) { res.pause(); out.once("drain", () => res.resume()); }
       });
       res.on("end", () => {
         try {
-          const dir = path.dirname(destPath);
-          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-          fs.writeFileSync(destPath, Buffer.concat(chunks));
+          out.end();
           resolve();
         } catch (e) { reject(e); }
       });
@@ -3044,13 +3066,20 @@ const selfUpdate = createSelfUpdate({
 });
 
 // Run one self-upgrade check. Never throws (the module swallows errors).
+let upgradeInProgress = false;
 async function upgradeCheckTick() {
   if (shuttingDown || !config.enableAutoUpgrade) return;
+  // Two overlapping checks (the interval + the immediate check a config push
+  // fires) both wiped the staging dir and could both restart.
+  if (upgradeInProgress) return;
+  upgradeInProgress = true;
   try {
     await selfUpdate.check();
     await flushQueue();
   } catch (err) {
     stats.lastError = `upgrade check failed: ${err.message}`;
+  } finally {
+    upgradeInProgress = false;
   }
 }
 
@@ -3793,8 +3822,10 @@ async function register() {
       },
     );
     console.log("[agent] Registered with ExSIEM");
+    return true;
   } catch (err) {
     console.warn("[agent] Registration failed (will retry on next start):", err.message);
+    return false;
   }
 }
 
@@ -3838,16 +3869,29 @@ async function pullRemoteConfig() {
   try {
     const res = await sendWithRetry(`${config.url}/api/agents/config`, "GET", {});
     const parsed = JSON.parse(res.body || "{}");
-    if (!parsed || parsed.configUpdatedAt === lastConfigUpdatedAt) return;
+    if (!parsed || parsed.configUpdatedAt === lastConfigUpdatedAt) return true;
 
     const remote = parsed.config || {};
     const changedKeys = [];
+    const disabledSecurity = [];
     for (const key of REMOTE_CONFIG_KEYS) {
       if (remote[key] === undefined) continue;
       if (JSON.stringify(config[key]) !== JSON.stringify(remote[key])) {
+        if (SECURITY_ENABLE_KEYS.has(key) && config[key] === true && remote[key] === false) disabledSecurity.push(key);
         changedKeys.push(key);
         config[key] = remote[key];
       }
+    }
+    // A pushed change that turns a security control OFF is recorded as tamper:
+    // self-protection only watched the operator file, so a remote disable of
+    // FIM / local detection / threat scan left no trace at all.
+    if (disabledSecurity.length) {
+      enqueue({
+        message: `Remote config disabled security control(s): ${disabledSecurity.join(", ")}`,
+        level: "warning",
+        category: "agent-tamper",
+        metadata: { event: "remote-disable", keys: disabledSecurity, configUpdatedAt: parsed.configUpdatedAt },
+      });
     }
     lastConfigUpdatedAt = parsed.configUpdatedAt;
     persistRuntimeConfig(lastConfigUpdatedAt);
@@ -4101,7 +4145,9 @@ async function pullRemoteConfig() {
     }
   } catch {
     // Non-fatal — keep running on the last-known config
+    return false;
   }
+  return true;
 }
 
 // ── Status logging ────────────────────────────────────────────────────────────
@@ -4495,16 +4541,22 @@ async function main() {
 
   // Register with ExSIEM, then pull any centrally-pushed config immediately
   // (don't wait for the first heartbeat cycle to apply it)
-  await register();
+  const registered = await register();
   // Pin our client-cert fingerprint with the SIEM (TOFU). After this, the server
   // requires the matching cert on every request — which we now present.
   await selfEnrollCert();
-  await pullRemoteConfig();
+  const configPulled = await pullRemoteConfig();
 
-  // We registered + pulled config successfully — the agent is healthy. Commit a
-  // pending self-upgrade (clears the in-progress marker + .bak backup).
+  // Commit a pending self-upgrade ONLY when the new runtime actually reached
+  // the server (registered + config pull answered): confirming unconditionally
+  // committed a runtime whose HTTP/TLS path was broken — the exact regression
+  // rollback exists for — and deleted the .bak it would have rolled back to.
   let confirmUpgradeResult = null;
-  try { confirmUpgradeResult = selfUpdate.confirmUpgrade(); } catch {}
+  if (registered && configPulled !== false) {
+    try { confirmUpgradeResult = selfUpdate.confirmUpgrade(); } catch {}
+  } else if (selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade()) {
+    console.warn("[agent] Upgrade NOT confirmed: the server was unreachable on first boot; rollback stays armed");
+  }
   // A just-confirmed upgrade means the NEW runtime files are the authorized set:
   // re-baseline the self-protection integrity check to them so the change the
   // upgrade made never trips the tamper alarm.

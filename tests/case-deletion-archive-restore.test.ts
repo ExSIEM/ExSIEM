@@ -70,7 +70,7 @@ ok(/app\.get\("\/api\/cases\/deleted",\s*isAuthenticated,\s*requireAdmin/.test(s
 
 console.log("\nRestore is admin-gated and re-inserts via jsonb_populate_record:");
 const restoreIdx = src.indexOf('app.post("/api/cases/:id/restore"');
-const restoreBody = src.slice(restoreIdx, restoreIdx + 2000);
+const restoreBody = src.slice(restoreIdx, restoreIdx + 2600);
 ok(/app\.post\("\/api\/cases\/:id\/restore",\s*isAuthenticated,\s*requireAdmin/.test(src),
   "POST /api/cases/:id/restore is admin-gated");
 ok(/jsonb_populate_record\(NULL::cases,/.test(restoreBody), "restore re-inserts the case via jsonb_populate_record");

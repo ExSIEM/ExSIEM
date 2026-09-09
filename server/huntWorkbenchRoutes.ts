@@ -15,7 +15,7 @@
 import { sql, and, eq, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { enforceTenantIsolation, exqlSearchLimiter } from "./security";
 import { db } from "./db";
 import { savedHunts, huntResults, alerts } from "@shared/schema";
 import { executeExQL } from "./exqlEngine";
@@ -178,9 +178,14 @@ export function startHuntScheduler() {
             ));
           if (((claim as any).rowCount ?? 0) === 0) continue; // another node/worker claimed it
           log.info("Scheduler: running hunt", { huntId: hunt.id, name: hunt.name, schedule });
-          runHunt(hunt).catch((err) =>
-            log.error(`Scheduler: hunt run failed (huntId=${hunt.id}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
-          );
+          // Sequential, like savedSearches.schedulerCycle: after a restart every
+          // hourly/daily hunt is due at once, and fire-and-forget ran them all
+          // concurrently against ExQL.
+          try {
+            await runHunt(hunt);
+          } catch (err) {
+            log.error(`Scheduler: hunt run failed (huntId=${hunt.id}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
+          }
         }
       }
     } catch (err) {
@@ -354,7 +359,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
   // ── POST /api/hunts/:id/run — execute now ─────────────────────────────────
 
-  app.post("/api/hunts/:id/run", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
+  app.post("/api/hunts/:id/run", isAuthenticated, exqlSearchLimiter, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;

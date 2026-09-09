@@ -24,7 +24,7 @@
  * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
-import { logIngestionSources } from "@shared/schema";
+import { logIngestionSources, DEFAULT_TENANT_ID } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
@@ -52,6 +52,8 @@ export interface ResolvedSourceConfig {
 
 let _byIp = new Map<string, ResolvedSourceConfig>();
 let _cidrs: Array<{ base: number; mask: number; cfg: ResolvedSourceConfig }> = [];
+/** Narrowest IPv4 prefix a non-default tenant may route by (env SOURCE_CIDR_MIN_PREFIX, default /16). */
+export const SOURCE_CIDR_MIN_PREFIX = Math.min(32, Math.max(0, parseInt(process.env.SOURCE_CIDR_MIN_PREFIX ?? "16", 10) || 16));
 let _timer: NodeJS.Timeout | null = null;
 let _lastRefresh = 0;
 let _refreshing = false;
@@ -108,6 +110,7 @@ function buildIpIndex(rows: any[]): { byIp: Map<string, ResolvedSourceConfig>; c
   const cidrOwner = new Map<string, string>();     // "normBase/mask" -> first-claiming tenantId
   const ambiguousCidrs = new Set<string>();
   const cidrs: typeof _cidrs = [];
+  let wideRefused = 0;
   for (const row of rows) {
     const sip = (row as any).sourceIp?.trim();
     if (!sip) continue; // no device address → nothing to route by
@@ -125,6 +128,13 @@ function buildIpIndex(rows: any[]): { byIp: Map<string, ResolvedSourceConfig>; c
     const base = ipv4ToInt(sip.slice(0, slash));
     const bits = parseInt(sip.slice(slash + 1), 10);
     if (base === null || !Number.isFinite(bits) || bits < 0 || bits > 32) continue;
+    // A tenant admin could register 0.0.0.0/0 (or 10.0.0.0/8 ahead of another
+    // tenant's 10.1.0.0/16) and claim every sender no exact row matched —
+    // including public senders the trust gate would have refused. Prefixes
+    // shorter than the floor route nothing unless the row is the default
+    // tenant's; overlaps across tenants are resolved longest-prefix below and
+    // an identical-prefix cross-tenant claim stays ambiguous.
+    if (bits < SOURCE_CIDR_MIN_PREFIX && cfg.tenantId !== DEFAULT_TENANT_ID) { wideRefused++; continue; }
     const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
     const norm = (base & mask) >>> 0;
     const key = `${norm}/${mask}`;
@@ -136,6 +146,10 @@ function buildIpIndex(rows: any[]): { byIp: Map<string, ResolvedSourceConfig>; c
       for (let i = cidrs.length - 1; i >= 0; i--) if (cidrs[i].base === norm && cidrs[i].mask === mask) cidrs.splice(i, 1);
     }
   }
+  // Longest prefix wins: the lookup takes the first match, so order by
+  // specificity instead of insertion (row order was non-deterministic).
+  cidrs.sort((a, b) => b.mask - a.mask || a.base - b.base);
+  if (wideRefused > 0) scLog.warn(`source-config: ${wideRefused} Log Source CIDR(s) wider than /${SOURCE_CIDR_MIN_PREFIX} refused for routing (only the default tenant may register a catch-all prefix)`);
   return { byIp, cidrs, ambiguous: ambiguousIps.size + ambiguousCidrs.size };
 }
 
@@ -146,6 +160,7 @@ export async function refreshSourceConfigs(): Promise<void> {
     const rows = await db.select().from(logIngestionSources)
       .where(eq(logIngestionSources.isEnabled, true))
       .limit(10_000);
+    if (rows.length >= 10_000) scLog.warn("source-config: 10,000 enabled Log Sources loaded — rows beyond the cap are NOT routed (they fall back to default-tenant resolution)");
     const { byIp, cidrs, ambiguous } = buildIpIndex(rows as any[]);
     _byIp = byIp;
     _cidrs = cidrs;

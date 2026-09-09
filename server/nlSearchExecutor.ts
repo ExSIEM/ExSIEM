@@ -32,6 +32,7 @@
  * their exactness is part of the structured mode's contract.
  */
 import { and, desc, eq, ilike, sql } from "drizzle-orm";
+import { escapeLike } from "./storage";
 import { db } from "./db";
 import { securityLogs } from "@shared/schema";
 import type { NlSearchIntent } from "./lib/nlSearchIntent";
@@ -61,16 +62,16 @@ export async function executeNlIntentSearch(
   if (it.sourceIp) grounded.push(eq(securityLogs.sourceIp, it.sourceIp));
   if (it.destinationIp) grounded.push(eq(securityLogs.destinationIp, it.destinationIp));
   if (it.level) grounded.push(eq(securityLogs.level, it.level));
-  if (it.user) grounded.push(ilike(securityLogs.user, `%${it.user}%`));
+  if (it.user) grounded.push(ilike(securityLogs.user, `%${escapeLike(String(it.user))}%`));
   if (it.lastHours) grounded.push(sql`${securityLogs.timestamp} >= NOW() - (${it.lastHours} * INTERVAL '1 hour')`);
   if (it.freeText) {
-    const term = "%" + it.freeText + "%";
+    const term = "%" + escapeLike(String(it.freeText)) + "%";
     grounded.push(sql`(${securityLogs.message} ILIKE ${term} OR ${securityLogs.source} ILIKE ${term} OR ${securityLogs.category} ILIKE ${term})`);
   }
 
   const inferred: Array<{ field: "category" | "source"; cond: any }> = [];
-  if (it.source) inferred.push({ field: "source", cond: ilike(securityLogs.source, `%${it.source}%`) });
-  if (it.category) inferred.push({ field: "category", cond: ilike(securityLogs.category, `%${it.category}%`) });
+  if (it.source) inferred.push({ field: "source", cond: ilike(securityLogs.source, `%${escapeLike(String(it.source))}%`) });
+  if (it.category) inferred.push({ field: "category", cond: ilike(securityLogs.category, `%${escapeLike(String(it.category))}%`) });
 
   const run = async (conds: any[], withRows: boolean) => {
     const where = conds.length > 1 ? and(...conds) : conds[0];

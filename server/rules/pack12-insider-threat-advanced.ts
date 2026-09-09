@@ -830,7 +830,51 @@ export const RULES_PACK12: SeedRule[] = [
       // real coverage was a fraction of its name. Rewritten on what the system
       // records; the verdict branches stay, because a product that genuinely
       // does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)(Set-MsolDomainFederationSettings|Set-MgDomainFederationConfiguration|Update-AdfsRelyingPartyTrust|Add-AdfsRelyingPartyTrust|ConvertTo-Mg?Domain(Federated|Managed)|\\bAADInternals\\b|(federat\\w{0,4})[^\\n]{0,40}(trust|domain|realm)[^\\n]{0,40}(add|modif|chang|convert)|token[\\s_-]?signing[^\\n]{0,30}(certificate|cert)[^\\n]{0,30}(new|chang|replac|export)|IssuerUri[^\\n]{0,40}(chang|set))" },
+      //
+      // EVERY BRANCH NAMED THE ATTACKER'S TOOLING AND NONE NAMED THE CLOUD'S
+      // OWN AUDIT RECORD. Set-MsolDomainFederationSettings and AADInternals are
+      // how this is done from a PowerShell prompt — but the same backdoor is
+      // installed from the Entra portal or the Graph API, and then the only
+      // trace is the tenant's audit log, which writes `Update domain` with
+      // AuthenticationType moving Managed → Federated. Replayed through the
+      // live pipeline: MISS. That is the whole attack (T1484.002 — add your own
+      // federation trust, then mint a token for any user in the tenant) going
+      // unreported for every attacker who did not choose PowerShell.
+      //
+      // THE DIRECTION HAS TO BE ENFORCED, NOT ASSERTED. A first attempt used
+      // `AuthenticationType[^\n]{0,60}Federated`, which matches
+      // `"oldValue":"Federated","newValue":"Managed"` just as happily — that is
+      // the REMEDIATION, converting a domain back to Managed, and the FP bench
+      // caught it firing critical on the fix at 100/100. Alerting on the repair
+      // is how a rule teaches people to ignore it.
+      //
+      // Two surfaces have to be handled because a positive `message` test is
+      // widened to the raw line as well as the parsed message, and they render
+      // this differently:
+      //   · the parsed message flattens modifiedProperties to the NEW value only
+      //     — `AuthenticationType=Federated` — so an adjacency test is exact there
+      //   · the raw Entra record carries both values, so Federated has to be
+      //     pinned to `newValue` to tell an attack from its undo
+      // `ConvertTo-MgDomainManaged` was dropped from the cmdlet list for the same
+      // reason.
+      //
+      // TWO MORE TRIMS TO GET BACK UNDER 500. The first attempt at the pair
+      // above came to 507 characters, which isSafeRegexShape rejects — and a
+      // rejected pattern does not degrade, it DISABLES the rule, so the fix
+      // made the detection worse than the defect. Dropped: a
+      // `domain[\s_-]?authentication` alternative that could never sit adjacent
+      // to `Federated` in either rendering (the `Set domain authentication`
+      // operation is caught by the AuthenticationType branch on the same line),
+      // and `PassiveLogOnUri`, which is a federation property but not one an
+      // attacker has to touch — SigningCertificate and IssuerUri are.
+      // Trimmed to fit the 500-character shape cap, and two of the trims are
+      // corrections rather than savings. The cmdlet spellings shared prefixes
+      // that did not need repeating (Set-Msol…/Set-Mg… and Update-/Add-Adfs…),
+      // and `ConvertTo-MgDomainManaged` was DROPPED on purpose: converting a
+      // domain back to Managed is how this attack is remediated, so alerting on
+      // it is alerting on the fix. The federation-config nouns are now one
+      // branch rather than being repeated inside a `(Update|Set) domain` prefix.
+      { field: "message", operator: "regex", value: "(?i)(Set-M(sol|g)DomainFederation(Settings|Configuration)|(Update|Add)-AdfsRelyingPartyTrust|ConvertTo-Mg?DomainFederated|\\bAADInternals\\b|AuthenticationType[\\s_=\"':]{1,4}Federated|AuthenticationType[^\\n]{0,60}newValue[^\\n]{0,12}Federated|(federat\\w{0,4})[^\\n]{0,40}(trust|domain|realm)[^\\n]{0,40}(add|modif|chang|convert)|(SigningCertificate|IssuerUri)[^\\n]{0,40}(chang|set|new|replac)|token[\\s_-]?signing[^\\n]{0,30}cert\\w{0,7}[^\\n]{0,30}(new|chang|replac|export))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

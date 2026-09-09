@@ -3,6 +3,7 @@
 // JS Date parameters and bulk-ingest timestamps disagree by the UTC offset in
 // the same column, which silently empties every ExQL query that carries an
 // upper time bound.
+import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
@@ -15,7 +16,7 @@ if (TZ_WAS_OVERRIDDEN) {
   );
 }
 import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp, plannedExitCode } from "./cluster";
-import { registerRoutes } from "./routes";
+import { registerRoutes, resolveIngestAuth } from "./routes";
 // Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
 // devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
 // static import here kept them top-level in dist/index.js, so the root
@@ -30,7 +31,7 @@ import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
-import { HEC_PATH_PREFIXES, hecRawBody } from "./hecReceiver";
+import { HEC_PATH_PREFIXES, hecRawBody, hecAuthBeforeBody } from "./hecReceiver";
 import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
 import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPoller";
@@ -125,7 +126,7 @@ import { retryPendingPings } from "./registrationPing";
 import { seedDefaultPolicies } from "./aiTaskPolicies";
 import { getHardwareProfile } from "./aiHarnessProfiler";
 import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
-import { initReportScheduler } from "./reportScheduler";
+import { initReportScheduler, stopReportScheduler } from "./reportScheduler";
 import { initComplianceReportScheduler, stopComplianceReportScheduler } from "./complianceReportScheduler";
 import { startEnrichmentWorker } from "./iocEnrichmentService";
 import { setupTimescaleDB } from "./timescaledbSetup";
@@ -608,7 +609,31 @@ async function startServer(): Promise<void> {
   // express.urlencoded() would mangle a /raw body into form keys. Scoped to the
   // HEC path prefixes only; body-parser marks the body handled so the parsers
   // below skip these requests and every other route is unaffected.
-  app.use(HEC_PATH_PREFIXES, hecRawBody);
+  // Token first, body second: hecRawBody buffers up to 20 MB, and HEC had no
+  // rate limiter and no auth until the handler — an unauthenticated sender
+  // could hold N × 20 MB of heap before its 401. The limiter is the same one
+  // /api/logs/ingest uses.
+  app.use(HEC_PATH_PREFIXES, apiLimiter, hecAuthBeforeBody, hecRawBody);
+  // OTLP/HTTP: POST-only header gate. The route-level otlpAuthGate re-reads the
+  // same verdict from req.__otlpAuth, so the DB lookup happens once.
+  const otlpAuthBeforeBody = async (req: any, res: any, next: any) => {
+    if (req.method !== "POST") return next();
+    try {
+      const verdict = await resolveIngestAuth(req);
+      if (verdict && "status" in verdict) {
+        if (verdict.status === 503) res.set("Retry-After", "2");
+        return res.status(verdict.status).json({ message: verdict.message });
+      }
+      if (!verdict?.tenantId) {
+        return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
+      }
+      req.__otlpAuth = verdict;
+      next();
+    } catch {
+      res.set("Retry-After", "2");
+      return res.status(503).json({ message: "Ingest authentication unavailable" });
+    }
+  };
   // Body-size limits. Log/telemetry ingestion legitimately posts large JSON
   // batches (OCSF import accepts up to 10k events, agent log batches, OTLP,
   // playbook/IOC-batch imports), so those path prefixes keep the generous 10mb
@@ -633,10 +658,17 @@ async function startServer(): Promise<void> {
   // that reads as an ExSIEM outage. The prefix list is now keyed by the limit
   // each protocol actually declares, so the global parser and the route agree by
   // construction instead of by coincidence.
+  // Every OTLP alias: the global 1 MB parser used to consume JSON bodies on
+  // /v1/metrics and /v1/traces first, so the routes' own 16 MB parser was a
+  // no-op and JSON exporters got 413 above ~1 MB. And the auth gate runs
+  // BEFORE the parser (as HEC does), so an anonymous 16 MB JSON body is
+  // refused from its headers rather than buffered and parsed first.
+  const OTLP_HTTP_PREFIXES = ["/v1/logs", "/v1/metrics", "/v1/traces", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces", "/api/otlp"];
+  app.use(OTLP_HTTP_PREFIXES, otlpAuthBeforeBody);
   const BODY_LIMIT_PREFIXES: Array<[string[], string]> = [
     // OTLP: the standard aliases and the namespaced one, at the 16mb their
     // routes declare.
-    [["/v1/logs", "/api/v1/logs", "/api/otlp"], "16mb"],
+    [OTLP_HTTP_PREFIXES, "16mb"],
     // Everything else that legitimately batches.
     [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
       "/api/ingest", "/services/collector", "/api/hec",
@@ -983,6 +1015,11 @@ async function startServer(): Promise<void> {
       // schedulers below) deadlocked ACROSS nodes. Chain them (removes the same-node
       // race) and gate on leadership (removes the cross-node race) — matching the
       // singleton-scheduler pattern that follows.
+      // VAPID setup is per PROCESS, not per leader: alerts are dispatched (and
+      // /api/push/vapid-public-key is served) from whichever worker handled the
+      // request; on every non-leader worker push reported "VAPID keys not
+      // configured" and subscription got an empty key.
+      initWebPush();
       onBecomeLeader(() => {
         optimizeDatabase()
           .then(() => optimizeBrinIndexes())
@@ -995,6 +1032,7 @@ async function startServer(): Promise<void> {
       // rollup refresher, and HLL distinct rollup all UPSERT shared aggregate
       // tables; running them on every node duplicates the work and races.
       onBecomeLeader(() => startPartitionScheduler());
+    onBecomeLeader(() => startContainmentLeaseSweep());
       onBecomeLeader(() => startRollupRefresher());
       onBecomeLeader(() => startDistinctRollupRefresher());
       // Scheduled compliance-report dispatch (isScheduled/scheduleFrequency were
@@ -1026,6 +1064,11 @@ async function startServer(): Promise<void> {
           startLog.warn(`[Report Scheduler] Init skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
         )
       );
+      // …and stop on demotion, like the compliance scheduler: the 50 s claim
+      // prevented double delivery, but a demoted ex-leader still rendered every
+      // report (metrics + model call) before losing the claim.
+      onLoseLeader(() => stopReportScheduler());
+    onLoseLeader(() => stopContainmentLeaseSweep());
 
       // TimescaleDB hypertable (non-fatal if extension not installed)
       setupTimescaleDB().catch(err => startLog.warn(`TimescaleDB setup skipped: ${err?.message ?? String(err)}`, { stack: err?.stack }));
@@ -1220,7 +1263,6 @@ async function startServer(): Promise<void> {
       _stagger(() => startZeroTrustScheduler());
 
       // Initialize Web Push (VAPID key setup)
-      initWebPush();
       initPushSchema().catch(() => {});
 
       // Retry any registration pings that failed during a previous startup
@@ -1524,6 +1566,11 @@ async function startServer(): Promise<void> {
       } catch (e: any) { log(`capacityMonitor stop failed: ${e?.message}`); }
       // Release cluster leadership so a peer promotes immediately (don't wait for
       // the DB session to time out).
+      // Stop every leader-gated singleton BEFORE releasing the lock. Releasing
+      // first let a peer promote and start its sealer/rollups/schedulers while
+      // this node's timers kept firing until process.exit — the split-brain the
+      // leadership gate exists to prevent, on every rolling restart.
+      try { await stopSingletonEngines(); } catch (e: any) { log(`stopSingletonEngines during shutdown failed: ${e?.message}`); }
       try { stopLeaderElection(); } catch (e: any) { log(`leaderElection stop failed: ${e?.message}`); }
 
       // Drain queued AI verdicts before the writer, while ClickHouse is still

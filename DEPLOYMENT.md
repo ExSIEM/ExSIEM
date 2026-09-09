@@ -112,7 +112,7 @@ and application allowlisting will block it.
 
 ## Pre-Deployment Checklist
 
-- [ ] VM with Ubuntu 20.04+ through 24.04.3 LTS (minimum 4GB RAM, 20GB storage) - Fully tested on Ubuntu 24.04.3 LTS
+- [ ] VM with Ubuntu 24.04 LTS or 26.04 LTS (minimum 4GB RAM, 20GB storage) — the only releases `install.sh` accepts. 24.04 is fully tested; 26.04 was verified against its PostgreSQL 18 (see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md))
 - [ ] Domain name pointing to your VM
 - [ ] SSL certificate (Let's Encrypt recommended)
 - [ ] PostgreSQL database access
@@ -127,7 +127,7 @@ sudo apt update && sudo apt upgrade -y
 sudo apt install -y curl wget git nginx certbot python3-certbot-nginx
 ```
 
-### Install Node.js 22 LTS (Ubuntu 24.04 Compatible)
+### Install Node.js 22 LTS (Ubuntu 24.04 / 26.04)
 
 The npm scripts (`npm start`, `npm run dev`, `npm test`) pass `--env-file-if-exists`,
 which Node added in 22.9 — Node 20 exits with "bad option". `install.sh` installs

@@ -1708,4 +1708,73 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1114.002", desc: "Exchange Online: bulk mailbox item access", line: "{\"Operation\": \"MailItemsAccessed\", \"UserId\": \"mallory@corp.com\", \"email_id\": \"<a1@corp.example>\", \"InternetMessageId\": \"<a1@corp.example>\", \"ClientIPAddress\": \"45.9.148.99\", \"LogonType\": 2, \"MailboxOwnerUPN\": \"ceo@corp.example\", \"ResultStatus\": \"Succeeded\"}" },
   { technique: "T1021.006", desc: "WinRM session opened to a remote host with a local account", line: "{\"event\": \"winrm_session_opened\", \"src_ip\": \"10.0.4.12\", \"dst_host\": \"srv-app01\", \"user\": \"CORP\\\\\\\\localadmin\", \"logon_type\": 3}" },
   { technique: "T1530", desc: "Epic EHR audit: patient chart viewed", line: "<134>Sep  7 11:00:01 ehr01 epic: audit user=nurse01 action=view patient_id=PT-88213 record=chart" },
+
+  // ── 2.1257.0 — the endpoint AV nobody had covered ─────────────────────
+  // Microsoft's `Family:Platform/Name` threat naming — Trojan:Win32/Wacatac.B!ml
+  // — matched NOTHING anywhere in the shipped library. The most widely deployed
+  // endpoint AV on earth reported a quarantine and the SIEM said nothing.
+  // Confirmed by replaying these two lines through the live pipeline: both
+  // missed before the fix.
+  { technique: "T1204.002", desc: "Defender quarantining a named trojan", line: "<134>Sep  8 04:12:01 wkstn-4412 MsMpEng: Microsoft Defender Antivirus took action to protect this machine from malware. ThreatName: Trojan:Win32/Wacatac.B!ml Action: Quarantine User: CORP\\jsmith Path: C:\\Users\\jsmith\\Downloads\\invoice.exe" },
+  { technique: "T1204.002", desc: "Defender removing a named ransomware family", line: "<134>Sep  8 04:12:02 wkstn-4412 MsMpEng: Microsoft Defender Antivirus has detected malware. Name: Ransom:Win32/Conti.A Severity: Severe Action: Remove" },
+  { technique: "T1204.002", desc: "SentinelOne mitigating a named backdoor", line: "<134>Sep  8 04:12:03 srv-db-02 sentinelone: agent threat_name=Backdoor:Win64/CobaltStrike mitigation_status=mitigated" },
+  // Mail-side verdicts. Defender for Office 365 writes ZAP for zero-hour auto
+  // purge; Proofpoint TAP writes a phish verdict. Neither writes the word
+  // "confirmed", which is what every branch of this rule used to demand.
+  { technique: "T1566.002", desc: "Defender zero-hour auto purge quarantining a phish", line: "<134>Sep  8 04:13:01 mail01 mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish, Recipient: alice@corp.example" },
+  { technique: "T1566.001", desc: "Defender for Office 365 blocking delivery of a phish", line: "<134>Sep  8 04:13:02 mail01 mdo: DeliveryAction: Blocked, ThreatsAndTypes: Phish, Subject: Payroll update required" },
+  { technique: "T1566.002", desc: "Proofpoint TAP returning a phish verdict", line: "<134>Sep  8 04:13:03 mail01 proofpoint: TAP verdict: phish, messageID=<9182@mail>, recipient=bob@corp.example" },
+
+  // ── 2.1259.0 — Entra and Azure Monitor, read from the audit log ────────
+  // Every one of these MISSED before this release, confirmed by replay. The
+  // pattern was rules that named the attacker's TOOLING but not the cloud's own
+  // record of the change, so the same attack went unreported for anyone who used
+  // the portal or the Graph API instead of PowerShell.
+  { technique: "T1484.002", desc: "Entra domain converted to Federated — Golden SAML backdoor installed", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Update domain\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"displayName\":\"corp.com\",\"modifiedProperties\":[{\"displayName\":\"AuthenticationType\",\"oldValue\":\"Managed\",\"newValue\":\"Federated\"}]}]}}" },
+  { technique: "T1098.005", desc: "MFA method registered from an unexpected country", line: "{\"category\":\"AuditLogs\",\"operationName\":\"User registered security info\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"userPrincipalName\":\"victim@corp.com\",\"modifiedProperties\":[{\"displayName\":\"StrongAuthenticationPhoneAppDetail\",\"newValue\":\"attacker-device\"}]}]}}" },
+  { technique: "T1556.006", desc: "Admin deleting another user's registered MFA method", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Admin deleted security info\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"userPrincipalName\":\"ceo@corp.example\"}]}}" },
+  { technique: "T1485", desc: "Log Analytics workspace deleted, taking the log history with it", line: "{\"category\":\"Administrative\",\"operationName\":\"Microsoft.OperationalInsights/workspaces/delete\",\"resultType\":\"Success\",\"caller\":\"mallory@corp.com\",\"callerIpAddress\":\"45.9.148.99\",\"resourceId\":\"/subscriptions/abc/workspaces/law-prod\"}" },
+  { technique: "T1562.008", desc: "Data collection rule deleted, stopping collection at the source", line: "{\"category\":\"Administrative\",\"operationName\":\"Microsoft.Insights/DataCollectionRules/Delete\",\"resultType\":\"Success\",\"caller\":\"mallory@corp.com\",\"callerIpAddress\":\"45.9.148.99\"}" },
+  { technique: "T1485", desc: "Log Analytics table deleted", line: "{\"category\":\"Administrative\",\"operationName\":\"Microsoft.OperationalInsights/workspaces/tables/delete\",\"resultType\":\"Success\",\"caller\":\"mallory@corp.com\",\"callerIpAddress\":\"45.9.148.99\"}" },
+
+  // ── 2.1262.0 — identity persistence nothing was reading ────────────────
+  { technique: "T1098.001", desc: "App-only Graph permission granted to a service principal", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Add app role assignment to service principal\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"displayName\":\"evil-app\",\"modifiedProperties\":[{\"displayName\":\"AppRole.Value\",\"newValue\":\"\\\"Mail.ReadWrite\\\"\"}]}]}}" },
+  { technique: "T1098.001", desc: "Second secret added to an existing app registration", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Add service principal credentials\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"displayName\":\"finance-connector\"}]}}" },
+  { technique: "T1098.001", desc: "Console password set on a service account that had none", line: "{\"eventSource\":\"iam.amazonaws.com\",\"eventName\":\"CreateLoginProfile\",\"userIdentity\":{\"type\":\"IAMUser\",\"userName\":\"attacker\"},\"requestParameters\":{\"userName\":\"svc-deploy\"},\"sourceIPAddress\":\"45.9.148.99\"}" },
+  { technique: "T1078.004", desc: "Okta admin starting an impersonation session against a user", line: "{\"actor\":{\"alternateId\":\"mallory@corp.com\"},\"eventType\":\"user.session.impersonation.initiate\",\"outcome\":{\"result\":\"SUCCESS\"},\"client\":{\"ipAddress\":\"45.9.148.99\"}}" },
+  { technique: "T1556.006", desc: "Okta MFA sign-on policy deactivated tenant-wide", line: "{\"actor\":{\"alternateId\":\"mallory@corp.com\"},\"eventType\":\"policy.lifecycle.deactivate\",\"target\":[{\"displayName\":\"Require MFA\"}],\"outcome\":{\"result\":\"SUCCESS\"}}" },
+
+  // ── 2.1264.0 — the genuine cases the misattribution fixes must keep ────
+  // Both misattributions this release were rules firing on the wrong evidence,
+  // so the risk in fixing them is losing the RIGHT evidence. These pin it.
+  { technique: "T1036.005", desc: "Binary named svchost.exe running from a world-writable directory", line: "<13>Sep  9 10:01:03 WS01 Microsoft-Windows-Sysmon: 1 Process Create: Image: C:\\Users\\Public\\svchost.exe CommandLine: svchost.exe -k netsvcs ParentImage: C:\\Windows\\explorer.exe" },
+  { technique: "T1036.005", desc: "lsass.exe running out of C:\\Windows\\Temp", line: "<13>Sep  9 10:01:04 WS01 Microsoft-Windows-Sysmon: 1 Process Create: Image: C:\\Windows\\Temp\\lsass.exe CommandLine: lsass.exe" },
+  { technique: "T1046", desc: "pfsense blocking a probe to RDP — scan traffic, in pfsense's own spelling", line: "<134>Sep  9 10:01:05 fw01 pfsense: filter block in on igb0 proto tcp from 203.0.113.7:51001 to 10.0.4.12:3389 flags S" },
+  { technique: "T1046", desc: "iptables denying the same probe with a bare DENY verb", line: "<134>Sep  9 10:01:07 fw01 iptables: IN=eth0 SRC=203.0.113.7 DST=10.0.4.12 PROTO=TCP SPT=44000 DPT=3389 DENY" },
+  // The RDP rule keeps its own proof on the evidence it actually names: a
+  // Windows 4625 at logon type 10. Removing its firewall lane cost it a proof
+  // that had been standing on blocked packets, which is the whole point — a
+  // rule called "Repeated Failed Logons" should be proved by a failed logon.
+  { technique: "T1110.001", desc: "Failed RDP logon from an external source (Windows 4625, logon type 10)", line: "<13>Sep  9 10:01:06 WS01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Account Name: administrator Logon Type: 10 Source Network Address: 203.0.113.7 Failure Reason: Unknown user name or bad password" },
+
+  // ── 2.1266.0 — DCShadow, and the genuine cases the trims must keep ─────
+  // DCShadow registers a rogue replica. Active Directory records the
+  // registration; it never records the word "unauthorised", which is what four
+  // of the six branches of this critical rule used to require.
+  { technique: "T1207", desc: "DS-Install-Replica granted — a rogue replica being registered", line: "<13>Sep 10 09:01:04 DC01 Microsoft-Windows-Security-Auditing: 4662 Object Type: domainDNS Properties: DS-Install-Replica Subject Account Name: mallory" },
+  { technique: "T1207", desc: "Workstation account gaining the GC/ SPN a domain controller carries", line: "<13>Sep 10 09:01:05 DC01 Microsoft-Windows-Security-Auditing: 4742 A computer account was changed. Account Name: WS01$ servicePrincipalName: GC/ws01.corp.local/corp.local Subject Account Name: mallory" },
+  { technique: "T1207", desc: "nTDSDSA object created under Sites — the DC registration itself", line: "<13>Sep 10 09:01:06 DC01 Microsoft-Windows-Security-Auditing: 5137 A directory service object was created. Object DN: CN=WS01,CN=Servers,CN=Default-First-Site-Name,CN=Sites Object Class: nTDSDSA" },
+  // The two rules trimmed this release keep their own evidence.
+  { technique: "T1547.001", desc: "Run key written by a Windows 4657 registry audit record", line: "<13>Sep 10 09:01:01 WS01 Microsoft-Windows-Security-Auditing: 4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run Object Value Name: Updater New Value: C:\\Users\\Public\\evil.exe" },
+  { technique: "T1195.002", desc: "Signed package failing its hash check against the build artifact", line: "<134>Sep 10 09:02:04 build01 jenkins: signed package acme-agent-7.1.2.msi has unexpected hash against build artifact" },
+
+  // ── 2.1267.0 — the login method and the field order ────────────────────
+  // sshd writes `Accepted <method> for <user>`, and on a hardened host the
+  // method is publickey — the one configuration the rule did NOT read.
+  { technique: "T1078.001", desc: "Direct root SSH login by public key from an external address", line: "<86>Sep 11 08:00:01 srv01 sshd[2201]: Accepted publickey for root from 45.9.148.99 port 51022 ssh2: RSA SHA256:abc" },
+  { technique: "T1078.001", desc: "Direct root SSH login via keyboard-interactive PAM", line: "<86>Sep 11 08:00:03 srv01 sshd[2203]: Accepted keyboard-interactive/pam for root from 10.0.0.5 port 51024 ssh2" },
+  // A Kubernetes audit record serialises verb → objectRef → user, so the
+  // identity trails the action. Both orders are now read.
+  { technique: "T1078.004", desc: "Unauthenticated pod creation in kube-system (identity last, as Kubernetes writes it)", line: "<86>Sep 11 08:00:06 k8s01 kube-apiserver: {\"verb\":\"create\",\"objectRef\":{\"resource\":\"pods\",\"namespace\":\"kube-system\"},\"user\":{\"username\":\"system:anonymous\"},\"responseStatus\":{\"code\":201}}" },
+  { technique: "T1078.004", desc: "Anonymous read of Kubernetes secrets (identity first)", line: "<86>Sep 11 08:00:07 k8s01 kube-apiserver: {\"user\":{\"username\":\"system:anonymous\"},\"verb\":\"get\",\"objectRef\":{\"resource\":\"secrets\"}}" },
 ];

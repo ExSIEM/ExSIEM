@@ -509,7 +509,31 @@ const AWS_RULES: CloudRule[] = [
   },
 ];
 
-// ── Azure Rules (15) ─────────────────────────────────────────────────────────
+// ── Azure Rules (10) ─────────────────────────────────────────────────────────
+// Was 15. Five rules shipped `enabled: false` and were retired in 2.1259.0 —
+// four because a live rule elsewhere already fired on the same record (checked
+// by replay, not by reading), one because its scoping does not exist in the
+// data. The gap-numbered comments below are kept as they were: the numbers are
+// how these rules are referred to in the retirement ledger and in git history,
+// so renumbering them would break every reference to buy tidiness.
+//
+// NO AZURE RULE HERE GATES ON `source` ANY MORE, and that is deliberate: all six
+// that did were the six disabled ones, so the count is now zero. Two lessons are
+// worth keeping now that the rules carrying them have gone.
+//
+//   1. They originally required `source` to contain "AzureActiveDirectory" or
+//      "AzureActivity" — Log Analytics TABLE names, not values any parser
+//      writes (parseAzureLog emits "azure"). Each rule was disabled for a
+//      recorded reason about its MESSAGE condition, while a second, unrecorded
+//      trap sat in its SOURCE condition — so fixing the recorded reason and
+//      re-enabling would have produced a rule that still silently never fired.
+//      A DISABLED RULE'S RECORDED REASON HAS TO BE THE WHOLE REASON.
+//   2. Narrowing it to `source contains "azure"` fixed the parsed path and left
+//      the pushed one broken. productionSiem falls back to the log SOURCE'S
+//      CONFIGURED NAME, so a tenant streaming from Event Hub under the name
+//      "prod-eventhub" fails the condition. Fully-qualified ARM operation names
+//      (Microsoft.OperationalInsights/…) identify the vendor on their own, so
+//      the source test costs coverage and buys no precision.
 
 const AZURE_RULES: CloudRule[] = [
   // 26. Azure AD Privileged Role Assigned
@@ -560,33 +584,6 @@ const AZURE_RULES: CloudRule[] = [
     mitreTechniqueIds: ["T1556"],
     alertTitle: "Azure AD MFA Disabled",
   },
-  // 28. Azure AD Suspicious Sign-In Detected
-  {
-    name: "Azure AD Suspicious Sign-In Detected",
-    description: "Detects Azure AD sign-in events flagged as risky by Microsoft's identity protection",
-    outputCategory: "Authentication",
-    outputSeverity: "high",
-    conditions: [
-      { field: "message", operator: "contains", value: "riskState" },
-      { field: "source", operator: "contains", value: "azure" },
-      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
-      // names, not values any parser writes to `source`: parseAzureAD emits
-      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
-      // log[field] with no fallback to message, so this condition could never be
-      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
-      // about its message condition — so the source bug was a second, unrecorded
-      // trap: fixing the recorded reason and re-enabling would still have
-      // produced a rule that silently never fired.
-    ],
-    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-003", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
-    alertTitle: "Azure AD Risky Sign-In Detected",
-    // Disabled: riskState lives in a nested sign-in property the compact message/action drops.
-    enabled: false,
-  },
   // 29. Azure AD User Account Created
   {
     name: "Azure AD User Account Created",
@@ -602,34 +599,6 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1136.003"],
     alertTitle: "Azure AD User Account Created",
-  },
-  // 30. Azure AD Global Admin Added
-  {
-    name: "Azure AD Global Admin Added",
-    description: "Detects addition of a user to the Global Administrator role in Azure AD",
-    outputCategory: "Privilege Escalation",
-    outputSeverity: "critical",
-    conditions: [
-      { field: "message", operator: "contains", value: "Global Administrator" },
-      { field: "source", operator: "contains", value: "azure" },
-      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
-      // names, not values any parser writes to `source`: parseAzureAD emits
-      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
-      // log[field] with no fallback to message, so this condition could never be
-      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
-      // about its message condition — so the source bug was a second, unrecorded
-      // trap: fixing the recorded reason and re-enabling would still have
-      // produced a rule that silently never fired.
-    ],
-    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-005", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.003"],
-    alertTitle: "Azure AD Global Administrator Added",
-    // Disabled: the "Global Administrator" role name lives in properties.targetResources,
-    // not operationName — can't distinguish from any other role add.
-    enabled: false,
   },
   // 31. Azure Resource Group Deleted
   {
@@ -687,29 +656,45 @@ const AZURE_RULES: CloudRule[] = [
   // 34. Azure Audit Log Cleared
   {
     name: "Azure Audit Log Cleared",
-    description: "Detects clearing or deletion of Azure audit logs, a defense evasion technique",
+    description: "Detects destruction of the Azure log store itself — Log Analytics workspace, table or data-export deletion, a workspace purge, or removal of the data collection rules that feed it.",
     outputCategory: "Defense Evasion",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "Delete ActivityLog" },
-      { field: "source", operator: "contains", value: "azure" },
-      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
-      // names, not values any parser writes to `source`: parseAzureAD emits
-      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
-      // log[field] with no fallback to message, so this condition could never be
-      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
-      // about its message condition — so the source bug was a second, unrecorded
-      // trap: fixing the recorded reason and re-enabling would still have
-      // produced a rule that silently never fired.
+      // RE-ENABLED, on a condition that exists. The old one was
+      // `contains "Delete ActivityLog"`, and the reason recorded for disabling it
+      // was correct as far as it went — Azure Activity Logs are immutable and
+      // there is no such operationName. But the conclusion drawn from that was
+      // that the log store cannot be attacked, and it can: the Activity Log is
+      // immutable for 90 days, so what an attacker destroys is the place the logs
+      // were EXPORTED to. Deleting the Log Analytics workspace takes the whole
+      // history with it, `purge/action` is a supported API for erasing rows,
+      // and deleting the data collection rule stops collection at the source.
+      // All three replayed through the live pipeline before this change and all
+      // three MISSED — no rule anywhere in the library covered them, including
+      // `Cloud Logging Disabled or Deleted`, which is already at the 500-char
+      // shape cap and reads diagnostic settings rather than the workspace.
+      //
+      // Scoped to the log STORE deliberately. Diagnostic-settings deletion is
+      // already covered twice (`Azure Diagnostic Settings Removed` and
+      // `Cloud Logging Disabled or Deleted`), so repeating it here would buy one
+      // extra alert per event and no extra detection.
+      { field: "message", operator: "regex", value: "(?i)(Microsoft\\.OperationalInsights/workspaces/(delete|purge|tables/delete|dataExports/delete|linkedServices/delete)|Microsoft\\.Insights/(DataCollectionRules|dataCollectionEndpoints)/delete|Microsoft\\.SecurityInsights/(alertRules|dataConnectors)/delete|log[\\s_-]?analytics[^\\n]{0,40}(workspace|table)[^\\n]{0,24}(delet|purg))" },
+      // NO `source` CONDITION, ON PURPOSE. The five sibling rules here pair
+      // their message test with `source contains "azure"`, and on the pushed
+      // ingest path that is a bet on what the customer NAMED their log source:
+      // productionSiem falls back to the log source's configured name, so a
+      // tenant streaming from Event Hub under the name "prod-eventhub" fails the
+      // condition and the rule silently never fires for them. The operation
+      // names above are fully-qualified ARM resource-provider paths and are
+      // unmistakably Azure on their own, so the source test would cost coverage
+      // and buy no precision.
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-009", threshold: 1 },
     ruleType: "pattern_match",
     timeWindowMinutes: 5,
     mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070"],
-    alertTitle: "Azure Audit Log Cleared",
-    // Disabled: Azure Activity Logs are immutable (no delete API) — no such operationName.
-    enabled: false,
+    mitreTechniqueIds: ["T1485", "T1562.008"],
+    alertTitle: "Azure Log Store Destroyed - Workspace or Collection Deleted",
   },
   // 35. Azure VM Disk Snapshot Exported
   {
@@ -728,34 +713,6 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1537"],
     alertTitle: "Azure VM Disk Snapshot Exported",
-  },
-  // 36. Azure AD Password Reset for Admin
-  {
-    name: "Azure AD Password Reset for Admin",
-    description: "Detects password reset events targeting administrator accounts in Azure AD",
-    outputCategory: "Credential Access",
-    outputSeverity: "high",
-    conditions: [
-      { field: "message", operator: "contains", value: "Reset user password" },
-      { field: "source", operator: "contains", value: "azure" },
-      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
-      // names, not values any parser writes to `source`: parseAzureAD emits
-      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
-      // log[field] with no fallback to message, so this condition could never be
-      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
-      // about its message condition — so the source bug was a second, unrecorded
-      // trap: fixing the recorded reason and re-enabling would still have
-      // produced a rule that silently never fired.
-    ],
-    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-011", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1098"],
-    alertTitle: "Azure AD Admin Password Reset",
-    // Disabled: real operationName varies and the "for Admin" scoping is a dropped
-    // nested property — would fire on every password reset.
-    enabled: false,
   },
   // 37. Azure Storage Container Made Public
   {
@@ -796,60 +753,6 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562"],
     alertTitle: "Azure Activity Log Alert Deleted",
-  },
-  // 39. Azure AD Sign-In from Unfamiliar Location
-  {
-    name: "Azure AD Sign-In from Unfamiliar Location",
-    description: "Detects Azure AD sign-ins from locations not previously seen for the user",
-    outputCategory: "Anomaly",
-    outputSeverity: "medium",
-    conditions: [
-      { field: "message", operator: "contains", value: "unfamiliarFeatures" },
-      { field: "source", operator: "contains", value: "azure" },
-      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
-      // names, not values any parser writes to `source`: parseAzureAD emits
-      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
-      // log[field] with no fallback to message, so this condition could never be
-      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
-      // about its message condition — so the source bug was a second, unrecorded
-      // trap: fixing the recorded reason and re-enabling would still have
-      // produced a rule that silently never fired.
-    ],
-    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-014", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
-    alertTitle: "Azure AD Sign-In from Unfamiliar Location",
-    // Disabled: unfamiliarFeatures is a nested risk-detection property the compact message drops.
-    enabled: false,
-  },
-  // 40. Azure Subscription Transfer
-  {
-    name: "Azure Subscription Transfer",
-    description: "Detects transfer of Azure subscription ownership, a critical privilege escalation",
-    outputCategory: "Privilege Escalation",
-    outputSeverity: "critical",
-    conditions: [
-      { field: "message", operator: "contains", value: "transferSubscription" },
-      { field: "source", operator: "contains", value: "azure" },
-      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
-      // names, not values any parser writes to `source`: parseAzureAD emits
-      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
-      // log[field] with no fallback to message, so this condition could never be
-      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
-      // about its message condition — so the source bug was a second, unrecorded
-      // trap: fixing the recorded reason and re-enabling would still have
-      // produced a rule that silently never fired.
-    ],
-    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-015", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1548"],
-    alertTitle: "Azure Subscription Transfer Initiated",
-    // Disabled: no single "transferSubscription" operationName is emitted for ownership transfer.
-    enabled: false,
   },
 ];
 

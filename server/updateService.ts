@@ -184,6 +184,59 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 
 // ── triggerSelfUpdate ─────────────────────────────────────────────────────────
 
+const UPDATE_PATH_UNIT = "/etc/systemd/system/exsiem-update.path";
+const UPDATE_MARKER = "/var/lib/exsiem/update.request";
+const UPDATE_LOG = "/var/log/exsiem-installer/update.log";
+const UPDATE_WAIT_MS = 30 * 60 * 1000;
+
+async function triggerViaPathUnit(onProgress: (line: string) => void): Promise<{ success: boolean; error?: string }> {
+  let offset = 0;
+  try { offset = fs.statSync(UPDATE_LOG).size; } catch { /* log may not exist yet */ }
+  try {
+    fs.writeFileSync(UPDATE_MARKER, `${new Date().toISOString()}\n`, { mode: 0o600 });
+  } catch (e: any) {
+    return { success: false, error: `Could not request the update (write ${UPDATE_MARKER}): ${e?.message ?? String(e)}` };
+  }
+  onProgress("Update requested; the root helper (exsiem-update.service) is running it. Output follows.");
+  const started = Date.now();
+  let carry = "";
+  return new Promise((resolve) => {
+    const timer = setInterval(() => {
+      try {
+        const st = fs.statSync(UPDATE_LOG);
+        if (st.size < offset) offset = 0; // rotated
+        if (st.size > offset) {
+          const fd = fs.openSync(UPDATE_LOG, "r");
+          const buf = Buffer.alloc(st.size - offset);
+          fs.readSync(fd, buf, 0, buf.length, offset);
+          fs.closeSync(fd);
+          offset = st.size;
+          const lines = (carry + buf.toString("utf8")).split("\n");
+          carry = lines.pop() ?? "";
+          for (const line of lines) {
+            const t = line.trimEnd();
+            if (!t) continue;
+            onProgress(t);
+            const m = /^\[UPDATE\] EXIT (\d+)/.exec(t);
+            if (m) {
+              clearInterval(timer);
+              const code = Number(m[1]);
+              // The helper restarts exsiem.service itself; this process is replaced.
+              resolve(code === 0 ? { success: true } : { success: false, error: `Update helper exited with code ${code}` });
+              return;
+            }
+          }
+        }
+      } catch { /* unreadable this tick */ }
+      if (Date.now() - started > UPDATE_WAIT_MS) {
+        clearInterval(timer);
+        resolve({ success: false, error: "Timed out waiting for the update helper; check /var/log/exsiem-installer/update.log" });
+      }
+    }, 1000);
+    timer.unref?.();
+  });
+}
+
 export async function triggerSelfUpdate(opts?: {
   onProgress?: (line: string) => void;
 }): Promise<{ success: boolean; error?: string }> {
@@ -201,6 +254,14 @@ export async function triggerSelfUpdate(opts?: {
       resolvedScript = candidate;
       break;
     }
+  }
+
+  // Installer deployments: the service runs under NoNewPrivileges, so the root
+  // helper cannot be spawned (or sudo'd) from here — it exits 1 immediately.
+  // install.sh installs a root-owned path unit that runs the helper when this
+  // marker appears; progress is read back from the log the unit appends to.
+  if (fs.existsSync(UPDATE_PATH_UNIT)) {
+    return triggerViaPathUnit(onProgress);
   }
 
   let spawnArgs: [string, string[]] ;
@@ -669,9 +730,16 @@ export function registerUpdateRoutes(app: Express): void {
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
+    // Flush the headers and keep the stream alive: with no bytes written until an
+    // update produced a line, a stream opened while nothing was running sat at
+    // zero bytes, idle-timeout proxies cut it, and EventSource reconnected in a loop.
+    res.flushHeaders?.();
+    res.write(`: connected\n\n`);
+    const heartbeat = setInterval(() => { if (!res.writableEnded) res.write(`: ping\n\n`); }, 15_000);
+    heartbeat.unref?.();
 
     const sendLine = (line: string) => {
-      res.write(`data: ${line}\n\n`);
+      if (!res.writableEnded) res.write(`data: ${line}\n\n`);
     };
 
     const sendDone = (result: { success: boolean; error?: string }) => {
@@ -688,10 +756,14 @@ export function registerUpdateRoutes(app: Express): void {
     updateEmitter.on("line", sendLine);
     updateEmitter.once("done", sendDone);
 
-    req.on("close", () => {
+    const cleanup = () => {
+      clearInterval(heartbeat);
       updateEmitter.off("line", sendLine);
       updateEmitter.off("done", sendDone);
-    });
+    };
+    req.on("close", cleanup);
+    res.on("close", cleanup);
+    res.on("error", cleanup);
   });
 
   // ── POST /api/system/cluster-update ───────────────────────────────────────
@@ -725,7 +797,8 @@ export function registerUpdateRoutes(app: Express): void {
     }
     const logPaths = [
       "/var/log/exsiem-installer/update.log",
-      "/tmp/exsiem-update.log",
+      // (/tmp/exsiem-update.log is gone: any local user could plant it and the
+      // admin UI showed its contents verbatim.)
     ];
 
     let logContent: string | null = null;

@@ -54,7 +54,7 @@ export async function startPuntConsumer(ingest: IngestFn): Promise<void> {
     try {
       const tenantId = typeof value?.tenantId === "string" ? value.tenantId : "";
       const line = typeof value?.line === "string" ? value.line : "";
-      if (!tenantId || !line) { puntStats.dropped++; return; }
+      if (!tenantId || !line) { puntStats.dropped++; return true; } // malformed: not retryable
       const r = await ingest(
         [{
           message: line,
@@ -68,9 +68,13 @@ export async function startPuntConsumer(ingest: IngestFn): Promise<void> {
       );
       puntStats.accepted += r.accepted;
       puntStats.dropped += r.dropped;
+      // A row the writer refused under backpressure is NOT processed: leave
+      // the offset unresolved so Kafka redelivers it.
+      return r.accepted > 0 || r.dropped === 0;
     } catch (err: any) {
       puntStats.errors++;
       log.error(`punt ingest failed: ${err?.message ?? String(err)}`);
+      return false;
     }
   });
   log.info(`Punt consumer started (topic=${PUNT_TOPIC} group=${PUNT_GROUP}) — Go-lane raw lines get full-fidelity parsing here`);

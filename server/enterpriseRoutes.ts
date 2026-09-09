@@ -10,7 +10,7 @@ const entLog = createChildLogger('enterprise-routes');
 import { Router } from 'express';
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation } from './security';
-import { requireAdmin, requireRole } from './rbac';
+import { requireAdmin, requireRole, requireSuperAdmin } from './rbac';
 import { eventQueue, EventQueueService } from './eventQueueService';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { getBudgetStatus, setMonthlyBudget, getAllBudgetStatuses } from './aiTokenBudget';
@@ -42,7 +42,10 @@ function scopeTenant(req: any): string | null {
 /**
  * Event Queue Stats
  */
-router.get('/queue/stats', isAuthenticated, async (req, res) => {
+// Process-global telemetry (queue depths, cache stats, load-balancer totals,
+// heap/uptime, cross-tenant AI resource alerts) is the platform operator's
+// view, not a tenant's: superadmin only, like /api/stream/ingest-metrics.
+router.get('/queue/stats', isAuthenticated, requireSuperAdmin, async (req, res) => {
   try {
     const stats = eventQueue.getStats();
     return res.json(stats);
@@ -144,7 +147,7 @@ async function tenantModelHealth(req: any): Promise<ReturnType<typeof aiLoadBala
   return all.filter((m) => own.has(m.modelId));
 }
 
-router.get('/ai/stats', isAuthenticated, requireAdmin, async (req, res) => {
+router.get('/ai/stats', isAuthenticated, requireSuperAdmin, async (req, res) => {
   try {
     const stats = aiLoadBalancer.getStats();
     return res.json(stats);
@@ -235,7 +238,7 @@ router.get('/ai/budgets', requireAdmin, async (req, res) => {
 /**
  * System observability dashboard data
  */
-router.get('/observability', isAuthenticated, requireAdmin, async (req, res) => {
+router.get('/observability', isAuthenticated, requireSuperAdmin, async (req, res) => {
   try {
     const tenantId = (req as any).tenantId;
     
@@ -344,7 +347,7 @@ router.get('/observability', isAuthenticated, requireAdmin, async (req, res) => 
 /**
  * Cache Statistics
  */
-router.get('/cache/stats', isAuthenticated, async (req, res) => {
+router.get('/cache/stats', isAuthenticated, requireSuperAdmin, async (req, res) => {
   try {
     const stats = cache.getStats();
     return res.json(stats);
@@ -445,7 +448,7 @@ function calculateHealthScore(
 // ── AI Resource Manager routes ────────────────────────────────────────────
 
 /** GET /api/enterprise/ai-resource — current tier, mode, model counts, active alerts */
-router.get('/ai-resource', isAuthenticated, async (req, res) => {
+router.get('/ai-resource', isAuthenticated, requireSuperAdmin, async (req, res) => {
   try {
     const state = aiResourceManager.getState();
     const alerts = aiResourceManager.getAlerts();
@@ -470,7 +473,7 @@ router.post('/ai-resource/mode', requireRole("superadmin"), async (req, res) => 
 });
 
 /** GET /api/enterprise/ai-resource/alerts — all alerts (including resolved) */
-router.get('/ai-resource/alerts', isAuthenticated, async (req, res) => {
+router.get('/ai-resource/alerts', isAuthenticated, requireSuperAdmin, async (req, res) => {
   try {
     res.json({ alerts: aiResourceManager.getAllAlerts() });
   } catch (err: any) {

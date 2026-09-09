@@ -13,7 +13,7 @@ import { createRateLimiter } from "./security";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
 import { requireAdmin, requireAnalyst } from "./rbac";
-import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash, timingSafeEqual } from "crypto";
+import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash, createHmac, hkdfSync, timingSafeEqual } from "crypto";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 import { escapeLike } from "./storage";
 
@@ -52,6 +52,7 @@ async function ensureFederatedTables(): Promise<void> {
         description text,
         base_url text NOT NULL,
         api_key text NOT NULL,
+        api_key_lookup text,
         is_active boolean DEFAULT true,
         last_seen_at timestamp,
         last_ping_ms integer,
@@ -75,11 +76,20 @@ async function ensureFederatedTables(): Promise<void> {
         created_at timestamp DEFAULT now()
       )
     `);
+    // Existing installs predate the column; the table above only creates it on a
+    // fresh database.
+    await db.execute(sql`ALTER TABLE federated_instances ADD COLUMN IF NOT EXISTS api_key_lookup text`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_instances_tenant ON federated_instances(tenant_id)`);
+    // The whole point of the lookup column: authenticating an inbound federated
+    // search must be ONE indexed read, not a scan.
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_instances_key_lookup ON federated_instances(api_key_lookup)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_instances_active ON federated_instances(is_active)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_query ON federated_search_results(query_id)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_tenant ON federated_search_results(tenant_id)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_instance ON federated_search_results(instance_id)`);
+    // The column exists now; give every pre-existing row its digest so the
+    // inbound endpoint never has to decrypt anything to find a row.
+    await backfillApiKeyLookups();
   } catch (err) {
     fedLog.warn(`ensureFederatedTables error (non-fatal): ${String(err)}`);
   }
@@ -93,7 +103,10 @@ export const federatedInstances = pgTable("federated_instances", {
   name: text("name").notNull(),
   description: text("description"),
   baseUrl: text("base_url").notNull(),
-  apiKey: text("api_key").notNull(), // stored XOR-encrypted
+  apiKey: text("api_key").notNull(), // stored AES-256-GCM encrypted (see encryptApiKey)
+  // Keyed digest of the SAME plaintext, so an inbound request can be matched with
+  // one indexed read instead of decrypting every stored key. See apiKeyLookup().
+  apiKeyLookup: text("api_key_lookup"),
   isActive: boolean("is_active").default(true),
   lastSeenAt: timestamp("last_seen_at"),
   lastPingMs: integer("last_ping_ms"),
@@ -105,6 +118,7 @@ export const federatedInstances = pgTable("federated_instances", {
 }, (t) => [
   index("idx_fed_instances_tenant").on(t.tenantId),
   index("idx_fed_instances_active").on(t.isActive),
+  index("idx_fed_instances_key_lookup").on(t.apiKeyLookup),
 ]);
 
 export const federatedSearchResults = pgTable("federated_search_results", {
@@ -163,7 +177,10 @@ function getEncryptionKey(): Buffer {
 }
 
 function gcmDecrypt(key: Buffer, iv: Buffer, tag: Buffer, ciphertext: Buffer): string {
-  const decipher = createDecipheriv(AES_ALG, key, iv);
+  if (iv.length !== IV_LEN || tag.length !== TAG_LEN) {
+    throw new Error(`malformed federated key blob (iv ${iv.length}B, tag ${tag.length}B)`);
+  }
+  const decipher = createDecipheriv(AES_ALG, key, iv, { authTagLength: TAG_LEN });
   decipher.setAuthTag(tag);
   // .final() throws on any auth-tag mismatch (tampering / wrong key). We let it
   // propagate for magic-tagged blobs — an AEAD failure MUST NOT produce output.
@@ -177,6 +194,38 @@ export function encryptApiKey(plain: string): string {
   const ciphertext = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([GCM_MAGIC, iv, tag, ciphertext]).toString("base64");
+}
+
+/**
+ * A keyed digest of a federated API key, used only to FIND its row.
+ *
+ * Authenticating an inbound federated search used to mean reading every active
+ * instance and AES-decrypting each stored key until one matched — driven by an
+ * anonymous, pre-authentication request body. Any caller who could reach
+ * `POST /api/federated/search` made the server do N decryptions per attempt,
+ * whatever they sent as the key, and the cost grew with the number of federated
+ * partners an operator had configured. It also leaked the set of key LENGTHS,
+ * because the constant-time compare was guarded by an early length check.
+ *
+ * So the plaintext also gets a deterministic digest, stored beside the
+ * ciphertext and indexed: matching is one indexed read, and a wrong key costs
+ * exactly one lookup that finds nothing.
+ *
+ * HMAC rather than a bare hash, under a key DERIVED from the master rather than
+ * the master itself: a federated key is high-entropy enough that a plain digest
+ * would not be brute-forceable, but a keyed one means a database read alone
+ * cannot confirm a guess offline, and the derivation keeps this value from being
+ * usable against anything else signed with FIELD_ENCRYPTION_KEY.
+ */
+const LOOKUP_KEY_INFO = "exsiem-federated-key-lookup-v1";
+let _lookupKey: Buffer | null = null;
+function lookupKey(): Buffer {
+  if (!_lookupKey) _lookupKey = Buffer.from(hkdfSync("sha256", getEncryptionKey(), "", LOOKUP_KEY_INFO, 32));
+  return _lookupKey;
+}
+
+export function apiKeyLookup(plain: string): string {
+  return createHmac("sha256", lookupKey()).update(plain, "utf8").digest("hex");
 }
 
 export function decryptApiKey(enc: string): string {
@@ -465,6 +514,42 @@ export function stopFederatedPingCycle(): void {
 
 const externalSearchLimiter = createRateLimiter(60_000, 10, "Rate limit: 10 federated searches per minute per API key");
 
+/** Ceiling on the legacy not-yet-backfilled branch, so it can never become the
+ *  scan it replaced even if the backfill has not run. */
+const LEGACY_SCAN_LIMIT = 25;
+
+/**
+ * Give every stored key its lookup digest, once, at boot.
+ *
+ * This is the only place that decrypts every row, and it runs on the leader-ish
+ * DDL path rather than on an anonymous request. Failure is not fatal: the
+ * inbound endpoint still resolves an un-backfilled row, bounded, and heals it.
+ */
+export async function backfillApiKeyLookups(): Promise<number> {
+  let filled = 0;
+  try {
+    const rows = await db
+      .select()
+      .from(federatedInstances)
+      .where(sql`api_key_lookup IS NULL`);
+    for (const inst of rows) {
+      let plain: string;
+      try { plain = decryptApiKey(inst.apiKey); } catch (err) {
+        fedLog.warn(`federated instance ${inst.id} has an unreadable API key — leaving its lookup unset: ${String(err)}`);
+        continue;
+      }
+      await db.update(federatedInstances)
+        .set({ apiKeyLookup: apiKeyLookup(plain) })
+        .where(eq(federatedInstances.id, inst.id));
+      filled++;
+    }
+    if (filled > 0) fedLog.info(`Backfilled ${filled} federated API key lookup(s)`);
+  } catch (err) {
+    fedLog.warn(`federated API key lookup backfill failed (non-fatal): ${String(err)}`);
+  }
+  return filled;
+}
+
 export function registerExternalFederatedEndpoint(app: import("express").Express): void {
   // This must be registered BEFORE session auth middleware catches it.
   // The route handler validates the apiKey from body against stored instances.
@@ -476,26 +561,62 @@ export function registerExternalFederatedEndpoint(app: import("express").Express
       if ((req as any).user) return next();
 
       const { query, resultType, apiKey } = req.body || {};
-      if (!apiKey) {
+      // A JSON body can carry a number, an object or an array here. Everything
+      // below hashes and compares bytes, so anything but a string is refused up
+      // front rather than reaching Buffer.from with a surprising meaning.
+      if (typeof apiKey !== "string" || apiKey.length === 0) {
         return res.status(401).json({ error: "apiKey required" });
       }
 
       try {
-        // Find the instance whose decrypted apiKey matches
-        const allInstances = await db
+        // ONE indexed read. This used to load every active instance and decrypt
+        // each stored key until one matched — work an anonymous caller could
+        // drive with any request body at all, growing with the number of
+        // federated partners configured.
+        const presented = apiKeyLookup(apiKey);
+        const byLookup = await db
           .select()
           .from(federatedInstances)
-          .where(eq(federatedInstances.isActive, true));
+          .where(and(eq(federatedInstances.isActive, true), eq(federatedInstances.apiKeyLookup, presented)))
+          .limit(1);
+        let matched: FederatedInstance | undefined = byLookup[0];
 
-        const matched = allInstances.find((inst: FederatedInstance) => {
-          try {
-            const plain = decryptApiKey(inst.apiKey);
-            return plain.length === apiKey.length &&
-              timingSafeEqual(Buffer.from(plain), Buffer.from(apiKey));
-          } catch { return false; }
-        });
+        // Rows written before the lookup column existed have none. The boot
+        // backfill fills them in, so this is normally an empty set; it is
+        // bounded to those rows rather than the whole table, and it heals each
+        // one it touches so the fallback shrinks to nothing on its own.
+        if (!matched) {
+          const unbackfilled = await db
+            .select()
+            .from(federatedInstances)
+            .where(and(eq(federatedInstances.isActive, true), sql`api_key_lookup IS NULL`))
+            .limit(LEGACY_SCAN_LIMIT);
+          for (const inst of unbackfilled) {
+            let plain: string;
+            try { plain = decryptApiKey(inst.apiKey); } catch { continue; }
+            await db.update(federatedInstances)
+              .set({ apiKeyLookup: apiKeyLookup(plain) })
+              .where(eq(federatedInstances.id, inst.id))
+              .catch(() => undefined);
+            const a = Buffer.from(plain, "utf8"), b = Buffer.from(apiKey, "utf8");
+            if (a.length === b.length && timingSafeEqual(a, b)) { matched = inst; break; }
+          }
+        }
 
         if (!matched) {
+          return res.status(403).json({ error: "Invalid API key" });
+        }
+
+        // The lookup found the ROW; the ciphertext is still what authenticates.
+        // A digest collision, or a lookup value edited in the database to point
+        // at someone else's row, must not be enough on its own.
+        try {
+          const plain = Buffer.from(decryptApiKey(matched.apiKey), "utf8");
+          const given = Buffer.from(apiKey, "utf8");
+          if (plain.length !== given.length || !timingSafeEqual(plain, given)) {
+            return res.status(403).json({ error: "Invalid API key" });
+          }
+        } catch {
           return res.status(403).json({ error: "Invalid API key" });
         }
 
@@ -674,6 +795,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
           description: description || null,
           baseUrl,
           apiKey: encKey,
+          apiKeyLookup: apiKeyLookup(apiKey),
           isActive: true,
           instanceTenantId: instanceTenantId || null,
           tags: tags || null,
@@ -706,7 +828,12 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       if (name !== undefined) updates.name = name;
       if (description !== undefined) updates.description = description;
       if (baseUrl !== undefined) updates.baseUrl = baseUrl;
-      if (apiKey !== undefined) updates.apiKey = encryptApiKey(apiKey);
+      // Both or neither — a ciphertext whose lookup still points at the old key
+      // would authenticate the wrong secret.
+      if (apiKey !== undefined) {
+        updates.apiKey = encryptApiKey(apiKey);
+        updates.apiKeyLookup = apiKeyLookup(apiKey);
+      }
       if (isActive !== undefined) updates.isActive = isActive;
       if (instanceTenantId !== undefined) updates.instanceTenantId = instanceTenantId;
       if (tags !== undefined) updates.tags = tags;

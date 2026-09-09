@@ -1,6 +1,6 @@
 module github.com/Arkus626/exsiem-fixed/agent-addons/etw-windows
 
-go 1.24
+go 1.25.0
 
 require github.com/0xrawsec/golang-etw v1.6.2
 

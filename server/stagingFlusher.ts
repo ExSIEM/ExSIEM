@@ -69,6 +69,17 @@ async function drainLane(laneId: number, deadline: number): Promise<number> {
     }
   } catch (err: any) {
     flog.error(`[StagingFlusher] lane ${laneId} error: ${err?.message ?? err}`);
+    // The staging table is LIKE security_logs WITHOUT constraints, so rows for
+    // a tenant deleted while they sat in staging fail the FK on INSERT, the
+    // whole batch rolls back, and the next cycle selects the same rows again
+    // — every other tenant's rows stall behind them forever. Drop the orphans
+    // so the batch can move.
+    try {
+      const orphans = await client.query(`DELETE FROM security_logs_staging s WHERE NOT EXISTS (SELECT 1 FROM tenants t WHERE t.id = s.tenant_id)`);
+      if ((orphans.rowCount ?? 0) > 0) flog.warn(`[StagingFlusher] dropped ${orphans.rowCount} staged row(s) belonging to deleted tenants`);
+    } catch (e2: any) {
+      flog.warn(`[StagingFlusher] orphan sweep failed: ${e2?.message ?? e2}`);
+    }
   } finally {
     client.release();
   }

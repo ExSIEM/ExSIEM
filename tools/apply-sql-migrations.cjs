@@ -23,6 +23,10 @@
  *    transaction block, so those files are split into statements and executed
  *    one at a time (autocommit); everything else runs as one implicitly
  *    transactional multi-statement query (all-or-nothing);
+ *  - a CREATE INDEX CONCURRENTLY that FAILS leaves the index behind, marked
+ *    invalid, and `IF NOT EXISTS` then skips it forever — so each such
+ *    statement drops an existing invalid index of that name first, and the
+ *    index is checked for validity after it is built. See sweepInvalidIndex;
  *  - exits non-zero on the first failure so automation can trust it.
  *
  * Usage: `node tools/apply-sql-migrations.cjs` (DATABASE_URL required).
@@ -46,6 +50,82 @@ function splitStatements(sqlText) {
     .split(/;\s*(?:\r?\n|$)/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && !/^(--.*\r?\n?)+$/.test(s));
+}
+
+/**
+ * The name a `CREATE INDEX [UNIQUE] CONCURRENTLY [IF NOT EXISTS] <name>`
+ * statement builds, or null for anything else.
+ */
+function concurrentIndexName(stmt) {
+  const m = /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?("?[A-Za-z_][\w$]*"?)/i.exec(stmt);
+  return m ? m[1].replace(/"/g, "") : null;
+}
+
+/**
+ * Clear an invalid leftover before rebuilding, or refuse if a build is live.
+ *
+ * A CREATE INDEX CONCURRENTLY that fails — a cancelled deploy, a lock timeout,
+ * a duplicate key on a unique index, the disk filling — does not roll back. It
+ * leaves the index in place with pg_index.indisvalid = false. Verified against
+ * PostgreSQL 16: after a failed build the index exists with indisvalid = false,
+ * and re-running the IDENTICAL `CREATE INDEX CONCURRENTLY IF NOT EXISTS`
+ * answers `relation already exists, skipping` and leaves it invalid. So the
+ * "a mid-file failure heals on re-run" property this tool relies on is exactly
+ * false for the statements that need it most: the migration reports success on
+ * every subsequent run while the planner ignores the index and the query it was
+ * built for goes back to a sequential scan. Nothing surfaces it.
+ *
+ * indisvalid = false is ALSO how an in-progress build looks, so this never
+ * drops an index another session is still building: it checks pg_locks first
+ * and fails loudly instead of racing it.
+ */
+async function sweepInvalidIndex(client, name) {
+  const res = await client.query(
+    `SELECT c.oid, i.indisvalid
+       FROM pg_class c
+       JOIN pg_index i ON i.indexrelid = c.oid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relname = $1 AND n.nspname = ANY (current_schemas(false))`,
+    [name],
+  );
+  const row = res.rows[0];
+  if (!row || row.indisvalid) return;
+
+  const held = await client.query(
+    `SELECT 1 FROM pg_locks WHERE relation = $1 AND pid <> pg_backend_pid() LIMIT 1`,
+    [row.oid],
+  );
+  if (held.rowCount > 0) {
+    throw new Error(
+      `index ${name} is invalid but another session holds a lock on it — a CREATE INDEX CONCURRENTLY is probably still running. ` +
+      `Refusing to drop it. Wait for that build to finish, then re-run.`,
+    );
+  }
+
+  console.warn(
+    `[sql-migrations] ${name} exists but is INVALID — a previous CREATE INDEX CONCURRENTLY did not finish. ` +
+    `Dropping it so it can be rebuilt (IF NOT EXISTS would otherwise skip it forever).`,
+  );
+  await client.query(`DROP INDEX CONCURRENTLY IF EXISTS "${name}"`);
+}
+
+/** Did the index actually come out usable? An invalid one is worse than none. */
+async function assertIndexValid(client, name) {
+  const res = await client.query(
+    `SELECT i.indisvalid
+       FROM pg_class c
+       JOIN pg_index i ON i.indexrelid = c.oid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relname = $1 AND n.nspname = ANY (current_schemas(false))`,
+    [name],
+  );
+  const row = res.rows[0];
+  if (row && row.indisvalid === false) {
+    throw new Error(
+      `index ${name} was built but is INVALID — the planner will not use it. ` +
+      `This file is NOT being recorded as applied; fix the cause and re-run.`,
+    );
+  }
 }
 
 async function main() {
@@ -117,7 +197,12 @@ async function main() {
           // by statement (each file is idempotent IF NOT EXISTS DDL, so a
           // mid-file failure heals on re-run).
           for (const stmt of splitStatements(text)) {
+            const idx = concurrentIndexName(stmt);
+            // Clear an invalid leftover FIRST — IF NOT EXISTS would skip it.
+            if (idx) await sweepInvalidIndex(client, idx);
             await client.query(stmt);
+            // …and refuse to record the file as applied if it came out invalid.
+            if (idx) await assertIndexValid(client, idx);
           }
         } else {
           // Single multi-statement query = implicit transaction: the whole
@@ -142,7 +227,14 @@ async function main() {
   if (failed) process.exit(1);
 }
 
-main().catch((err) => {
-  console.error(`[sql-migrations] unexpected error: ${err && err.stack ? err.stack : String(err)}`);
-  process.exit(1);
-});
+// Exported so a gate can exercise the real invalid-index sweep rather than a
+// copy of it. db-push.cjs spawns this file as a script, so require.main is only
+// this module on the CLI path.
+module.exports = { concurrentIndexName, sweepInvalidIndex, assertIndexValid, splitStatements };
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`[sql-migrations] unexpected error: ${err && err.stack ? err.stack : String(err)}`);
+    process.exit(1);
+  });
+}

@@ -22,6 +22,7 @@
 import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
 import { ingestQueueEnabled, ensureIngestQueueTable } from "./ingestQueue";
+import { correlateDrainedRows } from "./realtimePipeline";
 
 const dlog = createChildLogger("ingest-queue-drain");
 
@@ -80,8 +81,62 @@ const DRAIN_SQL = `
   )
   SELECT
     (SELECT count(*) FROM claimed)::int AS claimed_count,
-    (SELECT count(*) FROM ins)::int     AS inserted_count
+    (SELECT count(*) FROM ins)::int     AS inserted_count,
+    (SELECT json_agg(claimed) FROM claimed) AS moved_rows
 `;
+
+// A batch that cannot be inserted (a tenant deleted while its rows were queued
+// — the queue copies NOT NULL but not the tenant FK — or a column added to
+// security_logs that the queue table never gained) rolled the whole CTE back,
+// and the same rows sat at the head of the queue, so every lane on every node
+// failed every 500 ms forever. On a batch error the lane moves rows ONE AT A
+// TIME and parks the ones that cannot be inserted in ingest_queue_dead with the
+// database's reason, so the queue keeps draining around them.
+const DEAD_TABLE_DDL = `
+  CREATE TABLE IF NOT EXISTS ingest_queue_dead (
+    LIKE ingest_queue INCLUDING DEFAULTS,
+    dead_reason TEXT,
+    dead_at TIMESTAMP DEFAULT now()
+  )`;
+const POISON_PASS_MAX = parseInt(process.env.INGEST_QUEUE_POISON_PASS_MAX ?? "200", 10);
+let _deadTotal = 0;
+export function getIngestQueueDeadTotal(): number { return _deadTotal; }
+
+async function quarantinePoisonRows(client: { query: (q: string, p?: any[]) => Promise<any> }, laneId: number): Promise<number> {
+  let moved = 0, dead = 0;
+  for (let i = 0; i < POISON_PASS_MAX; i++) {
+    await client.query("BEGIN");
+    try {
+      const pick = await client.query(`SELECT ctid FROM ingest_queue FOR UPDATE SKIP LOCKED LIMIT 1`);
+      const ctid = pick.rows[0]?.ctid;
+      if (!ctid) { await client.query("COMMIT"); break; }
+      await client.query("SAVEPOINT one");
+      try {
+        await client.query(
+          `WITH claimed AS (DELETE FROM ingest_queue WHERE ctid = $1 RETURNING *)
+           INSERT INTO security_logs SELECT * FROM claimed ON CONFLICT (id) DO NOTHING`, [ctid]);
+        moved++;
+      } catch (rowErr: any) {
+        await client.query("ROLLBACK TO SAVEPOINT one");
+        const reason = String(rowErr?.message ?? rowErr).slice(0, 500);
+        await client.query(
+          `WITH claimed AS (DELETE FROM ingest_queue WHERE ctid = $1 RETURNING *)
+           INSERT INTO ingest_queue_dead SELECT claimed.*, $2, now() FROM claimed`, [ctid, reason]);
+        dead++;
+      }
+      await client.query("COMMIT");
+    } catch (err: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      dlog.error(`[IngestQueueDrain] lane ${laneId} poison pass aborted: ${err?.message ?? err}`);
+      break;
+    }
+  }
+  if (dead > 0) {
+    _deadTotal += dead;
+    dlog.error(`[IngestQueueDrain] lane ${laneId} parked ${dead} undeliverable row(s) in ingest_queue_dead (moved ${moved} around them) — inspect dead_reason`);
+  }
+  return moved;
+}
 
 async function drainLane(laneId: number, deadline: number): Promise<number> {
   const client = await copyPool.connect();
@@ -91,6 +146,13 @@ async function drainLane(laneId: number, deadline: number): Promise<number> {
       const result = await client.query(DRAIN_SQL, [BATCH_MAX]);
       const claimed = result.rows[0]?.claimed_count ?? 0;
       if (claimed === 0) break;             // queue is empty
+      // The rows are durable in security_logs now; run detection over them.
+      // Awaited so a hot queue cannot outrun the correlation engine.
+      const movedRows = result.rows[0]?.moved_rows;
+      if (Array.isArray(movedRows) && movedRows.length > 0) {
+        try { await correlateDrainedRows(movedRows); }
+        catch (err: any) { dlog.error(`[IngestQueueDrain] lane ${laneId} correlation error: ${err?.message ?? err}`); }
+      }
       // Count CLAIMED (physically drained from the queue), not INSERTED. On
       // redelivery after a restart every id already exists in security_logs, so
       // ON CONFLICT DO NOTHING inserts 0 while a full batch is drained — reporting
@@ -100,7 +162,9 @@ async function drainLane(laneId: number, deadline: number): Promise<number> {
       if (claimed < BATCH_MAX) break;       // drained the last (partial) batch this cycle
     }
   } catch (err: any) {
-    dlog.error(`[IngestQueueDrain] lane ${laneId} error: ${err?.message ?? err}`);
+    dlog.error(`[IngestQueueDrain] lane ${laneId} error: ${err?.message ?? err} — switching to row-at-a-time to isolate poison rows`);
+    try { moved += await quarantinePoisonRows(client, laneId); }
+    catch (qErr: any) { dlog.error(`[IngestQueueDrain] lane ${laneId} poison isolation failed: ${qErr?.message ?? qErr}`); }
   } finally {
     client.release();
   }
@@ -140,6 +204,7 @@ export function startIngestQueueDrain(): void {
   if (_timer) return;
   _stopped = false;
   ensureIngestQueueTable()
+    .then(() => copyPool.query(DEAD_TABLE_DDL))
     .then(() => {
       // Re-check after the async table init: two synchronous start calls both
       // pass the guard above (the timer only exists once init resolves).

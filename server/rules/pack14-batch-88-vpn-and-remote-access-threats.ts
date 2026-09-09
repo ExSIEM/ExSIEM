@@ -1290,7 +1290,18 @@ export const RULES_PACK14: SeedRule[] = [
       // condition and the rule shipped with nothing to match on. The verification
       // ledger caught it as DEAD. Recompressed to 478 and re-proven, and
       // invariant 850 now fails the build on any rule the shape gate would drop.
-      { field: "message", operator: "regex", value: "(?i)((^|Event\\s?ID\\D{0,4})4657\\b|(Registry (value set|object added|key created)|\\bSetValue|value written|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,160}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,160}(Registry value set|\\bSetValue|Details:|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}\\.(exe|dll|bat|ps1|vbs)[^\\n]{0,40}\\b(set|added|written|created)|Winlogon[^\\n]{0,60}(Shell|Userinit)[^\\n]{0,60}\\b(set|added|written))" },
+      // `4657` STOOD ALONE, AND 4657 IS NOT ABOUT RUN KEYS. It is Windows'
+      // generic "a registry value was modified" — every value, every key. So a
+      // Defender policy write (`…\Policies\Microsoft\Windows Defender\
+      // DisableAntiSpyware`) raised "Windows Run Key Modified" at high severity,
+      // and on any estate with 4657 auditing enabled so did everything else.
+      // The rest of this pattern is built on the principle that the LOCATION is
+      // the whole claim, and that branch was the one place it was missing.
+      //
+      // Fixed by folding 4657's own wording into the write-verb group, which is
+      // already paired with the Run path — shorter than pinning the event id to
+      // the path, and it keeps a genuine 4657 on a Run key firing.
+      { field: "message", operator: "regex", value: "(?i)((Registry (value set|object added|key created)|\\bSetValue|value written|value was modified|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,160}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,160}(Registry value set|\\bSetValue|Details:|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}\\.(exe|dll|bat|ps1|vbs)[^\\n]{0,40}\\b(set|added|written|created)|Winlogon[^\\n]{0,60}(Shell|Userinit)[^\\n]{0,60}\\b(set|added|written))" },
       { field: "message", operator: "not_regex", value: "(?i)(\\b(reg(\\.exe)?\\s{1,3}(query|export)|query|export|get-itemproperty|enumerate)\\b|Registry value queried|RegistryEvent[^\\n]{0,40}(QueryValue|EnumerateKey))" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1532,7 +1543,22 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects MFA method registration from new countries which may indicate account takeover.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bregist|\\badd|\\bupdat)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice))[^\\n]{0,300}(countryOrRegion|\\blocation|\\bipAddress)|(countryOrRegion|\\blocation)[^\\n]{0,300}(\\bregist|\\badd)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice)))" },
+      // `\bipAddress` NEVER MATCHED AZURE, WHICH SPELLS IT callerIpAddress.
+      // There is no word boundary between the `r` and the `I`, so the one field
+      // an Entra audit record actually carries the address in could not satisfy
+      // the location half of this rule. On the parsed path it is worse: the
+      // compact message drops the address entirely, so neither path could ever
+      // reach a location and this critical rule was unreachable on real data.
+      // Replayed a genuine `User registered security info` record through the
+      // live pipeline before the change: MISS on both paths.
+      //
+      // Fixed by naming the field as vendors spell it — a `\w{0,10}` prefix
+      // covers callerIpAddress, clientIpAddress and ipAddress alike — rather
+      // than by deleting the location requirement, which is what makes this
+      // rule different from "somebody enrolled MFA" and is the reason it can sit
+      // at critical: every new employee registers a method, and only the ones
+      // arriving from somewhere unexpected are worth waking a person for.
+      { field: "message", operator: "regex", value: "(?i)((\\bregist|\\badd|\\bupdat)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice))[^\\n]{0,300}(countryOrRegion|\\blocation|\\b\\w{0,10}ipAddress)|(countryOrRegion|\\blocation|\\b\\w{0,10}ipAddress)[^\\n]{0,300}(\\bregist|\\badd)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1617,7 +1643,22 @@ export const RULES_PACK14: SeedRule[] = [
       // world-writable directory a payload lands in and the one an attacker
       // who reads a blog post picks precisely because /tmp is watched, and
       // the chmod +x that has to happen before any of it runs.
-      { field: "message", operator: "regex", value: "(?i)(exe=\\/tmp\\/|key=tmp_exec|comm.*\\/tmp\\/|exe.*\\/var\\/tmp\\/|execution.*from.*\\/tmp|syscall=59.*\\/tmp|(?:exe|comm|proctitle)=[^\\n]{0,3}\\/dev\\/shm\\/|\\bchmod\\b[^\\n]{0,20}\\+x[^\\n]{0,40}(?:\\/tmp\\/|\\/dev\\/shm\\/))" },
+      //
+      // `exe=\/tmp\/` DEMANDED THAT AUDITD NOT QUOTE ITS OWN VALUES. Real
+      // auditd writes `exe="/tmp/.x/kdevtmpfsi"`, and the quote sat exactly
+      // where this branch required a slash. The defect was invisible for as
+      // long as the framed form `<85>… web01 audit: type=EXECVE …` fell
+      // through to kv-generic, which strips quotes on the way to `message` —
+      // so the rule was passing on a MIS-PARSE. When the auditd parser started
+      // claiming the framed line (a strictly better parse: right vendor, right
+      // category, processName populated), the alert stopped. The /dev/shm
+      // branch beside it already allowed for this with `[^\n]{0,3}`; the /tmp
+      // branches never did.
+      //
+      // The `.*` runs are bounded at the same time — on a 64 KB line an
+      // unbounded run is a scan, and nothing legitimate puts sixty characters
+      // between `comm` and the path it names.
+      { field: "message", operator: "regex", value: "(?i)((?:exe|comm|proctitle|argv\\d{0,2})[\\s:=]{1,3}[\"']?(?:\\/var)?\\/tmp\\/|key=tmp_exec|comm[^\\n]{0,60}\\/tmp\\/|exe[^\\n]{0,60}\\/var\\/tmp\\/|execution[^\\n]{0,20}from[^\\n]{0,20}\\/tmp|syscall=59[^\\n]{0,80}\\/tmp|(?:exe|comm|proctitle)[\\s:=]{1,3}[\"']?\\/dev\\/shm\\/|\\bchmod\\b[^\\n]{0,20}\\+x[^\\n]{0,40}(?:\\/tmp\\/|\\/dev\\/shm\\/))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1678,10 +1719,22 @@ export const RULES_PACK14: SeedRule[] = [
   },
   {
     name: "Root Login Detected",
-    description: "Detects direct root login via SSH password which is a high-risk security event.",
+    description: "Detects a direct interactive root login over SSH, by any authentication method — sshd writes `Accepted <method> for root`, and the method is publickey far more often than password.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Accepted password for root|Accepted.*password.*root.*ssh2|sshd.*Accepted.*root.*password|root.*login.*accepted.*ssh)" },
+      // ALL FOUR BRANCHES REQUIRED THE WORD `password`, AND THE COMMON CASE IS
+      // NOT A PASSWORD. A hardened host runs `PermitRootLogin prohibit-password`
+      // and disables password auth entirely, so root arrives as
+      // `Accepted publickey for root from 45.9.148.99 port 51022 ssh2` — which
+      // matched nothing, in a CRITICAL rule whose whole subject is that login.
+      // Replayed through the live pipeline: MISS. The one configuration this
+      // rule did detect is the one most estates have already turned off.
+      //
+      // sshd's format is `Accepted <method> for <user>`, so the method is read
+      // as a token rather than enumerated: publickey, password, keyboard-
+      // interactive/pam, gssapi-with-mic and hostbased all land the same way.
+      // The trailing `\b` keeps `root` from matching `rootadm` or `root-svc`.
+      { field: "message", operator: "regex", value: "(?i)(Accepted\\s+[\\w/-]{1,24}\\s+for\\s+root\\b|sshd[^\\n]{0,40}Accepted[^\\n]{0,30}\\broot\\b|root[^\\n]{0,20}login[^\\n]{0,20}accepted[^\\n]{0,20}ssh|session opened for user root\\b[^\\n]{0,40}sshd)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1940,7 +1993,19 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Okta account deactivation events which may indicate destructive attacker actions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user\\.lifecycle\\.deactivate|okta.*user.*deactivat|eventType.*lifecycle.*deactivate|Deactivate.*Okta.*User|account.*deactivated.*okta)" },
+      // `eventType.*lifecycle.*deactivate` DID NOT SAY WHAT WAS DEACTIVATED.
+      // Okta uses the same `<object>.lifecycle.deactivate` shape for every
+      // object type, so deactivating a sign-on POLICY, a GROUP or an APP all
+      // raised "Okta User Account Deactivated" — an alert naming the wrong
+      // object, which is worse than none: the analyst goes looking for a
+      // disabled person. Replayed `policy.lifecycle.deactivate` on a
+      // "Require MFA" policy: it fired this rule. The branch was also a strict
+      // superset of the first one, so scoping it to `user.` costs nothing.
+      //
+      // Deactivating an MFA policy is a real event and it is NOT lost — it is
+      // covered by `MFA Requirement Removed from a User Account`, which is the
+      // rule that means it.
+      { field: "message", operator: "regex", value: "(?i)(user\\.lifecycle\\.deactivate|okta[^\\n]{0,30}user[^\\n]{0,20}deactivat|eventType[^\\n]{0,20}user\\.lifecycle\\.deactivate|Deactivate[^\\n]{0,20}Okta[^\\n]{0,10}User|account[^\\n]{0,20}deactivated[^\\n]{0,20}okta)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1979,6 +2044,59 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "Okta API Token Created",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098"],
+  },
+  {
+    name: "Okta Admin Impersonated a User Session",
+    description: "Detects an Okta administrator starting an impersonation session, taking over a user's identity without that user's credentials.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Okta's impersonation feature lets a support administrator act AS a user
+      // without ever holding their password or passing their MFA. That is a
+      // legitimate support tool and it is also a complete authentication bypass
+      // for anyone who reaches an admin account — the reason Okta itself lists
+      // these events as security-relevant. Nothing in the library read them:
+      // replayed `user.session.impersonation.initiate` through the live pipeline
+      // and it MISSED.
+      //
+      // The `.grant` and `.extend` spellings are here because a session that is
+      // extended is one that outlived the support call it was opened for.
+      // `.end` is deliberately absent: an impersonation session ENDING is the
+      // safe direction, and alerting on it would double every real alert.
+      { field: "message", operator: "regex", value: "(?i)(user\\.session\\.impersonation\\.(initiate|grant|extend)|impersonation[\\s_-]?session[^\\n]{0,30}(start|initiat|grant)|(start|initiat)\\w{0,4}[^\\n]{0,20}impersonat\\w{0,4}[^\\n]{0,30}(session|user))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "user" },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Okta Admin Impersonation Session Started",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1078.004"],
+  },
+  {
+    name: "AWS Console Password Set on an Existing Identity",
+    description: "Detects CreateLoginProfile or UpdateLoginProfile — an IAM identity being given interactive console access it did not have.",
+    ruleType: "pattern_match",
+    conditions: [
+      // A service account has access keys and no console password. Giving it
+      // one turns a machine identity into a login an attacker can use from a
+      // browser, and it survives key rotation — the standard AWS persistence
+      // step after a credential compromise (T1098). Replayed a real
+      // `CreateLoginProfile` record: MISS, nothing in the library read it.
+      //
+      // The IAM service is required alongside the API name because
+      // CreateLoginProfile is a distinctive enough string that a bare match
+      // would also fire on documentation, Terraform plan output and CloudTrail
+      // *queries* about it — the mistake `\bZAP\b` and `arn:…:root` each made in
+      // their own way, which is that a token in a log is not always the event.
+      { field: "message", operator: "regex", value: "(?i)((Create|Update)LoginProfile\\b[^\\n]{0,220}(iam\\.amazonaws\\.com|arn:aws:iam|requestParameters|\"userName\")|(iam\\.amazonaws\\.com|arn:aws:iam)[^\\n]{0,220}(Create|Update)LoginProfile\\b|\"?eventName\"?\\s*[:=]\\s*\"?(Create|Update)LoginProfile\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "AWS Console Password Set on an Existing IAM Identity",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1098.001"],
   },
   {
     name: "Bot Activity Detected",

@@ -76,6 +76,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { db } from "./db";
 import { createHash } from "crypto";
 import {
@@ -5933,7 +5934,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
           result = result.map(r => {
             const fieldVal = String(r[pipe.args.field] ?? "");
-            const match = fieldVal.match(regex);
+            const match = regexMayMatch(regex, fieldVal.slice(0, 4096)) ? fieldVal.slice(0, 4096).match(regex) : null;
             if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : { ...r, [pipe.args.as]: null };
             if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
             return { ...r, [pipe.args.as]: match[1] ?? null };
@@ -5950,7 +5951,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
           result = result.map(r => {
             const fieldVal = String(r[pipe.args.field] ?? "");
-            const match = fieldVal.match(regex);
+            const match = regexMayMatch(regex, fieldVal.slice(0, 4096)) ? fieldVal.slice(0, 4096).match(regex) : null;
             if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : r;
             if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
             const extras: any = {};
@@ -6172,7 +6173,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
         result = result.map(r => {
           const fieldVal = String(r[pipe.args.field] ?? "");
-          const match = fieldVal.match(regex);
+          const match = regexMayMatch(regex, fieldVal.slice(0, 4096)) ? fieldVal.slice(0, 4096).match(regex) : null;
           if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : { ...r, [pipe.args.as]: null };
           if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
           return { ...r, [pipe.args.as]: match[1] ?? null };
@@ -6203,7 +6204,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
           result = result.map(r => {
             const fieldVal = String(r[pipe.args.field] ?? "");
-            const match = fieldVal.match(regex);
+            const match = regexMayMatch(regex, fieldVal.slice(0, 4096)) ? fieldVal.slice(0, 4096).match(regex) : null;
             if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : r;
             if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
             // Unnamed capture groups: add as _extracted_1, _extracted_2, ...
@@ -7823,7 +7824,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     }
     case "regex": {
       if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
-      return f._userRegex ? f._userRegex.test(rowStr) : false;
+      return f._userRegex ? regexTest(f._userRegex, rowStr.slice(0, 4096)) : false;
     }
     case "not_regex": {
       // Mirror the SQL path (which fails closed to 1=0 on an unsafe/invalid
@@ -7832,7 +7833,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       // every row — a detection-evasion gap in the same class as NULL-inclusive
       // negation.
       if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
-      return f._userRegex ? !f._userRegex.test(rowStr) : false;
+      return f._userRegex ? !regexTest(f._userRegex, rowStr.slice(0, 4096)) : false;
     }
     case "or_contains": {
       // Residual (cold/CH-tier) evaluation of the multi-value `category:` shortcut:

@@ -20,9 +20,30 @@ export function setSelectedTenant(value: string): void {
   // invalidateQueries marks entries stale but KEEPS their data, so every mounted
   // component keeps rendering the OLD tenant's rows until each refetch lands —
   // cache keys are the request URL alone and carry no tenant, so the same key
-  // means different data after a switch. clear() removes the entries outright, so
-  // the UI shows a loading state instead of another tenant's records.
-  queryClient.clear();
+  // means different data after a switch. Removing the entries outright shows a
+  // loading state instead of another tenant's records — but NOT the auth query:
+  // dropping that unmounted the entire app (AppShell, the WebSocket provider,
+  // the current page and every bit of in-page state) on every tenant switch.
+  queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0] ?? "") !== "/api/auth/user" });
+  queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+}
+
+/**
+ * Forget the tenant selection WITHOUT touching the query cache. A superadmin's
+ * choice persisted in localStorage and outlived logout: on a shared workstation
+ * the next analyst's every request carried X-Selected-Tenant for a tenant they
+ * have no grant for, every data page 403'd, and the switcher that could have
+ * fixed it was hidden behind the same 403. Called on logout, login and when
+ * the observed identity changes.
+ */
+export function clearSelectedTenant(): void {
+  try { localStorage.removeItem(SELECTED_TENANT_KEY); } catch { /* ignore */ }
+}
+
+/** Per-viewer conveniences that must not follow a different user onto the same browser. */
+const PER_USER_LOCAL_KEYS = ["logSearchHistory", "exsiem:search-recents"];
+function clearPerUserLocalState(): void {
+  for (const k of PER_USER_LOCAL_KEYS) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
 }
 
 /** Adds the selected-tenant header to a header bag when a non-default scope is set. */
@@ -404,6 +425,10 @@ export function syncAuthIdentity(user: any): void {
   if (observedIdentity === undefined) { observedIdentity = next; return; }
   if (observedIdentity === next) return;
   observedIdentity = next;
+  // A different person is now signed in on this browser: their predecessor's
+  // tenant selection, search history and cached rows must not follow them.
+  clearSelectedTenant();
+  clearPerUserLocalState();
   queryClient.clear();
 }
 

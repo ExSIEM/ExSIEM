@@ -18,7 +18,9 @@ import { randomUUID } from "crypto";
 import { purgeTenantVia } from "./_tenant-cleanup";
 
 const TENANT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-const AI_PORT = 5097;
+// Assigned by startMock from the port the kernel actually handed out — a
+// hard-coded number cannot run beside another copy of this test.
+let AI_PORT = 0;
 let pass = 0, fail = 0; const fails: string[] = [];
 function check(c: boolean, name: string, d = "") { if (c) pass++; else { fail++; fails.push(`${name}${d ? " — " + d : ""}`); } }
 
@@ -26,7 +28,7 @@ function check(c: boolean, name: string, d = "") { if (c) pass++; else { fail++;
 // Generation: returns "firewall action=block last 24h" normally; for an NL that
 // contains "trigger-correct" it returns an INVALID query first, then (when it
 // sees the self-correction turn) a valid one.
-function startMock(): http.Server {
+async function startMock(): Promise<http.Server> {
   const srv = http.createServer((req, res) => {
     let b = ""; req.on("data", c => (b += c)); req.on("end", () => {
       let content = "firewall action=block last 24h";
@@ -47,7 +49,8 @@ function startMock(): http.Server {
       }));
     });
   });
-  srv.listen(AI_PORT, "127.0.0.1");
+  await new Promise<void>((res) => srv.listen(0, "127.0.0.1", () => res()));
+  AI_PORT = (srv.address() as any).port;
   return srv;
 }
 
@@ -74,7 +77,7 @@ async function seed() {
 async function main() {
   if (!process.env.DATABASE_URL) { console.error("DATABASE_URL required"); process.exit(2); }
   process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS = "true";
-  const mock = startMock();
+  const mock = await startMock();
   await ensureExqlLearningTable();
   await seed();
 

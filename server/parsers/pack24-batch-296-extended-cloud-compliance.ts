@@ -1697,7 +1697,11 @@ export function parseIriusRiskSyslog(line: string): NormalizedLog | null {
 export function parseIriusRiskJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.iriusrisk_event && obj.product !== "iriusrisk" && !obj.threat_id) return null;
+    // `threat_id` names no product. It appears in Akamai ETP, Carbon Black Cloud
+    // and Abnormal Security records in the corpus, all of which this parser
+    // claimed while winning none of its own.
+    if (!obj.iriusrisk_event && obj.product !== "iriusrisk"
+        && !/iriusrisk/i.test(String(obj.vendor ?? obj.source ?? ""))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "IriusRisk",

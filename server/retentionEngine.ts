@@ -283,11 +283,20 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   let totalDeleted = 0;
   let batchDeleted = BATCH_SIZE;
   while (batchDeleted >= BATCH_SIZE) {
+    // Rows that are evidence of a still-open offense are kept: log_offense_mapping
+    // cascades on log delete, so an age-only purge hollowed out any investigation
+    // open longer than logRetentionDays (90 by default, against a 365-day offense
+    // retention). They fall out once the offense closes.
     const result = await db.execute(sql`
       DELETE FROM security_logs
       WHERE id IN (
-        SELECT id FROM security_logs
-        WHERE tenant_id = ${tenantId} AND timestamp < ${securityLogsCutoff}
+        SELECT l.id FROM security_logs l
+        WHERE l.tenant_id = ${tenantId} AND l.timestamp < ${securityLogsCutoff}
+          AND NOT EXISTS (
+            SELECT 1 FROM log_offense_mapping m
+            JOIN offenses o ON o.id = m.offense_id
+            WHERE m.log_id = l.id AND o.status IN ('open', 'investigating', 'escalated')
+          )
         LIMIT ${BATCH_SIZE}
       )
     `);
@@ -336,8 +345,10 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   // already use; each statement is small enough to finish inside the timeout.
 
   // alerts — only delete resolved/closed/false_positive
+  // …and only alerts whose offense (if any) is itself closed.
   const alertCount = await batchedDelete("alerts",
-    sql`tenant_id = ${tenantId} AND created_at < ${alertCutoff} AND status IN ('resolved', 'closed', 'false_positive')`);
+    sql`tenant_id = ${tenantId} AND created_at < ${alertCutoff} AND status IN ('resolved', 'closed', 'false_positive')
+        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = alerts.offense_id AND o.status IN ('open', 'investigating', 'escalated'))`);
   if (alertCount > 0) results.push({ table: "alerts", deletedCount: alertCount });
 
   // ai_insights
@@ -351,12 +362,13 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
 
   // ueba_anomalies — only delete resolved
   const uebaCount = await batchedDelete("ueba_anomalies",
-    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('resolved', 'false_positive')`);
+    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('resolved', 'false_positive')
+        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = ueba_anomalies.linked_offense_id AND o.status IN ('open', 'investigating', 'escalated'))`);
   if (uebaCount > 0) results.push({ table: "ueba_anomalies", deletedCount: uebaCount });
 
   // soar_playbook_executions — delete completed/failed
   const soarCount = await batchedDelete("soar_playbook_executions",
-    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('completed', 'failed', 'cancelled')`);
+    sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('completed', 'completed_with_errors', 'failed', 'cancelled', 'rejected', 'expired')`);
   if (soarCount > 0) results.push({ table: "soar_playbook_executions", deletedCount: soarCount });
 
   // offenses — only CLOSED-out offenses (resolved/closed/false_positive), never an
@@ -460,6 +472,44 @@ async function pruneHarnessTelemetry(): Promise<void> {
 
 let retentionRunning = false;
 
+/**
+ * The recycle bins (`offense_deletions`, `case_deletions`) kept every deleted
+ * record and its attachment objects forever: restore needs the objects, but
+ * nothing ever decided the restore window had closed. Purge archive rows older
+ * than DELETION_ARCHIVE_RETENTION_DAYS (default 90) and delete the objects the
+ * snapshot's attachment metadata points at, so "deleted" evidence is actually
+ * gone once the window passes.
+ */
+/** agent_activity rows older than this are pruned each cycle (env AGENT_ACTIVITY_RETENTION_DAYS, default 30). */
+export const AGENT_ACTIVITY_RETENTION_DAYS = Math.max(1, Number(process.env.AGENT_ACTIVITY_RETENTION_DAYS) || 30);
+export async function pruneAgentActivity(): Promise<number> {
+  return batchedDelete("agent_activity", sql`created_at < NOW() - make_interval(days => ${AGENT_ACTIVITY_RETENTION_DAYS})`);
+}
+
+export const DELETION_ARCHIVE_RETENTION_DAYS = Math.max(1, Number(process.env.DELETION_ARCHIVE_RETENTION_DAYS) || 90);
+export async function purgeDeletionArchives(): Promise<{ offenses: number; cases: number; objects: number }> {
+  const out = { offenses: 0, cases: 0, objects: 0 };
+  const { deleteStoredObjects } = await import("./objectStorage");
+  for (const table of ["offense_deletions", "case_deletions"] as const) {
+    for (let pass = 0; pass < 20; pass++) {
+      const res: any = await db.execute(sql`
+        DELETE FROM ${sql.raw(table)} WHERE id IN (
+          SELECT id FROM ${sql.raw(table)}
+          WHERE deleted_at < NOW() - make_interval(days => ${DELETION_ARCHIVE_RETENTION_DAYS})
+          ORDER BY deleted_at LIMIT 200
+        ) RETURNING snapshot`);
+      const rows: any[] = res.rows ?? [];
+      if (rows.length === 0) break;
+      const paths = rows.flatMap((r) => ((r.snapshot?.attachments ?? []) as any[]).map((a) => a?.storage_path ?? a?.storagePath));
+      out.objects += await deleteStoredObjects(paths, rlog);
+      if (table === "offense_deletions") out.offenses += rows.length; else out.cases += rows.length;
+      if (rows.length < 200) break;
+    }
+  }
+  if (out.offenses || out.cases) rlog.info(`Deletion archive purge: ${out.offenses} offense(s), ${out.cases} case(s), ${out.objects} object(s) older than ${DELETION_ARCHIVE_RETENTION_DAYS}d`);
+  return out;
+}
+
 async function runRetentionEnforcement(): Promise<void> {
   // Same-process overlap guard (every sibling periodic job has one). A tenant
   // with hundreds of millions of expired rows deleted in 5000-row batches can
@@ -474,6 +524,8 @@ async function runRetentionEnforcement(): Promise<void> {
   try {
     // Operational AI telemetry — global, not per-tenant.
     await pruneHarnessTelemetry();
+    try { await purgeDeletionArchives(); } catch (err: any) { rlog.error(`Deletion archive purge failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
+    try { const n = await pruneAgentActivity(); if (n > 0) rlog.info(`Pruned ${n} agent_activity row(s) older than ${AGENT_ACTIVITY_RETENTION_DAYS}d`); } catch (err: any) { rlog.error(`agent_activity prune failed: ${err?.message ?? String(err)}`); }
 
     // Get all tenants
     const allTenants = takeCapped(

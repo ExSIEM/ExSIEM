@@ -142,22 +142,35 @@ async function refreshWithExtension(): Promise<number> {
  * even a high-cardinality window can't stall concurrent requests.
  */
 async function refreshWithJs(): Promise<number> {
+  // The two sketches are allocated LAZILY. Each dense HLL is 16,388 bytes, so a
+  // cell cost 32.6 KB the moment it existed — measured, not estimated — even
+  // though most cells only ever see one of the two dimensions and the upsert
+  // below already writes NULL for the unused one. Allocating on first add makes
+  // an unused dimension free and halves the common case. `users === null` now
+  // carries what a separate boolean flag used to.
   type Cell = {
     tenantId: string; hourBucket: Date; source: string; level: string; category: string;
-    users: HLL; ips: HLL; userAdded: boolean; ipAdded: boolean;
+    users: HLL | null; ips: HLL | null;
   };
 
   const cells = new Map<string, Cell>();
-  const getCell = (r: { tenant_id: string; hour_bucket: Date | string; source: string; level: string; category: string }): Cell => {
+  // Bounded like every other per-tenant sweep in the codebase: an unbounded map
+  // of 32 KB cells is a memory cliff on a wide estate (sources x levels x
+  // categories x tenants x REAGG_HOURS). Past the cap the refresh stops adding
+  // NEW cells and says so, rather than growing until the worker dies — a
+  // logged coverage gap, not silent truncation.
+  const MAX_CELLS = Math.max(100, parseInt(process.env.DISTINCT_ROLLUP_MAX_CELLS ?? "5000", 10) || 5000);
+  let cellsDropped = 0;
+  const getCell = (r: { tenant_id: string; hour_bucket: Date | string; source: string; level: string; category: string }): Cell | null => {
     const hour = r.hour_bucket instanceof Date ? r.hour_bucket : new Date(r.hour_bucket);
     const key = `${r.tenant_id}|${hour.toISOString()}|${r.source}|${r.level}|${r.category}`;
     let cell = cells.get(key);
     if (!cell) {
+      if (cells.size >= MAX_CELLS) { cellsDropped++; return null; }
       cell = {
         tenantId: r.tenant_id, hourBucket: hour,
         source: r.source, level: r.level, category: r.category,
-        users: HLL.empty(), ips: HLL.empty(),
-        userAdded: false, ipAdded: false,
+        users: null, ips: null,
       };
       cells.set(key, cell);
     }
@@ -188,19 +201,22 @@ async function refreshWithJs(): Promise<number> {
   let n = 0;
   for (const r of userRows) {
     const cell = getCell(r);
-    cell.users.add(String(r.dim_val));
-    cell.userAdded = true;
+    if (!cell) { if (++n % YIELD_EVERY === 0) await yieldToLoop(); continue; }
+    (cell.users ??= HLL.empty()).add(String(r.dim_val));
     if (++n % YIELD_EVERY === 0) await yieldToLoop();
   }
 
   const ipRows = ((await distinctTuples(sql.raw("source_ip"))) as any).rows as any[];
   for (const r of ipRows) {
     const cell = getCell(r);
-    cell.ips.add(String(r.dim_val));
-    cell.ipAdded = true;
+    if (!cell) { if (++n % YIELD_EVERY === 0) await yieldToLoop(); continue; }
+    (cell.ips ??= HLL.empty()).add(String(r.dim_val));
     if (++n % YIELD_EVERY === 0) await yieldToLoop();
   }
 
+  if (cellsDropped > 0) {
+    rlog.warn(`distinct rollup: ${cellsDropped} cell(s) past the ${MAX_CELLS}-cell cap were not aggregated this pass — raise DISTINCT_ROLLUP_MAX_CELLS or narrow DISTINCT_ROLLUP_REAGG_HOURS (distinct counts for those source/level/category buckets are stale, not wrong)`);
+  }
   if (cells.size === 0) return 0;
 
   // Single multi-row upsert. The BYTEA params go in as Node Buffers and
@@ -214,8 +230,8 @@ async function refreshWithJs(): Promise<number> {
     const slice = list.slice(off, off + CHUNK);
     const values = slice.map((c) => sql`(
       ${c.tenantId}, ${c.hourBucket}, ${c.source}, ${c.level}, ${c.category},
-      ${c.userAdded ? c.users.serialize() : null},
-      ${c.ipAdded   ? c.ips.serialize()   : null},
+      ${c.users ? c.users.serialize() : null},
+      ${c.ips   ? c.ips.serialize()   : null},
       NOW()
     )`);
     const joined = sql.join(values, sql`, `);

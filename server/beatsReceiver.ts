@@ -922,7 +922,11 @@ export function beatsDocToLog(doc: Record<string, unknown>, peerIp: string): Ing
 
 interface ConnState {
   peerIp: string;
+  /** View over store[0, len) — what the parser sees. */
   buf: Buffer;
+  /** Backing allocation; grows by doubling so appends are amortized O(1). */
+  store: Buffer;
+  len: number;
   /** FIFO of window-delimited batches awaiting delivery; each gets its own ACK. */
   queue: ParsedBatch[];
   version: number;
@@ -948,16 +952,59 @@ const _sockets = new Set<net.Socket>();
 /** Sum of every connection's frame-assembly buffer (see MAX_TOTAL_BUFFER). */
 let _bufferedBytes = 0;
 
-/** Single writer for st.buf so the global accounting can never drift out of sync
- *  with the buffers it is supposed to be measuring. */
-function setConnBuffer(st: ConnState, next: Buffer): void {
-  _bufferedBytes += next.length - st.buf.length;
+/**
+ * Frame-assembly buffer, amortized. The previous shape was
+ * `Buffer.concat([st.buf, chunk])` on every 'data' event: while a declared
+ * 16 MiB frame was still arriving, each TCP segment re-allocated and re-copied
+ * the whole assembly (up to 24 MiB) — O(n²), and one unauthenticated peer
+ * sending a large header followed by 1-byte segments pinned a core. The store
+ * now grows by doubling, consumed bytes are memmoved in place, and a small
+ * tail shrinks the store so it cannot pin a large allocation.
+ *
+ * These three are the ONLY writers of st.store/len/buf, so the global
+ * accounting (_bufferedBytes, see MAX_TOTAL_BUFFER) cannot drift.
+ */
+const INITIAL_STORE_BYTES = 16 * 1024;
+function appendConnBuffer(st: ConnState, chunk: Buffer): void {
+  const need = st.len + chunk.length;
+  if (need > st.store.length) {
+    const cap = Math.max(need, Math.min(st.store.length * 2, MAX_CONN_BUFFER + chunk.length), INITIAL_STORE_BYTES);
+    const next = Buffer.allocUnsafe(cap);
+    if (st.len > 0) st.store.copy(next, 0, 0, st.len);
+    st.store = next;
+  }
+  chunk.copy(st.store, st.len);
+  st.len = need;
+  st.buf = st.store.subarray(0, st.len);
+  _bufferedBytes += chunk.length;
+}
+function consumeConnBuffer(st: ConnState, consumed: number): void {
+  if (consumed <= 0) return;
+  if (consumed >= st.len) { releaseConnBuffer(st); return; }
+  const remain = st.len - consumed;
+  _bufferedBytes -= consumed;
+  if (st.store.length > 4 * INITIAL_STORE_BYTES && remain < st.store.length / 4) {
+    // A few trailing bytes must not keep a multi-megabyte store alive per
+    // idle connection.
+    const next = Buffer.allocUnsafe(Math.max(remain, INITIAL_STORE_BYTES));
+    st.store.copy(next, 0, consumed, st.len);
+    st.store = next;
+  } else {
+    st.store.copy(st.store, 0, consumed, st.len); // memmove semantics: overlap is safe
+  }
+  st.len = remain;
+  st.buf = st.store.subarray(0, remain);
+}
+function releaseConnBuffer(st: ConnState): void {
+  _bufferedBytes -= st.len;
   // A negative total can only come from double-releasing a connection (e.g. a
   // 'close' after stopBeatsReceiver already tore the socket down). Clamp rather
   // than carry a negative baseline forward, which would quietly RAISE the
   // effective cap for every connection that follows.
   if (_bufferedBytes < 0) _bufferedBytes = 0;
-  st.buf = next;
+  st.store = EMPTY_BUFFER;
+  st.len = 0;
+  st.buf = EMPTY_BUFFER;
 }
 
 function acquireIpSlot(ip: string): boolean {
@@ -1046,11 +1093,19 @@ async function deliverBatch(st: ConnState, socket: net.Socket, batch: ParsedBatc
     const lost = writerLossCounter() - before;
     beatsStats.eventsAccepted += result.accepted;
     beatsStats.eventsDropped += result.dropped;
-    if (result.dropped > 0 && lost > 0) {
-      beatsStats.eventsLostToBackpressure += Math.min(result.dropped, lost);
+    // Two "not held" signals: the writer's loss counter moved (a saturated lane
+    // with the spool off), or the pipeline itself reported backpressureDropped —
+    // which is how ingest-forward mode says "the manager was unreachable and,
+    // with no spool, these were not buffered". Either way the shipper still
+    // owns the events, so the ACK is refused and it replays.
+    const notHeld = result.backpressureDropped > 0
+      ? result.backpressureDropped
+      : (result.dropped > 0 && lost > 0 ? Math.min(result.dropped, lost) : 0);
+    if (notHeld > 0) {
+      beatsStats.eventsLostToBackpressure += notHeld;
       throw new Error(
-        `ingest lane saturated: ${Math.min(result.dropped, lost)} of ${chunk.length} event(s) were not held ` +
-          `(batch writer dropped them and INGEST_SPOOL_ENABLED is not on). Refusing to ACK so the shipper replays.`,
+        `ingest lane saturated: ${notHeld} of ${chunk.length} event(s) were not held ` +
+          `(dropped or not forwarded, and INGEST_SPOOL_ENABLED is not on). Refusing to ACK so the shipper replays.`,
       );
     }
     if (i + PIPELINE_BATCH < logs.length) {
@@ -1124,6 +1179,8 @@ function handleConnection(socket: net.Socket): void {
   const st: ConnState = {
     peerIp,
     buf: EMPTY_BUFFER,
+    store: EMPTY_BUFFER,
+    len: 0,
     queue: [],
     version: VER_2,
     windowSize: 0,
@@ -1148,7 +1205,7 @@ function handleConnection(socket: net.Socket): void {
   socket.on("data", (chunk: Buffer) => {
     if (st.closed) return;
     beatsStats.bytesIn += chunk.length;
-    setConnBuffer(st, st.buf.length === 0 ? chunk : Buffer.concat([st.buf, chunk]));
+    appendConnBuffer(st, chunk);
 
     if (st.buf.length > MAX_CONN_BUFFER) {
       // A client that never completes a frame (slow-loris, or a corrupt length
@@ -1204,12 +1261,7 @@ function handleConnection(socket: net.Socket): void {
     st.version = ctx.version;
     if (ctx.current) st.windowSize = ctx.current.window;
 
-    // COPY the unconsumed tail instead of holding a subarray view: a view keeps
-    // the entire (up to 24 MB) assembly buffer alive for the sake of a few
-    // trailing bytes, so a long-lived connection retains one full buffer per
-    // partial frame. The tail is small; the copy is not the hot path.
-    if (consumed >= st.buf.length) setConnBuffer(st, EMPTY_BUFFER);
-    else if (consumed > 0) setConnBuffer(st, Buffer.from(st.buf.subarray(consumed)));
+    consumeConnBuffer(st, consumed);
 
     if (ctx.totalEvents > 0) {
       beatsStats.eventsReceived += ctx.totalEvents;
@@ -1234,7 +1286,7 @@ function handleConnection(socket: net.Socket): void {
     // Release this connection's share of the global frame-assembly budget. Missing
     // this leaks the budget on every disconnect until the listener refuses every
     // new connection — a slow, self-inflicted outage.
-    setConnBuffer(st, EMPTY_BUFFER);
+    releaseConnBuffer(st);
     // Anything still queued was never acked, so the shipper still owns it and
     // will replay it on reconnect. Dropping it here loses nothing.
     if (st.queue.length > 0) {

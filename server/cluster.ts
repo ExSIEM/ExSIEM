@@ -470,7 +470,13 @@ export function startCluster(startServer: () => Promise<void>): void {
 
       const respawn = (delayMs: number, note: string) => {
         clusterLog.info(`[Cluster] Respawning slot ${slot} in ${delayMs}ms (${note})...`);
-        setTimeout(() => spawnWorker(slot), delayMs);
+        setTimeout(() => {
+          // A worker forked after SIGTERM reached the primary never receives the
+          // signal (shutdownPrimary signalled the workers alive at that instant)
+          // and dies with the IPC channel, skipping the flush/spill path.
+          if (primaryShuttingDown) { clusterLog.info(`[Cluster] Not respawning slot ${slot}: primary is shutting down`); return; }
+          spawnWorker(slot);
+        }, delayMs);
       };
 
       if (history.length > MAX_RESTARTS) {
@@ -810,7 +816,7 @@ function setupPrimaryMetrics(): void {
     // revoked analyst still read the customer's tenant on every other worker —
     // and with N workers, landing on a stale one is the common case. Fan it out so
     // "revoked" means revoked fleet-wide, not eventually.
-    if (msg?.type === "TENANT_GRANTS_INVALIDATE") {
+    if (msg?.type === "TENANT_GRANTS_INVALIDATE" || msg?.type === "SESSION_POLICY_INVALIDATE") {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {

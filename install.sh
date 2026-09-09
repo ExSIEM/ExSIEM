@@ -1,6 +1,6 @@
 #!/bin/bash
 # ExSIEM Production Installer
-# Ubuntu 24.04 LTS (the only supported release)
+# Ubuntu 24.04 LTS or 26.04 LTS (the only supported releases)
 # Usage: sudo bash install.sh [--dir /custom/path] [--port 5000] [--mode standalone|manager|ingest|database]
 #   Or set env vars before running:
 #     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
@@ -264,8 +264,8 @@ svc_start() {
     if _has_systemd; then
         systemctl start "$1"
     elif [[ "$1" == "postgresql" ]] && command -v pg_ctlcluster &>/dev/null; then
-        local pg_ver; pg_ver=$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}')
-        pg_ctlcluster "${pg_ver:-16}" main start 2>/dev/null || service postgresql start 2>/dev/null || true
+        local pg_ver; pg_ver=$(_pg_major || true)
+        { [[ -n $pg_ver ]] && pg_ctlcluster "$pg_ver" main start 2>/dev/null; } || service postgresql start 2>/dev/null || true
     else
         service "$1" start 2>/dev/null || true
     fi
@@ -313,6 +313,42 @@ wait_for_postgres() {
     return 1
 }
 
+# PostgreSQL major version of the cluster this host runs. Never hardcoded:
+# Ubuntu 24.04 ships 16 and 26.04 ships 18, and a host upgraded in place keeps
+# whatever cluster it had. The cluster registry is authoritative for what is
+# actually installed; the client binary and the config tree are fallbacks for
+# a half-installed host where postgresql-common is not answering yet.
+_pg_major() {
+    local v
+    v=$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}')
+    [[ -n $v ]] || v=$(psql --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)
+    if [[ -z $v ]]; then
+        local d
+        for d in "${EXSIEM_PG_CONF_DIR:-/etc/postgresql}"/[0-9]*/; do
+            [[ -d $d ]] || continue
+            d=${d%/}; d=${d##*/}
+            [[ -z $v || $d -gt $v ]] && v=$d
+        done
+    fi
+    [[ -n $v ]] || return 1
+    printf '%s' "$v"
+}
+
+# Restart PostgreSQL with systemd (real Ubuntu) or without it (containers, CI,
+# chroots). Returns non-zero when nothing could restart it, so a caller that is
+# about to trust the database can check instead of assuming.
+_pg_restart() {
+    if _has_systemd; then
+        systemctl restart postgresql 2>/dev/null && return 0
+    fi
+    local v
+    v=$(_pg_major || true)
+    if [[ -n $v ]] && command -v pg_ctlcluster &>/dev/null; then
+        pg_ctlcluster "$v" main restart 2>/dev/null && return 0
+    fi
+    service postgresql restart 2>/dev/null
+}
+
 # ── Root check ─────────────────────────────────────────────────────────────────
 check_root() {
     [[ $EUID -eq 0 ]] || { print_error "Run as root: sudo bash install.sh"; exit 1; }
@@ -355,15 +391,35 @@ _ubuntu_codename() {
 # ── OS check ───────────────────────────────────────────────────────────────────
 check_ubuntu() {
     # Escape hatch for CI / non-production images (e.g. testing the rest of the
-    # installer on a non-Ubuntu-24 base). Prints a loud warning and proceeds.
+    # installer on a base image that is not a supported Ubuntu LTS). Prints a
+    # loud warning and proceeds.
     # NOT for production — documented only in CONTRIBUTING, not the install docs.
     if [[ "${EXSIEM_ALLOW_UNSUPPORTED_OS:-}" == "1" ]]; then
-        print_warning "EXSIEM_ALLOW_UNSUPPORTED_OS=1 — skipping the Ubuntu 24.04 check."
+        print_warning "EXSIEM_ALLOW_UNSUPPORTED_OS=1 — skipping the Ubuntu LTS release check."
         print_warning "This is UNSUPPORTED: TimescaleDB/glibc/Node mismatches may break the install."
         return 0
     fi
 
-    local id="" ver="" major
+    # ExSIEM supports exactly these host releases, each opted in on purpose:
+    #   24.04 LTS (noble)    — ships PostgreSQL 16
+    #   26.04 LTS (resolute) — ships PostgreSQL 18
+    #
+    # This is deliberately a LIST, not a ">= 24.04" floor. A floor silently
+    # opts every future release into a support claim nobody has tested — the
+    # interim releases (24.10, 25.04, 25.10, 26.10, …) ship newer glibc/Node/
+    # PostgreSQL combinations and are EOL nine months after release. 22.04 was
+    # dropped for exactly the mismatches an untested release brings. Widening
+    # this is a decision to test and support another release, so it is made
+    # here, on purpose, one release at a time: add the VERSION_ID below, flip
+    # the matching assertion in tests/installer-os-detection.test.sh, and
+    # update the install docs in the same commit.
+    #
+    # Point releases are the SAME release: VERSION_ID is "24.04" on 24.04.1
+    # through 24.04.4 and "26.04" on every 26.04.x, so a whole LTS line matches.
+    local -a supported=("24.04" "26.04")
+    local supported_text="Ubuntu 24.04 LTS or 26.04 LTS"
+
+    local id="" ver="" rel
     id=$(_os_release_field ID || true)
     ver=$(_os_release_field VERSION_ID || true)
     if [[ -z $ver ]] && command -v lsb_release &>/dev/null; then
@@ -375,31 +431,23 @@ check_ubuntu() {
     # when the real problem was that nothing could report a version at all.
     if [[ -z $ver ]]; then
         print_error "Could not identify this operating system: neither /etc/os-release nor lsb_release reported a version."
-        print_error "ExSIEM supports Ubuntu 24.04 LTS only.  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+        print_error "ExSIEM supports ${supported_text} only.  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
         exit 1
     fi
 
-    # ExSIEM supports exactly ONE host release: Ubuntu 24.04 LTS.
-    #
-    # This is deliberately narrower than a ">= 24.04" floor. A floor silently
-    # opts every future release into a support claim nobody has tested — the
-    # interim releases (24.10, 25.04, 25.10) ship newer glibc/Node/PostgreSQL
-    # combinations and are EOL nine months after release, and 26.04 LTS does
-    # not exist yet. 22.04 was dropped for exactly the mismatches an untested
-    # release brings. Widening this is a decision to test and support another
-    # release, so it is made here, on purpose, one release at a time.
-    #
-    # 24.04.1 … 24.04.4 are the SAME release: VERSION_ID is "24.04" on every
-    # point release, so they all match, which is what we want.
+    # The ID must be ubuntu: Fedora 41 also parses to a major >= 24.
     if [[ -n $id && $id != "ubuntu" ]]; then
-        print_error "Ubuntu 24.04 LTS required. This host reports: ${id} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+        print_error "${supported_text} required. This host reports: ${id} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
         exit 1
     fi
-    if [[ $ver != "24.04" ]]; then
-        print_error "Ubuntu 24.04 LTS required — it is the only release ExSIEM supports. This host reports: ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
-        exit 1
-    fi
-    print_success "Ubuntu $ver LTS"
+    for rel in "${supported[@]}"; do
+        if [[ $ver == "$rel" ]]; then
+            print_success "Ubuntu $ver LTS"
+            return 0
+        fi
+    done
+    print_error "${supported_text} required — these are the only releases ExSIEM supports. This host reports: ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+    exit 1
 }
 
 # ── Pre-flight checks ──────────────────────────────────────────────────────────
@@ -1113,16 +1161,17 @@ install_nodejs() {
     # Any failure here falls through to snap / the checksummed tarball below.
     mkdir -p /etc/apt/keyrings
     command -v gpg >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg -qq >/dev/null 2>&1 || true
-    if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /tmp/nodesource.key 2>/dev/null \
-         && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < /tmp/nodesource.key 2>/dev/null; then
-        rm -f /tmp/nodesource.key
+    local _ns_key; _ns_key=$(mktemp "${TMPDIR:-/tmp}/nodesource.XXXXXX")
+    if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o "$_ns_key" 2>/dev/null \
+         && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < "$_ns_key" 2>/dev/null; then
+        rm -f "$_ns_key"
         chmod 644 /etc/apt/keyrings/nodesource.gpg
         echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
             > /etc/apt/sources.list.d/nodesource.list
         apt-get update -qq >/dev/null 2>&1
         DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs -qq && installed=true
     fi
-    rm -f /tmp/nodesource.key 2>/dev/null || true
+    rm -f "${_ns_key:-}" 2>/dev/null || true
 
     # Method 2: snap fallback
     if [[ "$installed" = false ]] && command -v snap &>/dev/null; then
@@ -1257,98 +1306,193 @@ install_postgresql() {
     fi
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
 
-    # TimescaleDB (optional — improves query performance at scale).
-    # Ubuntu 24.04 removed apt-key entirely, so the repo is ONLY ever added with
-    # a signed-by keyring — there is deliberately no unsigned fallback: an
-    # unsigned (or keyless) entry in sources.list.d breaks every later
-    # `apt-get update` on the host with NO_PUBKEY, including future re-runs of
-    # this installer. TimescaleDB is optional; a working apt is not.
-    log "Installing TimescaleDB extension..."
-    apt-get install -y gnupg postgresql-common apt-transport-https lsb-release wget 2>/dev/null || true
-    install -d -m 0755 /etc/apt/keyrings 2>/dev/null || true
-    local _tsdb_keyring="/etc/apt/keyrings/timescaledb.gpg"
-    local _tsdb_list="/etc/apt/sources.list.d/timescaledb.list"
-    local _tsdb_key_tmp
-    _tsdb_key_tmp=$(mktemp)
-    local _tsdb_repo_ok=false
-    # Fetch → validate → dearmor → move, all via temp files. The old
-    # `wget | gpg --dearmor > keyring` created the keyring file even when the
-    # fetch failed, leaving an empty keyring behind that poisoned apt forever.
-    if wget --quiet -O "$_tsdb_key_tmp" https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
-        && [[ -s "$_tsdb_key_tmp" ]] \
-        && gpg --dearmor --yes -o "${_tsdb_keyring}.tmp" "$_tsdb_key_tmp" 2>/dev/null \
-        && [[ -s "${_tsdb_keyring}.tmp" ]]; then
-        mv "${_tsdb_keyring}.tmp" "$_tsdb_keyring"
-        chmod 644 "$_tsdb_keyring"
-        # The codename came from `lsb_release -c -s` alone. On a minimal image
-        # that expands to the EMPTY string, so the apt line was written
-        # malformed ("…/ubuntu/  main"), apt-get update then failed, and the
-        # block below removed the repo — costing TimescaleDB on a host where it
-        # was perfectly installable. Resolve it the same way check_ubuntu does,
-        # and if nothing can name the release, skip the repo deliberately
-        # instead of writing a line that cannot work.
-        local _tsdb_codename
-        _tsdb_codename=$(_ubuntu_codename || true)
-        if [[ -z $_tsdb_codename ]]; then
-            print_warning "Could not determine the Ubuntu release codename — skipping the TimescaleDB repository and continuing without it."
-            rm -f "$_tsdb_keyring"
-            _tsdb_repo_ok=false
-        else
-            echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ ${_tsdb_codename} main" \
-                > "$_tsdb_list"
-            # Prove apt accepts the repo NOW (key actually matches what the repo is
-            # signed with, release is supported, packagecloud reachable). If not,
-            # take the repo back out and restore a working index rather than leave
-            # a time bomb for every later apt operation and the next install run.
-            if apt-get update -qq 2>/dev/null; then
-                _tsdb_repo_ok=true
-            else
-                print_warning "TimescaleDB apt repository failed verification after adding — removing it and continuing without TimescaleDB."
-                rm -f "$_tsdb_list" "$_tsdb_keyring"
-                apt-get update -qq 2>/dev/null || true
-            fi
-        fi
-    else
-        rm -f "${_tsdb_keyring}.tmp" 2>/dev/null || true
-        # Also clear any stale entry from a previous run so it can't break the
-        # host's apt after this install finishes.
-        rm -f "$_tsdb_list"
-        print_warning "Could not fetch/verify the TimescaleDB signing key — skipping TimescaleDB (PostgreSQL runs fine without it)."
+    install_timescaledb
+}
+
+# ── TimescaleDB (optional) ─────────────────────────────────────────────────────
+# Release-agnostic on purpose. Ubuntu 24.04 ships PostgreSQL 16 and 26.04 ships
+# 18, and Timescale publishes one apt channel per Ubuntu release
+# (…/ubuntu/ <codename>) that typically lags a new release by weeks or months.
+# TimescaleDB is an accelerator; a working PostgreSQL and a working apt are the
+# product, so nothing in here may leave either broken:
+#
+#   1. The repo is only ever added with a signed-by keyring (24.04 removed
+#      apt-key; an unsigned entry breaks every later apt-get update on the host
+#      with NO_PUBKEY). Fetch → validate → dearmor → move via temp files: the
+#      old `wget | gpg > keyring` left an EMPTY keyring behind when the fetch
+#      failed, and that poisoned apt forever.
+#   2. The channel for THIS release's codename is tried first and proven with
+#      apt-get update. If Timescale has not published it yet, the previous LTS
+#      channel is tried (its builds target the same PostgreSQL major and are
+#      what Timescale points operators at until the native channel appears)
+#      and the substitution is said out loud. Any channel that fails is removed
+#      again before moving on.
+#   3. timescaledb-2-postgresql-<major> is installed only when apt can see it
+#      for the RUNNING major — a missing package is reported by name, not
+#      buried under 2>/dev/null as "install failed".
+#   4. After adding it to shared_preload_libraries, PostgreSQL is restarted and
+#      PROVEN to be back with the library loaded. If it is not, the config is
+#      restored byte for byte and PostgreSQL restarted again. The old code ran
+#      `systemctl restart postgresql || true` and moved on, so a build that
+#      could not load would have left the database down with the installer
+#      reporting success.
+#
+# EXSIEM_TSDB_CODENAME=<codename> forces a channel (a private mirror, or a new
+# release whose channel exists under a different name); EXSIEM_SKIP_TIMESCALEDB=1
+# skips the step entirely.
+
+# The previous LTS for a codename — the only fallback channel worth trying.
+_tsdb_previous_lts() {
+    case "$1" in
+        resolute) echo noble ;;
+        noble)    echo jammy ;;
+        *)        return 1 ;;
+    esac
+}
+
+# Write the apt line for one channel and prove it: apt-get update accepts it
+# (returns 2 if not — channel missing or unreachable) and the package for this
+# PostgreSQL major is visible (returns 3 if not). On either failure the repo is
+# taken back out and the index restored, so apt is never left broken.
+#   $1 codename  $2 package  $3 list file  $4 keyring
+_tsdb_try_channel() {
+    echo "deb [signed-by=$4] https://packagecloud.io/timescale/timescaledb/ubuntu/ $1 main" > "$3"
+    if ! apt-get update -qq 2>/dev/null; then
+        rm -f "$3"; apt-get update -qq 2>/dev/null || true
+        return 2
     fi
-    rm -f "$_tsdb_key_tmp" 2>/dev/null || true
-    if [[ "$_tsdb_repo_ok" != "true" ]]; then
+    if ! apt-cache show "$2" &>/dev/null; then
+        rm -f "$3"; apt-get update -qq 2>/dev/null || true
+        return 3
+    fi
+    return 0
+}
+
+install_timescaledb() {
+    if [[ "${EXSIEM_SKIP_TIMESCALEDB:-}" == "1" ]]; then
+        log "TimescaleDB installation skipped (EXSIEM_SKIP_TIMESCALEDB=1)"
+        return 0
+    fi
+    if [[ "${NETWORK_OFFLINE:-false}" == "true" ]]; then
+        print_warning "Offline mode: skipping TimescaleDB download (install the matching timescaledb package from your offline mirror if desired)."
+        return 0
+    fi
+    log "Installing TimescaleDB extension (optional)..."
+    apt-get install -y gnupg postgresql-common apt-transport-https wget 2>/dev/null || true
+
+    local pg_major
+    pg_major=$(_pg_major || true)
+    if [[ -z $pg_major ]]; then
+        print_warning "Could not determine the PostgreSQL major version — skipping TimescaleDB and continuing on standard PostgreSQL."
+        return 0
+    fi
+    local pkg="timescaledb-2-postgresql-${pg_major}"
+    local keyring="${EXSIEM_TSDB_KEYRING:-/etc/apt/keyrings/timescaledb.gpg}"
+    local list="${EXSIEM_TSDB_LIST:-/etc/apt/sources.list.d/timescaledb.list}"
+    install -d -m 0755 "$(dirname "$keyring")" 2>/dev/null || true
+
+    # Signing key: fetch → validate → dearmor → move.
+    local key_tmp
+    key_tmp=$(mktemp)
+    if ! { wget --quiet -O "$key_tmp" https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
+            && [[ -s "$key_tmp" ]] \
+            && gpg --dearmor --yes -o "${keyring}.tmp" "$key_tmp" 2>/dev/null \
+            && [[ -s "${keyring}.tmp" ]]; }; then
+        rm -f "$key_tmp" "${keyring}.tmp"
+        print_warning "Could not fetch the TimescaleDB signing key — continuing without TimescaleDB (PostgreSQL ${pg_major} works without it)."
         log "TimescaleDB installation skipped (will use standard PostgreSQL)"
         return 0
     fi
-    # Detect installed PostgreSQL major version to select matching TimescaleDB package
-    local _pg_major
-    _pg_major=$(psql --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)
-    _pg_major=${_pg_major:-16}
-    local _tsdb_pkg="timescaledb-2-postgresql-${_pg_major}"
-    log "Detected PostgreSQL ${_pg_major} — installing ${_tsdb_pkg}"
-    apt-get install -y "${_tsdb_pkg}" 2>/dev/null && {
-        # Enable TimescaleDB in postgresql.conf. Merge into any EXISTING active
-        # shared_preload_libraries rather than appending a second directive:
-        # Postgres honours only the last such line, so a blind append would
-        # silently drop libraries an operator already preloaded (e.g.
-        # pg_stat_statements) on a pre-existing database.
-        PG_CONF=$(find /etc/postgresql -name "postgresql.conf" 2>/dev/null | head -1)
-        if [ -n "$PG_CONF" ]; then
-            if ! grep -qE "^[[:space:]]*shared_preload_libraries[[:space:]]*=.*timescaledb" "$PG_CONF"; then
-                if grep -qE "^[[:space:]]*shared_preload_libraries[[:space:]]*=" "$PG_CONF"; then
-                    # Append timescaledb to the existing (uncommented) list...
-                    sed -i -E "s/^([[:space:]]*shared_preload_libraries[[:space:]]*=[[:space:]]*')([^']*)'/\1\2,timescaledb'/" "$PG_CONF"
-                    # ...dropping a leading comma if that list had been empty.
-                    sed -i -E "s/^([[:space:]]*shared_preload_libraries[[:space:]]*=[[:space:]]*'),/\1/" "$PG_CONF"
-                else
-                    echo "shared_preload_libraries = 'timescaledb'" >> "$PG_CONF"
-                fi
-                systemctl restart postgresql 2>/dev/null || true
-                log "TimescaleDB enabled in postgresql.conf"
-            fi
+    rm -f "$key_tmp"
+    mv "${keyring}.tmp" "$keyring"
+    chmod 644 "$keyring"
+
+    # Channel: this release's codename, resolved without lsb_release (a minimal
+    # image has none, and an empty codename once wrote a malformed apt line).
+    local codename
+    codename=$(_ubuntu_codename || true)
+    [[ -n "${EXSIEM_TSDB_CODENAME:-}" ]] && codename="$EXSIEM_TSDB_CODENAME"
+    if [[ -z $codename ]]; then
+        print_warning "Could not determine the Ubuntu release codename — skipping the TimescaleDB repository and continuing without it."
+        rm -f "$keyring"
+        return 0
+    fi
+
+    local used="" rc=0 prev=""
+    _tsdb_try_channel "$codename" "$pkg" "$list" "$keyring"; rc=$?
+    if [[ $rc -eq 0 ]]; then
+        used=$codename
+    elif [[ -z "${EXSIEM_TSDB_CODENAME:-}" ]] && prev=$(_tsdb_previous_lts "$codename"); then
+        if [[ $rc -eq 2 ]]; then
+            log "Timescale has no apt channel for Ubuntu ${codename} yet — trying the ${prev} channel (same PostgreSQL ${pg_major} builds)"
+        else
+            log "The Timescale ${codename} channel has no ${pkg} — trying the ${prev} channel"
         fi
-        log "TimescaleDB installed successfully"
-    } || log "TimescaleDB installation skipped (will use standard PostgreSQL)"
+        _tsdb_try_channel "$prev" "$pkg" "$list" "$keyring"; rc=$?
+        [[ $rc -eq 0 ]] && used=$prev
+    fi
+    if [[ -z $used ]]; then
+        rm -f "$keyring"
+        if [[ $rc -eq 2 ]]; then
+            print_warning "No reachable TimescaleDB apt channel for Ubuntu ${codename} (not published yet, or packagecloud unreachable) — continuing without TimescaleDB. PostgreSQL ${pg_major} works without it."
+        else
+            print_warning "Timescale publishes no ${pkg} for Ubuntu ${codename} — continuing without TimescaleDB. PostgreSQL ${pg_major} works without it."
+        fi
+        log "TimescaleDB installation skipped (will use standard PostgreSQL)"
+        return 0
+    fi
+    if [[ $used != "$codename" ]]; then
+        print_warning "Using the TimescaleDB ${used} channel on Ubuntu ${codename} — Timescale has not published a ${codename} channel yet. Re-run the installer once they do to move to the native channel."
+    fi
+
+    if ! apt-get install -y "$pkg" 2>/dev/null; then
+        print_warning "apt could not install ${pkg} from the ${used} channel — removing the repository and continuing without TimescaleDB."
+        rm -f "$list" "$keyring"; apt-get update -qq 2>/dev/null || true
+        log "TimescaleDB installation skipped (will use standard PostgreSQL)"
+        return 0
+    fi
+
+    # Preload it, then PROVE PostgreSQL came back with it loaded — or put the
+    # config back exactly as it was.
+    local pg_conf
+    pg_conf=$(find "${EXSIEM_PG_CONF_DIR:-/etc/postgresql}" -name postgresql.conf 2>/dev/null | head -1)
+    if [[ -z $pg_conf ]]; then
+        print_warning "postgresql.conf not found under ${EXSIEM_PG_CONF_DIR:-/etc/postgresql} — ${pkg} is installed but not preloaded; add timescaledb to shared_preload_libraries by hand."
+        return 0
+    fi
+    if grep -qE "^[[:space:]]*shared_preload_libraries[[:space:]]*=.*timescaledb" "$pg_conf"; then
+        log "TimescaleDB already in shared_preload_libraries"
+    else
+        local backup="${pg_conf}.exsiem-pre-timescaledb"
+        cp -p "$pg_conf" "$backup"
+        # Merge into any EXISTING active shared_preload_libraries rather than
+        # appending a second directive: Postgres honours only the last such
+        # line, so a blind append would silently drop libraries an operator
+        # already preloaded (e.g. pg_stat_statements).
+        if grep -qE "^[[:space:]]*shared_preload_libraries[[:space:]]*=" "$pg_conf"; then
+            sed -i -E "s/^([[:space:]]*shared_preload_libraries[[:space:]]*=[[:space:]]*')([^']*)'/\1\2,timescaledb'/" "$pg_conf"
+            sed -i -E "s/^([[:space:]]*shared_preload_libraries[[:space:]]*=[[:space:]]*'),/\1/" "$pg_conf"
+        else
+            echo "shared_preload_libraries = 'timescaledb'" >> "$pg_conf"
+        fi
+        _pg_restart || true
+        if wait_for_postgres \
+            && sudo -u postgres psql -tAc "SHOW shared_preload_libraries;" 2>/dev/null | grep -q timescaledb; then
+            rm -f "$backup"
+            log "TimescaleDB enabled in postgresql.conf"
+        else
+            print_warning "PostgreSQL did not come back with timescaledb preloaded (build incompatible with this PostgreSQL ${pg_major}?) — restoring postgresql.conf and continuing without TimescaleDB."
+            cp -p "$backup" "$pg_conf"; rm -f "$backup"
+            _pg_restart || true
+            if wait_for_postgres; then
+                print_success "PostgreSQL ${pg_major} restored without TimescaleDB"
+            else
+                print_error "PostgreSQL is not accepting connections after restoring postgresql.conf — check the cluster log (pg_lsclusters) before continuing."
+            fi
+            return 0
+        fi
+    fi
+    print_success "TimescaleDB installed for PostgreSQL ${pg_major} (Ubuntu ${used} channel)"
 }
 
 # ── Database Node: dedicated PostgreSQL setup ──────────────────────────────────
@@ -1369,21 +1513,10 @@ setup_database_node() {
             exit 1
         fi
     else
-    # Install PostgreSQL + contrib + TimescaleDB if available
+    # Install PostgreSQL + contrib (TimescaleDB is handled below, once the cluster is up)
     _apt_install_or_die postgresql postgresql-contrib postgresql-client
 
-    # Try to install TimescaleDB (non-fatal if unavailable)
-    local pg_ver
-    pg_ver=$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}')
-    pg_ver="${pg_ver:-16}"
-    if apt-cache show "timescaledb-2-postgresql-${pg_ver}" &>/dev/null 2>&1; then
-        apt-get install -y "timescaledb-2-postgresql-${pg_ver}" -qq && \
-            print_success "TimescaleDB installed for PostgreSQL ${pg_ver}" || \
-            print_warning "TimescaleDB install failed — continuing without it"
-    else
-        print_status "TimescaleDB package not available in apt — skipping"
-    fi
-    fi  # end online-only apt/TimescaleDB block (F-005)
+    fi  # end online-only apt block (F-005)
 
     svc_start postgresql
     svc_enable postgresql
@@ -1391,6 +1524,11 @@ setup_database_node() {
         print_error "PostgreSQL did not become ready within 30s — cannot initialize database"
         exit 1
     fi
+
+    # TimescaleDB (optional) — same release-agnostic path as the standalone
+    # install: channel fallback, package checked by PostgreSQL major, and a
+    # restart that is proven or reverted. Skips itself in --offline mode.
+    install_timescaledb
 
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
@@ -1554,12 +1692,7 @@ synchronous_commit = off
 PGCONF
 
     # Restart PostgreSQL to apply all changes
-    if _has_systemd; then
-        systemctl restart postgresql
-    else
-        service postgresql restart 2>/dev/null || \
-            pg_ctlcluster "${pg_ver}" main restart 2>/dev/null || true
-    fi
+    _pg_restart || true
 
     print_success "Database node configured"
 
@@ -2215,6 +2348,13 @@ create_env_config() {
         field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         install_id=$(    grep '^EXSIEM_INSTALL_ID='     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # The file is regenerated from the template below, so anything the operator
+        # added by hand (PUBLIC_BASE_URL, SMTP/Slack keys, AI endpoints, proxy hops,
+        # a custom BACKUP_DIR …) is about to disappear. Keep a copy and say so.
+        _env_bak="$INSTALL_DIR/.env.bak.$(date +%Y%m%d%H%M%S)"
+        cp -P "$INSTALL_DIR/.env" "$_env_bak" && chmod 600 "$_env_bak" && chown "$SERVICE_USER" "$_env_bak" 2>/dev/null || true
+        print_warning "Existing .env backed up to $_env_bak — settings the installer does not manage must be re-added by hand."
     fi
 
     # A .env copied from .env.example before install carries the template's
@@ -2365,8 +2505,17 @@ EOF
 
         # ── Manager ─────────────────────────────────────────────────────────
         manager)
-            # Generate cluster key
-            CLUSTER_KEY=$(openssl rand -hex 32)
+            # Cluster key: an explicit --cluster-key wins, then the key already in
+            # .env (every ingest node carries a copy — regenerating it on a manager
+            # re-install silently broke cluster auth for all of them), then a new one.
+            if [[ -n "${CLUSTER_KEY:-}" ]]; then
+                :
+            elif [[ -n "${existing_cluster_key:-}" ]]; then
+                CLUSTER_KEY="$existing_cluster_key"
+                print_status "Keeping the existing CLUSTER_KEY (ingest nodes stay enrolled)"
+            else
+                CLUSTER_KEY=$(openssl rand -hex 32)
+            fi
 
             # Determine the actual DB host/port
             local db_url
@@ -2792,8 +2941,41 @@ LimitNPROC=65536
 WantedBy=multi-user.target
 EOF
 
+    # Self-update from the UI. The service runs with NoNewPrivileges=true, so
+    # neither `sudo` nor a setuid helper can ever work from inside it (the
+    # kernel refuses the privilege transition before sudoers is consulted) —
+    # the "Update" button always failed with exit 1 on installer deployments.
+    # Instead the app writes a marker file into a directory it may write, and a
+    # ROOT-owned systemd path unit runs the helper out of the service's reach.
+    # The helper's output is appended to the installer log the app already
+    # tails for /api/system/update/history.
+    install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 0750 /var/lib/exsiem
+    cat > /etc/systemd/system/exsiem-update.path <<EOF
+[Unit]
+Description=ExSIEM self-update trigger (marker written by the app)
+
+[Path]
+PathExists=/var/lib/exsiem/update.request
+Unit=exsiem-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > /etc/systemd/system/exsiem-update.service <<EOF
+[Unit]
+Description=ExSIEM self-update (root helper, triggered by exsiem-update.path)
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/rm -f /var/lib/exsiem/update.request
+ExecStart=/bin/bash -c '/usr/local/bin/exsiem-update; echo "[UPDATE] EXIT \$?"'
+StandardOutput=append:/var/log/exsiem-installer/update.log
+StandardError=append:/var/log/exsiem-installer/update.log
+EOF
+
     if _has_systemd; then
         systemctl daemon-reload
+        systemctl enable --now exsiem-update.path 2>/dev/null || true
         systemctl enable exsiem
         # `systemctl start` is a no-op if the unit is already active — on a
         # re-install with the service running, that means the operator gets
@@ -2984,16 +3166,35 @@ CERTHELPER
     chown root:root /usr/local/sbin/exsiem-apply-cert
     chmod 0755 /usr/local/sbin/exsiem-apply-cert
 
-    cat > /etc/sudoers.d/exsiem-cert <<SUDOERS
-# ExSIEM: allow the service user to apply a staged TLS cert via the fixed helper.
-${SERVICE_USER} ALL=(root) NOPASSWD: /usr/local/sbin/exsiem-apply-cert
-SUDOERS
-    chmod 0440 /etc/sudoers.d/exsiem-cert
+    # NOT a sudoers entry: the service runs with NoNewPrivileges=true, under
+    # which sudo aborts before consulting sudoers ("--enable-cert-ui" printed
+    # success and the button always fell back to the copy-paste command). The
+    # app drops an apply.request marker into its own tls-staging directory; a
+    # root-owned path unit runs the helper and writes apply.result back.
+    rm -f /etc/sudoers.d/exsiem-cert
+    cat > /etc/systemd/system/exsiem-apply-cert.path <<EOF
+[Unit]
+Description=ExSIEM TLS certificate apply trigger
 
-    if visudo -cf /etc/sudoers.d/exsiem-cert >/dev/null 2>&1; then
+[Path]
+PathExists=${INSTALL_DIR}/tls-staging/apply.request
+Unit=exsiem-apply-cert.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > /etc/systemd/system/exsiem-apply-cert.service <<EOF
+[Unit]
+Description=ExSIEM TLS certificate apply (root helper)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$S/apply.log" 2>&1; then echo OK >"\$S/apply.result"; else echo "ERR \$?" >"\$S/apply.result"; fi; chown ${SERVICE_USER} "\$S/apply.result" "\$S/apply.log"'
+EOF
+    if _has_systemd && systemctl daemon-reload && systemctl enable --now exsiem-apply-cert.path >/dev/null 2>&1; then
         print_success "Cert UI enabled — replace TLS certs from System Health in one click."
     else
-        rm -f /etc/sudoers.d/exsiem-cert
+        rm -f /etc/systemd/system/exsiem-apply-cert.path /etc/systemd/system/exsiem-apply-cert.service
         print_warning "sudoers validation failed — cert UI disabled (UI install will fall back to a copy-paste command)."
     fi
 }
@@ -3058,6 +3259,10 @@ configure_nginx() {
     fi
 
     local _server_name="${TLS_SERVER_NAME:-_}"
+    # Host forwarded to the app: the configured canonical name when there is
+    # one, otherwise the client's (\$host) — the app validates it itself.
+    local _proxy_host='$host'
+    [[ "$_server_name" != "_" ]] && _proxy_host="$_server_name"
 
     if [[ "$_tls_enabled" == true ]]; then
         # Unquoted heredoc so ${APP_PORT} / ${_server_name} expand; nginx's own
@@ -3068,13 +3273,19 @@ upstream exsiem_backend {
     keepalive 32;
 }
 
-# Set the upstream Connection header by request type: a WebSocket upgrade gets
-# "upgrade"; every other request gets an empty value so the keepalive pool above
-# is actually usable. Hardcoding "upgrade" sends a malformed Connection header on
-# normal requests and defeats upstream keepalive.
+# Only a genuine WebSocket handshake may upgrade the upstream connection. The
+# old map forwarded ANY client Upgrade value verbatim (h2c, or anything else the
+# backend might one day honour) — the h2c-smuggling precondition. Anything other
+# than "websocket" is dropped and the request is proxied as plain HTTP/1.1, and a
+# normal request gets an empty Connection value so the keepalive pool above is
+# actually usable (hardcoding "upgrade" defeated it).
 map \$http_upgrade \$connection_upgrade {
-    default upgrade;
-    ''      '';
+    default          '';
+    "~*^websocket\$" upgrade;
+}
+map \$http_upgrade \$upstream_upgrade {
+    default          '';
+    "~*^websocket\$" \$http_upgrade;
 }
 
 server {
@@ -3092,27 +3303,34 @@ server {
     ssl_certificate     /etc/exsiem/tls/server.crt;
     ssl_certificate_key /etc/exsiem/tls/server.key;
     ssl_protocols       TLSv1.2 TLSv1.3;
-    ssl_ciphers         HIGH:!aNULL:!MD5:!3DES;
+    # Mozilla "intermediate": forward-secret AEAD suites only. The old
+    # HIGH:!aNULL:!MD5:!3DES admitted TLS 1.2 CBC and non-PFS RSA-kx suites.
+    ssl_ciphers         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
     ssl_prefer_server_ciphers on;
     ssl_session_cache   shared:SSL:10m;
     ssl_session_timeout 1d;
     ssl_session_tickets off;
 
-    # HSTS — only emitted on the TLS listener.
-    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
-    add_header X-Frame-Options           "SAMEORIGIN"           always;
-    add_header X-Content-Type-Options    "nosniff"              always;
-    add_header X-XSS-Protection          "1; mode=block"        always;
-    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy        "geolocation=(), microphone=(), camera=()" always;
-    add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:;" always;
+    # One authoritative layer per header: the application emits every browser
+    # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
+    # nosniff, and HSTS when it sees X-Forwarded-Proto: https through the
+    # trusted proxy). nginx MUST NOT add them again. `add_header` appends, so a
+    # second copy is not harmless: two Content-Security-Policy headers are
+    # INTERSECTED by the browser, and the copy that used to live here allowed
+    # neither fonts.googleapis.com/fonts.gstatic.com nor external https: images,
+    # so every install.sh deployment silently lost the app's fonts and remote
+    # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
+    # auditor the app deliberately turns off ("0"). The Compose nginx had this
+    # fixed (F-007); the installer templates did not.
 
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
-        proxy_set_header   Upgrade    \$http_upgrade;
+        proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
-        proxy_set_header   Host       \$host;
+        # The canonical host when one is configured (TLS_SERVER_NAME), so the
+        # backend never sees an attacker-chosen Host; the client's when not.
+        proxy_set_header   Host       ${_proxy_host};
         proxy_set_header   X-Real-IP  \$remote_addr;
         proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto \$scheme;
@@ -3123,7 +3341,7 @@ server {
         proxy_read_timeout    300s;
     }
 
-    client_max_body_size 100M;
+    client_max_body_size 32M;  # the app caps bodies at 16 MB (uploads 25 MB); nginx must not buffer 100 MB to disk before the app can answer 413
     server_tokens        off;
     gzip on;
     gzip_vary on;
@@ -3139,33 +3357,45 @@ upstream exsiem_backend {
     keepalive 32;
 }
 
-# Set the upstream Connection header by request type: a WebSocket upgrade gets
-# "upgrade"; every other request gets an empty value so the keepalive pool above
-# is actually usable. Hardcoding "upgrade" sends a malformed Connection header on
-# normal requests and defeats upstream keepalive.
+# Only a genuine WebSocket handshake may upgrade the upstream connection. The
+# old map forwarded ANY client Upgrade value verbatim (h2c, or anything else the
+# backend might one day honour) — the h2c-smuggling precondition. Anything other
+# than "websocket" is dropped and the request is proxied as plain HTTP/1.1, and a
+# normal request gets an empty Connection value so the keepalive pool above is
+# actually usable (hardcoding "upgrade" defeated it).
 map \$http_upgrade \$connection_upgrade {
-    default upgrade;
-    ''      '';
+    default          '';
+    "~*^websocket\$" upgrade;
+}
+map \$http_upgrade \$upstream_upgrade {
+    default          '';
+    "~*^websocket\$" \$http_upgrade;
 }
 
 server {
     listen 80;
     server_name ${_server_name};
 
-    # Security headers
-    add_header X-Frame-Options           "SAMEORIGIN"           always;
-    add_header X-Content-Type-Options    "nosniff"              always;
-    add_header X-XSS-Protection          "1; mode=block"        always;
-    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy        "geolocation=(), microphone=(), camera=()" always;
-    add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:;" always;
+    # One authoritative layer per header: the application emits every browser
+    # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
+    # nosniff, and HSTS when it sees X-Forwarded-Proto: https through the
+    # trusted proxy). nginx MUST NOT add them again. `add_header` appends, so a
+    # second copy is not harmless: two Content-Security-Policy headers are
+    # INTERSECTED by the browser, and the copy that used to live here allowed
+    # neither fonts.googleapis.com/fonts.gstatic.com nor external https: images,
+    # so every install.sh deployment silently lost the app's fonts and remote
+    # images; its X-XSS-Protection "1; mode=block" also re-enabled the legacy
+    # auditor the app deliberately turns off ("0"). The Compose nginx had this
+    # fixed (F-007); the installer templates did not.
 
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
-        proxy_set_header   Upgrade    \$http_upgrade;
+        proxy_set_header   Upgrade    \$upstream_upgrade;
         proxy_set_header   Connection \$connection_upgrade;
-        proxy_set_header   Host       \$host;
+        # The canonical host when one is configured (TLS_SERVER_NAME), so the
+        # backend never sees an attacker-chosen Host; the client's when not.
+        proxy_set_header   Host       ${_proxy_host};
         proxy_set_header   X-Real-IP  \$remote_addr;
         proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto \$scheme;
@@ -3176,7 +3406,7 @@ server {
         proxy_read_timeout    300s;
     }
 
-    client_max_body_size 100M;
+    client_max_body_size 32M;  # the app caps bodies at 16 MB (uploads 25 MB); nginx must not buffer 100 MB to disk before the app can answer 413
     server_tokens        off;
     gzip on;
     gzip_vary on;
@@ -3191,11 +3421,12 @@ NGINX
     # Validate before reloading — a bad config (e.g. a TLS cert/key mismatch
     # only warned about earlier) makes nginx keep the old config on reload,
     # so don't hide the error behind `|| true`. Surface it and skip the reload.
-    if nginx -t 2>/tmp/exsiem-nginx-test.log; then
+    local _ngx_log; _ngx_log=$(mktemp "${TMPDIR:-/tmp}/exsiem-nginx-test.XXXXXX")
+    if nginx -t 2>"$_ngx_log"; then
         svc_reload nginx
     else
         print_warning "nginx config test failed — not reloading. Output:"
-        cat /tmp/exsiem-nginx-test.log >&2 || true
+        cat "$_ngx_log" >&2 || true; rm -f "$_ngx_log"
     fi
 
     # Verify Nginx is actually listening. In TLS mode we probe HTTPS too.
@@ -3245,32 +3476,14 @@ setup_log_rotation() {
     # state; world-listable is an unnecessary info leak.
     chmod 750 /var/log/exsiem-installer
 
+    # NOTE: /var/log/exsiem is NOT listed here on purpose. Every file in it is a
+    # winston DailyRotateFile (server/logger.ts): rotated by date and size,
+    # gzipped, retained 365 days and archive-verified by the app. A logrotate
+    # copytruncate on the same files desynchronised winston's size accounting,
+    # left one uncompressed .log.1 per stream per day that its retention never
+    # saw, and dropped lines written in the copy->truncate window. Only the
+    # installer's own logs (below) belong to logrotate.
     cat > /etc/logrotate.d/exsiem <<EOF
-/var/log/exsiem/*.log {
-    daily
-    # High-volume installs hit GB-scale log files between rotation
-    # passes. maxsize 500M asks logrotate to rotate out-of-band whenever
-    # a file crosses 500 MB. To make that actually trigger more often
-    # than once a day, we install an hourly cron below that re-runs
-    # logrotate against just this config.
-    maxsize 500M
-    missingok
-    rotate 52
-    compress
-    delaycompress
-    notifempty
-    create 640 ${SERVICE_USER} ${SERVICE_USER}
-    # copytruncate works regardless of init system (systemd / sysv / docker).
-    # The previous postrotate sent 'systemctl reload exsiem' which is a no-op
-    # in environments without systemd, AND even with systemd doesn't make
-    # Node re-open its log file descriptors — so post-rotation logs were
-    # being written into the renamed-but-still-open .log.1 file.
-    # copytruncate keeps writers happy at the cost of a small window where
-    # lines mid-write may be duplicated; for stdout/stderr capture that's
-    # the right tradeoff.
-    copytruncate
-}
-
 /var/log/exsiem-installer/*.log {
     monthly
     missingok
@@ -3465,13 +3678,23 @@ echo -e "${NC}"
 log "Creating rollback point at $BACKUP_DIR..."
 mkdir -p "$BACKUP_DIR"
 
-# Preserve all customer configuration files
-cp "$INSTALL_DIR/.env"           "$BACKUP_DIR/.env"           2>/dev/null || true
+# Preserve all customer configuration files. This runs as root inside the
+# service user's directory: a symlinked .env (planted by a compromised service
+# account) would have its TARGET copied into the snapshot and written back as a
+# real .env owned by the service user — a root-file-read primitive. Refuse.
+if [[ -L "$INSTALL_DIR/.env" ]]; then die "$INSTALL_DIR/.env is a symlink — refusing to snapshot it. Replace it with a regular file and re-run."; fi
+cp -P "$INSTALL_DIR/.env"        "$BACKUP_DIR/.env"           2>/dev/null || true
 cp "$INSTALL_DIR/VERSION"        "$BACKUP_DIR/VERSION"        2>/dev/null || true
 cp -r "$INSTALL_DIR/scripts"     "$BACKUP_DIR/scripts"        2>/dev/null || true
 
 # Save current git commit for rollback
 cd "$INSTALL_DIR"
+# git >= 2.35.2 refuses to operate in a checkout owned by another uid ("dubious
+# ownership"), and this helper runs as root in the service user's tree: rev-parse
+# silently wrote an EMPTY git-commit.txt (so rollback restored nothing) and the
+# fetch below died with a misleading "could not reach GitHub". Trust the install
+# directory explicitly for root before any git command.
+git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null || true
 git rev-parse HEAD > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
 git log --oneline -1 > "$BACKUP_DIR/git-log.txt" 2>/dev/null || true
 
@@ -3577,7 +3800,9 @@ log "Updating dependencies..."
 # node_modules in a broken state. We back up node_modules, run npm, and
 # restore if the result is broken (missing build tools like vite/esbuild).
 _nm="$INSTALL_DIR/node_modules"
-_nm_bak="/tmp/exsiem-nm-backup"
+# Under the root-only snapshot dir, not a fixed /tmp name a local user could pre-own
+# (root later cp -a's it back INTO node_modules).
+_nm_bak="$BACKUP_DIR/node_modules.bak"
 if [[ -d "$_nm" ]]; then
     log "Snapshotting node_modules before npm..."
     rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
@@ -3601,7 +3826,7 @@ unset _nm _nm_bak
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed — rolled back to previous version"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────
 log "Running database migrations (additive only — no data loss)..."
@@ -3657,7 +3882,7 @@ if [[ "$STATUS" == "healthy" ]]; then
     # remaining failures are surfaced for follow-up.
     if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
         log "Running install validator..."
-        VLOG="/tmp/exsiem-update-validate.log"
+        VLOG="$BACKUP_DIR/validate.log"
         if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
            bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
             PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
@@ -4145,7 +4370,7 @@ main() {
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
     echo "║     ExSIEM — Production Installer                 ║"
-    echo "║     Ubuntu 24.04 LTS (only supported release)     ║"
+    echo "║     Ubuntu 24.04 LTS / 26.04 LTS                   ║"
     echo "╚═══════════════════════════════════════════════════╝"
     echo -e "${NC}"
 

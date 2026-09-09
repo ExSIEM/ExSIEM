@@ -9,6 +9,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { regexTest } from "./lib/regexPrefilter";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -235,7 +236,9 @@ function matchCondition(
     case "endsWith":    { const n = needle(); return n === "" ? false : val.toLowerCase().endsWith(n); }
     case "regex": {
       if (cond._regex === undefined) compileCondition(cond); // compile + cache once
-      return cond._regex ? cond._regex.test(val) : false;    // null = unsafe/malformed → never matches
+      // Prefilter + 4 KB slice like realtimePipeline: a gate-permitted degree-2
+      // shape (.*a.*b) on a 16 KB message was 11 s of main-thread time.
+      return cond._regex ? regexTest(cond._regex, val.slice(0, 4096)) : false;    // null = unsafe/malformed → never matches
     }
     case "in":    { const l = list(); return l.length ? l.includes(val.toLowerCase()) : false; }
     case "notIn": { const l = list(); return l.length ? !l.includes(val.toLowerCase()) : false; } // empty list → never match

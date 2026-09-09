@@ -250,11 +250,18 @@ export function registerNodeRegistryRoutes(app: Express): void {
           -- node_secret intentionally NOT updated here either (never rotate via
           -- this endpoint, so in-flight heartbeats stay authenticated).
           tenant_id = COALESCE(cluster_nodes.tenant_id, EXCLUDED.tenant_id)
-        RETURNING id, node_secret
+        RETURNING id, node_secret, tenant_id
       `);
 
-      const rows = result.rows as Array<{ id: string; node_secret: string }>;
+      const rows = result.rows as Array<{ id: string; node_secret: string; tenant_id?: string | null }>;
       const row = rows[0];
+      // The upsert keeps an existing binding (COALESCE), so a node already bound
+      // to ANOTHER tenant silently stayed there while the single-use token was
+      // burned. Say so.
+      if (effectiveTenantIdForRegister && row?.tenant_id && row.tenant_id !== effectiveTenantIdForRegister) {
+        log.warn(`Register refused: node ${nodeName} @ ${ipAddress} is already bound to tenant ${row.tenant_id}, token was for ${effectiveTenantIdForRegister}`);
+        return res.status(409).json({ error: "This node is already bound to a different tenant; revoke it before re-enrolling" });
+      }
 
       // Was this a brand-new node (no conflict, so the row's secret is
       // the one we just generated) or an existing row whose secret we

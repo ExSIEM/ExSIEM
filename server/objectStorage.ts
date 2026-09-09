@@ -53,6 +53,59 @@ export class ObjectNotFoundError extends Error {
 }
 
 // The object storage service is used to interact with the object storage service.
+/**
+ * Pipe an object to a response with the two handlers every download needs.
+ *
+ * `file.createReadStream().pipe(res)` alone is wrong twice: an 'error' on the
+ * source with no listener is THROWN (a 404/403/sidecar restart between the
+ * exists() check and the read landed in the uncaughtException handler, which
+ * exits the worker for anything that is not a socket reset), and pipe() does
+ * not tear the source down when the client goes away, so every aborted
+ * download orphaned a read and its FD until it timed out (EMFILE over a day).
+ * Content-Length comes from the object, not the DB row: a mismatch there
+ * truncates or hangs the response.
+ */
+export async function pipeObjectToResponse(file: File, res: Response, log: { error: (msg: string, meta?: any) => void }): Promise<void> {
+  try {
+    const [meta] = await file.getMetadata();
+    const size = Number((meta as any)?.size);
+    if (Number.isFinite(size) && size >= 0) res.setHeader("Content-Length", String(size));
+  } catch { /* stream without a length */ }
+  const stream = file.createReadStream();
+  stream.on("error", (err: any) => {
+    log.error(`Object stream error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    if (!res.headersSent) res.status(500).json({ message: "Error streaming file" });
+    else res.destroy();
+  });
+  const cleanup = () => { if (!stream.destroyed) stream.destroy(); };
+  res.on("close", cleanup);
+  res.on("error", cleanup);
+  stream.pipe(res);
+}
+
+/**
+ * Best-effort deletion of stored objects by their `/bucket/key` paths — used
+ * when the metadata rows that referenced them are gone for good (note delete,
+ * deletion-archive purge). Row cascades (`note_attachments.note_id ON DELETE
+ * CASCADE`, `case_attachments.case_id …`) removed the metadata silently and
+ * nothing deleted the bytes, so the private bucket only ever grew and evidence
+ * the operator believed gone was still there. Returns the count deleted.
+ */
+export async function deleteStoredObjects(paths: Array<string | null | undefined>, log?: { warn: (msg: string) => void }): Promise<number> {
+  let deleted = 0;
+  for (const p of paths) {
+    if (!p || typeof p !== "string") continue;
+    try {
+      const { bucketName, objectName } = parseObjectPath(p);
+      await objectStorageClient.bucket(bucketName).file(objectName).delete({ ignoreNotFound: true } as any);
+      deleted++;
+    } catch (err: any) {
+      log?.warn(`Could not delete stored object ${p}: ${err?.message ?? String(err)}`);
+    }
+  }
+  return deleted;
+}
+
 export class ObjectStorageService {
   constructor() {}
 

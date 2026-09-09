@@ -114,6 +114,9 @@ else
         # would override it — re-keying and orphaning existing cold-tier data.
         pass "$var not set (using EXSIEM_COLD_MASTER_KEY_FILE)"
       elif [[ "$FIX_MODE" == true && "$var" == "EXSIEM_COLD_MASTER_KEY" ]]; then
+        # Never append through a symlink: this runs as root (from exsiem-update)
+        # against a file in the service user's directory.
+        if [[ -L "$ENV" ]]; then fail "$ENV is a symlink — refusing to append to it"; continue; fi
         echo "EXSIEM_COLD_MASTER_KEY=$(openssl rand -hex 32)" >> "$ENV"
         fix "appended EXSIEM_COLD_MASTER_KEY to $ENV"
       else
@@ -125,7 +128,8 @@ fi
 
 # ── 4. PostgreSQL extensions ────────────────────────────────────
 section "4. PostgreSQL extensions"
-for ext in pg_trgm; do
+REQUIRED_EXTENSIONS=(pg_trgm)   # drizzle-kit push creates gin_trgm_ops indexes
+for ext in "${REQUIRED_EXTENSIONS[@]}"; do
   if sudo -u postgres psql -d "$DB_NAME" -tA -c "SELECT 1 FROM pg_extension WHERE extname='$ext'" 2>/dev/null | grep -q 1; then
     pass "$ext extension enabled"
   else
@@ -372,7 +376,7 @@ section "16. Service log error scan (since last start)"
 # exists on the legacy non-systemd nohup start path. Check all three.
 SCANLOG=$(mktemp)
 LOG_SRC=""
-WINSTON_LATEST=$(ls -t /var/log/exsiem/ExSIEM-*.log 2>/dev/null | grep -v -- '-error-' | head -1)
+WINSTON_LATEST=$(find /var/log/exsiem -maxdepth 1 -name 'ExSIEM-*.log' ! -name '*-error-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
 if [[ -f /var/log/exsiem/exsiem.log ]]; then
   LOG_SRC="/var/log/exsiem/exsiem.log"
   cat "$LOG_SRC" > "$SCANLOG" 2>/dev/null || true

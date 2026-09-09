@@ -268,7 +268,12 @@ function _noteSourceLines(ip: string, n: number): number {
   const now = Date.now();
   let e = _srcRecent.get(ip);
   if (!e) {
-    if (_srcRecent.size >= FAIR_MAP_MAX) _srcRecent.clear(); // pathological cardinality — reset cheaply
+    if (_srcRecent.size >= FAIR_MAP_MAX) {
+      // Sweep windows older than 1 s instead of clearing everything: a clear
+      // reset every heavy source's EPS so the soft-shed tier stopped selecting them.
+      for (const [k, v] of _srcRecent) if (now - v.windowStart >= 1000) _srcRecent.delete(k);
+      if (_srcRecent.size >= FAIR_MAP_MAX) _srcRecent.clear();
+    }
     e = { count: 0, windowStart: now };
     _srcRecent.set(ip, e);
   } else if (now - e.windowStart >= 1000) {
@@ -1166,7 +1171,10 @@ export function startSyslogServer(): void {
     // newline (or sends a 1 GB line) would let buf grow unbounded and OOM
     // the worker. The cap is generous (1.5× a syslog line) so legitimate
     // long lines still flow through; pathological clients get dropped.
-    const TCP_BUF_MAX_BYTES = Math.max(MAX_MSG_BYTES * 4, 256 * 1024);
+    // Any line over MAX_MSG_BYTES is discarded anyway, so the retained partial
+    // never needs more than one message plus slack: 10,000 sockets × 256 KB of
+    // newline-free trickle from 100 source IPs was up to 5 GB of JS strings.
+    const TCP_BUF_MAX_BYTES = MAX_MSG_BYTES + 4096;
 
     socket.on("data", (chunk) => {
       const decoded = decoder.write(chunk);

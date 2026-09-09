@@ -110,8 +110,10 @@ function verifyEd25519(rest: string): LicenseStatus {
     return { valid: false, type: "none", expiresAt: null };
   }
 
-  const expiresAt = payload.exp ? new Date(payload.exp) : null;
-  if (expiresAt && Date.now() > expiresAt.getTime()) {
+  // "Always expiring" is the contract: a null/0/NaN exp used to skip the
+  // expiry check entirely and admit a perpetual key.
+  const expiresAt = Number.isFinite(payload.exp as number) && (payload.exp as number) > 0 ? new Date(payload.exp as number) : null;
+  if (!expiresAt || Date.now() > expiresAt.getTime()) {
     return { valid: false, type: "none", expiresAt };
   }
 

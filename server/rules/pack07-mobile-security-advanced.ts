@@ -1453,7 +1453,21 @@ export const RULES_PACK07: SeedRule[] = [
       // readiness probe in the cluster hits them unauthenticated, constantly. The
       // finding is anonymous reaching an actual RESOURCE, or the API server being
       // started with anonymous auth left on.
-      { field: "message", operator: "regex", value: "(?i)(--anonymous-auth[\\s=]{1,3}true|system:anonymous[^\\n]{0,200}\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch|delete|list|watch|get)|system:anonymous[^\\n]{0,140}(pods|secrets|configmaps|nodes|clusterrole|deployments)|system:unauthenticated[^\\n]{0,90}(cluster-admin|system:masters|binding))" },
+      // BOTH `system:anonymous` BRANCHES REQUIRED IT TO COME FIRST, AND IN A
+      // KUBERNETES AUDIT RECORD IT COMES LAST. The audit event is serialised
+      // verb → objectRef → user, so a real line reads
+      // `{"verb":"create","objectRef":{"resource":"pods","namespace":
+      // "kube-system"},"user":{"username":"system:anonymous"}}` — the identity
+      // trails the action it took. Replayed through the live pipeline: MISS, on
+      // a CRITICAL rule, for an unauthenticated pod creation in kube-system.
+      //
+      // The reverse direction is added rather than the gaps widened, because
+      // widening alone would have made the two halves able to come from
+      // different records in a batched line. This is the same ordering
+      // assumption the supply-chain rule already records ("package … signed"
+      // versus "signed package"): a serialiser's field order is not a fact about
+      // the attack.
+      { field: "message", operator: "regex", value: "(?i)(--anonymous-auth[\\s=]{1,3}true|system:(anonymous|unauthenticated)[^\\n]{0,200}(\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch|delete|list|watch|get)|pods|secrets|configmaps|nodes|clusterrole|deployments)|(\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch|delete|list|watch|get)|\\\"?resource\\\"?[\\s:=\\\"]{1,4}(pods|secrets|configmaps|nodes|clusterrole|deployments))[^\\n]{0,200}system:(anonymous|unauthenticated)|system:unauthenticated[^\\n]{0,90}(cluster-admin|system:masters))" },
       { field: "message", operator: "not_regex", value: "(?i)(\\/healthz|\\/livez|\\/readyz|\\/version\\b|\\/openapi|\\/\\.well-known)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1672,7 +1686,34 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects multi-factor authentication being disabled, deactivated or reset to none for a user — Entra 'Disable Strong Authentication', Okta factor deactivation, or perUserMfaState set to disabled.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bDisable|\\bRemove|\\bDelete)\\s+Strong\\s?Authentication|StrongAuthenticationRequirement[^\\n]{0,60}(\\bDisabled|\\[\\]|\\bnull)|user\\.mfa\\.factor\\.(\\bdeactivate|reset_all)|(\\bdisable|\\bremove|\\brevoke)[^\\n]{0,20}(\\bMFA|two.factor|\\b2FA|multi.factor)[^\\n]{0,30}(\\bfor|\\buser|\\baccount|\\brequire)|perUserMfaState[^\\n]{0,20}disabled|MFA[^\\n]{0,20}(requirement|enforcement)[^\\n]{0,20}(\\bremoved|\\bdisabled|turned off))" },
+      // `Disable Strong Authentication` is only one of the two operations Entra
+      // writes for this, and the rule had the less common one. The everyday
+      // spelling is `Admin deleted security info` — an administrator removing
+      // someone ELSE'S authentication method — with `User deleted security info`
+      // as its self-service twin. Neither matched: "deleted security info"
+      // shares no vocabulary with any branch above. Replayed a real
+      // `Admin deleted security info` record through the live pipeline: MISS.
+      //
+      // This is the step that makes an account takeover stick. The attacker
+      // holding a session does not need to disable MFA policy-wide; deleting the
+      // victim's registered method and enrolling their own is quieter and
+      // survives a password reset. Same technique (T1556.006), same severity,
+      // same rule.
+      //
+      // The tenant-wide version belongs here too. Okta writes
+      // `policy.lifecycle.deactivate` when an MFA sign-on policy is switched
+      // off, and that used to raise `Okta User Account Deactivated` — an alert
+      // naming the wrong object, because Okta uses one
+      // `<object>.lifecycle.deactivate` shape for policies, groups and apps
+      // alike. Scoping that rule to `user.` left this event uncovered, so it
+      // lands where it means something. The MFA nouns are required beside it: a
+      // deactivated password-age policy is not this.
+      // One branch, not two: `(delete|remove|reset)[a-z]{0,3}` already covers
+      // "Admin deleted security info", "User deleted security info" and
+      // "Admin reset security info", so an explicit actor-prefixed branch beside
+      // it was 68 characters of the 500-char shape budget buying nothing — and
+      // the pattern was over the cap because of it.
+      { field: "message", operator: "regex", value: "(?i)((\\bDisable|\\bRemove|\\bDelete)\\s+Strong\\s?Authentication|(delete|remove|reset)[a-z]{0,3}\\s+security\\s?info|StrongAuthenticationRequirement[^\\n]{0,60}(Disabled|\\[\\]|null)|user\\.mfa\\.factor\\.(deactivate|reset_all)|(\\bdisable|\\bremove|\\brevoke)[^\\n]{0,20}(\\bMFA|two.factor|\\b2FA|multi.factor)[^\\n]{0,30}(\\bfor|\\buser|\\baccount|requir)|perUserMfaState[^\\n]{0,20}disabled|policy\\.lifecycle\\.deactivate[^\\n]{0,60}(\\bMFA\\b|\\b2FA\\b)|MFA[^\\n]{0,20}(requir|enforc)\\w{0,6}[^\\n]{0,20}(remov|disabl|turned off))" },
     ],
     ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 10,

@@ -12,6 +12,7 @@
  */
 
 import { Request, Response, NextFunction } from "express";
+import { shouldEmitHsts, HSTS_VALUE } from "./hsts";
 
 /**
  * A credential value that is a template placeholder, not a secret.
@@ -70,9 +71,11 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   // Permissions policy
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 
-  // HSTS (only in production over HTTPS)
-  if (process.env.NODE_ENV === "production") {
-    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  // HSTS — production AND a TLS request (req.secure honours X-Forwarded-Proto
+  // behind the configured trusted proxy). See server/hsts.ts for why not
+  // "every production response".
+  if (shouldEmitHsts(req)) {
+    res.setHeader("Strict-Transport-Security", HSTS_VALUE);
   }
 
   // Hide server identity
@@ -387,11 +390,29 @@ export function enforceStartupSecurity(): void {
   // F-04). Recognize the placeholder family by shape (change_me*, changeme,
   // YOUR_*, placeholder, password/secret literals) so renamed variants and
   // future template entries are caught without a new hardcoded list entry.
+  // Master keys get the same strength rule SESSION_SECRET already has (min 32
+  // chars, >= 8 distinct), not just the placeholder-shape check. FIELD_ENCRYPTION_KEY
+  // is the scrypt master for every encrypted column, the audit-seal and
+  // active-response HMACs and the manifest-signing fallback — a hand-written
+  // 8-character value passed every boot check and turned a DB dump into an
+  // offline guess. install.sh generates strong values; the from-source .env
+  // path (the one external audits keep tripping on) is where this bites.
+  const KEY_VARS = ["FIELD_ENCRYPTION_KEY", "ORI_ENCRYPTION_KEY", "LOG_ENCRYPTION_MASTER_KEY", "AGENT_MANIFEST_SIGNING_KEY", "EXSIEM_COLD_MASTER_KEY", "BACKUP_ENCRYPTION_KEY"];
+  for (const name of KEY_VARS) {
+    const v = process.env[name];
+    if (!v) continue;
+    if (v.trim().length < 32 || new Set(v.trim()).size < 8) {
+      issues.push(`${name} is too weak (${v.trim().length} chars, ${new Set(v.trim()).size} distinct) — it must be at least 32 characters with at least 8 distinct characters. Generate one: openssl rand -hex 32`);
+    }
+  }
+
   const PLACEHOLDER_CRED = PLACEHOLDER_CREDENTIAL_RE;
   const CRED_VARS = [
     "CLICKHOUSE_PASSWORD", "REDIS_PASSWORD", "POSTGRES_PASSWORD", "PGPASSWORD",
     "FIELD_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY", "SMTP_PASSWORD", "SESSION_SECRET",
     "CLUSTER_KEY", "EXSIEM_COLD_MASTER_KEY",
+    "ORI_ENCRYPTION_KEY", "LOG_ENCRYPTION_MASTER_KEY", "AGENT_MANIFEST_SIGNING_KEY",
+    "METRICS_TOKEN", "BEATS_SHARED_TOKEN", "OIDC_CLIENT_SECRET", "LDAP_BIND_PASSWORD", "KAFKA_SASL_PASSWORD",
   ];
   for (const name of CRED_VARS) {
     const v = process.env[name];

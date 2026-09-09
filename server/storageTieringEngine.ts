@@ -1078,10 +1078,32 @@ async function writeToLocalColdStorage(tenantId: string, objectKey: string, data
   await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
 
   // Compress with gzip at the tenant's configured level
-  const { writeFile } = await import("fs/promises");
   const compressed = await gzipAsync(Buffer.from(data), { level: gzipLevel });
-  await writeFile(fullPath, compressed, { mode: 0o600 });
+  await writeLocalVerified(fullPath, compressed);
   return compressed.length; // actual on-disk size for accurate fileSizeBytes metadata
+}
+
+/**
+ * Durable local write: tmp file → fsync → rename → stat. The caller DELETEs the
+ * hot rows in the same cycle, so "writeFile returned" is not enough — a crash
+ * after the DB commit but before page-cache writeback left a reference row that
+ * said archived, a missing/short file, and no rows.
+ */
+async function writeLocalVerified(fullPath: string, data: Buffer): Promise<void> {
+  const tmp = `${fullPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  const fh = await fs.open(tmp, "wx", 0o600);
+  try {
+    await fh.writeFile(data);
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  await fs.rename(tmp, fullPath);
+  const st = await fs.stat(fullPath);
+  if (st.size !== data.length) {
+    await fs.unlink(fullPath).catch(() => {});
+    throw new Error(`cold object ${fullPath} verified short: ${st.size} of ${data.length} bytes`);
+  }
 }
 
 async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Promise<void> {
@@ -1094,7 +1116,7 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
       throw new Error("Path traversal detected in objectKey");
     }
     await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
-    await fs.writeFile(fullPath, data, { mode: 0o600 });
+    await writeLocalVerified(fullPath, data);
     return;
   }
 
@@ -1103,6 +1125,12 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
   const { DatabaseStorage } = await import("./storage");
   const service = new (LogStorageService as any)(new DatabaseStorage());
   await service.putRawObject(bucket, objectKey, data);
+  // Read the object back before the caller deletes the hot rows: a remote put
+  // that returned without error is not the same as the bytes being there.
+  const back: Buffer = await service.getRawObject(bucket, objectKey);
+  if (!back || back.length !== data.length || !back.equals(data)) {
+    throw new Error(`cold object ${objectKey} did not read back identically from ${backend} (${back?.length ?? 0} of ${data.length} bytes)`);
+  }
   // No silent fallback — let the caller handle the failure so the DELETE never runs
 }
 

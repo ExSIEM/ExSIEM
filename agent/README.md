@@ -117,7 +117,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `DECOY_MAX_EVENTS_PER_MIN` | No | `30` | Per-source-IP cap on decoy events per minute (a port sweep can't flood the pipeline); suppressed hits are counted and the count rides the next surfaced event |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
-| `UPDATE_VERIFY_TOKEN` | No | — | Optional pre-shared secret (== the server's HMAC signing key) enabling end-to-end manifest **signature** verification; without it the trust is sha256-per-file + TLS |
+| `UPDATE_VERIFY_TOKEN` | No | — | Pre-shared secret (== the server's `AGENT_MANIFEST_SIGNING_KEY`, or the derived key from `GET /api/agents/manifest-key`) enabling end-to-end manifest **signature** verification; without it upgrades are refused unless `allowUnsignedUpgrade` is set locally |
 | `ENABLE_SELF_PROTECTION` | No | `false` | Set `true` to detect + report tampering with the agent's own runtime files / config and record deliberate or unclean (kill -9) stops. **Recommended on** behind a protected systemd service |
 | `SELF_PROTECTION_INTERVAL_SECS` | No | `120` | Seconds between self-protection integrity checks (minimum 30) |
 | `ENABLE_MTLS` | No | `false` | Set `true` to present a client certificate and pin its fingerprint with the SIEM (mTLS-style defense-in-depth). See **Certificate pinning / mTLS** below. **Opt-in.** |
@@ -468,10 +468,17 @@ the server's **`AGENT_MANIFEST_SIGNING_KEY`** — a key dedicated to signing
 upgrade and add-on manifests, so the only server secret that ever leaves the
 server is one that unlocks nothing else. (Do **not** copy `FIELD_ENCRYPTION_KEY`
 or `SESSION_SECRET` onto endpoints: those are the at-rest encryption master key
-and the cookie-signing key. Older docs said to; a server without
-`AGENT_MANIFEST_SIGNING_KEY` still signs with `FIELD_ENCRYPTION_KEY` for
-compatibility and logs a warning saying so.) The token is **never**
-remote-pushable — accepting it over the channel it distrusts would defeat it.
+and the cookie-signing key. Older docs said to. A server without
+`AGENT_MANIFEST_SIGNING_KEY` now signs with a key **derived** from
+`FIELD_ENCRYPTION_KEY` — never the master itself — and logs a warning; a
+superadmin reads the value agents need from `GET /api/agents/manifest-key`.
+If your agents were given `FIELD_ENCRYPTION_KEY` under the old fallback, set
+`AGENT_MANIFEST_SIGNING_KEY` to a fresh key and re-issue the token.) The token
+is **never** remote-pushable — accepting it over the channel it distrusts would
+defeat it. `ENABLE_SELF_PROTECTION` is local-only for the same reason: a
+remote config push cannot switch the anti-tamper loop off, and a push that
+turns any other security control off (FIM, local detection, threat scan, …)
+is itself recorded as an `agent-tamper` event.
 
 Without a token, an upgrade check reports `verify-failed / no-verify-token`
 and names the setting. An operator who knowingly accepts unsigned delivery can
