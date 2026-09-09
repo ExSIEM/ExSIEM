@@ -3,7 +3,7 @@
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
 import {
-  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
+  NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _iocUrl, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
   extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
   USER_PROSE_STOPWORDS,
   worstLevel,
@@ -122,7 +122,10 @@ export function parseCEF(line: string): NormalizedLog | null {
     .filter(([k]) => !/hash|md5|sha1|sha256|sha-?256|^action$|^outcome$|^verdict$|^disposition$|^result$/i.test(k))
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
-  if (extensions.request && /^https?:/i.test(extensions.request)) cefIocs.push(`url:${extensions.request}`);
+  // Through _iocUrl for the same reason the message sweep is: a WAF that emits
+  // CEF puts the request URL in `request=`, and a health probe to a loopback
+  // upstream is as much a `request=` as an exploit attempt is.
+  { const u = _iocUrl(extensions.request); if (u) cefIocs.push(`url:${u}`); }
 
   return {
     timestamp: extensions.rt ? new Date(parseInt(extensions.rt) || extensions.rt) :
@@ -275,7 +278,7 @@ export function parseLEEF(line: string): NormalizedLog | null {
   addHash(extensions.sha256, "sha256");
   addHash(extensions.sha1, "sha1");
   addHash(extensions.md5, "md5");
-  if (extensions.url && /^https?:/i.test(extensions.url)) leefIocs.push(`url:${extensions.url}`);
+  { const u = _iocUrl(extensions.url); if (u) leefIocs.push(`url:${u}`); }
   if (extensions.cve && /^CVE-/i.test(extensions.cve)) leefIocs.push(`cve:${extensions.cve.toUpperCase()}`);
 
   // LEEF devTime is commonly epoch-millis (a numeric string): new Date("1622642400000")
