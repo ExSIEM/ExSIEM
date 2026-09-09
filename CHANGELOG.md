@@ -3,6 +3,49 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1264.0] - 2026-09-09
+
+### Fixed — parsers: identity guards that named no identity
+
+Six guards that tested a shape many sources share, so only dispatch order stood
+between them and another vendor's record. Found by calling every exported parser
+directly over the corpus and asking which accept a line a different vendor wins.
+
+- **A guard matched the month, and this one reaches.** `parseSymantecSEP` gated on
+  `SEP\b` case-insensitively, so `Sep` satisfied it. The same defect was closed in
+  `parseSymantecEP` last release, where a dispatch pre-filter contained it; this
+  parser has none above it. 75 of the 302 corpus records naming another month are
+  claimed here once re-dated to September — taken from Proofpoint TAP, CyberArk
+  PAS, Cisco ASA, ESET, Cofense, HarfangLab, Windows Defender, strongSwan and
+  Snare — and because the message is built from this parser's template, each then
+  asserts a risk verdict no device wrote.
+- **`parseAuthLog`'s guard was the RFC-3164 shape and nothing else** — every BSD
+  syslog line. It accepts 157 records belonging to other vendors across 93
+  program tags (kernel, postfix/smtpd, slapd, RT_FLOW, named, filterlog, haproxy,
+  dhcpd), against the 15 it legitimately wins. auth.log's identity is the set of
+  daemons that write to it, and `AUTH_PROGRAM_RE` — declared five lines above the
+  function for this exact question — was never consulted.
+- **Three JSON parsers used a generic key as their identity**: `threat_type`
+  (IntSights), a bare `uid` (Corelight — Teleport audit events carry one) and
+  `threat_id` (IriusRisk). Each claimed other vendors' records and won none of
+  its own.
+- **The un-vendored syslog fallback could not raise a level.** `syslog3164-bsd`
+  hardcoded `info`, so `operation failed: disk error` arrived below the alerting
+  floor while the Go firehose graded the same line `error` from its own
+  `inferLevel`. The Node side now carries that vocabulary verbatim, pinned by a
+  new lockstep assertion.
+
+Each fix was reverted individually and shown to fail. Two of the new
+BSD-syslog assertions failed on an unreverted tree — that is how the September
+defect was found.
+
+Two source-shape sweeps in this round produced false positives and were corrected
+before anything was changed; re-run with correct function boundaries, the
+`&&`/`||` operator checked and behavioural confirmation required, the sweep
+returns exactly the three JSON parsers above. Direction was checked and is clean:
+1495 corpus records carry a labelled source and destination and no parser inverts
+them; 75 carry labelled ports and none puts the wrong one in `port`.
+
 ## [2.1263.0] - 2026-09-09
 
 ### Three token collisions, and four events nothing was reading

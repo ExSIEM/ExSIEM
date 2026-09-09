@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1263.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1264.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,17 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1263.0)** — **A token in a log is not always the event it names.** `arn:aws:iam::NNN:root` is how you name a whole ACCOUNT as a trust-policy principal, so every Terraform run touching a cross-account role raised a critical "AWS Root Account Used — CIS 1.1 Violation" against an actor who was never root. The same shape twice more: `assumeRolePolicyDocument` is a parameter name every `CreateRole` carries, and it counted each created role toward a critical IAM-role-chaining threshold; and Okta writes one `<object>.lifecycle.deactivate` for policies, groups and apps alike, so deactivating an MFA policy alerted as a user account being disabled — an alert naming the wrong object, which sends the analyst looking for a person who is fine. Four events nothing in the library read at all are now covered: app-only Graph permission grants, Okta admin impersonation, AWS console passwords set on existing identities, and MFA sign-on policies switched off. Detection efficacy **1,223/1,223** at a **0.00%** false-positive rate.
+> **Latest (2.1264.0)** — **Identity guards that named no identity.** A parser gated on
+> `SEP\b` case-insensitively, so `Sep` — the month — satisfied it: 75 of the
+> corpus's dated records are claimed as Symantec Endpoint Protection once
+> re-dated to September, each then asserting a risk verdict no device wrote.
+> parseAuthLog's guard was the RFC-3164 shape and nothing else — every BSD
+> syslog line — and it accepted 157 records across 93 program tags; the daemon
+> set it should have tested was already declared five lines above it. Three JSON
+> parsers used a generic key (`threat_type`, `uid`, `threat_id`) as their
+> identity, and the un-vendored syslog fallback could not raise a level at all.
+
+> **2.1263.0** — **A token in a log is not always the event it names.** `arn:aws:iam::NNN:root` is how you name a whole ACCOUNT as a trust-policy principal, so every Terraform run touching a cross-account role raised a critical "AWS Root Account Used — CIS 1.1 Violation" against an actor who was never root. The same shape twice more: `assumeRolePolicyDocument` is a parameter name every `CreateRole` carries, and it counted each created role toward a critical IAM-role-chaining threshold; and Okta writes one `<object>.lifecycle.deactivate` for policies, groups and apps alike, so deactivating an MFA policy alerted as a user account being disabled — an alert naming the wrong object, which sends the analyst looking for a person who is fine. Four events nothing in the library read at all are now covered: app-only Graph permission grants, Okta admin impersonation, AWS console passwords set on existing identities, and MFA sign-on policies switched off. Detection efficacy **1,223/1,223** at a **0.00%** false-positive rate.
 
 > **2.1262.0** — **Things in the indicator column that are not indicators.**
 > `iocs` is matched against threat intel and pivoted on, so an entry that is not
