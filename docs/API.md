@@ -996,6 +996,16 @@ GET   /api/soar/metrics                 — automation health summary
 
 **Approval:** `PATCH /api/soar/executions/:id` with `{ "status": "approved" | "rejected" | "cancelled" }`. Allowed transitions: `waiting_approval → approved|rejected`, `running → cancelled`. Separation of duties is enforced — you cannot approve an execution you requested (`403`); concurrent approvals return `409`.
 
+**Concurrency:** a playbook's `maxConcurrentExecutions` bounds how many of its
+executions may be `running` at once, and it applies to **every** way a run
+starts — a manual execute, an auto-trigger, and an approval resuming a queued
+execution. Approving a second execution while the playbook is at capacity
+returns the run's error rather than starting it, and the record **stays
+`approved`** so it can be resumed once a slot frees. An execution stuck
+`running` for more than six hours stops holding its slot, so a crashed worker
+cannot wedge the playbook until the next restart. An unset value means **1**
+(the column's default); set it to `0` to opt a playbook out of the cap entirely.
+
 **Metrics response:** `{ "totalPlaybooks", "enabledPlaybooks", "totalExecutions", "successfulExecutions", "failedExecutions", "runningExecutions", "avgDurationMs", "successRate", "actionTypeCounts": {...}, "recentExecutions": [...] }`.
 
 ### One-click actions

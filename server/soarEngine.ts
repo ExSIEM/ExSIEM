@@ -1724,6 +1724,13 @@ export async function executePlaybook(
   // Create execution record — or, when resuming an approved waiting_approval
   // execution, reuse that same record so the analyst's approved item proceeds
   // to running→completed in place (instead of spawning a parallel execution).
+  //
+  // The cap and its lock are resolved ONCE, above the branch, because BOTH
+  // branches have to honour them. They used to be computed inside the
+  // non-resume branch only, which left the resume path — every manual approval
+  // and every auto-trigger — with no concurrency limit at all.
+  const maxConcurrent = concurrencyCapOf(playbook);
+  const lockKey = concurrencyLockKey(playbookId);
   let execution: typeof soarPlaybookExecutions.$inferSelect;
   if (existingExecutionId) {
     // Defense-in-depth: the resume update must ONLY promote a row that is genuinely
@@ -1747,15 +1754,43 @@ export async function executePlaybook(
         .where(and(eq(soarPlaybookExecutions.id, existingExecutionId), eq(soarPlaybookExecutions.tenantId, playbook.tenantId)));
       throw new Error("Playbook steps changed after approval; execution refused");
     }
-    const [resumed] = await db.update(soarPlaybookExecutions)
-      .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
-      .where(and(
-        eq(soarPlaybookExecutions.id, existingExecutionId),
-        inArray(soarPlaybookExecutions.status, ["approved", "running"]),
-        eq(soarPlaybookExecutions.playbookId, playbookId),
-        eq(soarPlaybookExecutions.tenantId, playbook.tenantId),
-      ))
-      .returning();
+    // maxConcurrentExecutions applies HERE too. It did not, and a playbook that
+    // requires approval is exactly the kind that runs containment: queue ten
+    // alerts, approve all ten, and a playbook declared maxConcurrentExecutions:1
+    // ran ten isolate_host actions at once. The count runs under the same
+    // per-playbook advisory lock the insert path takes, so two approvals racing
+    // cannot both read the same total; it excludes this execution's own row,
+    // because the auto-trigger path pre-inserts it as 'running' before resuming.
+    let resumed: typeof soarPlaybookExecutions.$inferSelect | null = null;
+    await db.transaction(async (tx: any) => {
+      if (maxConcurrent > 0) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
+        // Age-bounded like the insert path: a row stranded 'running' by a worker
+        // crash must not hold a slot until the next leader restart.
+        const countRes = await tx.execute(sql`
+          SELECT COUNT(*)::int AS running FROM soar_playbook_executions
+          WHERE playbook_id = ${playbookId} AND status = 'running'
+            AND id <> ${existingExecutionId}
+            AND started_at >= NOW() - INTERVAL '6 hours'
+        `);
+        const runningCount = Number((countRes as any).rows?.[0]?.running ?? 0);
+        if (runningCount >= maxConcurrent) {
+          // Thrown, not swallowed: the row stays 'approved' so the analyst's
+          // decision survives and the run can be resumed when a slot frees.
+          throw new Error(`Concurrent execution limit reached (${maxConcurrent}) for this playbook`);
+        }
+      }
+      const [row] = await tx.update(soarPlaybookExecutions)
+        .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
+        .where(and(
+          eq(soarPlaybookExecutions.id, existingExecutionId),
+          inArray(soarPlaybookExecutions.status, ["approved", "running"]),
+          eq(soarPlaybookExecutions.playbookId, playbookId),
+          eq(soarPlaybookExecutions.tenantId, playbook.tenantId),
+        ))
+        .returning();
+      resumed = row ?? null;
+    });
     if (!resumed) throw new Error("Execution record not found, not approved/running, or not owned by this playbook/tenant");
     execution = resumed;
   } else {
@@ -1764,10 +1799,6 @@ export async function executePlaybook(
     // lock, two concurrent callers both see runningCount=0, both pass the guard, and
     // both insert — violating the limit. pg_advisory_xact_lock serialises per
     // playbook and releases automatically when the transaction commits.
-    const maxConcurrent = (playbook as any).maxConcurrentExecutions ?? 1;
-    const lockKey = parseInt(
-      createHash("sha256").update(`soar:concurrent:${playbookId}`).digest("hex").slice(0, 15), 16
-    ) % 9007199254740991;
     let created: typeof soarPlaybookExecutions.$inferSelect | null = null;
     await db.transaction(async (tx: any) => {
       if (maxConcurrent > 0) {
@@ -2439,9 +2470,7 @@ export async function checkPlaybookTriggers(
           // Lock ordering is consistent (lockInt then concLockKey for every caller), so
           // no deadlock; the first tx through inserts its 'running' row and commits,
           // releasing the xact lock, and the next tx then sees that committed row.
-          const concLockKey = parseInt(
-            createHash("sha256").update(`soar:concurrent:${playbook.id}`).digest("hex").slice(0, 15), 16
-          ) % 9007199254740991;
+          const concLockKey = concurrencyLockKey(playbook.id);
           await tx.execute(sql`SELECT pg_advisory_xact_lock(${concLockKey})`);
 
           // Re-check cooldown from DB to handle burst triggers within same tick
@@ -2473,7 +2502,7 @@ export async function checkPlaybookTriggers(
           // so without this an attacker driving many distinct-entity alerts spawns
           // unbounded concurrent runs of a playbook declared maxConcurrentExecutions:N
           // — an action storm (block_ip/isolate_host/webhook).
-          const maxConc = (playbook as any).maxConcurrentExecutions ?? 0;
+          const maxConc = concurrencyCapOf(playbook);
           if (maxConc > 0) {
             // The playbook-level concLockKey lock acquired above (before the cooldown
             // read) already serialises every entity of this playbook, so the COUNT(*)
@@ -2593,6 +2622,28 @@ export async function checkPlaybookTriggers(
   } catch (err: any) {
     slog.error(` checkPlaybookTriggers error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
+}
+
+// ── Concurrency cap: one definition, three callers ───────────────────────────
+//
+// `maxConcurrentExecutions` was read in two places with DIFFERENT defaults for a
+// NULL column: `?? 1` on the manual insert path, `?? 0` (meaning unlimited) on
+// the auto-trigger path. So a playbook whose column was never set was capped at
+// one when a human ran it and uncapped when an alert storm did — the wrong way
+// round for an engine that isolates hosts. The schema's own default is 1; that
+// is now what a NULL means everywhere, and a playbook that genuinely wants no
+// cap sets 0 explicitly.
+function concurrencyCapOf(playbook: any): number {
+  const raw = playbook?.maxConcurrentExecutions;
+  return raw === null || raw === undefined ? 1 : Number(raw);
+}
+
+/** The per-playbook advisory key every concurrency gate serialises on. All three
+ *  paths must derive it identically or they do not exclude each other. */
+function concurrencyLockKey(playbookId: string): number {
+  return parseInt(
+    createHash("sha256").update(`soar:concurrent:${playbookId}`).digest("hex").slice(0, 15), 16
+  ) % 9007199254740991;
 }
 
 // ── Cooldown parity for out-of-engine trigger paths ──────────────────────────

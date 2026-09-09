@@ -376,6 +376,10 @@ jobs:
         run: npx tsx tests/federated-key-lookup.test.ts
       - name: A shared indicator's digest must not be reversible
         run: npx tsx tests/community-indicator-digest.test.ts
+      - name: maxConcurrentExecutions must bound the approval path too
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/soar-resume-concurrency-cap.test.ts
       # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
       # This is the database-free half (seal/open helpers, marker leakage, tamper,
       # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again
