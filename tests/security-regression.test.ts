@@ -3599,6 +3599,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiModelProvider.ts: both Anthropic messages.create branches (invokeOnce + chatWithModel) must pass temperature, or the caller's determinism is dropped and Anthropic defaults to 1.0");
 }
 
+// Words listed by one `case` clause of the Go normalizeLevel switch, found by a
+// word only that clause can contain. Comment lines are dropped before the quotes
+// are read: the comments above these clauses quote severity words too, and
+// counting those made the clause look like it graded "debug" and "info" as
+// errors. Reading the LIST rather than pinning the line is what lets the
+// pass-lists grow — which is the whole point of the checks that use this.
+function goCaseWords(src: string, probe: string): string[] {
+  // Scope to normalizeLevel's own body. parser.go has more than one switch over
+  // level words (inferLevel and priToLevel among them), and searching the whole
+  // file found the FIRST `"panic"`, which belongs to a different one.
+  const fnAt = src.indexOf("func normalizeLevel(");
+  if (fnAt >= 0) {
+    const nextFn = src.indexOf("\nfunc ", fnAt + 1);
+    src = src.slice(fnAt, nextFn < 0 ? undefined : nextFn);
+  }
+  // Drop comment lines BEFORE looking for anything. The comments above these
+  // clauses quote severity words themselves — the first `"panic"` in the body is
+  // in prose explaining why panic is error-tier, not in the clause — so a search
+  // over the raw text lands inside a comment and finds no enclosing `case`.
+  const code = src.split("\n").filter(l => !l.trim().startsWith("//")).join("\n");
+  const i = code.indexOf(`"${probe}"`);
+  if (i < 0) return [];
+  const s0 = code.lastIndexOf("case ", i);
+  const e0 = code.indexOf(":\n", i);
+  if (s0 < 0 || e0 < 0 || e0 < s0) return [];
+  return code.slice(s0, e0).match(/"([^"]+)"/g)?.map(x => x.slice(1, -1)) ?? [];
+}
+
 // ── 245. Go dispatch: web-log before iptables; normalizeLevel covers alert/panic/emergency ─
 {
   const gp = read("go-processor/internal/parser/parser.go");
@@ -3623,8 +3651,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const iWebMatch  = gp.indexOf("reWebLog.MatchString(line)");
   const iWebParse  = gp.indexOf("parseWebLog(line)", iWebMatch);
   const iIPTables  = gp.indexOf("reIPTables.MatchString(line)");
+  // The severity half reads the error case's WORD LIST rather than its exact
+  // spelling — the list is meant to grow, and pinning the line made adding a
+  // vendor's top severity to it break a check about dispatch order.
+  const goErrCase = goCaseWords(gp, "panic");
   ok(iWebMatch >= 0 && iWebParse > iWebMatch && iIPTables > iWebParse &&
-     /case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":/.test(gp),
+     ["error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic"]
+       .every(w => goErrCase.includes(w)),
     "parser.go: reWebLog must be dispatched before reIPTables (bare-word over-match shadows web logs), and normalizeLevel must map alert/panic/emergency → error");
 }
 
@@ -9203,18 +9236,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // `info` in the Node lane (a top-severity collapse, the exact class Node's own
   // comment guards against). The two functions are meant to be in lockstep.
   // Runtime-proven: a "Very-High" CEF line now parses to level=warn (pre-fix info).
+  // These used to pin the two alternations VERBATIM, which made them assert the
+  // spelling of a line rather than the property it carries: adding a word to
+  // either pass-list — the one thing this gate exists to encourage — broke them
+  // while every mapping they care about was still correct. Read membership out
+  // of the band instead, so the check survives the list growing and still fails
+  // the moment a word leaves the band it belongs to.
   const lp = readParserSource();
-  ok(/\/\^\(warn\|warning\|notice\|notification\|high\|very-high\|7\|6\|5\|4\)\$\//.test(lp),
+  const nodeBand = (tier: "error" | "warn") => {
+    // The two anchored alternations in normalizeLevel, identified by a word only
+    // that tier can contain rather than by the whole literal.
+    const re = new RegExp(`/\\^\\(([^)]*\\b${tier === "error" ? "fatal" : "very-high"}\\b[^)]*)\\)\\$/`);
+    return (re.exec(lp)?.[1] ?? "").split("|");
+  };
+  const nodeWarn = nodeBand("warn"), nodeError = nodeBand("error");
+  ok(nodeWarn.includes("very-high") && nodeWarn.includes("notification") && nodeWarn.includes("notice"),
     "logParsers.ts: normalizeLevel warn-tier regex must include very-high (lockstep with Go)");
   const gp2 = read("go-processor/internal/parser/parser.go");
+  // Go's cases may wrap across lines, so read each case's word list rather than
+  // matching one line of it.
+  const goWarn = goCaseWords(gp2, "very-high"), goError = goCaseWords(gp2, "panic");
   // Go warn-case must include very-high AND notification (FortiOS/syslog sev-5) —
   // notification was `warn` in Node but fell through to `info` in the Go firehose, so
   // the same FortiGate line was leveled differently depending on which lane claimed it.
-  ok(/case "warn", "warning", "notice", "notification", "high", "very-high":/.test(gp2),
+  ok(goWarn.includes("very-high") && goWarn.includes("notification") && goWarn.includes("notice"),
     "parser.go: normalizeLevel must map very-high AND notification to warn (lockstep with Node)");
   // panic (Go/kernel/app fatal) must be error in BOTH — Go had it, Node didn't.
-  ok(/case "error",[^:]*"panic":/.test(gp2) && /emerg\|emergency\|alert\|crit\|critical\|error\|err\|fatal\|panic\|/.test(lp),
+  ok(goError.includes("panic") && nodeError.includes("panic") && nodeError.includes("fatal"),
     "normalizeLevel: panic must map to error in both Go and Node");
+  // The lockstep itself, rather than two independent spellings of it: every word
+  // either lane grades above info must be graded the same way by the other. This
+  // is what the three checks above were reaching for, and it is the one that
+  // catches a word added to one lane and forgotten in the other.
+  const alpha = (xs: string[]) => xs.filter(x => /^[a-z][a-z-]*$/.test(x)).sort().join(",");
+  ok(alpha(goWarn) === alpha(nodeWarn) && alpha(goError) === alpha(nodeError),
+    `normalizeLevel: Go and Node must grade the same words alike `
+    + `(warn go=${alpha(goWarn)} node=${alpha(nodeWarn)}; error go=${alpha(goError)} node=${alpha(nodeError)})`);
 }
 
 // ── 596. Anthropic fallback token estimate charges the full message array (Round 354) ──
@@ -15097,10 +15154,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // would have produced a rule that still silently fired for nothing.
   ok(!/value: "AzureActiveDirectory"/.test(cr) && !/value: "AzureActivity"/.test(cr),
     "cloudDetectionRules: no rule keys `source` on a Log Analytics table name");
-  ok(/those are Log Analytics TABLE/.test(cr) && /a second, unrecorded\s*\n?\s*\/\/ trap/.test(cr),
+  // Keyed on the two SUBSTANTIVE facts, not on a sentence. The original form
+  // required the literal words "those are Log Analytics TABLE", which broke the
+  // moment the explanation was reworded while saying exactly the same thing — a
+  // gate that fails on paraphrase trains people to edit the gate instead of
+  // thinking about the invariant.
+  ok(/Log Analytics TABLE/.test(cr) && /second, unrecorded/.test(cr),
     "…and the fix records that the disabled reason had been incomplete, not merely wrong");
-  ok((cr.match(/field: "source", operator: "contains", value: "azure"/g) ?? []).length === 6,
-    "…across all six rules, keyed on what the Azure parsers actually emit");
+
+  // WAS `=== 6`, one per disabled rule. In 2.1259.0 all six of those rules left:
+  // five retired as duplicates, and `Azure Audit Log Cleared` re-enabled with its
+  // source condition REMOVED. So the count is zero, and pinning zero is the
+  // stronger invariant — `source contains "azure"` fixed the parsed path and left
+  // the pushed one broken, because productionSiem falls back to the log source's
+  // CONFIGURED NAME and a tenant streaming from Event Hub as "prod-eventhub"
+  // fails it. Fully-qualified ARM operation names identify the vendor by
+  // themselves.
+  //
+  // Counting the rules that carried the defect could only ever ratchet downward
+  // by deleting them, which is how a gate ends up measuring its own cleanup. This
+  // asks the question that stays true: does any Azure rule bet on the source name?
+  ok((cr.match(/field: "source", operator: "contains", value: "azure"/g) ?? []).length === 0,
+    "…and no Azure rule gates on `source`, which on the pushed path is whatever the customer named their log source");
+
+  // The lesson has to outlive the rules that taught it. Both halves are now
+  // recorded at the Azure section header, because the per-rule comments went with
+  // the retired rules and a deletion that erases the reasoning is how this gets
+  // rediscovered a third time.
+  ok(/A DISABLED RULE'S RECORDED REASON HAS TO BE THE WHOLE REASON/.test(cr),
+    "…and that lesson survives at the section header, not only in the rules that were deleted");
 }
 
 
@@ -19405,6 +19487,136 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ]) {
     ok(tmpRe.test(line),
       `869: temp-directory execution matches auditd as auditd writes it  [${line.slice(48, 92)}]`);
+  }
+}
+
+// ── 870. A rule that reads the attacker's tooling but not the cloud's log ────
+{
+  // `Federated Identity Provider Hijacking` is T1484.002 at critical: add your
+  // own federation trust to a tenant, then mint a token for any user in it.
+  // Every branch named a POWERSHELL CMDLET — Set-MsolDomainFederationSettings,
+  // AADInternals — and none named the audit record Entra writes when the same
+  // change is made from the portal or the Graph API, which is `Update domain`
+  // (or `Set domain authentication`) with AuthenticationType moving to
+  // Federated. So the most severe identity attack in the product was reported
+  // only for attackers who happened to choose PowerShell.
+  //
+  // The direction has to be ENFORCED, not asserted in a comment. The first
+  // attempt matched `oldValue":"Federated","newValue":"Managed"` — the
+  // REMEDIATION — and the FP bench caught it firing critical on the fix at
+  // 100/100. Both renderings are pinned below because a positive `message` test
+  // is widened to the raw line: the parsed message flattens to the new value
+  // alone, the raw record carries both.
+  const pack12 = read("server/rules/pack12-insider-threat-advanced.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const fedAt = pack12.indexOf('name: "Federated Identity Provider Hijacking"');
+  ok(fedAt > 0, "870: the federation hijacking rule was actually located");
+  const fedPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack12.slice(fedAt, pack12.indexOf("ruleLogic", fedAt)));
+  ok(!!fedPat, "870: …and its pattern was actually read");
+  const fedSrc = JSON.parse('"' + fedPat![1] + '"') as string;
+  const fedRe = new RegExp(fedSrc.replace(/^\(\?[imsx]+\)/i, ""), "i");
+  // A rejected pattern DISABLES the rule rather than degrading it, so the length
+  // cap is part of the invariant, not a separate concern.
+  ok(fedSrc.replace(/\(\?i\)/g, "").length <= 500,
+    `870: the federation pattern stays inside the 500-char shape cap — over it, isSafeRegexShape rejects the pattern and the rule stops running altogether  [${fedSrc.replace(/\(\?i\)/g, "").length}]`);
+  for (const [line, want, why] of [
+    ["Update domain success target=corp.com AuthenticationType=Federated", true, "the parsed message, which flattens to the new value"],
+    ['{"displayName":"AuthenticationType","oldValue":"Managed","newValue":"Federated"}', true, "the raw Entra record, where Federated must be pinned to newValue"],
+    ["Set domain authentication success target=corp.com AuthenticationType=Federated", true, "the other operationName Entra uses for this"],
+    ["Set-MsolDomainFederationSettings -DomainName corp.com -IssuerUri http://attacker.tld/t", true, "the PowerShell route, which must not be lost to the fix"],
+    ["Update domain success target=corp.com AuthenticationType=Managed", false, "converting BACK to Managed is the remediation"],
+    ['{"displayName":"AuthenticationType","oldValue":"Federated","newValue":"Managed"}', false, "the same remediation in raw form — the FP the first attempt produced"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fedRe.test(line) === want,
+      `870: federation hijacking ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Entra writes `Admin deleted security info` for an administrator removing
+  // someone ELSE'S authentication method — the step that makes an account
+  // takeover stick, quieter than disabling MFA policy-wide and surviving a
+  // password reset. `MFA Requirement Removed from a User Account` had only the
+  // rarer `Disable Strong Authentication` spelling and missed it.
+  const pack07 = read("server/rules/pack07-mobile-security-advanced.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const mfaAt = pack07.indexOf('name: "MFA Requirement Removed from a User Account"');
+  const mfaPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack07.slice(mfaAt, pack07.indexOf("ruleLogic", mfaAt)));
+  ok(mfaAt > 0 && !!mfaPat, "870: the MFA-removal rule and its pattern were actually read");
+  const mfaRe = new RegExp((JSON.parse('"' + mfaPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  for (const line of [
+    "Admin deleted security info success target=ceo@corp.example",
+    "User deleted security info success target=victim@corp.example",
+    "Disable Strong Authentication success target=ceo@corp.example",
+  ]) {
+    ok(mfaRe.test(line), `870: MFA removal matches Entra's own spelling  [${line.slice(0, 44)}]`);
+  }
+
+  // `\bipAddress` never matched Azure, which writes callerIpAddress — there is
+  // no word boundary between the `r` and the `I`. That made the location half of
+  // a CRITICAL rule unsatisfiable on real records, on both ingest paths.
+  const pack14b = read("server/rules/pack14-batch-88-vpn-and-remote-access-threats.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const regAt = pack14b.indexOf('name: "Azure MFA Registration from Suspicious Location"');
+  const regPat = /value: "((?:[^"\\]|\\.)*)"/.exec(pack14b.slice(regAt, pack14b.indexOf("ruleLogic", regAt)));
+  ok(regAt > 0 && !!regPat, "870: the MFA-registration rule and its pattern were actually read");
+  const regRe = new RegExp((JSON.parse('"' + regPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  ok(regRe.test('User registered security info ok callerIpAddress=45.9.148.99'),
+    "870: MFA registration reads callerIpAddress, which is how Azure spells the field");
+  ok(regRe.test('"operationName":"User registered security info","callerIpAddress":"45.9.148.99"'),
+    "870: …in the raw record too, which is the surface a positive message test is widened to");
+  // The location requirement is what keeps this at critical without paging on
+  // every new joiner, so it must not be quietly deleted to make the rule fire.
+  ok(!regRe.test("User registered security info success target=newjoiner@corp.com"),
+    "870: …and an enrolment with no location stays quiet — every joiner does that");
+
+  // Azure Activity Logs are immutable, which was read as "the log store cannot
+  // be attacked". What an attacker destroys is where the logs were EXPORTED:
+  // the Log Analytics workspace, its tables, or the collection rules feeding it.
+  // All three missed everywhere in the library before 2.1259.0.
+  const cloud = read("server/cloudDetectionRules.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const clrAt = cloud.indexOf('name: "Azure Audit Log Cleared"');
+  ok(clrAt > 0, "870: the Azure log-store rule was actually located");
+  // THE WHOLE RULE BLOCK, not up to `ruleLogic`. The first version of this check
+  // sliced to `ruleLogic` — which in a CloudRule comes BEFORE alertTitle, and
+  // `enabled` comes after it. So re-disabling the rule left the slice untouched
+  // and the enabled-check passed on a disabled rule: the exact decoration this
+  // repo already shipped once. Caught by mutating the rule back to
+  // `enabled: false` and watching the gate stay green.
+  const clrEnd = cloud.indexOf("\n  },", clrAt);
+  ok(clrEnd > clrAt, "870: …and its block boundary was found");
+  const clrBlk = cloud.slice(clrAt, clrEnd);
+  ok(!/enabled: false/.test(clrBlk),
+    "870: …and it ships enabled — it was disabled for years on a condition (Delete ActivityLog) that no Azure operation emits");
+  const clrPat = /value: "((?:[^"\\]|\\.)*)"/.exec(clrBlk);
+  ok(!!clrPat, "870: …and its pattern was actually read");
+  const clrRe = new RegExp((JSON.parse('"' + clrPat![1] + '"') as string).replace(/^\(\?[imsx]+\)/i, ""), "i");
+  for (const op of [
+    "Microsoft.OperationalInsights/workspaces/delete",
+    "Microsoft.OperationalInsights/workspaces/tables/delete",
+    "Microsoft.Insights/DataCollectionRules/Delete",
+  ]) {
+    ok(clrRe.test(op + " Success"), `870: log-store destruction matches ${op}`);
+  }
+  // Standing a workspace up, and reading from one, are not attacks.
+  for (const op of [
+    "Microsoft.OperationalInsights/workspaces/write",
+    "Microsoft.OperationalInsights/workspaces/query/action",
+  ]) {
+    ok(!clrRe.test(op + " Success"), `870: …and stays quiet on ${op}`);
+  }
+  // No `source` condition: on the pushed path productionSiem falls back to the
+  // log source's CONFIGURED NAME, so `source contains "azure"` is a bet on what
+  // the customer typed. The five sibling rules that make that bet are why this
+  // one does not.
+  ok(!/field: "source"/.test(clrBlk),
+    "870: …and it does not gate on `source`, which on the pushed path is the customer's own log-source name");
+
+  // The five retired Azure rules must be gone from source AND recorded, or an
+  // existing tenant keeps running the broken definitions for ever.
+  const retired = read("server/outOfBoxRules.ts");
+  for (const n of ["Azure AD Global Admin Added", "Azure Subscription Transfer",
+    "Azure AD Suspicious Sign-In Detected", "Azure AD Sign-In from Unfamiliar Location",
+    "Azure AD Password Reset for Admin"]) {
+    ok(!cloud.includes(`name: "${n}"`), `870: retired cloud rule is gone from source  [${n}]`);
+    ok(new RegExp(`"${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}":`).test(retired),
+      `870: …and its retirement is recorded so existing tenants are migrated  [${n}]`);
   }
 }
 

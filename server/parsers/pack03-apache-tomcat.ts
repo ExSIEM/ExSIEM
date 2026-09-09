@@ -4,8 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import { _kvq, _kvqLoose,
   NormalizedLog, _envoyPeers, _extSyslogBody, _isJsonDoc, _nagiosCheckEndpoint, _parseRfc3164Utc, extractIPs, extractTimestamp,
-  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser,
-} from "./common";
+  normalizeLevel, parseCsvLine, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine } from "./common";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3924,6 +3923,9 @@ export function parseAcunetix(line: string): NormalizedLog | null {
 //   + OSVDB-...: ...  or  + Server: Apache/... or  + /path: ...
 export function parseNikto(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // "ET SCAN Nikto Web App Scan" is an IDS signature naming Nikto, not Nikto's
+  // own scan output. See _isIdsAlertLine.
+  if (_isIdsAlertLine(line)) return null;
   if (!/nikto|OSVDB-\d+|Target IP:|Target Port:|Nikto/i.test(line)) return null;
   const osvdb = line.match(/OSVDB-(\d+)/i)?.[1];
   const targetIp = line.match(/Target IP:\s*([\d.]+)/i)?.[1];

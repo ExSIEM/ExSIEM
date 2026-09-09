@@ -1502,9 +1502,21 @@ func normalizeLevel(s string) string {
 	// abbrevs — otherwise a top-severity structured level ("level":"alert"/"panic",
 	// or a CEF "emergency") fell through to the default and was under-leveled to info.
 	// Matches inferLevel's reError (which maps alert) and priToLevel (alert/emerg→error).
-	case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":
+	// severe/disaster/blocker are three vendors' TOP severity — Microsoft Defender
+	// and Symantec (Severe), Zabbix (Disaster), SonarQube (Blocker) — and each fell
+	// through to the default info. Added alongside the Node normalizeLevel
+	// (server/parsers/common.ts) in the same change, so the two lanes cannot
+	// disagree: a Defender "Severity: Severe" line must not be error in Node and
+	// info in the Go firehose.
+	case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic",
+		"severe", "disaster", "blocker":
 		return "error"
-	case "warn", "warning", "notice", "notification", "high", "very-high":
+	// major/important/average are the second tier of the X.733 alarm scale, the
+	// Microsoft/Red Hat security rating and the Zabbix scale respectively — the
+	// same tier `high` occupies. `minor` is deliberately left at info; see the
+	// Node normalizeLevel for why that boundary is the one that folds.
+	case "warn", "warning", "notice", "notification", "high", "very-high",
+		"major", "important", "average":
 		// CEF string severities High/Very-High map to warn (Low/Medium/Unknown → info).
 		// `notification` is FortiOS/syslog severity 5 — the same tier as `notice`/PRI-5,
 		// which map to warn everywhere else — so it must warn here too, matching the Node

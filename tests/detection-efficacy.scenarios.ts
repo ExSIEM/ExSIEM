@@ -1724,4 +1724,16 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1566.002", desc: "Defender zero-hour auto purge quarantining a phish", line: "<134>Sep  8 04:13:01 mail01 mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish, Recipient: alice@corp.example" },
   { technique: "T1566.001", desc: "Defender for Office 365 blocking delivery of a phish", line: "<134>Sep  8 04:13:02 mail01 mdo: DeliveryAction: Blocked, ThreatsAndTypes: Phish, Subject: Payroll update required" },
   { technique: "T1566.002", desc: "Proofpoint TAP returning a phish verdict", line: "<134>Sep  8 04:13:03 mail01 proofpoint: TAP verdict: phish, messageID=<9182@mail>, recipient=bob@corp.example" },
+
+  // ── 2.1259.0 — Entra and Azure Monitor, read from the audit log ────────
+  // Every one of these MISSED before this release, confirmed by replay. The
+  // pattern was rules that named the attacker's TOOLING but not the cloud's own
+  // record of the change, so the same attack went unreported for anyone who used
+  // the portal or the Graph API instead of PowerShell.
+  { technique: "T1484.002", desc: "Entra domain converted to Federated — Golden SAML backdoor installed", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Update domain\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"displayName\":\"corp.com\",\"modifiedProperties\":[{\"displayName\":\"AuthenticationType\",\"oldValue\":\"Managed\",\"newValue\":\"Federated\"}]}]}}" },
+  { technique: "T1098.005", desc: "MFA method registered from an unexpected country", line: "{\"category\":\"AuditLogs\",\"operationName\":\"User registered security info\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"userPrincipalName\":\"victim@corp.com\",\"modifiedProperties\":[{\"displayName\":\"StrongAuthenticationPhoneAppDetail\",\"newValue\":\"attacker-device\"}]}]}}" },
+  { technique: "T1556.006", desc: "Admin deleting another user's registered MFA method", line: "{\"category\":\"AuditLogs\",\"operationName\":\"Admin deleted security info\",\"resultType\":\"success\",\"callerIpAddress\":\"45.9.148.99\",\"properties\":{\"targetResources\":[{\"userPrincipalName\":\"ceo@corp.example\"}]}}" },
+  { technique: "T1485", desc: "Log Analytics workspace deleted, taking the log history with it", line: "{\"category\":\"Administrative\",\"operationName\":\"Microsoft.OperationalInsights/workspaces/delete\",\"resultType\":\"Success\",\"caller\":\"mallory@corp.com\",\"callerIpAddress\":\"45.9.148.99\",\"resourceId\":\"/subscriptions/abc/workspaces/law-prod\"}" },
+  { technique: "T1562.008", desc: "Data collection rule deleted, stopping collection at the source", line: "{\"category\":\"Administrative\",\"operationName\":\"Microsoft.Insights/DataCollectionRules/Delete\",\"resultType\":\"Success\",\"caller\":\"mallory@corp.com\",\"callerIpAddress\":\"45.9.148.99\"}" },
+  { technique: "T1485", desc: "Log Analytics table deleted", line: "{\"category\":\"Administrative\",\"operationName\":\"Microsoft.OperationalInsights/workspaces/tables/delete\",\"resultType\":\"Success\",\"caller\":\"mallory@corp.com\",\"callerIpAddress\":\"45.9.148.99\"}" },
 ];

@@ -303,13 +303,45 @@ export function normalizeLevel(level: unknown): "error" | "warn" | "info" | "deb
   // `panic` (Go/kernel/app fatal) is top-severity → error. The Go normalizeLevel
   // (parser.go) already maps panic → error; keep the two in lockstep so a `level=panic`
   // line is not `error` in the Go firehose but `info` in Node.
-  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|panic|10|9|8)$/.test(l)) return "error";
+  // `severe`, `disaster` and `blocker` are each a VENDOR'S TOP severity, and each
+  // fell through to the default "info" — the same failure the two notes below
+  // describe, found a third time. They are not obscure: `Severe` is the highest
+  // band Microsoft Defender assigns a threat (Low/Moderate/High/Severe) and what
+  // Symantec Endpoint Protection calls its worst; `Disaster` is Zabbix's top
+  // trigger severity (…/Warning/Average/High/Disaster); `Blocker` is SonarQube's
+  // (Blocker/Critical/Major/Minor/Info).
+  //
+  // That these belong at `error` is not this function's opinion — it is the
+  // answer four shipped parsers already reached on their own, each having had to
+  // special-case the word BECAUSE the shared function did not know it:
+  // windows-defender-text and the Defender branch of `windows` (Severe),
+  // zabbix-json (Disaster), sonarqube-json (BLOCKER). The cost of the gap is
+  // visible as a contradiction inside the tree: `sonarqube-json` grades a
+  // BLOCKER SQL-injection finding `error` while `parseSonarQubeB316Syslog`
+  // grades the same product's same finding `info`, purely by which transport it
+  // arrived on. 1097 parsers route their vendor's severity through here.
+  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|panic|severe|disaster|blocker|10|9|8)$/.test(l)) return "error";
   // `very-high` is the TOP CEF/ArcSight string severity (above `high`); without it
   // the highest string severity fell through to the default "info", below the warn
   // floor — exactly the class this function guards against. The Go normalizeLevel
   // (parser.go) already maps very-high → warn; keep the two in lockstep so a
   // Very-High CEF/LEEF line is not `warn` in the Go firehose but `info` in Node.
-  if (/^(warn|warning|notice|notification|high|very-high|7|6|5|4)$/.test(l)) return "warn";
+  // `major`, `important` and `average` are the SECOND tier of three scales that
+  // are not the CEF one, so none of them were spelled `high` and all three sat at
+  // "info" — below the routine warn floor, and below `warning`, which every one
+  // of those scales ranks BENEATH them:
+  //   · ITU-T X.733 (Critical/Major/Minor/Warning/Indeterminate) — the alarm
+  //     severity of essentially every network, OT and NMS platform, and also
+  //     SonarQube's third band.
+  //   · Microsoft and Red Hat security ratings (Critical/Important/Moderate/Low).
+  //   · Zabbix (…/Warning/Average/High/Disaster), where Average sits above Warning.
+  // All three are the same tier `high` occupies, so they take the same level.
+  //
+  // `minor` is deliberately NOT added and stays at "info". X.733 has five bands
+  // and this function has four, so one boundary has to fold; folding it at the
+  // bottom loses less than promoting a Minor alarm to the same level as a Major
+  // one. It is the one place this mapping is knowingly lossy.
+  if (/^(warn|warning|notice|notification|high|very-high|major|important|average|7|6|5|4)$/.test(l)) return "warn";
   if (/^(debug|trace|verbose|0|1)$/.test(l)) return "debug";
   return "info";
 }
@@ -385,6 +417,32 @@ export function decodeXmlEntities(v: string): string {
     if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return m;
     return String.fromCodePoint(cp);
   });
+}
+
+/**
+ * Is this line a network IDS alert (Snort/Suricata fast-alert grammar)?
+ *
+ * An IDS signature NAMES the thing it detects, and the names are tool names:
+ * "ET TROJAN Possible Metasploit Payload Common Construct Bind_API", "ET SCAN
+ * Nmap Scripting Engine User-Agent", "ET SCAN Nikto Web App Scan". Three
+ * parsers keyed on those tool names therefore claimed the IDS alert ABOUT the
+ * tool as if it were the tool's own log — parseMetasploit, parseNmapText and
+ * parseNikto, verified by calling each directly on a Suricata syslog alert.
+ *
+ * The damage is not a mis-labelled vendor. parseMetasploit composes its message
+ * from its own template (`[Metasploit] module= target= result=`), so a Priority-1
+ * IDS detection of a bind-shell payload was replaced by a sentence no device
+ * wrote, graded `info`, and had `sourceIp` set from a `target=` that the alert
+ * never contained. That is the same class the bare-`msf` gate was tightened for.
+ *
+ * The grammar tested here is the alert envelope, not the signature text: a
+ * `gid:sid:rev` triple in brackets, or Snort's `[Classification: …]` /
+ * `[Priority: N]` fields. None of the three products emits any of them.
+ */
+export function _isIdsAlertLine(line: string): boolean {
+  return /\[\d{1,3}:\d{1,7}:\d{1,4}\]/.test(line)
+    || /\[Classification:\s/i.test(line)
+    || /\[Priority:\s*\d/i.test(line);
 }
 
 /**

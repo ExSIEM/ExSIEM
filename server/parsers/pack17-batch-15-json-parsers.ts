@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import {
   _kvq,
-  NormalizedLog, _flexibleEventTime, _isJsonDoc, _mispIndicators, _twistlockAudit, _twistlockCommand, _twistlockPeerIp, extractHashIocs,
+  NormalizedLog, _isIdsAlertLine, _flexibleEventTime, _isJsonDoc, _mispIndicators, _twistlockAudit, _twistlockCommand, _twistlockPeerIp, extractHashIocs,
   extractIPs, normalizeLevel, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel,
 } from "./common";
 
@@ -734,6 +734,13 @@ export function parseMetasploit(line: string): NormalizedLog | null {
   //
   // The product names stand on their own; bare `msf` now has to be accompanied
   // by this parser's actual field syntax.
+  // An IDS alert that NAMES Metasploit is not a Metasploit log: "ET TROJAN
+  // Possible Metasploit Payload Common Construct Bind_API" is Suricata telling
+  // you it saw the payload on the wire. Claiming it replaced a Priority-1
+  // detection with this parser's own composed sentence, graded it `info`, and
+  // set sourceIp from a `target=` the alert never carried — the same
+  // fabricated-evidence failure the bare-`msf` gate above was tightened for.
+  if (_isIdsAlertLine(line)) return null;
   const named = /\bmetasploit\b|\bmsfconsole\b|\bmsfvenom\b|\bmeterpreter\b/i.test(line);
   if (!named && !/\bmsf\b[^\n]{0,40}\b(module|target|RHOSTS|payload|result)\s*=/i.test(line)) return null;
   const module = line.match(/\bmodule=([^\s,]+)/i)?.[1] || line.match(/\buse\s+(\S+)/)?.[1];

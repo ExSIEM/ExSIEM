@@ -1998,6 +1998,55 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // title.
   "Unauthorized Privileged Access - Revoke Trigger": null,
 
+  // ── 2.1259.0 ─────────────────────────────────────────────────────────────
+  // Five Azure cloud rules that shipped `enabled: false`. A disabled rule is
+  // not harmless: it is counted, it is listed as coverage, and the reason it is
+  // off stops being read. Every one of these was checked by REPLAYING a real
+  // Azure record through the live pipeline rather than by reading the pattern,
+  // and the replay disagreed with the recorded reason more than once.
+  //
+  // Four are duplicates — a live rule already fires on the same record, which
+  // is why they map to it rather than to null:
+  //
+  //   · `Azure AD Global Admin Added` was disabled because "the role name lives
+  //     in properties.targetResources, not operationName". THAT REASON IS
+  //     FALSE. parseAzureLog flattens modifiedProperties into the message, so
+  //     `Role.DisplayName="Global Administrator"` is right there — the rule
+  //     would have worked. It is retired anyway, because
+  //     `Azure Global Administrator Role Assigned` fires on the same event and
+  //     re-enabling this one would only have added a second alert. Recording
+  //     the correction matters more than the outcome: the next person to read
+  //     that reason would have believed it.
+  //
+  //   · `Azure Subscription Transfer` wanted a `transferSubscription`
+  //     operationName that Azure does not emit. The real one is
+  //     Microsoft.Subscription/changeTenantRequests/accept/action, and
+  //     `Azure Subscription Hijacking Attempt` already reads it.
+  //
+  //   · `Azure AD Suspicious Sign-In Detected` (riskState) and
+  //     `Azure AD Sign-In from Unfamiliar Location` (unfamiliarFeatures) were
+  //     both disabled because "the compact parsed message drops the nested risk
+  //     property". The message does drop it — but that was never the whole
+  //     surface: compileRule widens a POSITIVE test on `message` to the message
+  //     AND the original raw line, so a nested property that survives in the raw
+  //     record is matchable either way. Both reasons were therefore wrong, not
+  //     merely incomplete. They are retired regardless, because
+  //     `Azure AD Risky Sign-In` fires on both records on both ingest paths.
+  "Azure AD Global Admin Added": "Azure Global Administrator Role Assigned",
+  "Azure Subscription Transfer": "Azure Subscription Hijacking Attempt",
+  "Azure AD Suspicious Sign-In Detected": "Azure AD Risky Sign-In",
+  "Azure AD Sign-In from Unfamiliar Location": "Azure AD Risky Sign-In",
+
+  // The fifth has no survivor, because the thing it promised is not in the
+  // record. Entra writes `Reset user password` with the target as a UPN and no
+  // indication of what the target's ROLE is, so "for Admin" cannot be decided
+  // from the event — and an administrator resetting another user's password is
+  // what a helpdesk does all day, so the unscoped version would be pure noise
+  // at critical severity. Nothing fires on this record today and that is the
+  // honest state: the detection needs role context the audit log does not
+  // carry.
+  "Azure AD Password Reset for Admin": null,
+
   // Same technique (T1048), same severity, same category as the rule it maps
   // to, and prose where that one is bounded. Two of its branches did real work
   // and were carried across rather than retired with it — high-side to low-side,

@@ -48,7 +48,11 @@ import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall"
 import { parseVPCFlowLog, parseIptables, parseAuditd } from "../server/parsers/pack01-cef";
 import { parseMikrotik } from "../server/parsers/pack03-apache-tomcat";
 import { parseCiscoAnyConnectB228Syslog } from "../server/parsers/pack20-batch-228-extended-vpn-remote-access-cisco-a";
-import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel } from "../server/parsers/common";
+import { parseMetasploit } from "../server/parsers/pack17-batch-15-json-parsers";
+import { parseNikto } from "../server/parsers/pack03-apache-tomcat";
+import { parseNmapText } from "../server/parsers/pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
+import { parseSymantecEP } from "../server/parsers/pack02-sonicwall";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4709,7 +4713,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 446;    // may only grow
+  const FIXED_FLOOR = 451;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -11147,6 +11151,95 @@ const covered = new Set<string>();
     `3ec: …and the CEF equals escape`);
   ok(unescapeCefValue("C:\\new\\temp") === "C:\\new\\temp",
     `3ec: …and leaves \\n and \\t alone, which are Windows paths far more often than they are control characters`);
+}
+
+// ── 3ed. Severity that is not on the pass-list, and alerts about a tool ─────
+{
+  // ── The severity pass-list ────────────────────────────────────────────────
+  // Read from the shared function, because the point of the finding is that
+  // four parsers each had to answer this question for themselves.
+  for (const [w, want] of [["severe", "error"], ["disaster", "error"], ["blocker", "error"],
+                           ["major", "warn"], ["important", "warn"], ["average", "warn"]] as Array<[string, string]>) {
+    ok(normalizeLevel(w) === want,
+      `3ed: normalizeLevel(${w}) is ${want}, not the default info (got ${normalizeLevel(w)})`);
+    ok(normalizeLevel(w.toUpperCase()) === want, `3ed: …case-insensitively (${w.toUpperCase()})`);
+  }
+  // The bands that were already right must stay right — this widened a
+  // pass-list, and a pass-list is where an over-broad alternative hides.
+  for (const [w, want] of [["critical", "error"], ["high", "warn"], ["medium", "info"],
+                           ["low", "info"], ["minor", "info"], ["debug", "debug"]] as Array<[string, string]>) {
+    ok(normalizeLevel(w) === want, `3ed: normalizeLevel(${w}) still ${want} (got ${normalizeLevel(w)})`);
+  }
+  // `minor` staying at info is deliberate, not an oversight: X.733 has five
+  // bands and this function has four. Pinned so it is a decision, not a drift.
+  ok(normalizeLevel("minor") === "info",
+    `3ed: minor is knowingly folded down to info (X.733's fifth band); see normalizeLevel`);
+
+  // The cost of the gap, end to end: the same SonarQube finding at the same
+  // severity graded two different ways by which transport it arrived on.
+  const sqJson: any = parseLogLine(`{"key":"AY7xK2mQvZ3n5rT8pQwL","rule":"javasecurity:S3649","severity":"BLOCKER",`
+    + `"component":"acme-payments:src/main/java/com/acme/payments/AccountDaoImpl.java","project":"acme-payments",`
+    + `"line":142,"type":"VULNERABILITY","status":"OPEN"}`);
+  const sqSys: any = parseLogLine("2026-08-01T10:00:00 host1 sonarqube: rule=javasecurity:S3649 severity=BLOCKER "
+    + "component=acme-payments file=AccountDaoImpl.java line=142 type=VULNERABILITY status=OPEN");
+  ok(sqJson?.level === "error" && sqSys?.level === "error",
+    `3ed: a BLOCKER finding grades the same on both transports (json=${sqJson?.level} syslog=${sqSys?.level})`);
+
+  // ── Suricata's syslog output is an IDS alert ──────────────────────────────
+  // The corpus carries Snort fast.log and Suricata EVE JSON but no syslog-shipped
+  // alert of either, which is why the tag test could name only `snort` and
+  // require a PID without anything going red.
+  const sur = (p: number, tag: string) =>
+    `<129>Sep  9 10:12:03 ids-01 ${tag}: [1:2019401:5] ET TROJAN Possible Metasploit Payload Common Construct `
+    + `Bind_API [Classification: A Network Trojan was Detected] [Priority: ${p}] {TCP} 203.0.113.9:4444 -> 10.4.2.15:51234`;
+  for (const tag of ["suricata[2246]", "suricata", "snort[1234]", "snort"]) {
+    const r: any = parseLogLine(sur(1, tag));
+    ok(r?.parserUsed === "snort", `3ed: a ${tag} syslog alert is an IDS alert (got ${r?.parserUsed})`);
+    ok(r?.category === "ids", `3ed: …filed under ids (got ${r?.category})`);
+    ok(r?.application === "sid-1:2019401:5", `3ed: …keeping the signature id (got ${r?.application})`);
+    ok(r?.sourceIp === "203.0.113.9" && r?.destinationIp === "10.4.2.15",
+      `3ed: …and the flow it alerted on (${r?.sourceIp} -> ${r?.destinationIp})`);
+  }
+  // Priority is DESCENDING — 1 is the worst — and the level has to follow it.
+  ok(parseLogLine(sur(1, "suricata"))?.level === "error", `3ed: Priority 1 is error`);
+  ok(parseLogLine(sur(2, "suricata"))?.level === "warn", `3ed: Priority 2 is warn`);
+  ok(parseLogLine(sur(3, "suricata"))?.level === "info", `3ed: Priority 3 is info`);
+
+  // ── An alert ABOUT a tool is not that tool's log ───────────────────────────
+  // Checked by calling each parser directly. Through parseLogLine the snort fix
+  // above claims these lines first, so dispatch order would hide the guard —
+  // which is exactly how it survived.
+  ok(parseMetasploit(sur(1, "suricata")) === null,
+    `3ed: an ET signature naming Metasploit is not a Metasploit record`);
+  ok(parseNmapText(sur(1, "suricata").replace("Possible Metasploit Payload Common Construct Bind_API",
+      "Nmap Scripting Engine User-Agent")) === null,
+    `3ed: …nor is one naming Nmap an Nmap scan`);
+  ok(parseNikto(sur(1, "suricata").replace("Possible Metasploit Payload Common Construct Bind_API",
+      "Nikto Web App Scan")) === null,
+    `3ed: …nor is one naming Nikto a Nikto scan`);
+  // The real product logs must still parse — this narrowed three guards.
+  ok(parseMetasploit("<134>Sep  9 10:20:00 pentest-01 msfconsole: module=exploit/windows/smb/ms17_010_eternalblue "
+      + "RHOSTS=10.4.2.15 payload=windows/x64/meterpreter/reverse_tcp result=success") !== null,
+    `3ed: …while a real Metasploit console line still parses`);
+  ok(parseNmapText("Nmap scan report for 10.4.2.15") !== null,
+    `3ed: …and a real Nmap scan report`);
+  ok(parseNikto("+ OSVDB-3268: /admin/: Directory indexing found.") !== null,
+    `3ed: …and a real Nikto finding`);
+
+  // ── A guard that matched the month ────────────────────────────────────────
+  // `sep\b` was case-insensitive, so `Sep  9` satisfied it. Checked at the
+  // function, because the dispatch pre-filter never carried the `sep`
+  // alternative — end to end nothing was misrouted, which is why it survived.
+  ok(parseSymantecEP("<134>Sep  9 10:12:03 web-01 nginx: 10.0.0.1 - - "
+      + `[09/Sep/2026:10:12:03 +0000] "GET / HTTP/1.1" 200 12`) === null,
+    `3ed: an nginx access line dated September is not a Symantec record`);
+  ok(parseSymantecEP("<134>Sep  9 10:12:03 host sshd[42]: Accepted password for jdoe from 10.0.0.1 port 5 ssh2") === null,
+    `3ed: …nor is an sshd logon dated September`);
+  ok(parseSymantecEP("<51>Sep  9 10:12:03 sepm01 SymantecServer: Site: MainSite, Server: SEPM02, "
+      + "Category: Device Control, Blocked") !== null,
+    `3ed: …while a real SymantecServer line still parses in September`);
+  ok(parseSymantecEP("<51>Aug  9 10:12:03 ep01 SEP client: Risk name: Trojan.Gen.2, Action: Quarantine") !== null,
+    `3ed: …and the SEP product abbreviation still counts`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

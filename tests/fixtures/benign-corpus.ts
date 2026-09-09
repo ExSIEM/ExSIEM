@@ -2009,6 +2009,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Sep  8 05:0{i}:04 mail0{i} mdo: message delivered, ThreatsAndTypes: None, Recipient: dave@corp.example` },
   { id: "phishing-awareness-training", bucket: "clean", why: "A training completion. The word 'phishing' in a sentence about learning is not a verdict; the rule needs a vendor verdict field or a purge action.",
     line: `<134>Sep  8 05:0{i}:05 lms0{i} moodle: user erin completed the phishing awareness training module, score 9{i}%` },
+  // ── 2.1259.0 — Entra and Azure Monitor doing their ordinary jobs ──────
+  { id: "entra-federation-removed", bucket: "clean", why: "Converting a domain BACK to Managed is how a federation backdoor is remediated. The rule requires Federated as the new value, so the fix does not page the person making it — and ConvertTo-MgDomainManaged was dropped from the pattern for the same reason.",
+    line: `{"category":"AuditLogs","operationName":"Update domain","resultType":"success","properties":{"targetResources":[{"displayName":"corp{i}.com","modifiedProperties":[{"displayName":"AuthenticationType","oldValue":"Federated","newValue":"Managed"}]}]}}` },
+  { id: "entra-domain-verified-routine", bucket: "clean", why: "Verifying a domain the tenant owns. The federation rule needs an authentication-type change or a federation-config noun, not any mention of a domain.",
+    line: `{"category":"AuditLogs","operationName":"Verify domain","resultType":"success","properties":{"targetResources":[{"displayName":"marketing-{i}.corp.com"}]}}` },
+  { id: "entra-mfa-registration-no-location", bucket: "clean", why: "A new employee enrolling an authenticator on the corporate network. Every joiner does this; the rule's location half is what separates it from an enrolment out of nowhere, so a record with no country or address stays quiet.",
+    line: `{"category":"AuditLogs","operationName":"User registered security info","resultType":"success","properties":{"targetResources":[{"userPrincipalName":"newjoiner{i}@corp.com"}]}}` },
+  { id: "azure-workspace-created", bucket: "clean", why: "Creating a Log Analytics workspace. The log-store rule reads deletion and purge operations only — standing one up is the opposite action.",
+    line: `{"category":"Administrative","operationName":"Microsoft.OperationalInsights/workspaces/write","resultType":"Success","caller":"platform-team@corp.com","resourceId":"/subscriptions/abc/workspaces/law-dev-{i}"}` },
+  { id: "azure-workspace-query", bucket: "clean", why: "Running a query against a workspace. Reading logs is what a workspace is for; the rule needs a delete or purge on the workspace itself.",
+    line: `{"category":"Administrative","operationName":"Microsoft.OperationalInsights/workspaces/query/action","resultType":"Success","caller":"analyst{i}@corp.com"}` },
+  { id: "azure-diag-setting-written", bucket: "clean", why: "Adding a diagnostic setting so logs start flowing. The delete of one is the alertable direction and is covered by two other rules; the write is not.",
+    line: `{"category":"Administrative","operationName":"Microsoft.Insights/diagnosticSettings/write","resultType":"Success","caller":"platform-team@corp.com","resourceId":"/subscriptions/abc/diagnosticSettings/toSentinel-{i}"}` },
+
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

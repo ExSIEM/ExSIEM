@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1259.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1261.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,338 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,9 +33,9 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,343 detection rules mapped to MITRE ATT&CK
-(1,281 out-of-box · 47 cloud · 31 AI/MCP), of which **1,322 are enabled on a fresh
-install** — 21 ship switched off because they need tuning to your environment
+**In the box:** 3,885 log parsers · 1,338 detection rules mapped to MITRE ATT&CK
+(1,281 out-of-box · 42 cloud · 31 AI/MCP), of which **1,323 are enabled on a fresh
+install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
 Elastic ECS with Splunk CIM cross-mappings, all queryable in ExQL ·
@@ -201,7 +201,19 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1259.0)** — **Values that arrive escaped now arrive decoded.** CEF
+> **Latest (2.1261.0)** — **The rules read the attacker's tooling, not the cloud's own audit log.** `Federated Identity Provider Hijacking` is T1484.002 at critical — add your own federation trust to an Entra tenant, then mint a token for any user in it — and every branch of it named a PowerShell cmdlet. The same backdoor installed from the portal or the Graph API leaves only `Update domain` with AuthenticationType moving to Federated, which matched nothing: replayed through the live pipeline, MISS. Also fixed: `\bipAddress` never matched Azure, which writes `callerIpAddress`, leaving a critical MFA-enrolment rule unsatisfiable on real records; `Admin deleted security info` — an attacker removing the victim's MFA method — matched no rule; and Azure's log STORE (Log Analytics workspace, tables, collection rules) could be destroyed with nothing firing, because "Activity Logs are immutable" had been read as "the logs cannot be attacked". Five Azure rules that shipped disabled were retired, one of them on a recorded reason that was simply false. Detection efficacy **1,218/1,218** at a **0.00%** false-positive rate.
+
+> **2.1260.0** — **The vendor said how bad it was.** Three vendors' TOP severity
+> band — Defender's `Severe`, Zabbix's `Disaster`, SonarQube's `Blocker` — fell
+> through the shared severity map to `info`, which is why four parsers had each
+> special-cased the word themselves; a BLOCKER SQL-injection finding graded
+> `error` as JSON and `info` over syslog. Suricata's syslog output was not
+> recognised as an IDS alert at all (the tag test named only `snort`, and
+> required a PID), so a `[Priority: 1]` ET TROJAN alert arrived with no vendor,
+> no sid and no classification. And three parsers keyed on a tool name claimed
+> the IDS alert *about* that tool as if it were the tool's own log.
+
+> **2.1259.0** — **Values that arrive escaped now arrive decoded.** CEF
 > extension values were never unescaped (the header always was), so a
 > spec-conforming emitter's Windows paths and `DOMAIN\user` values were stored,
 > displayed and rule-matched with their separators doubled. Sysmon's XML
@@ -7195,9 +7207,9 @@ is honest — and the docs say so in the same words.
 
 **1,265 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
-**47 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
+**42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
-- **15 Azure AD rules**: MFA disabled, impossible travel, token theft indicators, suspicious OAuth app consent, and more
+- **10 Azure rules**: MFA disabled, storage container made public, OAuth app consent, log-store destruction (Log Analytics workspace, table or collection-rule deletion), and more
 - **10 GCP Audit rules**: service account key creation, project-level IAM changes, public Cloud Storage bucket, and more
 
 **60 MITRE Techniques** across all 14 tactics.

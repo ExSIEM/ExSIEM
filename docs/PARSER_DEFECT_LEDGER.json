@@ -2818,6 +2818,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "severity-passlist-missed-three-vendors-top-band",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "severity-passlist-missed-the-x733-and-microsoft-second-band",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "ids-syslog-shape-named-only-snort-and-required-a-pid",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "tool-parsers-claimed-ids-alerts-naming-their-tool",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "symantec-guard-matched-the-september-month-abbreviation",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

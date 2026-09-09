@@ -5000,8 +5000,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 
   // 25. Snort alert — accept the classic [**] [SID:SID:SID] shape and the
   // newer bare syslog "snort[pid]: [SID]" form (no [**] markers).
+  // The syslog test is kept identical to parseSnort's own Shape C tag test, and
+  // has to be widened with it: it named only `snort` and required a PID, so a
+  // Suricata sensor's syslog output — the same fast-alert grammar, tagged
+  // `suricata` — never reached the parser at all, and neither did Snort 3's
+  // PID-less `snort:` tag. Widening only the parser would have left the fix
+  // unreachable from here.
   if (/\[\*\*\]\s+\[\d+:\d+:\d+\]/.test(trimmed) ||
-      /\bsnort(?:[-\w]*)?\[\d+\]:\s+\[\d+:\d+:\d+\]/i.test(trimmed)) {
+      /\b(?:snort|suricata)(?:[-\w]*)?(?:\[\d+\])?:\s+\[\d+:\d+:\d+\]/i.test(trimmed)) {
     const parsed = parseSnort(trimmed);
     if (parsed) return _memoHit(parseSnort, parsed);
   }
