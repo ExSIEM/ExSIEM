@@ -1380,6 +1380,80 @@ const _IOC_JA3_LABEL = /ja3s?\s*[=:]\s*"?([a-fA-F0-9]{32})/gi;
 // stopping at 32 returns exactly the entries the trailing slice kept.
 // Measured in this tree on a 16 KB hash-dense line: 25.0 ms -> 0.4 ms.
 const _IOC_MAX = 32;
+/**
+ * Is this http(s) string an INDICATOR, and if so what is its clean form?
+ *
+ * `iocs` is a persisted text[] read by ExQL search, the attack-chain predictor
+ * and threat-intel matching, so an entry that is not an observable is worse than
+ * a missing one: it looks like a lead, it is shareable, and it never matches.
+ * The URL branch published whatever `_IOC_URL` matched, and three kinds of
+ * http(s) string that are not indicators went out with the rest. Counted over
+ * the corpus, 21 of the 117 URLs present are one of them:
+ *
+ *   · A SCHEMA OR NAMESPACE URI — 13. `http://schemas.microsoft.com/win/2004/08/
+ *     events/event` is on EVERY Windows EVTX XML record and
+ *     `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name` on every SAML
+ *     assertion, so this attaches the same meaningless indicator to every
+ *     Windows event and every federated logon in the estate. The scheduled-task
+ *     reader in pack01 already declines to sweep its blob for exactly this
+ *     reason; that judgement belongs here, where every caller gets it.
+ *   · A LOOPBACK OR PRIVATE HOST — 6. `http://127.0.0.1:8080/app` from an nginx
+ *     upstream, `http://10.4.2.19:8080/v1/orders` from a Loki line. An RFC1918
+ *     or loopback URL cannot be matched against any feed and cannot be shared;
+ *     it describes this estate's own plumbing.
+ *   · A TRAILING PUNCTUATION FRAGMENT — 2, plus the Googlebot case. `_IOC_URL`
+ *     stops at whitespace, so a URL written inside prose or parentheses keeps
+ *     the closing character: `https://snyk.io)` is not a URL anyone can fetch.
+ *     A `)` is only trimmed when the URL contains no `(`, so a genuine
+ *     parenthesised path survives.
+ *
+ * A bare single-label host (`http://intranet/`) is deliberately NOT rejected:
+ * it is unresolvable here but is a real external name in some estates, and
+ * there is no evidence in the corpus either way.
+ */
+const _IOC_URL_PRIVATE_HOST =
+  /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|0\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[?::1\]?|\[?f[cde][0-9a-f]{2}:.*\]?)$/i;
+// Hosts that exist to NAME a vocabulary, not to be contacted. Every one of these
+// appears in the corpus only as an XML/SOAP/SAML namespace or claim URI.
+const _IOC_URL_SCHEMA_HOST =
+  /^(?:schemas\.microsoft\.com|schemas\.xmlsoap\.org|www\.w3\.org|schemas\.android\.com|docs\.oasis-open\.org|schemas\.google\.com|xmlns\..+|.*\.xsd)$/i;
+
+/**
+ * Same principle as _iocUrl, applied to the `email:` branch: a mailbox in a
+ * namespace that does not resolve on the public internet cannot be delivered to,
+ * cannot be matched against a feed, and cannot be shared — so it is not an
+ * indicator. `.local` is reserved for mDNS by RFC 6762 and `.internal` for
+ * private use, and what appears in front of them is usually not a mailbox at all:
+ * `_IOC_EMAIL` matches a Kerberos principal (`user@REALM`) exactly as readily as
+ * an address, so `jdoe@corp.local` and a service principal at `db01.internal`
+ * were being published as threat indicators — an identity from this estate's own
+ * directory, filed in the column that is matched against threat intel.
+ *
+ * The RFC 2606 documentation names (`.example`, `example.com`, `.test`,
+ * `.invalid`) are NOT filtered, even though they are equally unroutable. The
+ * corpus uses them as stand-ins for real domains throughout, so a rule covering
+ * them would delete most of what this column holds here while changing nothing
+ * about a real estate — it would be measuring the fixtures, not the product.
+ */
+const _IOC_NONROUTABLE_MAIL = /@(?:[A-Za-z0-9.-]*\.)?(?:local|internal|lan|intranet|localdomain|localhost|home\.arpa)$/i;
+
+export function _iocUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  let u = raw.trim();
+  // Prose punctuation the whitespace-terminated match swept up with the URL.
+  u = u.replace(/[.,;:!?'"`>]+$/, "");
+  if (!u.includes("(")) u = u.replace(/\)+$/, "");
+  if (!u.includes("[")) u = u.replace(/\]+$/, "");
+  if (!u.includes("{")) u = u.replace(/\}+$/, "");
+  if (!/^https?:\/\//i.test(u)) return undefined;
+  let host: string;
+  try { host = new URL(u).hostname; } catch { return undefined; }
+  if (!host) return undefined;
+  if (_IOC_URL_PRIVATE_HOST.test(host)) return undefined;
+  if (_IOC_URL_SCHEMA_HOST.test(host)) return undefined;
+  return u;
+}
+
 export function _extractIOCsFromMessage(text: string): string[] | undefined {
   if (!text || text.length < 32) return undefined;
   if (!_IOC_TRIGGER.test(text)) return undefined;
@@ -1425,7 +1499,12 @@ export function _extractIOCsFromMessage(text: string): string[] | undefined {
   }
   if (found.size < _IOC_MAX) {
     const urls = text.match(_IOC_URL);
-    if (urls) for (const u of urls) { found.add(`url:${u}`); if (found.size >= _IOC_MAX) break; }
+    if (urls) for (const u of urls) {
+      const clean = _iocUrl(u);
+      if (!clean) continue;
+      found.add(`url:${clean}`);
+      if (found.size >= _IOC_MAX) break;
+    }
   }
   if (found.size < _IOC_MAX) {
     const cves = text.match(_IOC_CVE);
@@ -1433,7 +1512,11 @@ export function _extractIOCsFromMessage(text: string): string[] | undefined {
   }
   if (found.size < _IOC_MAX) {
     const emails = text.match(_IOC_EMAIL);
-    if (emails) for (const e of emails) { found.add(`email:${e.toLowerCase()}`); if (found.size >= _IOC_MAX) break; }
+    if (emails) for (const e of emails) {
+      if (_IOC_NONROUTABLE_MAIL.test(e)) continue;
+      found.add(`email:${e.toLowerCase()}`);
+      if (found.size >= _IOC_MAX) break;
+    }
   }
   if (found.size === 0) return undefined;
   // Cap at 32 IOCs/event to bound the worst case (a log full of hex bytes).
