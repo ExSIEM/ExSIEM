@@ -47,7 +47,7 @@ import { db } from "./db";
 import { tenants } from "@shared/schema";
 import { eq, and, desc, sql, gte, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
-import { randomUUID, createHash } from "crypto";
+import { randomUUID, createHash, createHmac, hkdfSync } from "crypto";
 import { isAllowedFetchUrl } from "./security";
 import { isPublicFetchUrlSafe, isPrivateHost } from "./lib/ssrfGuard";
 import {
@@ -124,12 +124,58 @@ interface CommunityIOC {
 
 // ── Utility ───────────────────────────────────────────────────────────────────
 
+/** Plain SHA-256. Used ONLY to synthesise realistic-looking sample malware
+ *  hashes for the built-in demo corpus — a hash indicator's value IS a hash.
+ *  Never use it to stand in for an indicator that must not be recoverable;
+ *  indicatorDigest() is for that. */
 function sha256(value: string): string {
   return createHash("sha256").update(value.toLowerCase().trim()).digest("hex");
 }
 
+/**
+ * The one-way form of a real indicator.
+ *
+ * A bare SHA-256 of an indicator is not anonymisation, it is an encoding. The
+ * whole IPv4 space is 2^32 values — a complete reverse table is minutes of work
+ * on a laptop — and public zone and domain lists cover essentially every domain
+ * an analyst would share. So `anonymization_level = "full"` stored a value that
+ * anyone reading the table could turn back into the address, and, worse,
+ * `ioc_value_hash` stored that same recoverable digest ON EVERY ROW regardless
+ * of level: an operator on the default "partial" setting saw `1.2.x.x` in
+ * ioc_value while the column beside it gave the last two octets away.
+ *
+ * An HMAC under a key derived from this install's FIELD_ENCRYPTION_KEY has the
+ * same properties the dedup index needs — deterministic, collision-resistant,
+ * stable for the life of the install — while a reader without the key has
+ * nothing to reverse.
+ *
+ * The key is INSTALL-LOCAL by design. Nothing leaves this deployment today
+ * (community_shares is a local table and the "network" is simulated), and the
+ * moment it does, matching indicators between two installs will need a digest
+ * both peers can compute — which is a key exchange, not a bare hash. Making
+ * that impossible to do accidentally is the point.
+ *
+ * Existing rows keep the digests they were written with, so an indicator shared
+ * before this change can be contributed once more under its new digest. One
+ * duplicate per previously-shared indicator, no loss.
+ */
+const INDICATOR_DIGEST_INFO = "exsiem-community-indicator-v1";
+let _indicatorKey: Buffer | null = null;
+function indicatorKey(): Buffer {
+  if (!_indicatorKey) {
+    const raw = process.env.FIELD_ENCRYPTION_KEY ?? process.env.SESSION_SECRET;
+    if (!raw) throw new Error("FIELD_ENCRYPTION_KEY or SESSION_SECRET required to digest community indicators");
+    _indicatorKey = Buffer.from(hkdfSync("sha256", raw, "", INDICATOR_DIGEST_INFO, 32));
+  }
+  return _indicatorKey;
+}
+
+export function indicatorDigest(value: string): string {
+  return createHmac("sha256", indicatorKey()).update(value.toLowerCase().trim(), "utf8").digest("hex");
+}
+
 function anonymizeIp(ip: string, level: "full" | "partial"): string {
-  if (level === "full") return sha256(ip);
+  if (level === "full") return indicatorDigest(ip);
   const parts = ip.split(".");
   if (parts.length === 4) {
     return `${parts[0]}.${parts[1]}.x.x`;
@@ -144,7 +190,7 @@ function anonymizeValue(
   type: IocType,
   level: "full" | "partial"
 ): string {
-  if (level === "full") return sha256(value);
+  if (level === "full") return indicatorDigest(value);
   if (type === "ip") return anonymizeIp(value, level);
   if (type === "domain") {
     // Keep TLD + 1 level: evil.com → *.com; sub.evil.com → *.evil.com
@@ -169,6 +215,12 @@ function anonymizeValue(
   }
   return value;
 }
+
+/** Synthetic contributors for the built-in demo corpus. Fixed so a demo row
+ *  looks like it came from one of a handful of peers, which is what a real
+ *  community feed looks like. */
+const DEMO_SOURCE_IDS = Array.from({ length: 12 }, (_, i) =>
+  `src-${createHash("sha256").update(`exsiem-demo-contributor-${i}`).digest("hex").substring(0, 16)}`);
 
 function randomSeenCount(): number {
   return Math.floor(Math.random() * (2000 - 50 + 1)) + 50;
@@ -555,7 +607,7 @@ async function seedCommunityData(tenantId: string): Promise<void> {
       tenantId,
       iocType: seed.iocType,
       iocValue: anonymizeValue(seed.iocValue, seed.iocType, "partial"),
-      iocValueHash: sha256(seed.iocValue),
+      iocValueHash: indicatorDigest(seed.iocValue),
       threatLevel: seed.threatLevel,
       tags: seed.tags,
       malwareFamily: seed.malwareFamily ?? null,
@@ -566,7 +618,11 @@ async function seedCommunityData(tenantId: string): Promise<void> {
       communitySeenCount: randomSeenCount(),
       communityFirstSeen: firstSeen,
       communityLatestSeen: latestSeen,
-      sourceAnonymizedId: `src-${sha256(`anon-${seed.iocValue}-${seed.iocType}`).substring(0, 16)}`,
+      // A SOURCE id, not an indicator one. Deriving it from the indicator made it
+      // both a reversible encoding of that indicator and a useless identity — two
+      // indicators from the same notional contributor got different "sources".
+      // The demo corpus draws from a fixed pool of synthetic contributors instead.
+      sourceAnonymizedId: DEMO_SOURCE_IDS[Math.floor(Math.random() * DEMO_SOURCE_IDS.length)],
       isSimulated: true, // built-in sample data — never presented as real intel
     };
   });
@@ -682,7 +738,7 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<ShareOu
 
     const anonLevel = (config.anonymization_level as "full" | "partial") ?? "partial";
     const anonValue = anonymizeValue(rawValue, iocType, anonLevel);
-    const valueHash = sha256(rawValue);
+    const valueHash = indicatorDigest(rawValue);
     const installId = config.installation_id ?? "unknown";
 
     // Insert locally as a contributed entry
@@ -841,7 +897,7 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
       }
 
       const anonValue = anonymizeValue(syntheticValue, iocType, "partial");
-      const valueHash = sha256(syntheticValue);
+      const valueHash = indicatorDigest(syntheticValue);
 
       const syncIns: any = await db.execute(sql`
         INSERT INTO community_shares (
@@ -914,13 +970,17 @@ export async function enrichWithCommunityData(iocValue: string, tenantId: string
   };
 
   try {
-    const hash = sha256(iocValue);
-    // Scope to the CALLER's own received community feed. ioc_value_hash is
-    // sha256 of the RAW value, so an unscoped match (the previous query had no
-    // tenant_id / is_received filter) let any authenticated user probe an exact
-    // value and read another tenant's contributed IOC metadata — a cross-tenant
-    // existence oracle + data leak. Mirror the tenant scope every other
-    // community read uses (tenant_id = ... AND is_received = TRUE).
+    const hash = indicatorDigest(iocValue);
+    // Rows written before the digest became keyed carry a bare SHA-256 of the raw
+    // value. That value is not stored, so those digests cannot be recomputed —
+    // they are matched as they are, or the upgrade would silently lose every
+    // community sighting an install had already recorded. New rows never get one.
+    const legacyHash = sha256(iocValue);
+    // Scope to the CALLER's own received community feed. An unscoped match (the
+    // previous query had no tenant_id / is_received filter) let any authenticated
+    // user probe an exact value and read another tenant's contributed IOC
+    // metadata — a cross-tenant existence oracle + data leak. Mirror the tenant
+    // scope every other community read uses (tenant_id = ... AND is_received = TRUE).
     const result = await db.execute(sql`
       SELECT
         COALESCE(MAX(community_seen_count), 0) AS seen_count,
@@ -940,12 +1000,12 @@ export async function enrichWithCommunityData(iocValue: string, tenantId: string
         ] AS threat_level,
         (
           SELECT tags FROM community_shares
-          WHERE ioc_value_hash = ${hash} AND tenant_id = ${tenantId} AND is_received = TRUE
+          WHERE ioc_value_hash IN (${hash}, ${legacyHash}) AND tenant_id = ${tenantId} AND is_received = TRUE
           LIMIT 1
         ) AS tags,
         BOOL_OR(is_simulated) AS simulated
       FROM community_shares
-      WHERE ioc_value_hash = ${hash}
+      WHERE ioc_value_hash IN (${hash}, ${legacyHash})
         AND tenant_id = ${tenantId}
         AND is_received = TRUE
     `);

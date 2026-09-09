@@ -1770,6 +1770,16 @@ DELETE /api/license/activate   — revoke early (superadmin)
 
 Opt-in IOC sharing across ExSIEM installs (anonymized). Writes need admin.
 
+`anonymizationLevel` decides what the shared `iocValue` looks like: `partial`
+(the default) keeps a recognisable but incomplete form — `1.2.x.x`, `*.evil.com`,
+`a***@example.com` — and `full` replaces it with a one-way digest. Either way the
+row's dedup key is a **keyed** digest (HMAC under a key derived from this
+install's `FIELD_ENCRYPTION_KEY`), not a bare hash: a plain SHA-256 of an IPv4
+address is reversible in milliseconds, so it would have handed back what
+`partial` deliberately withheld. The key is install-local, so digests are
+comparable within one deployment; matching indicators across two installs is a
+key exchange, not something a bare hash can be substituted for.
+
 ```
 GET  /api/community/config                  — sharing config
 POST /api/community/opt-in                  — { "shareThreshold"?: "critical|high|medium", "anonymizationLevel"?: "full|partial" }

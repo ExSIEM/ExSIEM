@@ -376,3 +376,19 @@ New gate `tests/migration-index-concurrency.test.ts` (15 checks). Its live half 
 The column reaches existing installs (`ADD COLUMN IF NOT EXISTS` plus its index in the boot DDL) and a one-time boot backfill gives every stored key its digest — the only place that decrypts every row, and it runs on the DDL path rather than on an anonymous request. A row whose ciphertext cannot be read is logged and skipped rather than stopping the rest. The endpoint keeps a **bounded** fallback for rows the backfill has not reached (at most 25, only rows with a NULL digest) which heals each row it touches, so it shrinks to nothing on its own rather than reopening the scan.
 
 New gate `tests/federated-key-lookup.test.ts` (19 checks), wired into CI and routed through `requireLiveDb`. Red-proofed on three separate defects: restoring the scan, writing the ciphertext without its digest on a key change, and keying the digest with the master instead of a derived subkey — each turns it red on its own.
+
+
+## Round fourteen — "anonymized" that could be read back in 31 milliseconds
+
+| ID | Sev | Area | Change |
+|----|-----|------|--------|
+| R14-01 | Med | Privacy | **The community feed's indicator digest was a bare SHA-256, which is an encoding, not anonymisation.** Every `community_shares` row carried `ioc_value_hash = sha256(rawValue)` *regardless of the tenant's anonymization level*, and `anonymization_level = "full"` put the same digest in `ioc_value` as the shared value. IPv4 is 2^32 values; the gate for this fix builds a slice of the reverse table and reads `203.0.113.42` back out of its SHA-256 in **31 ms** by hashing one /16 — a demonstration, not an assertion. Domains and emails need no computation at all, only a public list. So an operator on the default `partial` setting saw `1.2.x.x` in `ioc_value` while the column beside it gave the last two octets away, and one on `full` got the whole address handed back. The digest is now an HMAC under an HKDF-derived subkey of this install's `FIELD_ENCRYPTION_KEY`: deterministic and collision-resistant, so the dedup index behaves exactly as before, and nothing a reader without the key can reverse. |
+| R14-02 | Low | Correctness | `sourceAnonymizedId` on the demo corpus was `src-<sha256(indicator)>` — a reversible encoding of the indicator it was attached to, and not a source identity at all: two indicators from the same notional contributor got different "sources". The demo rows now draw from a fixed pool of twelve synthetic contributors, which is what a real community feed looks like. |
+
+**This is not an outbound leak today, and is recorded as such.** `community_shares` is a local table and the network is currently simulated — the honesty flag a previous round added says so on every row. The digest never leaves the install. It is a *stored* defect: anyone with read access to the database recovers the raw indicator the operator asked to be anonymised. It is being fixed now precisely because the column exists to be shared later, and a bare hash is the thing that would be shipped over the wire.
+
+The key is **install-local** on purpose. Matching indicators between two installs needs a digest both peers can compute, which is a key exchange — making it impossible to reach for a bare hash by accident is the point.
+
+**A limit stated rather than papered over:** rows written before this change carry a bare SHA-256 of a raw value that was never stored, so those digests cannot be recomputed. Enrichment matches both forms, so an install keeps every community sighting it had already recorded; new rows only ever get the keyed digest. The old rows stay reversible, and nothing in the product can fix that — the raw value is gone.
+
+New gate `tests/community-indicator-digest.test.ts` (16 checks, no database needed). Red-proofed on four separate defects: returning the plain hash for `full`, writing the plain hash as the dedup key, and both halves of the source-id change.
