@@ -19620,6 +19620,119 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 871. A token in a log is not always the event it names ─────────────────
+{
+  // Three collisions in one release, all the same shape: a rule matched a
+  // string whose MEANING depended on where it sat, and alerted on the wrong
+  // thing. None of them is findable by `rules:collide`, which asks whether a
+  // token hides inside a longer word — here every token is spelled exactly
+  // right and means something else.
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+
+  /** The one condition of a named rule, compiled the way safeRegex compiles it. */
+  const ruleRegex = (name: string): RegExp => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      // The REGEX condition, not merely the first one. `AWS STS Assume Role
+      // Chaining` opens with `{ field: "source", operator: "contains", value:
+      // "amazonaws.com" }`, so taking the first `value:` compiled /amazonaws\.com/
+      // and every assertion below it became a statement about the wrong string —
+      // which showed up as the fix "failing" when the rule was correct.
+      const m = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(
+        src.slice(at, src.indexOf("ruleLogic", at)));
+      if (!m) break;
+      const pat = JSON.parse('"' + m[1] + '"') as string;
+      const cleaned = pat.replace(/^\(\?[imsx]+\)/i, "");
+      // A pattern over 500 chars is REJECTED by isSafeRegexShape, and a rejected
+      // pattern disables the rule outright rather than degrading it — so the cap
+      // is part of every one of these invariants, not a separate concern.
+      ok(cleaned.length <= 500, `871: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      return new RegExp(cleaned, "i");
+    }
+    ok(false, `871: could not read the pattern for "${name}"`);
+    return /(?!)/;
+  };
+
+  // `arn:aws:iam::NNN:root` is ALSO how you name an entire account as a
+  // trust-policy principal — the ordinary way cross-account access is granted.
+  // So every Terraform run touching a cross-account role raised
+  // "AWS Root Account Used - CIS 1.1 Violation" at critical. The parsed message
+  // does not even contain the word root; the match came through the raw line,
+  // which a positive `message` test is widened to.
+  const rootRe = ruleRegex("AWS Root Account Usage Detected");
+  ok(rootRe.test("ListBuckets by arn:aws:iam::123456789012:root service=s3.amazonaws.com"),
+    "871: root usage still fires when the root ARN is the ACTOR (parsed form)");
+  ok(rootRe.test('"userIdentity":{"type":"Root","arn":"arn:aws:iam::123456789012:root"}'),
+    "871: …and in raw CloudTrail, where the type states it outright");
+  ok(!rootRe.test('"eventName":"UpdateAssumeRolePolicy","userIdentity":{"type":"IAMUser","userName":"devops"},"requestParameters":{"policyDocument":"{\\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::999988887777:root\\"}}"}'),
+    "871: …and stays quiet when the root ARN is a trust-policy PRINCIPAL, which is every cross-account grant");
+
+  // Okta writes one `<object>.lifecycle.deactivate` shape for policies, groups
+  // and apps alike. Reading it without saying WHICH object produced an alert
+  // naming the wrong thing — worse than none, because the analyst goes looking
+  // for a disabled person.
+  const oktaRe = ruleRegex("Okta User Account Deactivated");
+  ok(oktaRe.test('"eventType":"user.lifecycle.deactivate"'),
+    "871: Okta deactivation fires on a USER lifecycle event");
+  for (const other of ["policy.lifecycle.deactivate", "group.lifecycle.deactivate", "app.lifecycle.deactivate"]) {
+    ok(!oktaRe.test(`"eventType":"${other}","target":[{"displayName":"Require MFA"}]`),
+      `871: …and not on ${other}, which deactivates something that is not a person`);
+  }
+  // Deactivating an MFA policy is a real event and must land where it means
+  // something rather than disappearing when the rule above was scoped.
+  const mfaRe = ruleRegex("MFA Requirement Removed from a User Account");
+  ok(mfaRe.test('"eventType":"policy.lifecycle.deactivate","target":[{"displayName":"Require MFA"}]'),
+    "871: an MFA sign-on policy deactivation is covered by the rule that means it");
+  ok(!mfaRe.test('"eventType":"policy.lifecycle.deactivate","target":[{"displayName":"Password age 90 days"}]'),
+    "871: …and a policy about something else is not");
+
+  // `KeyCredential` is an Entra app certificate; `msDS-KeyCredentialLink` is the
+  // AD attribute Windows Hello writes on every enrolment. A bare branch on the
+  // token fired on the Hello decoy at 100/100 and poached a token that already
+  // belongs to the Shadow Credentials rule.
+  const spRe = ruleRegex("Service Principal / App Registration Abuse");
+  ok(spRe.test('"operationName":"Add app role assignment to service principal","properties":{"targetResources":[{"modifiedProperties":[{"displayName":"AppRole.Value","newValue":"\\"Mail.ReadWrite\\""}]}]}'),
+    "871: an app-only Graph permission grant fires, at raw-record distance");
+  ok(spRe.test('Add app role assignment to service principal success target=evil-app AppRole.Value="Mail.ReadWrite"'),
+    "871: …and at parsed-message distance, so coverage does not depend on how logs are shipped");
+  ok(!spRe.test("5136 A directory service object was modified. Attribute LDAP Display Name: msDS-KeyCredentialLink Operation Type: Value Added"),
+    "871: …and Windows Hello enrolment does not, because msDS-KeyCredentialLink is a different product's word");
+  ok(!spRe.test('"operationName":"Add app role assignment to service principal","newValue":"\\"User.Read\\""'),
+    "871: …and an ordinary scoped permission does not — that is app administration");
+
+  // Two events nothing in the library read at all before this release.
+  const impRe = ruleRegex("Okta Admin Impersonated a User Session");
+  ok(impRe.test('"eventType":"user.session.impersonation.initiate"'),
+    "871: an Okta admin impersonation session is detected — a full authentication bypass by design");
+  ok(!impRe.test('"eventType":"user.session.impersonation.end"'),
+    "871: …and its END is not, which would double every real alert");
+  // `AssumeRole` with no trailing boundary is also the PARAMETER NAME
+  // `assumeRolePolicyDocument`, which CreateRole carries. A CI runner is itself
+  // an assumed role, so it satisfied the other half on every role it created —
+  // a Terraform apply making three roles raised a CRITICAL role-chaining alert.
+  // Found because a decoy written for the root-ARN fix turned up in the
+  // threshold-rules-counting-benign-traffic list, which is the only place in the
+  // suite that names them.
+  const tfCreateRole = '"eventName":"CreateRole","userIdentity":{"type":"AssumedRole","userName":"terraform"},"requestParameters":{"assumeRolePolicyDocument":"{}"}';
+  const realChain = '"eventName":"AssumeRole","userIdentity":{"type":"AssumedRole","arn":"arn:aws:sts::123456789012:assumed-role/first/session"}';
+  for (const n of ["AWS STS Assume Role Chaining", "AWS IAM Role Chaining for Privilege Escalation"]) {
+    const re = ruleRegex(n);
+    ok(re.test(realChain), `871: "${n}" still fires on a genuine chained AssumeRole`);
+    ok(!re.test(tfCreateRole),
+      `871: …and not on assumeRolePolicyDocument, which is a parameter name every CreateRole carries  [${n}]`);
+  }
+
+  const lpRe = ruleRegex("AWS Console Password Set on an Existing Identity");
+  ok(lpRe.test('"eventSource":"iam.amazonaws.com","eventName":"CreateLoginProfile","requestParameters":{"userName":"svc-deploy"}'),
+    "871: console access granted to an existing IAM identity is detected");
+  ok(!lpRe.test('"eventSource":"iam.amazonaws.com","eventName":"GetLoginProfile","requestParameters":{"userName":"svc-deploy"}'),
+    "871: …and reading whether it has one is not");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

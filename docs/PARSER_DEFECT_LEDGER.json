@@ -2848,6 +2848,36 @@
       "severity": "low",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "schema-and-namespace-uris-published-as-url-indicators",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "loopback-and-rfc1918-urls-published-as-indicators",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "url-indicators-kept-the-prose-punctuation-that-followed-them",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kerberos-principals-published-as-email-indicators",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "proofpoint-tap-published-its-own-console-link-as-the-threat-url",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

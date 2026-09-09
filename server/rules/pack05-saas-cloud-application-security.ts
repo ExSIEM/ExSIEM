@@ -326,7 +326,14 @@ export const RULES_PACK05: SeedRule[] = [
     ruleType: "threshold",
     conditions: [
       { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(assumerole[^\\n]{0,400}type[^\\n]{0,8}assumedrole|type[^\\n]{0,8}assumedrole[^\\n]{0,400}assumerole)" },
+      // `assumerole` with no trailing boundary also matches the PARAMETER NAME
+      // `assumeRolePolicyDocument`, which CreateRole carries. A CI runner is
+      // itself an assumed role, so it satisfied the other half of this pattern
+      // on every role it created, and a Terraform apply counted each one toward
+      // the window. Same defect and same fix in
+      // `AWS IAM Role Chaining for Privilege Escalation`; both were found from a
+      // benign decoy written for the root-ARN work.
+      { field: "message", operator: "regex", value: "(?i)(assumerole\\b[^\\n]{0,400}type[^\\n]{0,8}assumedrole|type[^\\n]{0,8}assumedrole[^\\n]{0,400}assumerole\\b)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,

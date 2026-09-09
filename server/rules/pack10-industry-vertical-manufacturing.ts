@@ -944,7 +944,22 @@ export const RULES_PACK10: SeedRule[] = [
       // Root doing ANYTHING is worth knowing, but when the thing it did was
       // create an access key the rule above says so with the right name on it.
       // Stepping aside there turns four alerts on one event into one.
-      { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root|ConsoleLogin[^\\n]{0,120}\\broot\\b|\\broot\\b[^\\n]{0,40}(\\bconsole|\\bAPI)[^\\n]{0,20}(\\blogin|\\bcall)|userType[^\\n]{0,6}Root)" },
+      //
+      // A BARE `arn:aws:iam::\d{12}:root` IS NOT AN ACTOR. It is also how you
+      // name a whole ACCOUNT as a trust-policy principal, which is the ordinary
+      // way cross-account access is granted — so
+      // `UpdateAssumeRolePolicy by devops` and `CreateRole by terraform`, with
+      // the root ARN sitting in the policy DOCUMENT, both raised
+      // "AWS Root Account Used - CIS 1.1 Violation" at critical. Every Terraform
+      // run that touches a cross-account role did this. Confirmed by replay:
+      // the parsed message does not even contain the word root, so the match
+      // came through the raw line, which a positive `message` test is widened
+      // to.
+      //
+      // Scoped to the actor position instead, in both renderings: the parser
+      // puts the caller after `by `, and raw CloudTrail states the type outright.
+      // Nothing is lost — a genuine root event satisfies one or the other.
+      { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|\\bby\\s+arn:aws:iam::\\d{12}:root\\b|ConsoleLogin[^\\n]{0,120}\\broot\\b|\\broot\\b[^\\n]{0,40}(\\bconsole|\\bAPI)[^\\n]{0,20}(\\blogin|\\bcall)|userType[^\\n]{0,6}Root)" },
       { field: "message", operator: "not_contains", value: "CreateAccessKey" },
     ],
     ruleLogic: { threshold: 1 },

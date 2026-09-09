@@ -2023,6 +2023,28 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "azure-diag-setting-written", bucket: "clean", why: "Adding a diagnostic setting so logs start flowing. The delete of one is the alertable direction and is covered by two other rules; the write is not.",
     line: `{"category":"Administrative","operationName":"Microsoft.Insights/diagnosticSettings/write","resultType":"Success","caller":"platform-team@corp.com","resourceId":"/subscriptions/abc/diagnosticSettings/toSentinel-{i}"}` },
 
+  // ── 2.1262.0 — cross-account trust, and lifecycle events on other objects ──
+  // The root ARN in a trust POLICY names an account, not an actor. These are the
+  // two ways every IaC run writes it, and both raised a critical
+  // "AWS Root Account Used - CIS 1.1 Violation" before the actor-position fix.
+  { id: "aws-cross-account-trust-update", bucket: "clean", why: "Granting another account access to a role. `arn:aws:iam::NNN:root` here is the trust principal — the standard way to name a whole account — not the caller, who is devops.",
+    line: `{"eventSource":"iam.amazonaws.com","eventName":"UpdateAssumeRolePolicy","userIdentity":{"type":"IAMUser","userName":"devops"},"requestParameters":{"roleName":"cross-acct-{i}","policyDocument":"{\\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::99998888777{i}:root\\"}}"},"sourceIPAddress":"{ip}"}` },
+  { id: "terraform-creates-cross-account-role", bucket: "clean", why: "Terraform creating a role that trusts another account. Same root ARN in the same position, on every plan-apply that touches cross-account access.",
+    line: `{"eventSource":"iam.amazonaws.com","eventName":"CreateRole","userIdentity":{"type":"AssumedRole","userName":"terraform"},"requestParameters":{"assumeRolePolicyDocument":"{\\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::11112222333{i}:root\\"}}"},"sourceIPAddress":"{ip}"}` },
+  // Okta writes one `<object>.lifecycle.deactivate` shape for every object type.
+  // Only the user one is a user account being deactivated.
+  { id: "okta-group-lifecycle-deactivate", bucket: "clean", why: "A GROUP being deactivated during a directory tidy-up. `Okta User Account Deactivated` used to fire on this because its branch read `eventType.*lifecycle.*deactivate` without saying what was deactivated.",
+    line: `{"actor":{"alternateId":"idadmin@corp.com"},"eventType":"group.lifecycle.deactivate","target":[{"displayName":"contractors-202{i}"}],"outcome":{"result":"SUCCESS"}}` },
+  { id: "okta-password-policy-deactivate", bucket: "clean", why: "A password-age policy being retired. The MFA-removal rule requires MFA or 2FA beside the deactivation, so a policy about something else stays quiet.",
+    line: `{"actor":{"alternateId":"idadmin@corp.com"},"eventType":"policy.lifecycle.deactivate","target":[{"displayName":"Password age {i}0 days"}],"outcome":{"result":"SUCCESS"}}` },
+  // App administration that is not a backdoor.
+  { id: "entra-app-role-scoped-permission", bucket: "clean", why: "An app role assignment for an ordinary scoped permission. The rule names only the small set that grants tenant-wide reach — User.Read is what every sign-in app asks for.",
+    line: `{"category":"AuditLogs","operationName":"Add app role assignment to service principal","resultType":"success","properties":{"targetResources":[{"displayName":"intranet-app-{i}","modifiedProperties":[{"displayName":"AppRole.Value","newValue":"\\"User.Read\\""}]}]}}` },
+  { id: "aws-list-login-profile", bucket: "clean", why: "Reading whether an identity has console access. GetLoginProfile is a query; the rule reads Create and Update, which are the ones that grant it.",
+    line: `{"eventSource":"iam.amazonaws.com","eventName":"GetLoginProfile","userIdentity":{"type":"IAMUser","userName":"auditor{i}"},"requestParameters":{"userName":"svc-deploy"},"sourceIPAddress":"{ip}"}` },
+  { id: "okta-impersonation-session-end", bucket: "clean", why: "A support impersonation session ENDING. That is the safe direction; alerting on it would double every real alert, so only initiate/grant/extend are read.",
+    line: `{"actor":{"alternateId":"support{i}@corp.com"},"eventType":"user.session.impersonation.end","outcome":{"result":"SUCCESS"}}` },
+
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

@@ -48,11 +48,12 @@ import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall"
 import { parseVPCFlowLog, parseIptables, parseAuditd } from "../server/parsers/pack01-cef";
 import { parseMikrotik } from "../server/parsers/pack03-apache-tomcat";
 import { parseCiscoAnyConnectB228Syslog } from "../server/parsers/pack20-batch-228-extended-vpn-remote-access-cisco-a";
-import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel, _iocUrl, _extractIOCsFromMessage } from "../server/parsers/common";
 import { parseMetasploit } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseNikto } from "../server/parsers/pack03-apache-tomcat";
 import { parseNmapText } from "../server/parsers/pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
 import { parseSymantecEP } from "../server/parsers/pack02-sonicwall";
+import { parseProofpointTAPJson } from "../server/parsers/pack16-batch-33-json-parsers-email-security-pam-ide";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4713,7 +4714,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 451;    // may only grow
+  const FIXED_FLOOR = 456;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -11240,6 +11241,114 @@ const covered = new Set<string>();
     `3ed: …while a real SymantecServer line still parses in September`);
   ok(parseSymantecEP("<51>Aug  9 10:12:03 ep01 SEP client: Risk name: Trojan.Gen.2, Action: Quarantine") !== null,
     `3ed: …and the SEP product abbreviation still counts`);
+}
+
+// ── 3ee. Things in the indicator column that are not indicators ─────────────
+// `iocs` is persisted, searched, pivoted on and matched against threat intel, so
+// an entry that is not an observable is worse than a missing one: it looks like a
+// lead and can never match. Four kinds were going out with the real ones.
+{
+  // ── The URL sanitiser, read directly ──────────────────────────────────────
+  // A schema/namespace URI is the FORMAT's vocabulary, not something contacted.
+  // `schemas.microsoft.com/win/2004/08/events/event` is on every Windows EVTX
+  // XML record and the xmlsoap claim URIs on every SAML assertion, so this is
+  // one indicator attached to every Windows event and every federated logon in
+  // an estate. pack01's scheduled-task reader already declines to sweep its blob
+  // for exactly this reason; the judgement now lives where every caller gets it.
+  for (const u of [
+    "http://schemas.microsoft.com/win/2004/08/events/event",
+    "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
+    "http://www.w3.org/2001/XMLSchema",
+  ]) ok(_iocUrl(u) === undefined, `3ee: a namespace URI is not an indicator (${u.slice(0, 52)})`);
+
+  // A loopback or RFC1918 URL describes this estate's own plumbing. It cannot be
+  // matched against any feed and cannot be shared.
+  for (const u of [
+    "http://127.0.0.1:8080/app", "http://10.4.2.19:8080/v1/orders",
+    "http://192.168.1.10/admin", "http://172.16.4.9/x", "http://169.254.169.254/latest/meta-data",
+    "http://localhost:3000/health", "http://[::1]:8080/",
+  ]) ok(_iocUrl(u) === undefined, `3ee: a private/loopback URL is not an indicator (${u})`);
+  // …and a public host at the same shape still is.
+  for (const u of ["http://203.0.113.9/x.sh", "https://malware-cdn.example.net/payload.js",
+                   "http://11.0.0.1/x", "http://172.32.0.1/x"])
+    ok(_iocUrl(u) === u, `3ee: …while a routable URL survives (${u})`);
+
+  // `_IOC_URL` stops at whitespace, so a URL written inside prose keeps the
+  // closing character. `https://snyk.io)` is not a URL anyone can fetch.
+  ok(_iocUrl("https://snyk.io)") === "https://snyk.io", `3ee: a trailing paren is trimmed`);
+  ok(_iocUrl("http://www.google.com/bot.html)") === "http://www.google.com/bot.html",
+    `3ee: …including the one a Googlebot User-Agent leaves behind`);
+  ok(_iocUrl("http://10.20.30.52:8080/health:") === undefined, `3ee: …and trimming does not rescue a private host`);
+  ok(_iocUrl("https://example.com/a.php?x=1,") === "https://example.com/a.php?x=1", `3ee: a trailing comma is trimmed`);
+  // Only when it cannot be part of the URL: a genuinely parenthesised path keeps
+  // its bracket, which is why the trim is conditional on the opening one.
+  ok(_iocUrl("https://en.wikipedia.org/wiki/Foo_(bar)") === "https://en.wikipedia.org/wiki/Foo_(bar)",
+    `3ee: …but a balanced parenthesis in the path is left alone`);
+  ok(_iocUrl("ftp://host/x") === undefined && _iocUrl("not a url") === undefined && _iocUrl(42) === undefined,
+    `3ee: a non-http string is not a URL indicator`);
+
+  // ── Through the shared extractor, and end to end ──────────────────────────
+  const swept = _extractIOCsFromMessage(
+    "Token issued for jdoe claim=http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name "
+    + "upstream=http://127.0.0.1:8080/app payload=http://203.0.113.9/x.sh see https://snyk.io)") ?? [];
+  ok(swept.includes("url:http://203.0.113.9/x.sh"), `3ee: the sweep keeps the observable (${JSON.stringify(swept)})`);
+  ok(swept.includes("url:https://snyk.io"), `3ee: …and the trimmed advisory link`);
+  ok(!swept.some(s => /schemas\.xmlsoap|127\.0\.0\.1/.test(s)), `3ee: …and drops the namespace and the loopback`);
+
+  const adfs: any = parseLogLine("<134>Aug  8 14:22:31 adfs01 AD FS Auditing: Token issued. "
+    + "Claim: http://schemas.microsoft.com/ws/2006/05/identitymodel/tokens/UserName, "
+    + "User: CORP\\jdoe, RelyingParty: https://app.example.com/saml, IP: 203.0.113.5");
+  ok(!(adfs?.iocs ?? []).some((s: string) => s.includes("schemas.microsoft.com")),
+    `3ee: an ADFS token issuance publishes no namespace indicator (${JSON.stringify(adfs?.iocs)})`);
+
+  // ── A mailbox that cannot be delivered to ─────────────────────────────────
+  // _IOC_EMAIL matches a Kerberos principal (`user@REALM`) as readily as an
+  // address, so an identity out of this estate's own directory was being filed
+  // as a threat indicator.
+  const krb = _extractIOCsFromMessage(
+    "krb5kdc: AS_REQ ISSUE authtime 1754654551 etypes {18} jdoe@CORP.LOCAL for krbtgt/CORP.LOCAL@CORP.LOCAL") ?? [];
+  ok(!krb.some(s => s.startsWith("email:")), `3ee: a Kerberos principal is not an email indicator (${JSON.stringify(krb)})`);
+  const pam = _extractIOCsFromMessage(
+    "wallix bastion session opened target=root@db01.internal by jdoe protocol=SSH duration=812s") ?? [];
+  ok(!pam.some(s => s.startsWith("email:")), `3ee: nor is a service account at a .internal host`);
+  // A real external address still is — including the documentation domains the
+  // fixtures use as stand-ins, which is why they are deliberately not filtered.
+  const mail = _extractIOCsFromMessage(
+    "postfix/smtpd: NOQUEUE: reject: RCPT from unknown[203.0.113.9]: from=<billing@vendor-invoices.example> "
+    + "to=<ap-clerk@acme.example> proto=ESMTP") ?? [];
+  ok(mail.includes("email:billing@vendor-invoices.example") && mail.includes("email:ap-clerk@acme.example"),
+    `3ee: …while real addresses survive (${JSON.stringify(mail)})`);
+
+  // ── The vendor's own console is not the threat ────────────────────────────
+  // Proofpoint TAP's `threatUrl` is a deep link into the TAP Dashboard on the
+  // documented threatsInfoMap[] shape, and the malicious link itself on the
+  // flatter per-message shape. Reading the field name gets one of the two wrong
+  // either way, so the host decides.
+  // Asserted against parseProofpointTAPJson itself. Routed through parseLogLine
+  // a hand-built object reaches the OTHER Proofpoint parser (`proofpoint`, the
+  // syslog one) and the assertion passes without ever running this code — which
+  // is how a first draft of this gate stayed green through the revert.
+  const ppConsole: any = parseProofpointTAPJson({
+    messageTime: "2026-08-07T16:45:20Z", sender: "attacker@evil.example",
+    recipient: ["amcguire@acme.example"], GUID: "a1b2c3d4-e5f6-4708-91aa-0b1c2d3e4f50",
+    threatsInfoMap: [{ classification: "malware", threatType: "attachment",
+      threat: "3d2f8b0c9a1e4d5f6789abcdef0123456789abcdef0123456789abcdef012345",
+      threatUrl: "https://threatinsight.proofpoint.com/#/71165/threat/u/3d2f8b0c9a1e4d5f6789abcdef0123456789abcdef0123456789abcdef012345" }],
+  });
+  ok(ppConsole !== null, `3ee: the TAP per-message shape parses`);
+  ok(!(ppConsole?.iocs ?? []).some((s: string) => s.includes("proofpoint.com")),
+    `3ee: a TAP dashboard link is not the threat (${JSON.stringify(ppConsole?.iocs)})`);
+  ok((ppConsole?.iocs ?? []).includes("sha256:3d2f8b0c9a1e4d5f6789abcdef0123456789abcdef0123456789abcdef012345"),
+    `3ee: …while the attachment hash it describes is kept`);
+  // The other shape, where the same key holds the link that was clicked.
+  const ppUrl: any = parseProofpointTAPJson({
+    messageTime: "2026-08-10T14:22:31Z", sender: "billing@vendor-invoices.example",
+    recipient: ["amcguire@acme.example"], GUID: "b2c3d4e5-f607-4819-a2bb-1c2d3e4f5061",
+    threatID: "9f3c1b2d", threatStatus: "active",
+    threatType: "url", threatUrl: "http://invoice-payments-secure.example/login",
+  });
+  ok((ppUrl?.iocs ?? []).includes("url:http://invoice-payments-secure.example/login"),
+    `3ee: …and a URL threat still publishes the link (${JSON.stringify(ppUrl?.iocs)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

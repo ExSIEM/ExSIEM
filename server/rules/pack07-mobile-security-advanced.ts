@@ -1685,12 +1685,21 @@ export const RULES_PACK07: SeedRule[] = [
       // victim's registered method and enrolling their own is quieter and
       // survives a password reset. Same technique (T1556.006), same severity,
       // same rule.
+      //
+      // The tenant-wide version belongs here too. Okta writes
+      // `policy.lifecycle.deactivate` when an MFA sign-on policy is switched
+      // off, and that used to raise `Okta User Account Deactivated` — an alert
+      // naming the wrong object, because Okta uses one
+      // `<object>.lifecycle.deactivate` shape for policies, groups and apps
+      // alike. Scoping that rule to `user.` left this event uncovered, so it
+      // lands where it means something. The MFA nouns are required beside it: a
+      // deactivated password-age policy is not this.
       // One branch, not two: `(delete|remove|reset)[a-z]{0,3}` already covers
       // "Admin deleted security info", "User deleted security info" and
       // "Admin reset security info", so an explicit actor-prefixed branch beside
       // it was 68 characters of the 500-char shape budget buying nothing — and
       // the pattern was over the cap because of it.
-      { field: "message", operator: "regex", value: "(?i)((\\bDisable|\\bRemove|\\bDelete)\\s+Strong\\s?Authentication|(delete|remove|reset)[a-z]{0,3}\\s+security\\s?info|StrongAuthenticationRequirement[^\\n]{0,60}(\\bDisabled|\\[\\]|\\bnull)|user\\.mfa\\.factor\\.(\\bdeactivate|reset_all)|(\\bdisable|\\bremove|\\brevoke)[^\\n]{0,20}(\\bMFA|two.factor|\\b2FA|multi.factor)[^\\n]{0,30}(\\bfor|\\buser|\\baccount|\\brequire)|perUserMfaState[^\\n]{0,20}disabled|MFA[^\\n]{0,20}(requirement|enforcement)[^\\n]{0,20}(\\bremoved|\\bdisabled|turned off))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bDisable|\\bRemove|\\bDelete)\\s+Strong\\s?Authentication|(delete|remove|reset)[a-z]{0,3}\\s+security\\s?info|StrongAuthenticationRequirement[^\\n]{0,60}(Disabled|\\[\\]|null)|user\\.mfa\\.factor\\.(deactivate|reset_all)|(\\bdisable|\\bremove|\\brevoke)[^\\n]{0,20}(\\bMFA|two.factor|\\b2FA|multi.factor)[^\\n]{0,30}(\\bfor|\\buser|\\baccount|requir)|perUserMfaState[^\\n]{0,20}disabled|policy\\.lifecycle\\.deactivate[^\\n]{0,60}(\\bMFA\\b|\\b2FA\\b)|MFA[^\\n]{0,20}(requir|enforc)\\w{0,6}[^\\n]{0,20}(remov|disabl|turned off))" },
     ],
     ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 10,
