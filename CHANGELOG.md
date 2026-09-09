@@ -3,6 +3,50 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1267.0] - 2026-09-09
+
+### Fixed — parsers: one JSON field that cost a record its vendor
+
+`{"toString": null}` is ordinary, valid JSON. `JSON.parse` hands it back as an own
+data property that shadows `Object.prototype.toString`, so any coercion of that
+object throws — and parsers coerce constantly (`String(obj.timestamp)`, template
+literals, `.toLowerCase()`). 724 of the 848 object-taking parsers throw on it.
+
+Nothing crashes; what is lost is the record's **identity**. Everything after the
+dispatcher's `JSON.parse` runs inside one `try`, so the throw aborts the whole
+JSON chain and the record lands in generic `json`, which does not populate the
+columns detection rules read.
+
+Poisoning one field of each JSON corpus record in turn, **2698 probes** ended with
+the record no longer routing to its own parser *because the parser threw*, against
+436 where the guard simply declined. The throw does not need the poisoned key to
+be the parser's identity: a Suricata alert lost `suricata` on its `dest_port`,
+CloudTrail lost `cloudtrail` on `eventTime`, Okta lost `okta` on `published`. So
+anyone able to influence one field of a logged JSON payload — a webhook body, an
+API record, a SaaS audit entry with a user-named custom field — could make their
+own event arrive with no vendor.
+
+The fix restores coercion at the dispatcher's parse using `Symbol.toPrimitive`,
+which outranks `toString`/`valueOf`, cannot be expressed in JSON so it can never
+collide with a logged key, and is non-enumerable — the logged values stay
+readable, `Object.keys` is unchanged, and the object still round-trips through
+`JSON.stringify`. Only records carrying one of those keys pay anything.
+
+After: throw-caused identity loss **2698 → 94**, with legitimate guard declines
+unchanged (436 → 435). A full routing dump over all 3198 clean corpus records
+shows **zero** rows changed — the fix is inert on well-formed input.
+
+The same restoration was applied to the shared JSON memo and then **removed**: 1121
+line-taking parsers use it and not one throws on such a record, so reverting it
+left the gate green. Code that cannot be shown to matter was not shipped; the memo
+carries a note explaining why.
+
+Clean negatives recorded so they are not re-run blind: no shared `/g` regex
+carries `lastIndex` between calls (an initial sweep reported 15, every one a
+same-named but anchored regex in another file), and no parser throws on degenerate
+line input — empty, truncated JSON, 70k characters, a lone surrogate, format
+specifiers.
+
 ## [2.1266.0] - 2026-09-09
 
 ### A generic event id, two ubiquitous words, and a rule waiting for a word nothing writes
