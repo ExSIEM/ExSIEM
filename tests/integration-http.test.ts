@@ -348,11 +348,15 @@ async function main() {
     const otlpBody = { resourceLogs: [{ resource: { attributes: [{ key: "service.name", value: { stringValue: "svc" } }] }, scopeLogs: [{ logRecords: [{ severityText: "INFO", body: { stringValue: "hi" } }] }] }] };
     const otlpNoAuth = await fetch(`${BASE}/v1/logs`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(otlpBody) });
     check(otlpNoAuth.status === 401, "OTLP: POST /v1/logs without a key → 401 (endpoint registered + auth-gated)", `got ${otlpNoAuth.status}`);
+    // Auth now runs from the HEADERS, before the body is buffered or decoded
+    // (an anonymous client could otherwise make the server buffer and decode
+    // 16 MB per request). So an INVALID key on a malformed body is a 401 — the
+    // decoder is never reached — and that ordering is the property to hold.
     const otlpProto = await fetch(`${BASE}/v1/logs`, { method: "POST", headers: { "content-type": "application/x-protobuf", "x-api-key": "anything" }, body: "binary" });
     const otlpProtoJson: any = await otlpProto.json().catch(() => null);
     check(
-      otlpProto.status === 400 && /protobuf/i.test(otlpProtoJson?.message ?? ""),
-      "OTLP: malformed protobuf → 400 with a clear decode error",
+      otlpProto.status === 401,
+      "OTLP: a malformed protobuf under an INVALID key is refused at 401 — auth precedes the decode",
       `got ${otlpProto.status} ${JSON.stringify(otlpProtoJson)}`,
     );
 

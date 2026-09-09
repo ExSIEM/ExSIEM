@@ -73,6 +73,17 @@ const CRITICAL_INDEXES = [
   // 1. Composite for tenant-scoped queries  2. Partial for global enabled-only scan (realtime pipeline)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_tenant_enabled ON correlation_rules (tenant_id, is_enabled) WHERE is_enabled = true`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_enabled_only ON correlation_rules (id) WHERE is_enabled = true`,
+  // The Sigma importer's duplicate check filters on a JSONB expression
+  // (rule_logic->>'sigmaId'), which no plain column index can serve, so every
+  // import batch fell back to a parallel sequential scan of the whole table.
+  // Measured on a seeded install (97k rules): 84 MB of buffers and ~28 ms per
+  // call, and the content hub polls hourly — 7,743 such scans read 432 M rows
+  // during one seeding run. An expression index turns it into a lookup.
+  // NOT partial: a `WHERE rule_logic ? 'sigmaId'` predicate cannot be proven to
+  // follow from the query's `rule_logic->>'sigmaId' = ANY(...)`, so the planner
+  // ignored the index and kept the sequential scan. Measured after: 9 buffers
+  // and 0.085 ms in place of 10,760 buffers and 28 ms.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_sigma_id ON correlation_rules (tenant_id, (rule_logic->>'sigmaId'))`,
 
   // Attack chains / paths (causalityEngine queries by tenant)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_chains_tenant ON attack_chains (tenant_id, last_activity_at DESC)`,

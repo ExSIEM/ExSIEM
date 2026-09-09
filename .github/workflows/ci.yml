@@ -354,6 +354,10 @@ jobs:
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/containment-lease-expiry.test.ts
+      - name: The Sigma duplicate check must not sequentially scan every rule
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/sigma-dedup-index.test.ts
       # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
       # This is the database-free half (seal/open helpers, marker leakage, tamper,
       # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again

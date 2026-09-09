@@ -288,4 +288,15 @@ Test-integrity work, since a gate that fails for the wrong reason protects nothi
 
 New gates, both red-proofed and in CI: `tests/agent-rate-limit-per-credential.test.ts` (12 checks) and `tests/containment-lease-expiry.test.ts` (14 checks, exercises the sweep against live Postgres).
 
+| R8-08 | Med | Performance | **The Sigma importer's duplicate check sequentially scanned every correlation rule.** It filters on a JSONB expression (`rule_logic->>'sigmaId'`), which no plain column index can serve, so each import batch fell back to a parallel sequential scan of the whole table. Found from `pg_stat_user_tables` on the live database: `correlation_rules` had taken 7,743 sequential scans reading **432 million tuples**, dwarfing every other table. The detection-content hub polls hourly, so it recurs for the life of the install. An expression index on `(tenant_id, (rule_logic->>'sigmaId'))` fixes it. It is deliberately **not** partial: a `WHERE rule_logic ? 'sigmaId'` predicate cannot be proven to follow from the query's `= ANY(...)`, and with it the planner ignored the index and kept the scan — verified both ways. |
+
+Measured on the same seeded database (97,608 rules):
+
+| Sigma duplicate check | Buffers read | Time |
+|---|---|---|
+| Sequential scan | 10,760 (~84 MB) | 28 ms |
+| Expression index | 9 | 0.085 ms |
+
+Full suite against the live database at two-way parallelism: **789 passed, 6 failed, 2 skipped**. Four of the six fail identically on the pre-round-five commit; the other two pass alone and fail only under parallelism (`otlp-agent-parity` binds a fixed port, `integration-http` was asserting the pre-fix OTLP ordering and is updated — auth now precedes the protobuf decode, so an invalid key on a malformed body is a 401 rather than a 400).
+
 Still deferred, with the reasoning: the **26 `NO ACTION` foreign keys to `tenants`** are unchanged. Deleting a tenant is impossible at the database level once any of them has a row, but there is no tenant-delete route in the product, so the only thing it breaks today is test-harness cleanup; converting 26 constraints needs a per-table decision between cascade and set-null that is worth doing deliberately rather than mechanically. **`purple-team-coverage`** reports zero firing rules for its ransomware scenario while 2,376 ransomware rules are seeded, so it is a defect in the coverage simulation rather than a content gap. The suite is **not parallel-safe against a shared database** — four tests pass alone and fail under parallelism — which is why the run above uses two workers. ClickHouse still could not be started: the Docker registry's blob host is refused by the environment's proxy and the ClickHouse package hosts are unreachable, so the ClickHouse-dependent paths remain unexercised.
