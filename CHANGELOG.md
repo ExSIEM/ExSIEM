@@ -3,6 +3,52 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1268.0] - 2026-09-09
+
+### The login method, a field order, and a title that named the wrong runtime
+
+**A hardened host does not use a password, and that is all this rule read.**
+Every branch of `Root Login Detected` — critical, and about exactly one thing —
+required the literal word `password`. sshd's format is
+`Accepted <method> for <user>`, and a host running `PermitRootLogin
+prohibit-password` with password auth disabled emits
+`Accepted publickey for root from 45.9.148.99 port 51022 ssh2`. That matched
+nothing. The one configuration the rule detected is the one most estates have
+already turned off. The method is now read as a token rather than enumerated, so
+publickey, keyboard-interactive/pam, gssapi-with-mic and hostbased all land the
+same way, and a trailing word boundary keeps `root` from matching `rootadm`.
+
+**A Kubernetes audit record puts the identity last.** The event serialises
+verb → objectRef → user, so a real line reads
+`{"verb":"create","objectRef":{"resource":"pods","namespace":"kube-system"},
+"user":{"username":"system:anonymous"}}`. Both `system:anonymous` branches of
+`Kubernetes API Server Anonymous Access` required the identity to come FIRST, so
+an unauthenticated pod creation in kube-system matched nothing — in a critical
+rule, for the most serious thing that endpoint can report. The reverse direction
+was added rather than the gaps widened, because widening alone would let the two
+halves come from different records in a batched line. This is the same ordering
+assumption the supply-chain rule already records: a serialiser's field order is
+not a fact about the attack. The `/healthz` exclusion is preserved — an
+unauthenticated health probe is what that endpoint is for.
+
+**A title that named the wrong runtime.** `Kubernetes Privileged Container
+Deployment` deliberately absorbed the Docker forms when it took over three
+retired rules — `docker run --privileged` is one of its branches — so
+`dockerd: container create image=alpine:latest privileged=true` fires it on a
+host that may have no Kubernetes at all, and the analyst was told a Kubernetes
+container had been deployed. Only the alert title changed: the rule NAME is a
+stable identifier that three retirement mappings and a gate point at, and
+renaming it would buy an analyst nothing they can see. No playbook binds the
+title — checked before changing it.
+
+Verification ledger: PROVEN **708** and UNTESTED **616** both held while two
+rules changed shape. Detection efficacy **1,237/1,237**. False-positive rate
+**0.00%**. Alert multiplicity **1.40** across **1,128** detected scenarios. Gate
+874 pins all three fixes, including the 500-character cap on each pattern it
+reads. Reintroducing the root-login defect one branch at a time did NOT turn the
+gate red — the rule had two branches carrying the fix — so the mutation was
+redone by restoring the original pattern verbatim, which did.
+
 ## [2.1267.0] - 2026-09-09
 
 ### Fixed — parsers: one JSON field that cost a record its vendor
