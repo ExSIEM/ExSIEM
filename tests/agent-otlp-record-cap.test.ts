@@ -13,6 +13,7 @@
  * Usage: npx tsx tests/agent-otlp-record-cap.test.ts
  */
 import { createRequire } from "module";
+import { freePort } from "./_free-port";
 import http from "http";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
@@ -58,7 +59,7 @@ function payloadWithRecords(n: number): string {
 
 async function main() {
   const enqueued: any[] = [];
-  const port = 44399;
+  const port = await freePort(); // never hard-coded: two copies of the suite must not collide
   const recv = agent.createOtlpReceiver({
     enqueue: (e: any) => enqueued.push(e),
     feedDetectionLog: () => {},

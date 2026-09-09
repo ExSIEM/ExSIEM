@@ -5,10 +5,14 @@ import express from "express";
 import { getSessionStore, getSession } from "../server/auth";
 import http from "http";
 
+// Assigned once the server is listening. An ephemeral port (listen(0)) rather
+// than a hard-coded one, so two copies of the suite cannot collide.
+let PORT = 0;
+
 async function req(method: string, path: string, cookie?: string, body?: any): Promise<{ code: number; setCookie?: string; body: string }> {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : undefined;
-    const r = http.request({ host: "127.0.0.1", port: 5091, method, path, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...(data ? { "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
+    const r = http.request({ host: "127.0.0.1", port: PORT, method, path, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...(data ? { "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
       let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve({ code: res.statusCode || 0, setCookie: (res.headers["set-cookie"] || [])[0], body: b }));
     });
     r.on("error", reject); if (data) r.write(data); r.end();
@@ -23,7 +27,9 @@ async function main() {
   app.use(getSession());
   app.post("/login", (rq: any, rs) => rq.session.regenerate(() => { rq.session.uid = "u1"; rq.session.save(() => rs.json({ ok: true })); }));
   app.get("/me", (rq: any, rs) => (rq.session.uid ? rs.json({ uid: rq.session.uid }) : rs.status(401).json({ e: "no" })));
-  const srv = http.createServer(app).listen(5091);
+  const srv = http.createServer(app).listen(0, "127.0.0.1");
+  await new Promise<void>((r) => srv.once("listening", () => r()));
+  PORT = (srv.address() as any).port;
   await new Promise((r) => setTimeout(r, 300));
 
   let pass = 0, fail = 0;

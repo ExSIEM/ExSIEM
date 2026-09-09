@@ -2447,6 +2447,15 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
     if (!_got.rows[0]?.ok) {
       // Another worker/node is already seeding. Seeding is idempotent, so SKIP
       // rather than block — the blocking form could wait on a leaked lock forever.
+      //
+      // Say so. The skip returns the same {seeded: 0} an already-current
+      // install returns, so the two were indistinguishable — and if the lock is
+      // ever held by a connection that outlives its owner (a hung worker, a
+      // pooler that keeps the session), seeding stops for good and the only
+      // symptom is a tenant that detects NOTHING. One line makes that greppable
+      // instead of silent; it is info, not warn, because on a healthy
+      // multi-node install exactly one node wins the lock every cycle.
+      rulesLog.info("[Seed] Another node holds the correlation rules seed lock — skipping this pass");
       _lockClient.release();
       return { seeded: 0, skipped: 0 };
     }

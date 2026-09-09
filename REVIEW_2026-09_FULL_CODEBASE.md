@@ -300,3 +300,37 @@ Measured on the same seeded database (97,608 rules):
 Full suite against the live database at two-way parallelism: **789 passed, 6 failed, 2 skipped**. Four of the six fail identically on the pre-round-five commit; the other two pass alone and fail only under parallelism (`otlp-agent-parity` binds a fixed port, `integration-http` was asserting the pre-fix OTLP ordering and is updated — auth now precedes the protobuf decode, so an invalid key on a malformed body is a 401 rather than a 400).
 
 Still deferred, with the reasoning: the **26 `NO ACTION` foreign keys to `tenants`** are unchanged. Deleting a tenant is impossible at the database level once any of them has a row, but there is no tenant-delete route in the product, so the only thing it breaks today is test-harness cleanup; converting 26 constraints needs a per-table decision between cascade and set-null that is worth doing deliberately rather than mechanically. **`purple-team-coverage`** reports zero firing rules for its ransomware scenario while 2,376 ransomware rules are seeded, so it is a defect in the coverage simulation rather than a content gap. The suite is **not parallel-safe against a shared database** — four tests pass alone and fail under parallelism — which is why the run above uses two workers. ClickHouse still could not be started: the Docker registry's blob host is refused by the environment's proxy and the ClickHouse package hosts are unreachable, so the ClickHouse-dependent paths remain unexercised.
+
+
+## Round nine — the four "pre-existing" failures, and the tenant that could not be deleted
+
+Round eight left four failures marked pre-existing because they also failed before round five. Running each one down showed that three were real and one was my own doing.
+
+| ID | Sev | Area | Change |
+|----|-----|------|--------|
+| R9-01 | Med | Schema | **A tenant could not be deleted once it owned anything.** 26 foreign keys to `tenants(id)` were created with the default `NO ACTION`, so `DELETE FROM tenants` raised a foreign-key violation as soon as the tenant had one agent, user, report, metric or playbook. Every other tenant-owned table in the schema already cascaded — these were simply missed, and nothing caught it because the check needs a live database. 24 are declared in `shared/schema.ts`, two are boot-created in `caseRoutes.ts`, and `migrations/0024_tenant_fk_cascade.sql` converts existing installs by finding constraints that are still `NO ACTION` rather than hard-coding a list. Verified end to end: a tenant owning metrics and users now deletes, and its rows go with it. This is what blocked `b84-audit-findings`. |
+| R9-02 | Med | Test integrity | `mfa-backup-code-atomic` skipped its concurrency proof silently when no database was present, so a green exit meant either "verified" or "never ran". It routes through `requireLiveDb` now, which exits non-zero in CI and prints NOT VERIFIED locally. `db-gates-fail-closed` exists to catch exactly this and was the only thing reporting it. |
+| R9-03 | Low | Audit seal | `audit-seal-late-arrival` expected a rebuilt chain to seal 7 rows; it seals 8. The extra row is the critical `audit_chain_truncated` event that round three added so a truncation leaves a durable trace rather than a log line — and it is written before the replacement checkpoint closes, so the new chain seals its own account of why it restarted. Sealing 7 would mean that record had been left outside the chain. The test now asserts the record is *inside* it. |
+| R9-04 | Low | Seeders | The out-of-box seeders take a session-level advisory lock and skip when another holder has it, returning the same `{seeded: 0}` an already-current install returns. The two were indistinguishable, and if the lock is ever held by a connection that outlives its owner, seeding stops for good with a tenant that detects nothing as the only symptom. The skip is now logged. |
+
+`seed-content-idempotence` was **not** a product defect. It failed because one of my own background runs was killed mid-seed and its connection kept the seed advisory lock; with the lock free it passes 14 of 14. Recorded here rather than quietly dropped, because the earlier round listed it as a pre-existing failure and that was wrong.
+
+New gate `tests/tenant-delete-cascades.test.ts` (8 checks), red-proofed on both halves — reverting one schema reference fails the source check, and putting one constraint back to `NO ACTION` fails the live check.
+
+
+## Round ten — a disproved hypothesis, and a suite that can run beside itself
+
+| ID | Sev | Area | Change |
+|----|-----|------|--------|
+| R10-01 | Med | Test infrastructure | Three tests bound hard-coded ports (44318, 44399, 5091). That is what produced two of round eight's "failures": `otlp-agent-parity` died with ECONNREFUSED because another copy held 44318, and a leftover server on 5099 failed `v79-task-acl-and-import-parity`. Both looked like product bugs and were not — which makes every parallel result suspect. They now take an ephemeral port from the kernel (`tests/_free-port.ts`, or `listen(0)`). Proven by running two copies of the previously-colliding test concurrently: both pass. Gate `tests/tests-bind-ephemeral-ports.test.ts` keeps the number from being hard-coded again. |
+
+**A hypothesis that measurement disproved, recorded so the next round does not repeat it.** Round nine made 26 tenant foreign keys cascade. 35 cascading child tables have no index on `tenant_id`, and the obvious conclusion is that a tenant delete now sequentially scans all 35. Measured on 50,000 child rows in `ai_query_cache`:
+
+| Cascade delete of one tenant | Foreign-key trigger | Total |
+|---|---|---|
+| No index on `tenant_id` | 22.6 ms | 42.6 ms |
+| Index on `tenant_id` | 25.0 ms | 45.0 ms |
+
+The index makes it **no faster**, and slightly slower. A `NO ACTION` constraint only has to prove *no* child exists, which an index answers instantly — that is why `correlation_rules.created_by` was a 44x win. A `CASCADE` has to delete every child row regardless, so locating them is not the bottleneck and the index only adds maintenance to those deletes. No indexes were added.
+
+**Also measured and left alone:** the session-revocation query (`sess->>'nativeUserId'`) is a sequential scan, but `sessions` holds one row per live login. At the 25 rows present it costs 2 buffers, and even a few thousand sessions is under a millisecond. Indexing three OR'd JSONB expressions would cost more than it saves.
