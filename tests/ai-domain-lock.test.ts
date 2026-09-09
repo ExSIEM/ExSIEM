@@ -12,13 +12,15 @@ import { randomUUID } from "crypto";
 import { aiModelProvider, SECURITY_DOMAIN_DIRECTIVE } from "../server/aiModelProvider";
 
 const T = "eeee9999-8888-7777-6666-555544443333";
-const AI_PORT = 5095;
+// Assigned by startMock from the port the kernel actually handed out — a
+// hard-coded number cannot run beside another copy of this test.
+let AI_PORT = 0;
 let pass = 0, fail = 0; const fails: string[] = [];
 function check(c: boolean, name: string, d = "") { if (c) pass++; else { fail++; fails.push(`${name}${d ? " — " + d : ""}`); } }
 
 // Mock OpenAI-compatible model that records the system content it received.
 let lastSystem = "";
-function startMock(): http.Server {
+async function startMock(): Promise<http.Server> {
   const srv = http.createServer((req, res) => {
     let b = ""; req.on("data", c => (b += c)); req.on("end", () => {
       try { lastSystem = (JSON.parse(b).messages ?? []).filter((m: any) => m.role === "system").map((m: any) => m.content).join("\n"); } catch { lastSystem = ""; }
@@ -26,7 +28,8 @@ function startMock(): http.Server {
       res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }));
     });
   });
-  srv.listen(AI_PORT, "127.0.0.1");
+  await new Promise<void>((res) => srv.listen(0, "127.0.0.1", () => res()));
+  AI_PORT = (srv.address() as any).port;
   return srv;
 }
 
@@ -34,7 +37,7 @@ async function main() {
   if (!process.env.DATABASE_URL) { console.error("DATABASE_URL required"); process.exit(2); }
   process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS = "true";
   delete process.env.ANTHROPIC_API_KEY; delete process.env.OPENAI_API_KEY;
-  const mock = startMock();
+  const mock = await startMock();
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, 'domain-lock', 'd@test') ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`DELETE FROM ai_models WHERE tenant_id = ${T}`).catch(() => {});
   await db.execute(sql`INSERT INTO ai_models (id, name, display_name, model_type, endpoint, is_enabled, priority, tenant_id)

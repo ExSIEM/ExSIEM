@@ -27,6 +27,7 @@
 //
 //Stump Industries, LLC
 import { execFile, execFileSync } from "node:child_process";
+import { freePort } from "./_free-port";
 import dgram from "node:dgram";
 import fs from "node:fs";
 import net from "node:net";
@@ -173,7 +174,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ── 5. UDP: exact delivery and honest rate ───────────────────────────────────
 async function udpDelivery() {
-  const PORT = 15731;
+  const PORT = await freePort();
   const sock = dgram.createSocket("udp4");
   let received = 0;
   const first = { t: 0 };
@@ -208,7 +209,7 @@ async function udpDelivery() {
 
 // ── 6. TCP: framing and delivery ─────────────────────────────────────────────
 async function tcpDelivery() {
-  const PORT = 15732;
+  const PORT = await freePort();
   let received = 0;
   let buf = "";
   const server = net.createServer((s) => {
@@ -236,7 +237,7 @@ async function tcpDelivery() {
 
 // ── 7. Service behaviour: duration, signals, systemd ─────────────────────────
 async function serviceBehaviour() {
-  const PORT = 15733;
+  const PORT = await freePort();
   const sock = dgram.createSocket("udp4");
   await new Promise<void>((res) => sock.bind(PORT, "127.0.0.1", res));
 
@@ -371,7 +372,7 @@ async function serviceBehaviour() {
 // ── 11. Transport variants: octet framing, fan-out, connections ──────────────
 async function transportVariants() {
   // RFC 6587 octet-counted TCP framing.
-  const PORT = 15741;
+  const PORT = await freePort();
   const frames: string[] = [];
   let acc = "";
   const server = net.createServer((s) => {
@@ -411,7 +412,7 @@ async function transportVariants() {
   check("11d --balance rr splits evenly", Math.abs(n1 - n2) <= 2, `${n1} vs ${n2}`);
 
   // --connections opens that many TCP sockets per worker.
-  const PORT3 = 15744;
+  const PORT3 = await freePort();
   let opened = 0;
   const srv3 = net.createServer((s) => { opened++; s.resume(); });
   await new Promise<void>((res) => srv3.listen(PORT3, "127.0.0.1", res));
@@ -422,7 +423,7 @@ async function transportVariants() {
   check("11e --connections opens the requested number of TCP sockets", opened === 3, `${opened} connections`);
 
   // --mtu clips oversized datagrams, and says so.
-  const PORT4 = 15745;
+  const PORT4 = await freePort();
   let maxLen = 0, count = 0;
   const s4 = dgram.createSocket("udp4");
   s4.on("message", (m) => { count++; maxLen = Math.max(maxLen, m.length); });
@@ -437,7 +438,7 @@ async function transportVariants() {
   // The pre-rendered pool is a SEND-path optimisation — --sample never touches
   // it — so it can only be observed on the wire. A tiny pool must visibly
   // recycle payloads; --no-pool must not.
-  const PORT6 = 15747;
+  const PORT6 = await freePort();
   const seen = new Set<string>();
   const s6 = dgram.createSocket("udp4");
   s6.on("message", (m) => seen.add(m.toString("binary")));
@@ -459,7 +460,7 @@ async function transportVariants() {
   check("11k --no-pool renders every event fresh", unpooled > 350, `${unpooled} distinct payloads of 400`);
 
   // --dry-run must not touch the network.
-  const PORT5 = 15746;
+  const PORT5 = await freePort();
   let leaked = 0;
   const s5 = dgram.createSocket("udp4");
   s5.on("message", () => leaked++);
@@ -474,7 +475,7 @@ async function transportVariants() {
 
 // ── 12. Rate profiles ────────────────────────────────────────────────────────
 async function rateProfiles() {
-  const PORT = 15751;
+  const PORT = await freePort();
   const sock = dgram.createSocket("udp4");
   sock.on("message", () => {});
   await new Promise<void>((res) => sock.bind(PORT, "127.0.0.1", res));
@@ -533,7 +534,7 @@ async function rateProfiles() {
 
 // ── 13. Output and service plumbing ──────────────────────────────────────────
 async function outputPlumbing() {
-  const PORT = 15761;
+  const PORT = await freePort();
   const sock = dgram.createSocket("udp4");
   sock.on("message", () => {});
   await new Promise<void>((res) => sock.bind(PORT, "127.0.0.1", res));

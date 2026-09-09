@@ -15,14 +15,16 @@ import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBlad
 
 const T1 = "aa11bb22-cc33-dd44-ee55-ff6600112233";
 const T_NOMODEL = "00000000-aaaa-bbbb-cccc-000000000000";
-const AI_PORT = 5096;
+// Assigned by startMock from the port the kernel actually handed out — a
+// hard-coded number cannot run beside another copy of this test.
+let AI_PORT = 0;
 let pass = 0, fail = 0; const fails: string[] = [];
 function check(c: boolean, name: string, d = "") { if (c) pass++; else { fail++; fails.push(`${name}${d ? " — " + d : ""}`); } }
 
 // Mock model: returns triage JSON; if the prompt carries learned feedback that
 // marked this type a false positive, it scores low threat (proving learning).
 let lastSystemPrompt = "";
-function startMock(): http.Server {
+async function startMock(): Promise<http.Server> {
   const srv = http.createServer((req, res) => {
     let b = ""; req.on("data", c => (b += c)); req.on("end", () => {
       let content = "{}";
@@ -47,7 +49,8 @@ function startMock(): http.Server {
       res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: {} }));
     });
   });
-  srv.listen(AI_PORT, "127.0.0.1");
+  await new Promise<void>((res) => srv.listen(0, "127.0.0.1", () => res()));
+  AI_PORT = (srv.address() as any).port;
   return srv;
 }
 
@@ -71,7 +74,7 @@ async function main() {
   if (!process.env.DATABASE_URL) { console.error("DATABASE_URL required"); process.exit(2); }
   process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS = "true";
   delete process.env.ANTHROPIC_API_KEY; delete process.env.OPENAI_API_KEY;
-  const mock = startMock();
+  const mock = await startMock();
   await ensureBladeAITable();
   await seed();
 

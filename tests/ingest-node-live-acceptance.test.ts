@@ -61,12 +61,16 @@ import { fileURLToPath } from "url";
 import crypto from "crypto";
 import pg from "pg";
 import { purgeTenant, tenantResidue } from "./_tenant-cleanup";
+import { freePort } from "./_free-port";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@127.0.0.1:5432/exsiem";
-const MANAGER_PORT = 5171;
-const INGEST_PORT = 5172;
+// Two nodes are spawned as child processes and told which port to bind. The
+// kernel picks both — a hard-coded pair cannot run beside another copy of
+// this test, and the failure reads as a boot failure rather than a clash.
+const MANAGER_PORT = await freePort();
+const INGEST_PORT = await freePort();
 // Worker count is scaled to the HOST, not hard-coded.
 //
 // The defect under test is per-worker identity: one worker wins the single-use

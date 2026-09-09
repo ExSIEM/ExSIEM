@@ -23,7 +23,6 @@
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-novalue-at-least-16";
 process.env.ENABLE_OTLP_GRPC = "true";
-process.env.OTLP_GRPC_PORT = "44319";
 process.env.OTLP_GRPC_BIND = "127.0.0.1";
 process.env.OTLP_GRPC_MAX_BODY_MB = "1"; // 1 MB cap keeps the test light + fast
 
@@ -33,6 +32,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { startOtlpGrpcServer, stopOtlpGrpcServer } from "../server/otlpGrpc";
+import { freePort } from "./_free-port";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
@@ -40,7 +40,11 @@ const ROOT = join(__dirname, "..");
 let pass = 0, fail = 0; const fails: string[] = [];
 const check = (c: boolean, name: string, d = "") => { if (c) { pass++; console.log("  ✓", name); } else { fail++; fails.push(`${name}${d ? " — " + d : ""}`); console.log("  ✗ FAIL:", name, d); } };
 
-const PORT = 44319;
+// The kernel picks the port; start() reads OTLP_GRPC_PORT when it is called,
+// so this is set before that call rather than at import time. A hard-coded
+// number cannot run beside another copy of this test.
+const PORT = await freePort();
+process.env.OTLP_GRPC_PORT = String(PORT);
 const METHOD = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
 
 // gRPC length-prefixed frame with an explicit compression flag.

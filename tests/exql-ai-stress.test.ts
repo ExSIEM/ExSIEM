@@ -20,13 +20,15 @@ import {
 const T1 = "11111111-1111-1111-1111-111111111111";
 const T2 = "22222222-2222-2222-2222-222222222222";
 const T_NOMODEL = "33333333-3333-3333-3333-333333333333";
-const AI_PORT = 5098;
+// Assigned by startMock from the port the kernel actually handed out — a
+// hard-coded number cannot run beside another copy of this test.
+let AI_PORT = 0;
 let pass = 0, fail = 0; const fails: string[] = [];
 function check(c: boolean, name: string, d = "") { if (c) { pass++; } else { fail++; fails.push(`${name}${d ? " — " + d : ""}`); } }
 
 // Controllable mock model: tests set `responder(messages) => content`.
 let responder: (msgs: any[]) => string = () => "logs last 24h | head 10";
-function startMock(): http.Server {
+async function startMock(): Promise<http.Server> {
   const srv = http.createServer((req, res) => {
     let b = ""; req.on("data", c => (b += c)); req.on("end", () => {
       let content = "logs last 24h | head 10";
@@ -35,7 +37,8 @@ function startMock(): http.Server {
       res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: {} }));
     });
   });
-  srv.listen(AI_PORT, "127.0.0.1");
+  await new Promise<void>((res) => srv.listen(0, "127.0.0.1", () => res()));
+  AI_PORT = (srv.address() as any).port;
   return srv;
 }
 
@@ -88,7 +91,7 @@ async function main() {
   process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS = "true";
   // Ensure no ambient cloud keys make the "no model" path call a real API.
   delete process.env.ANTHROPIC_API_KEY; delete process.env.OPENAI_API_KEY; delete process.env.CLAUDE_MODEL;
-  const mock = startMock();
+  const mock = await startMock();
   // Everything after this point runs inside try/finally: cleanupAll() must
   // execute even when an assertion path or the DB itself throws, so a failed
   // run can never leave mock models/tenants behind for other suites to trip on.

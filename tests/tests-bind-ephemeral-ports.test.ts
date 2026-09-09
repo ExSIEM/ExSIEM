@@ -30,9 +30,22 @@ console.log("\n── no test hard-codes a port it listens on ──");
     for (const m of src.matchAll(/\.listen\(\s*(\d+)/g)) {
       if (m[1] !== "0") offenders.push(`${f}: .listen(${m[1]})`);
     }
-    // `const port = 44318` — the number a receiver is told to bind.
-    for (const m of src.matchAll(/const\s+\w*[Pp]ort\w*\s*=\s*(\d{4,5})\s*;/g)) {
-      offenders.push(`${f}: a literal port ${m[1]}`);
+    // `const PORT = 5181` / `let AI_PORT = 5094` / `const MANAGER_PORT = 5171` —
+    // the number a receiver, or a spawned child server, is told to bind.
+    //
+    // The first version of this check spelled the name `\w*[Pp]ort\w*`, which
+    // matches `port` and `myPort` but NOT `PORT`, `AI_PORT` or `MANAGER_PORT`.
+    // Seventeen hard-coded ports across eleven files sat behind that gap while
+    // the gate reported green — including the 5181 that made
+    // audit-seal-live-wiring look like a boot failure. Match the identifier
+    // case-insensitively and let the declaration keyword vary.
+    for (const m of src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*number\s*)?=\s*(\d{4,5})\s*;/g)) {
+      if (/port/i.test(m[1])) offenders.push(`${f}: ${m[1]} = ${m[2]}`);
+    }
+    // `process.env.OTLP_GRPC_PORT = "44317"` — the same thing by another route:
+    // the number reaches the listener through the environment instead of a call.
+    for (const m of src.matchAll(/process\.env\.(\w*PORT\w*)\s*=\s*["'](\d{4,5})["']/gi)) {
+      offenders.push(`${f}: process.env.${m[1]} = "${m[2]}"`);
     }
   }
   ok(offenders.length === 0,
