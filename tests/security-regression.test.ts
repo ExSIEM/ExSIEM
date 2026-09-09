@@ -3599,6 +3599,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiModelProvider.ts: both Anthropic messages.create branches (invokeOnce + chatWithModel) must pass temperature, or the caller's determinism is dropped and Anthropic defaults to 1.0");
 }
 
+// Words listed by one `case` clause of the Go normalizeLevel switch, found by a
+// word only that clause can contain. Comment lines are dropped before the quotes
+// are read: the comments above these clauses quote severity words too, and
+// counting those made the clause look like it graded "debug" and "info" as
+// errors. Reading the LIST rather than pinning the line is what lets the
+// pass-lists grow — which is the whole point of the checks that use this.
+function goCaseWords(src: string, probe: string): string[] {
+  // Scope to normalizeLevel's own body. parser.go has more than one switch over
+  // level words (inferLevel and priToLevel among them), and searching the whole
+  // file found the FIRST `"panic"`, which belongs to a different one.
+  const fnAt = src.indexOf("func normalizeLevel(");
+  if (fnAt >= 0) {
+    const nextFn = src.indexOf("\nfunc ", fnAt + 1);
+    src = src.slice(fnAt, nextFn < 0 ? undefined : nextFn);
+  }
+  // Drop comment lines BEFORE looking for anything. The comments above these
+  // clauses quote severity words themselves — the first `"panic"` in the body is
+  // in prose explaining why panic is error-tier, not in the clause — so a search
+  // over the raw text lands inside a comment and finds no enclosing `case`.
+  const code = src.split("\n").filter(l => !l.trim().startsWith("//")).join("\n");
+  const i = code.indexOf(`"${probe}"`);
+  if (i < 0) return [];
+  const s0 = code.lastIndexOf("case ", i);
+  const e0 = code.indexOf(":\n", i);
+  if (s0 < 0 || e0 < 0 || e0 < s0) return [];
+  return code.slice(s0, e0).match(/"([^"]+)"/g)?.map(x => x.slice(1, -1)) ?? [];
+}
+
 // ── 245. Go dispatch: web-log before iptables; normalizeLevel covers alert/panic/emergency ─
 {
   const gp = read("go-processor/internal/parser/parser.go");
@@ -3623,8 +3651,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const iWebMatch  = gp.indexOf("reWebLog.MatchString(line)");
   const iWebParse  = gp.indexOf("parseWebLog(line)", iWebMatch);
   const iIPTables  = gp.indexOf("reIPTables.MatchString(line)");
+  // The severity half reads the error case's WORD LIST rather than its exact
+  // spelling — the list is meant to grow, and pinning the line made adding a
+  // vendor's top severity to it break a check about dispatch order.
+  const goErrCase = goCaseWords(gp, "panic");
   ok(iWebMatch >= 0 && iWebParse > iWebMatch && iIPTables > iWebParse &&
-     /case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":/.test(gp),
+     ["error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic"]
+       .every(w => goErrCase.includes(w)),
     "parser.go: reWebLog must be dispatched before reIPTables (bare-word over-match shadows web logs), and normalizeLevel must map alert/panic/emergency → error");
 }
 
@@ -9203,18 +9236,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // `info` in the Node lane (a top-severity collapse, the exact class Node's own
   // comment guards against). The two functions are meant to be in lockstep.
   // Runtime-proven: a "Very-High" CEF line now parses to level=warn (pre-fix info).
+  // These used to pin the two alternations VERBATIM, which made them assert the
+  // spelling of a line rather than the property it carries: adding a word to
+  // either pass-list — the one thing this gate exists to encourage — broke them
+  // while every mapping they care about was still correct. Read membership out
+  // of the band instead, so the check survives the list growing and still fails
+  // the moment a word leaves the band it belongs to.
   const lp = readParserSource();
-  ok(/\/\^\(warn\|warning\|notice\|notification\|high\|very-high\|7\|6\|5\|4\)\$\//.test(lp),
+  const nodeBand = (tier: "error" | "warn") => {
+    // The two anchored alternations in normalizeLevel, identified by a word only
+    // that tier can contain rather than by the whole literal.
+    const re = new RegExp(`/\\^\\(([^)]*\\b${tier === "error" ? "fatal" : "very-high"}\\b[^)]*)\\)\\$/`);
+    return (re.exec(lp)?.[1] ?? "").split("|");
+  };
+  const nodeWarn = nodeBand("warn"), nodeError = nodeBand("error");
+  ok(nodeWarn.includes("very-high") && nodeWarn.includes("notification") && nodeWarn.includes("notice"),
     "logParsers.ts: normalizeLevel warn-tier regex must include very-high (lockstep with Go)");
   const gp2 = read("go-processor/internal/parser/parser.go");
+  // Go's cases may wrap across lines, so read each case's word list rather than
+  // matching one line of it.
+  const goWarn = goCaseWords(gp2, "very-high"), goError = goCaseWords(gp2, "panic");
   // Go warn-case must include very-high AND notification (FortiOS/syslog sev-5) —
   // notification was `warn` in Node but fell through to `info` in the Go firehose, so
   // the same FortiGate line was leveled differently depending on which lane claimed it.
-  ok(/case "warn", "warning", "notice", "notification", "high", "very-high":/.test(gp2),
+  ok(goWarn.includes("very-high") && goWarn.includes("notification") && goWarn.includes("notice"),
     "parser.go: normalizeLevel must map very-high AND notification to warn (lockstep with Node)");
   // panic (Go/kernel/app fatal) must be error in BOTH — Go had it, Node didn't.
-  ok(/case "error",[^:]*"panic":/.test(gp2) && /emerg\|emergency\|alert\|crit\|critical\|error\|err\|fatal\|panic\|/.test(lp),
+  ok(goError.includes("panic") && nodeError.includes("panic") && nodeError.includes("fatal"),
     "normalizeLevel: panic must map to error in both Go and Node");
+  // The lockstep itself, rather than two independent spellings of it: every word
+  // either lane grades above info must be graded the same way by the other. This
+  // is what the three checks above were reaching for, and it is the one that
+  // catches a word added to one lane and forgotten in the other.
+  const alpha = (xs: string[]) => xs.filter(x => /^[a-z][a-z-]*$/.test(x)).sort().join(",");
+  ok(alpha(goWarn) === alpha(nodeWarn) && alpha(goError) === alpha(nodeError),
+    `normalizeLevel: Go and Node must grade the same words alike `
+    + `(warn go=${alpha(goWarn)} node=${alpha(nodeWarn)}; error go=${alpha(goError)} node=${alpha(nodeError)})`);
 }
 
 // ── 596. Anthropic fallback token estimate charges the full message array (Round 354) ──

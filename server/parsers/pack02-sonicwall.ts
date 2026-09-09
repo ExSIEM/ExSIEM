@@ -277,7 +277,22 @@ export function parseSnort(line: string): NormalizedLog | null {
       sid = m[1]; msg = m[2]; src = m[3]; dst = m[4]; proto = m[5];
     } else {
       // Shape C: bare "snort[pid]: [SID] msg {PROTO} src -> dst"
-      m = line.match(/\bsnort(?:[-\w]*)?\[\d+\]:\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/i);
+      //
+      // The tag test used to be `snort…[pid]:` — the program name had to be
+      // literally `snort` AND a PID had to be present. Suricata, which is the
+      // more widely deployed of the two and whose `outputs: - syslog:` emits
+      // this exact fast-alert grammar, tags its lines `suricata`, so not one of
+      // its syslog-shipped alerts matched here. It fell through to syslog3164:
+      // an ET TROJAN alert at `[Priority: 1]` reached storage with no vendor
+      // (22 shipped rules read `source`), no `ids` category, no sid in
+      // `application`, no classification, and none of the src/dst/port/proto
+      // this parser extracts — and with the priority-derived level gone, so the
+      // grading came from whatever PRI the sensor happened to ship with.
+      // Snort 3 under systemd also logs with a plain `snort:` tag and no PID,
+      // which missed for the second reason. The rest of the pattern —
+      // `[gid:sid:rev]` then `{PROTO}` then `src -> dst` — is specific enough
+      // to carry the match on its own.
+      m = line.match(/\b(?:snort|suricata)(?:[-\w]*)?(?:\[\d+\])?:\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/i);
       if (!m) return null;
       sid = m[1]; msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
     }
@@ -3403,7 +3418,20 @@ export function parseESET(obj: any): NormalizedLog | null {
 
 export function parseSymantecEP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/Symantec|sep\b|SEPM|SymantecServer/i.test(line) && !/Risk\s+name|Security Risk Found|Virus Found/i.test(line)) return null;
+  // `sep\b` was case-INSENSITIVE, so it matched `Sep` — the month. Every
+  // RFC-3164 line dated in September satisfied this parser's own guard, which
+  // made it a catch-all for one month a year: called directly it claims an
+  // nginx access line and an sshd logon, both purely on their `Sep  9` header.
+  // Verified as NOT reaching parseLogLine: the dispatch site's pre-filter
+  // (Symantec|SEPM|SymantecServer|Risk name|Virus Found) does not carry the
+  // `sep` alternative, so end-to-end nothing is misrouted today and no corpus
+  // record changes. This closes the trap rather than a live defect — the guard
+  // and the pre-filter disagreeing is what makes it one, and the function is
+  // exported and called directly by the verification tooling.
+  // Uppercase `SEP` is the product abbreviation; requiring the case and
+  // rejecting a following day-of-month keeps "SEP client" and drops "Sep  9".
+  if (!/Symantec|SEPM|SymantecServer/i.test(line) && !/\bSEP\b(?!\s+\d{1,2}\b)/.test(line)
+      && !/Risk\s+name|Security Risk Found|Virus Found/i.test(line)) return null;
   // Symantec DLP is a DIFFERENT product from Symantec Endpoint Protection, and
   // the bare word "Symantec" claimed it — so a DLP incident blocking 4,210
   // credit-card numbers on their way to a personal mailbox was filed as an EDR
