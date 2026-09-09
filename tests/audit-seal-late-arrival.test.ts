@@ -416,11 +416,20 @@ await client.query("DELETE FROM audit_checkpoints");
 const stillMarked = (await client.query(
   "SELECT COUNT(*)::int c FROM security_audit_events WHERE sealed_seq IS NOT NULL")).rows[0].c;
 ok(stillMarked === 7, `the rows still carry marks from the chain that was wiped (${stillMarked})`);
+// 8, not 7: clearing stale marks is itself recorded as a critical
+// `audit_chain_truncated` event (a truncation must leave a durable trace, not
+// just a log line), and that record is written before the new checkpoint closes
+// — so the replacement chain seals the 7 original rows AND its own account of
+// why it had to restart. Sealing 7 here would mean the truncation record had
+// been left outside the chain.
 const cpS2 = await sealAuditLog();
-ok(cpS2?.seq === 1 && cpS2?.rowCount === 7,
-  `the next seal restarts at #1 and re-seals all 7 rows rather than colliding with their stale marks (#${cpS2?.seq}, ${cpS2?.rowCount})`);
+ok(cpS2?.seq === 1 && cpS2?.rowCount === 8,
+  `the next seal restarts at #1 and re-seals all 7 rows plus the truncation record it wrote (#${cpS2?.seq}, ${cpS2?.rowCount})`);
+const truncRecorded = (await client.query(
+  "SELECT COUNT(*)::int c FROM security_audit_events WHERE event_type = 'audit_chain_truncated' AND sealed_seq = 1")).rows[0].c;
+ok(truncRecorded === 1, `the truncation itself is inside the new chain, not outside it (${truncRecorded})`);
 v = await verifyAuditLog();
-ok(v.ok && v.eventsVerified === 7,
+ok(v.ok && v.eventsVerified === 8,
   `and the rebuilt chain verifies clean (${v.eventsVerified} events, ${JSON.stringify(v.failures)})`);
 
 // A mark BELOW the next seq whose checkpoint is missing is NOT quietly cleared:
@@ -435,7 +444,7 @@ ok(!v.ok && v.failures.some((f) => /chain broken|sequence gap/.test(f.reason)),
   `removing a checkpoint is still reported rather than tidied away (${JSON.stringify(v.failures.map((f) => f.reason))})`);
 const orphaned = (await client.query(
   "SELECT COUNT(*)::int c FROM security_audit_events WHERE sealed_seq = 1")).rows[0].c;
-ok(orphaned === 7, `and its rows keep their marks as evidence (${orphaned})`);
+ok(orphaned === 8, `and its rows keep their marks as evidence (${orphaned})`);
 
 await reset();
 await client.end();

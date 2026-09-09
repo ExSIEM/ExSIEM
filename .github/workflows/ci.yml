@@ -358,6 +358,10 @@ jobs:
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/sigma-dedup-index.test.ts
+      - name: A tenant must be deletable once it has data (FK cascade)
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/tenant-delete-cascades.test.ts
       # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
       # This is the database-free half (seal/open helpers, marker leakage, tamper,
       # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again

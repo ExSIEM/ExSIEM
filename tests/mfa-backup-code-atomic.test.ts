@@ -13,6 +13,7 @@
  * Run: DATABASE_URL=… npx tsx tests/mfa-backup-code-atomic.test.ts
  */
 import { randomUUID, createHash } from "node:crypto";
+import { requireLiveDb } from "./_require-live-db";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +30,10 @@ async function main() {
   ok(/await consumeBackupCode\(user\.id, backupCodes\[idx\]\)/.test(src) && !/newCodes\.splice\(idx, 1\);\s*await storage\.updateUser\(user\.id, \{ backupCodes: newCodes \}\)/.test(src), "mfa-login-verify claims through it; the splice-and-write-back is gone");
   ok(/backup_code_replayed/.test(src), "a lost race is audited as a replay, not accepted");
 
-  if (!process.env.DATABASE_URL) { console.log("  ⏭  DATABASE_URL not set — concurrency proof skipped"); return; }
+  // Fail closed in CI: a green exit must not mean "the concurrency proof never
+  // ran". requireLiveDb exits non-zero when CI provided no database, and prints
+  // NOT VERIFIED locally instead of an unqualified pass.
+  if (!requireLiveDb("the backup-code concurrency proof")) return;
   const pg = (await import("pg")).default;
   const probe = new pg.Client({ connectionString: process.env.DATABASE_URL });
   try { await probe.connect(); await probe.query("select 1"); await probe.end(); }

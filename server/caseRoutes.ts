@@ -347,7 +347,7 @@ export function registerCaseRoutes(app: any) {
         CREATE TABLE IF NOT EXISTS case_activities (
           id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
           case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
-          tenant_id VARCHAR REFERENCES tenants(id),
+          tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
           activity_type TEXT NOT NULL,
           content TEXT,
           old_value TEXT,
@@ -360,7 +360,7 @@ export function registerCaseRoutes(app: any) {
         CREATE TABLE IF NOT EXISTS case_evidence (
           id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
           case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
-          tenant_id VARCHAR REFERENCES tenants(id),
+          tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
           evidence_type TEXT NOT NULL DEFAULT 'note',
           title TEXT NOT NULL,
           description TEXT,
