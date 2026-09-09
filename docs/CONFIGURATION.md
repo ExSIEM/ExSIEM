@@ -686,6 +686,29 @@ purpose is moving data off the hot tier.
 
 ---
 
+## Agent Fleet Enrollment
+
+Set on the **endpoint**, not on the server. These are the credential the agent
+presents at startup; exactly one of the two is required.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_API_KEY` | *(unset)* | This agent's **own** unique key. What the per-agent installer bakes in. Mutually exclusive with `EXSIEM_ENROLL_TOKEN`. |
+| `EXSIEM_ENROLL_TOKEN` | *(unset)* | A **shared fleet enrollment token** (`exse_…`), for one artifact deployed to many machines. On first boot the agent calls `POST /api/agents/enroll`, receives its own unique key, writes that key to `agent-config.json` and **deletes the shared token from its config** — so the token is not left sitting on every endpoint it enrolled. Because the key is persisted, a restart never re-enrolls, which is what stops reboots from draining a token's `maxUses` or accumulating duplicate agent rows. Mutually exclusive with `EXSIEM_API_KEY`. |
+
+Tokens are minted server-side (`POST /api/agent-enrollment-tokens`, admin) and
+only their SHA-256 is stored — the plaintext is shown once at creation and cannot
+be read back. Each token is tenant-scoped, expiring (30 days by default, one year
+maximum), optionally capped by `maxUses`, and revocable at any time. The tenant an
+enrolling agent lands in is taken from the token row, never from the agent's
+request.
+
+Give a token a `defaultGroupId` so enrolled agents inherit that group's config
+template. Without it they enroll with every capability off, which is valid but
+means a fleet arrives silent.
+
+---
+
 ## Performance Tuning Summary
 
 For a dedicated 500K+ EPS deployment:

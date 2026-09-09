@@ -6918,6 +6918,63 @@ the tenant's Fleet Health SLA as the boundary (so it never contradicts the Fleet
 Health page), plus search, Online/Offline filters, worst-first sort, per-agent
 CPU/RAM/disk usage, and bulk revoke.
 
+### Deploying to a fleet — one token, one artifact
+
+The three steps above bake **this agent's own key** into **this agent's own
+download**, and re-downloading rotates that key ("latest installer wins"). That
+is right for a handful of endpoints and does not scale: a thousand machines meant
+a thousand visits to the Agents page producing a thousand *different* files, so
+there was nothing a deployment system could ship.
+
+**Enrollment tokens** replace that with one shared credential and one artifact.
+Create a token on the Agents page (or `POST /api/agent-enrollment-tokens`), point
+every endpoint at it, and each machine exchanges the token for **its own unique
+key** on first boot and then deletes the shared token from its config.
+
+```bash
+# Silent install, identical on every machine — GPO / Intune / SCCM
+msiexec /i ExSIEMAgent.msi /qn \
+  EXSIEM_URL=https://siem.example.com \
+  EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
+```
+
+The same token works with the script installers and the `.deb`; download a fleet
+build of any of them from the token, or set `EXSIEM_ENROLL_TOKEN` in the agent's
+environment.
+
+**Give the token a group.** Every agent capability ships **off by default**, so a
+thousand self-enrolled agents would otherwise sit silent until someone configured
+each one — which is the problem you were trying to escape. A token carries a
+`defaultGroupId`; agents that enroll with it join that group and inherit its
+config template immediately, arriving with FIM, process-exec, DNS and the rest
+already on.
+
+**What bounds a shared credential.** It is multi-use by design — a rollout cannot
+work otherwise — so the limits are elsewhere, and all three are enforced in a
+single atomic SQL statement rather than a read-then-write, because an OU powering
+on at 09:00 enrolls concurrently:
+
+| Bound | Behaviour |
+|---|---|
+| Expiry | Required, 30 days by default, one year maximum. A shared credential with no end date is a permanent one. |
+| Max uses | Optional cap. Scope a token to the rollout size and it cannot be replayed if it escapes the deployment package. |
+| Revocation | Immediate, without waiting for expiry. |
+
+Two properties worth knowing before you plan a rollout. The tenant an agent lands
+in comes from the **token row**, never from the enrolling machine's request, so a
+token holder cannot bind itself to another tenant. And enrolling **never adopts an
+existing agent**: each enrollment creates a new row with a collision-safe name, so
+nobody holding the fleet token can claim to be `dc01` and inherit that host's
+identity and telemetry. The cost is that a re-imaged host appears as a new agent
+and the stale row needs pruning — visible and reversible, which an identity
+takeover would not be.
+
+> **The MSI is built in CI, not in this repository** — see
+> `.github/workflows/agent-msi.yml`. It is **not Authenticode-signed**: an
+> unsigned MSI that installs a SYSTEM-level scheduled task will be flagged by
+> SmartScreen and blocked by most application allowlisting, so sign it with your
+> own certificate before a production rollout.
+
 ---
 
 ## AI Security — monitoring the systems that are becoming the attackers

@@ -72,6 +72,44 @@ execution history for a walkthrough, an admin can click **Load Demo Data** in th
 (or `POST /api/demo/seed` with an admin session). It is never seeded automatically, so
 a production tenant shows only real ingested data.
 
+### Rolling agents out to a fleet
+
+Downloading a per-agent installer once per endpoint does not scale past a few
+dozen machines: each download carries a different key and rotates the previous
+one, so there is no single artifact to hand a deployment system.
+
+For anything larger, mint an **enrollment token** and deploy one artifact
+everywhere. Each endpoint exchanges the shared token for its own unique key on
+first boot and drops the token from its config.
+
+```bash
+# 1. Mint a token (admin session). The plaintext is shown ONCE and never stored.
+curl -X POST https://siem.example.com/api/agent-enrollment-tokens \
+  -H 'Content-Type: application/json' -H 'Authorization: Bearer <admin-key>' \
+  -d '{"name":"Corp laptops","expiresInDays":14,"maxUses":2000,
+       "defaultGroupId":"<group-uuid>"}'
+
+# 2. Deploy the same command to every machine (GPO / Intune / SCCM).
+msiexec /i ExSIEMAgent.msi /qn \
+  EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
+
+# 3. Revoke when the rollout is done — do not wait for the expiry.
+curl -X DELETE https://siem.example.com/api/agent-enrollment-tokens/<id> \
+  -H 'Authorization: Bearer <admin-key>'
+```
+
+Set `defaultGroupId` to a group whose config template has the capabilities you
+want. Agent capabilities are all off by default, so without it the fleet enrolls
+successfully and then reports nothing.
+
+Scope `maxUses` to the size of the rollout and `expiresInDays` to its duration.
+Both bound what a token is worth if it leaks out of the deployment package, and
+neither can be widened after the fact — mint a new token instead.
+
+The MSI is produced by `.github/workflows/agent-msi.yml` and is **not signed**.
+Authenticode-sign it with your own certificate before deploying, or SmartScreen
+and application allowlisting will block it.
+
 ## Pre-Deployment Checklist
 
 - [ ] VM with Ubuntu 20.04+ through 24.04.3 LTS (minimum 4GB RAM, 20GB storage) - Fully tested on Ubuntu 24.04.3 LTS

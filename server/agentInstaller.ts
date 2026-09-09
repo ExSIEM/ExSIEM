@@ -77,8 +77,36 @@ export const NODE_DIST_VERSION = "v22.12.0";
 
 export interface InstallerOpts {
   agentName: string;
-  apiKey: string;
+  /**
+   * This agent's own unique key, for a per-endpoint installer. Mutually
+   * exclusive with `enrollToken` — exactly one credential is baked in.
+   */
+  apiKey?: string;
+  /**
+   * A SHARED fleet enrollment token, for an installer that is deployed to MANY
+   * machines (GPO / Intune / SCCM / a config-management push). The agent
+   * exchanges it for its own unique key on first boot and deletes it from its
+   * config, so the artifact is identical for every endpoint and no per-machine
+   * download is needed. Mutually exclusive with `apiKey`.
+   */
+  enrollToken?: string;
   baseUrl: string; // no trailing slash
+}
+
+/**
+ * The one credential an installer carries, resolved once so every per-OS builder
+ * agrees on which of the two it is. Throwing on "neither" and on "both" is
+ * deliberate: an installer with no credential produces an agent that exits on
+ * first boot, and one with both would leave a redundant fleet-wide token sitting
+ * on an endpoint that already has its own key.
+ */
+export function resolveInstallerCredential(opts: InstallerOpts): { kind: "apiKey" | "enrollToken"; value: string } {
+  const hasKey = typeof opts.apiKey === "string" && opts.apiKey.length > 0;
+  const hasTok = typeof opts.enrollToken === "string" && opts.enrollToken.length > 0;
+  if (hasKey && hasTok) throw new Error("Installer cannot carry both an apiKey and an enrollToken");
+  if (hasKey) return { kind: "apiKey", value: opts.apiKey as string };
+  if (hasTok) return { kind: "enrollToken", value: opts.enrollToken as string };
+  throw new Error("Installer requires either an apiKey or an enrollToken");
 }
 
 export interface RuntimeFile {
@@ -129,12 +157,13 @@ function psDq(v: string): string {
 // ── Linux (systemd) ───────────────────────────────────────────────────────────
 function buildLinuxSh(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const body = `#!/usr/bin/env bash
 # ExSIEM endpoint agent installer (Linux / systemd) for "${shDq(opts.agentName)}"
 set -euo pipefail
 
 EXSIEM_URL="${shDq(url)}"
-EXSIEM_API_KEY="${shDq(opts.apiKey)}"
+EXSIEM_CREDENTIAL="${shDq(cred.value)}"
 INSTALL_DIR="/opt/exsiem-agent"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -224,7 +253,7 @@ DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLIC
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
-  "apiKey": "$EXSIEM_API_KEY",
+  "${cred.kind}": "$EXSIEM_CREDENTIAL",
   "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
 }
 EOF
@@ -257,13 +286,14 @@ echo "ExSIEM agent installed and started. Check: systemctl status exsiem-agent"
 // ── macOS (launchd) ───────────────────────────────────────────────────────────
 function buildMacCommand(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const body = `#!/bin/bash
 # ExSIEM endpoint agent installer (macOS / launchd) for "${shDq(opts.agentName)}"
 # Double-click in Finder or run: bash exsiem-agent-install-macos.command
 set -euo pipefail
 
 EXSIEM_URL="${shDq(url)}"
-EXSIEM_API_KEY="${shDq(opts.apiKey)}"
+EXSIEM_CREDENTIAL="${shDq(cred.value)}"
 INSTALL_DIR="/opt/exsiem-agent"
 PLIST="/Library/LaunchDaemons/com.exsiem.agent.plist"
 
@@ -345,7 +375,7 @@ curl -fsSL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" -o "$INSTALL_DIR/${RU
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
-  "apiKey": "$EXSIEM_API_KEY",
+  "${cred.kind}": "$EXSIEM_CREDENTIAL",
   "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
 }
 EOF
@@ -376,6 +406,7 @@ echo "ExSIEM agent installed and started (launchd: com.exsiem.agent)."
 // ── Windows (scheduled task as SYSTEM) ────────────────────────────────────────
 function buildWindowsPs1(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const body = `# ExSIEM endpoint agent installer (Windows) for "${psDq(opts.agentName)}"
 # Run in an elevated PowerShell:  powershell -ExecutionPolicy Bypass -File exsiem-agent-install-windows.ps1
 # Supported: Windows 10 / 11 and Windows Server 2016 / 2019 / 2022 / 2025
@@ -394,7 +425,7 @@ try {
 }
 
 $ExsiemUrl = "${psDq(url)}"
-$ExsiemApiKey = "${psDq(opts.apiKey)}"
+$ExsiemCredential = "${psDq(cred.value)}"
 $InstallDir = "C:\\ExSIEM-Agent"
 
 # Harden the install directory BEFORE anything is written into it.
@@ -528,7 +559,7 @@ foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
 }
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" } catch {}
 
-$config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
+$config = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
 # Inherits the SYSTEM+Administrators-only DACL applied by
 # Initialize-SecureInstallDir above -- the Windows equivalent of the chmod 600
 # the Linux/macOS/.deb paths apply to this same file. It holds the apiKey.
@@ -571,6 +602,7 @@ Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
 // permanent restart loop for an agent that is otherwise fully functional.
 function buildDockerCompose(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const dl = RUNTIME_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
   const body = `# ExSIEM endpoint agent (Docker) for "${safeText(opts.agentName)}"
 # Save as docker-compose.yml and run:  docker compose up -d
@@ -582,7 +614,7 @@ services:
     network_mode: host
     environment:
       EXSIEM_URL: "${url}"
-      EXSIEM_API_KEY: "${opts.apiKey}"
+      ${cred.kind === "apiKey" ? "EXSIEM_API_KEY" : "EXSIEM_ENROLL_TOKEN"}: "${cred.value}"
       TLS_VERIFY: "${url.startsWith("https://") ? "true" : "false"}"
     volumes:
       - /var/log:/var/log:ro
@@ -651,6 +683,7 @@ function arMember(name: string, data: Buffer, mode: string): Buffer {
 }
 
 function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedInstaller {
+  const cred = resolveInstallerCredential(opts);
   const url = sanitizeBaseUrl(opts.baseUrl);
 
   const control =
@@ -674,7 +707,7 @@ function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedIn
   // preserve an operator-edited copy on upgrade instead of overwriting it.
   const configJson = JSON.stringify({
     url,
-    apiKey: opts.apiKey,
+    [cred.kind]: cred.value,
     tlsVerify: url.startsWith("https://"),
   }, null, 2) + "\n";
   const conffiles = "/opt/exsiem-agent/agent-config.json\n";
