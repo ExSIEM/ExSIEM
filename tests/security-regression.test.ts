@@ -17393,7 +17393,21 @@ function goCaseWords(src: string, probe: string): string[] {
   const lp = stripComments(readParserSource());
   ok(/try \{ return _buildGenericJsonResult\(obj, line\); \} catch/.test(lp),
     "logParsers parseJSON: a throwing parser falls back to the generic reader instead of discarding the record");
-  ok(/let obj: any = null;\n  try \{\n    obj = JSON\.parse\(candidate\);/.test(lp),
+  // The property is that `obj` is declared at FUNCTION scope and merely assigned
+  // inside the try, so the catch can still see the parsed record. This used to
+  // pin the assignment's exact spelling, which made wrapping the parse — with
+  // _restorePrimitiveCoercion, say — read as a regression even though `obj` was
+  // still hoisted. Assert the scope, and assert the failure mode directly.
+  // The property is that `obj` is declared at FUNCTION scope and merely assigned
+  // inside the try, so the catch can still see the parsed record. This used to
+  // pin the assignment's exact spelling, which made wrapping the parse — with
+  // _restorePrimitiveCoercion, say — read as a regression even though `obj` was
+  // still hoisted. Allow a wrapper around the parse and keep the scope check,
+  // which is the half that actually goes red: moving the declaration inside the
+  // try fails this line. (A companion "no `const obj` inside a try" check was
+  // tried and dropped — readParserSource concatenates several files, so a
+  // file-wide negative matches unrelated code and cannot be scoped honestly.)
+  ok(/let obj: any = null;\s*\n\s*try \{\s*\n\s*obj = [^\n;]*JSON\.parse\(candidate\)/.test(lp),
     "…with obj hoisted so the catch can still see the parsed record");
 }
 

@@ -48,7 +48,7 @@ import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall"
 import { parseVPCFlowLog, parseIptables, parseAuditd } from "../server/parsers/pack01-cef";
 import { parseMikrotik } from "../server/parsers/pack03-apache-tomcat";
 import { parseCiscoAnyConnectB228Syslog } from "../server/parsers/pack20-batch-228-extended-vpn-remote-access-cisco-a";
-import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel, _iocUrl, _extractIOCsFromMessage, inferLevelFromText } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel, _iocUrl, _extractIOCsFromMessage, inferLevelFromText, _restorePrimitiveCoercion } from "../server/parsers/common";
 import { parseMetasploit } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseNikto } from "../server/parsers/pack03-apache-tomcat";
 import { parseNmapText } from "../server/parsers/pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
@@ -4718,7 +4718,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 462;    // may only grow
+  const FIXED_FLOOR = 463;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -11471,6 +11471,76 @@ const covered = new Set<string>();
     "Sep 12 10:00:00 sep01 SEP client: Risk name: Trojan.Gen.2, Action: Quarantine, Computer: WS-7",
     "Sep 12 10:00:00 sep01 Symantec Endpoint Protection: Risk name: Trojan.Gen.2, Action: Quarantine, Computer: WS-7",
   ]) ok(parseSymantecSEP(l) !== null, `3ef: …while a real SEP record still parses (${l.slice(0, 34)})`);
+}
+
+// ── 3eg. One JSON field that made a record lose its vendor ──────────────────
+// `{"toString": null}` is ordinary, valid JSON. JSON.parse hands it back as an
+// own data property that SHADOWS Object.prototype.toString, so ANY coercion of
+// that object throws — and parsers coerce constantly. 724 of the 848
+// object-taking parsers throw on it, and because everything after the
+// dispatcher's JSON.parse runs inside ONE try, the throw aborts the whole JSON
+// chain and the record lands in generic `json`.
+{
+  // ── The restoration itself ────────────────────────────────────────────────
+  const poisoned = () => _restorePrimitiveCoercion(
+    JSON.parse('{"a":1,"toString":null,"nested":{"valueOf":"x","b":2}}'),
+    '{"a":1,"toString":null,"nested":{"valueOf":"x","b":2}}');
+  const p = poisoned();
+  ok(String(p) === "[object Object]", `3eg: a shadowed toString no longer breaks coercion`);
+  ok(`${p.nested}` === "[object Object]", `3eg: …at any depth`);
+  // The data is KEPT — the shadowing property is still readable, which matters
+  // because a parser may legitimately want the value under that key.
+  ok(p.toString === null && p.nested.valueOf === "x", `3eg: …and the logged values are untouched`);
+  ok(p.a === 1 && p.nested.b === 2, `3eg: …along with everything around them`);
+  // Nothing about the object's shape changes: Symbol.toPrimitive is not
+  // expressible in JSON, so it cannot collide with a logged key, and it is
+  // non-enumerable.
+  ok(JSON.stringify(p) === '{"a":1,"toString":null,"nested":{"valueOf":"x","b":2}}',
+    `3eg: …and the object still round-trips through JSON.stringify`);
+  ok(Object.keys(p).join(",") === "a,toString,nested", `3eg: …with its own keys unchanged`);
+  // An ordinary record is not walked at all — the raw text is tested first.
+  const plain = _restorePrimitiveCoercion(JSON.parse('{"a":1}'), '{"a":1}');
+  ok(plain.a === 1 && (Symbol.toPrimitive in plain) === false,
+    `3eg: an ordinary record is left exactly as parsed`);
+  // Arrays and self-referencing structures must not trip the walk.
+  const arr = _restorePrimitiveCoercion(JSON.parse('[{"toString":null}]'), '[{"toString":null}]');
+  ok(String(arr[0]) === "[object Object]", `3eg: …and an array element is reached`);
+
+  // ── End to end, on fields that are NOT the parser's identity ──────────────
+  // This is what makes it a defect rather than a guard declining: poisoning a
+  // TIMESTAMP or a PORT cost the record its vendor.
+  const cases: Array<[string, string, any]> = [
+    ["okta", "published", { published: "2026-09-09T10:12:03Z", eventType: "user.session.start",
+      actor: { alternateId: "jdoe@corp.example" }, client: { ipAddress: "203.0.113.9" },
+      outcome: { result: "FAILURE" }, displayMessage: "Max sign in attempts exceeded" }],
+    ["cloudtrail", "eventTime", { eventTime: "2026-09-09T10:12:03Z", eventSource: "s3.amazonaws.com",
+      eventName: "GetObject", awsRegion: "us-east-1", sourceIPAddress: "203.0.113.9",
+      userIdentity: { type: "IAMUser", userName: "jdoe" }, eventVersion: "1.08" }],
+    ["suricata", "dest_port", { timestamp: "2026-09-09T10:12:03.123456+0000", event_type: "alert",
+      src_ip: "203.0.113.9", src_port: 51234, dest_ip: "10.0.0.8", dest_port: 445, proto: "TCP",
+      alert: { signature: "ET TROJAN Observed", severity: 1, signature_id: 2019401 } }],
+  ];
+  for (const [expect, key, rec] of cases) {
+    const clean: any = parseLogLine(JSON.stringify(rec));
+    ok(String(clean?.parserUsed) === expect,
+      `3eg: the clean ${expect} record routes to ${expect} (got ${clean?.parserUsed})`);
+    const hit: any = parseLogLine(JSON.stringify({ ...rec, [key]: { toString: null } }));
+    ok(String(hit?.parserUsed) === expect,
+      `3eg: …and still does with a poisoned ${key} (got ${hit?.parserUsed})`);
+    // The columns detection reads must survive too, not just the routing.
+    ok(String(hit?.source) === String(clean?.source) && String(hit?.sourceIp) === String(clean?.sourceIp),
+      `3eg: …keeping source and sourceIp (${hit?.source}/${hit?.sourceIp})`);
+  }
+
+  // A field no parser reads must not take the record down either.
+  const spare: any = parseLogLine(JSON.stringify({
+    eventTime: "2026-09-09T10:12:03Z", eventSource: "s3.amazonaws.com", eventName: "GetObject",
+    awsRegion: "us-east-1", sourceIPAddress: "203.0.113.9", eventVersion: "1.08",
+    userIdentity: { type: "IAMUser", userName: "jdoe" },
+    someVendorExtraField: { toString: null },
+  }));
+  ok(String(spare?.parserUsed) === "cloudtrail",
+    `3eg: an unrelated poisoned field does not cost the vendor (got ${spare?.parserUsed})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
