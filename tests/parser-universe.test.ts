@@ -48,12 +48,16 @@ import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall"
 import { parseVPCFlowLog, parseIptables, parseAuditd } from "../server/parsers/pack01-cef";
 import { parseMikrotik } from "../server/parsers/pack03-apache-tomcat";
 import { parseCiscoAnyConnectB228Syslog } from "../server/parsers/pack20-batch-228-extended-vpn-remote-access-cisco-a";
-import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel, _iocUrl, _extractIOCsFromMessage } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel, _iocUrl, _extractIOCsFromMessage, inferLevelFromText } from "../server/parsers/common";
 import { parseMetasploit } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseNikto } from "../server/parsers/pack03-apache-tomcat";
 import { parseNmapText } from "../server/parsers/pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
 import { parseSymantecEP } from "../server/parsers/pack02-sonicwall";
 import { parseProofpointTAPJson } from "../server/parsers/pack16-batch-33-json-parsers-email-security-pam-ide";
+import { parseAuthLog } from "../server/parsers/pack01-cef";
+import { parseIntSightsJson, parseCorelightB226Json } from "../server/parsers/pack19-batch-211-privileged-access-workstation-paw";
+import { parseIriusRiskJson } from "../server/parsers/pack24-batch-296-extended-cloud-compliance";
+import { parseSymantecSEP } from "../server/parsers/pack17-batch-15-json-parsers";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -4714,7 +4718,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 456;    // may only grow
+  const FIXED_FLOOR = 462;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -11349,6 +11353,124 @@ const covered = new Set<string>();
   });
   ok((ppUrl?.iocs ?? []).includes("url:http://invoice-payments-secure.example/login"),
     `3ee: …and a URL threat still publishes the link (${JSON.stringify(ppUrl?.iocs)})`);
+}
+
+// ── 3ef. Identity guards that named no identity ─────────────────────────────
+// Four parsers whose guard tested a SHAPE that many vendors share, so only
+// dispatch order stood between them and another vendor's record. Asserted by
+// calling each parser directly: through parseLogLine the right parser wins
+// first, which is exactly why these survived.
+{
+  // ── auth.log is a set of daemons, not a vendor ────────────────────────────
+  // The guard was the RFC-3164 shape and nothing else — that is EVERY BSD
+  // syslog line. Measured by calling it directly over the corpus: 157 records
+  // belonging to another vendor accepted, carrying 93 distinct program tags,
+  // against the 15 it legitimately wins (tags sshd/sudo/CRON/systemd). The set
+  // it should have tested was already declared in the same file, five lines
+  // above it, for this exact question on behalf of parseSyslog3164.
+  for (const [tag, body] of [
+    ["kernel", "[12345.678] TCP: request_sock_TCP: Possible SYN flooding on port 443"],
+    ["postfix/smtpd", "NOQUEUE: reject: RCPT from unknown[203.0.113.9]: 554 5.7.1 Access denied"],
+    ["slapd", "conn=1042 op=2 SEARCH RESULT tag=101 err=0 nentries=1"],
+    ["RT_FLOW", "RT_FLOW_SESSION_DENY: session denied 203.0.113.9/51234->10.0.0.8/22 junos-ssh"],
+    ["named", "client 10.0.0.5#51234: query: evil.example IN A + (10.0.0.53)"],
+    ["filterlog", "5,,,1000000103,igb0,match,block,in,4,0x0,,63,0,0,DF,6,tcp,60,203.0.113.9,10.0.0.8"],
+    ["haproxy", "10.0.0.5:51234 [09/Sep/2026:10:12:03.123] fe be/srv1 0/0/1/2/3 200 1234 - - ---- 1/1/0/0/0"],
+    ["dhcpd", "DHCPACK on 10.0.0.55 to 00:11:22:33:44:55 (laptop-7) via eth0"],
+  ] as Array<[string, string]>) {
+    ok(parseAuthLog(`Sep  9 10:12:03 host-01 ${tag}[42]: ${body}`) === null,
+      `3ef: a ${tag} line is not a Linux auth record`);
+  }
+  // The daemons that DO write auth.log must still parse — this narrowed the
+  // single broadest guard in the tree, so the keep-side matters more than usual.
+  for (const [tag, body] of [
+    ["sshd", "Accepted publickey for jsmith from 198.51.100.23 port 51234 ssh2: RSA SHA256:abcd"],
+    ["sshd", "Failed password for invalid user postgres from 203.0.113.99 port 55123 ssh2"],
+    ["sshd", "pam_unix(sshd:session): session opened for user jsmith(uid=1001) by (uid=0)"],
+    ["sudo", "  jsmith : TTY=pts/0 ; PWD=/home/jsmith ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx"],
+    ["CRON", "(root) CMD (/usr/local/bin/backup.sh >> /var/log/backup.log 2>&1)"],
+    ["su", "pam_unix(su:session): session opened for user root by jsmith(uid=1001)"],
+    ["systemd-logind", "New session 42 of user jsmith."],
+  ] as Array<[string, string]>) {
+    ok(parseAuthLog(`Sep  9 10:12:03 host-01 ${tag}[42]: ${body}`) !== null,
+      `3ef: …while a real ${tag} auth line still parses`);
+  }
+  // `systemd` is the tag on every service-lifecycle message on the host, so it
+  // is admitted only with session vocabulary — the thing that makes such a line
+  // an auth record at all.
+  ok(parseAuthLog("Oct 15 14:22:31 web01 systemd[1]: Started Session 42 of user root.") !== null,
+    `3ef: a systemd SESSION line is an auth record`);
+  ok(parseAuthLog("Oct 15 14:30:15 web01 systemd[1]: myapp.service: Main process exited, code=exited, status=1/FAILURE") === null,
+    `3ef: …while a systemd service-exit line is not`);
+
+  // ── A generic key is not an identity ──────────────────────────────────────
+  // `threat_type`, `uid` and `threat_id` name no product. Each of these three
+  // claimed records belonging to other vendors and won none of its own.
+  ok(parseIntSightsJson(JSON.stringify({ threat_type: "Malware", indicator: "evil.example",
+      confidence: 90, tags: ["qakbot"] })) === null,
+    `3ef: a bare threat_type is not an IntSights record`);
+  ok(parseIntSightsJson(JSON.stringify({ intsights_alert_id: "IS-88213", threat_type: "Phishing",
+      severity: "High" })) !== null,
+    `3ef: …while a named IntSights alert still parses`);
+  ok(parseCorelightB226Json(JSON.stringify({ event: "session.start", uid: "4e9f2a10-77aa-4c2e-9d3b",
+      code: "T2000I", user: "alice", login: "root" })) === null,
+    `3ef: a Teleport audit event's uid is not a Corelight record`);
+  ok(parseCorelightB226Json(JSON.stringify({ _path: "conn", uid: "CwLBn3xyz",
+      id: { orig_h: "10.0.0.5", resp_h: "203.0.113.9" } })) !== null,
+    `3ef: …while a Zeek conn record still parses`);
+  ok(parseIriusRiskJson(JSON.stringify({ threat_id: "T-88123", attack_type: "phishing",
+      recipient: "user@corp.com" })) === null,
+    `3ef: a bare threat_id is not an IriusRisk record`);
+  ok(parseIriusRiskJson(JSON.stringify({ iriusrisk_event: "countermeasure.updated",
+      threat_id: "T-1", severity: "high" })) !== null,
+    `3ef: …while a named IriusRisk event still parses`);
+
+  // ── The generic syslog fallback could not raise a warning ─────────────────
+  // `level` was hardcoded `info` in the branch that carries every un-vendored
+  // daemon, so `operation failed: disk error` arrived below the alerting floor —
+  // while the Go firehose graded the same line `error` from its own inferLevel.
+  ok(inferLevelFromText("operation failed: disk error") === "error", `3ef: an error body is error`);
+  ok(inferLevelFromText("disk warning: 90% full") === "warn", `3ef: a warning body is warn`);
+  ok(inferLevelFromText("Failed password for jdoe from 10.0.0.5") === "warn", `3ef: a failed credential is warn`);
+  ok(inferLevelFromText("backup completed in 42s") === "info", `3ef: an ordinary body stays info`);
+  // Verified against the Go function itself: FAILURE is deliberately NOT in its
+  // error vocabulary — the words are ones that state a severity, not ones that
+  // describe an outcome — so this stays info in both lanes.
+  ok(inferLevelFromText("myapp.service: Main process exited, code=exited, status=1/FAILURE") === "info",
+    `3ef: …and an outcome word is not a severity word (parity with Go inferLevel)`);
+  const bsdErr: any = parseLogLine("Sep  9 10:12:03 host-01 backupd[91]: operation failed: disk error");
+  ok(bsdErr?.parserUsed === "syslog3164-bsd" && bsdErr?.level === "error",
+    `3ef: the BSD-syslog fallback grades it (got ${bsdErr?.parserUsed}/${bsdErr?.level})`);
+  const bsdOk: any = parseLogLine("Sep  9 10:12:03 host-01 backupd[91]: backup completed in 42s");
+  ok(bsdOk?.parserUsed === "syslog3164-bsd" && bsdOk?.level === "info",
+    `3ef: …and leaves an ordinary line alone (got ${bsdOk?.parserUsed}/${bsdOk?.level})`);
+
+  // ── A guard that matched the month, again — and this one reaches ──────────
+  // `SEP\b` under /i matches `Sep`. The same defect was closed in parseSymantecEP
+  // last round, where a dispatch pre-filter contained it; this one has no
+  // pre-filter above it, so it DOES reproduce end to end. Measured over the
+  // corpus: 75 of the 302 records naming another month are claimed here once
+  // re-dated to September, taken from Proofpoint, CyberArk, Cisco ASA, ESET,
+  // Cofense, Windows Defender and others — and the message is composed from this
+  // parser's template, so each then asserts a risk verdict no device wrote.
+  // These two lines were found by this gate's OWN new BSD-syslog assertions
+  // failing on an unreverted tree.
+  for (const l of [
+    "Sep  9 10:12:03 host-01 backupd[91]: operation failed: disk error",
+    `Sep  9 10:12:03 web-01 nginx: 10.0.0.1 - - [09/Sep/2026:10:12:03 +0000] "GET / HTTP/1.1" 200 12`,
+    "Sep 15 03:00:01 db-02 postgres[441]: checkpoint complete: wrote 812 buffers",
+    "Sep  9 10:12:03 fw-01 strongswan: IKE_SA rekeyed with peer 203.0.113.9",
+  ]) {
+    ok(parseSymantecSEP(l) === null, `3ef: a September date is not a Symantec SEP record (${l.slice(22, 60)})`);
+    ok(String(parseLogLine(l)?.parserUsed) !== "symantec-sep",
+      `3ef: …and the chain does not file it as one (got ${parseLogLine(l)?.parserUsed})`);
+  }
+  // The product still parses, in September as in any other month.
+  for (const l of [
+    "Aug 12 10:00:00 sep01 SEP client: Risk name: Trojan.Gen.2, File: C:\\Temp\\a.exe, Action: Quarantine, Computer: WS-7",
+    "Sep 12 10:00:00 sep01 SEP client: Risk name: Trojan.Gen.2, Action: Quarantine, Computer: WS-7",
+    "Sep 12 10:00:00 sep01 Symantec Endpoint Protection: Risk name: Trojan.Gen.2, Action: Quarantine, Computer: WS-7",
+  ]) ok(parseSymantecSEP(l) !== null, `3ef: …while a real SEP record still parses (${l.slice(0, 34)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -1298,6 +1298,35 @@ export function _extActor(line: string): string | undefined {
   return v && !/^(?:n\/?a|unknown|none|null|-)$/i.test(v) ? v : undefined;
 }
 
+/**
+ * Level inferred from message text, using the Go processor's own vocabulary.
+ *
+ * `go-processor/internal/parser/parser.go` has `inferLevel`, which grades a
+ * message body it has nothing else to go on: `reError` for error/critical/
+ * fatal/emerg/crit/alert, `reWarn` for warn/warning/notice, `reAuthFail` for a
+ * failed-credential phrase. The Node BSD-syslog fallback graded the same lines
+ * a hardcoded `info`, so the SAME un-vendored daemon line was `error` in the Go
+ * firehose and `info` in the Node lane — the level-parity break the two
+ * normalizeLevel functions are already kept in lockstep to avoid, in the one
+ * branch that carries the long tail of an estate's syslog.
+ *
+ * Verified against the Go function itself rather than read off its source:
+ * `operation failed: disk error` -> error, `disk warning: 90% full` -> warn,
+ * `myapp.service: Main process exited, code=exited, status=1/FAILURE` -> info
+ * (FAILURE is deliberately not in reError — the vocabulary is words that state a
+ * severity, not words that describe an outcome). Kept verbatim so the two lanes
+ * cannot drift; widening it is a change to BOTH or to neither.
+ */
+const _INFER_ERROR = /\b(error|critical|fatal|emerg|crit|alert)\b/i;
+const _INFER_WARN = /\b(warn|warning|notice)\b/i;
+const _INFER_AUTHFAIL = /\b(failed|failure|invalid|incorrect)\s+(password|credential|login|auth)\b/i;
+export function inferLevelFromText(msg: string): "error" | "warn" | "info" {
+  if (!msg) return "info";
+  if (_INFER_ERROR.test(msg)) return "error";
+  if (_INFER_WARN.test(msg) || _INFER_AUTHFAIL.test(msg)) return "warn";
+  return "info";
+}
+
 export function _extRiskLevel(line: string): "warn" | "info" {
   // A product that reports it STOPPED something is reporting an incident, so
   // the record cannot sit at `info`. The literal `action=block` spelling below

@@ -426,7 +426,16 @@ export function parseIntSightsSyslog(line: string): NormalizedLog | null {
 export function parseIntSightsJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.intsights_alert_id && !obj.rapid7_drp && !obj.threat_type) return null;
+    // `threat_type` is generic threat-JSON vocabulary, not an IntSights marker:
+    // measured over the corpus it appears in records belonging to seven other
+    // vendors (cisco-talos, akamai-etp-json, tessian-json, blackpoint-cyber-json,
+    // cofense-json among them), and this parser claimed every one of them while
+    // winning none of its own. pack16 already learned the same lesson locally —
+    // "threatType/classification alone are generic threat-JSON vocabulary" — so
+    // keep it only alongside something that actually names the product.
+    const intsightsNamed = obj.intsights_alert_id || obj.rapid7_drp
+      || /intsights|rapid7/i.test(String(obj.vendor ?? obj.source ?? obj.product ?? ""));
+    if (!intsightsNamed) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "IntSights (Rapid7)",
@@ -3531,7 +3540,14 @@ export function parseCorelightB226Syslog(line: string): NormalizedLog | null {
 export function parseCorelightB226Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj._path && !obj.corelight_sensor && !obj.uid) return null;
+    // A bare `uid` is not a Corelight marker — Teleport audit events carry one
+    // too, and this parser claimed them. `_path` is the Zeek/Corelight JSON log
+    // name and `corelight_sensor` names the appliance; `uid` is meaningful only
+    // as Zeek's connection id, so require it to arrive with the connection
+    // record it belongs to rather than on its own.
+    const zeekShaped = obj._path || obj.corelight_sensor || obj._write_ts
+      || (obj.uid && (obj.id?.orig_h || obj.id?.resp_h || obj["id.orig_h"] || obj["id.resp_h"]));
+    if (!zeekShaped) return null;
     return {
       timestamp: obj.ts || obj.timestamp || new Date().toISOString(),
       source: "Corelight",

@@ -540,6 +540,30 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   const m = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
   if (!m) return null;
 
+  // The shape above is EVERY RFC-3164 line, so with nothing else this function
+  // claimed every one of them. Measured over the corpus by calling it directly:
+  // it accepts 157 records that belong to another vendor, carrying 93 distinct
+  // program tags — kernel, postfix/smtpd, slapd, RT_FLOW, named, filterlog,
+  // haproxy, radiusd, dhcpd, CheckPoint — against the 15 it legitimately wins,
+  // whose tags are exactly sshd, sudo, CRON and systemd. Only dispatch order
+  // stood between a Juniper flow record and being filed as a Linux logon.
+  //
+  // auth.log's identity is not a vendor, which is why this looked untestable —
+  // it is the SET OF DAEMONS that write to it, and this file already declares
+  // that set. AUTH_PROGRAM_RE sits directly above, written for this exact
+  // question on behalf of parseSyslog3164 (F-006), and this function never
+  // consulted it.
+  //
+  // `systemd` is not on that list and cannot simply be added: it is the tag on
+  // every service-lifecycle message on the host, so it needs the body test the
+  // dedicated auth daemons do not. Session vocabulary is what makes a systemd
+  // line an auth record ("Started Session 42 of user root", "New session c3 of
+  // user jsmith"); "nginx.service: Deactivated successfully" is not one.
+  const program = m[3];
+  const isAuthProgram = AUTH_PROGRAM_RE.test(program)
+    || (/^systemd$/i.test(program) && /\bsession\b/i.test(m[4]));
+  if (!isAuthProgram) return null;
+
   const body = m[4];
   // Match "fail" (not "failed"): PAM's ubiquitous "authentication failure" wording
   // (sshd/sudo) contains "failure", which /failed/ missed — so a failed privilege

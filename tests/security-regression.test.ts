@@ -9272,6 +9272,23 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(alpha(goWarn) === alpha(nodeWarn) && alpha(goError) === alpha(nodeError),
     `normalizeLevel: Go and Node must grade the same words alike `
     + `(warn go=${alpha(goWarn)} node=${alpha(nodeWarn)}; error go=${alpha(goError)} node=${alpha(nodeError)})`);
+
+  // The OTHER level function that exists on both sides. Go's inferLevel grades a
+  // message body it has nothing else to go on, and the Node BSD-syslog fallback
+  // graded the same lines a hardcoded `info` — so an un-vendored daemon's
+  // `operation failed: disk error` was `error` in the firehose and `info` in the
+  // Node lane. inferLevelFromText carries Go's vocabulary verbatim; pin the two
+  // together so widening one without the other is a failure, not a silent drift.
+  const goRe = (name: string) =>
+    new RegExp(`${name}\\s*=\\s*regexp\\.MustCompile\\(\`([^\`]*)\`\\)`).exec(gp2)?.[1] ?? "";
+  const nodeRe = (name: string) =>
+    new RegExp(`const ${name} = /([^/]*)/i;`).exec(lp)?.[1] ?? "";
+  for (const [go, node] of [["reError", "_INFER_ERROR"], ["reWarn", "_INFER_WARN"],
+                            ["reAuthFail", "_INFER_AUTHFAIL"]] as Array<[string, string]>) {
+    const g = goRe(go), n = nodeRe(node);
+    ok(g !== "" && n !== "" && g === n,
+      `inferLevel: Node ${node} must carry Go ${go} verbatim (go=${JSON.stringify(g)} node=${JSON.stringify(n)})`);
+  }
 }
 
 // ── 596. Anthropic fallback token estimate charges the full message array (Round 354) ──

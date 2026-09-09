@@ -17,7 +17,7 @@
  */
 
 import {
-  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _msgOrSummary, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
+  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, inferLevelFromText, _msgOrSummary, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS,
 } from "./parsers/common";
@@ -13449,7 +13449,15 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
           // year-less traffic in the product.
           timestamp: _parseRfc3164Utc(bsd[1]) ?? new Date(),
           source: bsd[3],
-          level: "info",
+          // Was a hardcoded `info`, so this branch — the fallback for every
+          // un-vendored daemon in an estate, and by the note above the carrier of
+          // a large share of the year-less traffic — could not raise a warning no
+          // matter what the line said. `operation failed: disk error` arrived at
+          // `info`. The Go processor's inferLevel already grades exactly these
+          // lines from their text, so the same record was `error` in the firehose
+          // and `info` here; inferLevelFromText is that function's vocabulary,
+          // kept verbatim so the two lanes cannot drift.
+          level: inferLevelFromText(bsd[4]),
           category: "syslog",
           message: bsd[4],
           hostname: bsd[2],

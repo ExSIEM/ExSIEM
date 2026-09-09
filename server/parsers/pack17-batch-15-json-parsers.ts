@@ -1261,7 +1261,23 @@ export function parseForcepointWeb(line: string): NormalizedLog | null {
 //   Symantec Endpoint: Site: ... Server: ... Risk name: ... File: ...
 export function parseSymantecSEP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/symantec.endpoint|Symantec Endpoint|SEP\b|norton.*endpoint/i.test(line)) return null;
+  // `SEP\b` under /i matched `Sep` — the MONTH. Every RFC-3164 line dated in
+  // September satisfied this guard, and unlike the same defect in
+  // parseSymantecEP there is no dispatch pre-filter above this one to contain
+  // it: measured over the corpus, 75 of the 302 records that name another month
+  // are claimed here once re-dated to September, taken from Proofpoint TAP,
+  // CyberArk PAS, Cisco ASA, ESET, Cofense, HarfangLab, Windows Defender,
+  // strongSwan and Snare among others. For one month a year an estate's syslog
+  // arrives as Symantec Endpoint Protection under category `endpoint-security`,
+  // and because the message below is composed from this parser's own template
+  // the record then ASSERTS a risk verdict — `[SEP] risk=none file= action=` —
+  // that no device wrote.
+  //
+  // The product abbreviation is upper-case; the month is not. Requiring the
+  // case, and rejecting a following day-of-month, keeps `SEP client` and drops
+  // `Sep  9`.
+  if (!/symantec.endpoint|Symantec Endpoint|norton.*endpoint/i.test(line)
+      && !/\bSEP\b(?!\s+\d{1,2}\b)/.test(line)) return null;
   const risk = line.match(/Risk name:\s*([^,\n]+)/)?.[1]?.trim();
   const file = line.match(/File:\s*([^,\n]+)/)?.[1]?.trim();
   // NXLog writes `Hostname:` where the native channel writes `Computer:`.
