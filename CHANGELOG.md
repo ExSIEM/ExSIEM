@@ -3,6 +3,59 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1260.0] - 2026-09-09
+
+### Fixed — parsers: the vendor said how bad it was
+
+Four things that answered "how severe is this" with something other than what
+the record said, plus one guard that matched a month.
+
+- **The severity pass-list missed three vendors' top band.** `severe` is the
+  highest threat severity Microsoft Defender assigns (Low/Moderate/High/Severe)
+  and Symantec Endpoint Protection's worst; `disaster` is Zabbix's top trigger
+  severity; `blocker` is SonarQube's. All three defaulted to `info`. That they
+  belong at `error` is the answer four shipped parsers had already reached alone,
+  each having had to special-case the word because the shared function did not
+  know it — and the gap was visible as a contradiction inside the tree:
+  `sonarqube-json` graded a BLOCKER SQL-injection finding `error` while
+  `parseSonarQubeB316Syslog` graded the same finding `info`, purely by transport.
+- **The second band of three non-CEF scales was missing too.** `major` (ITU-T
+  X.733, the alarm severity of essentially every network, OT and NMS platform),
+  `important` (Microsoft/Red Hat security ratings) and `average` (Zabbix) all sat
+  at `info` — below `warning`, which all three scales rank beneath them. `minor`
+  is deliberately left at `info` and pinned as a decision: X.733 has five bands
+  and this map has four, so one boundary folds. Both the Node and Go lanes
+  changed together.
+- **Suricata's syslog output was not recognised as an IDS alert.** The tag test
+  required the program name to be literally `snort` and a PID to be present, so
+  Suricata's `outputs: - syslog:` — the same fast-alert grammar — matched none of
+  it, and neither did Snort 3's PID-less tag. A `[Priority: 1]` ET TROJAN alert
+  reached storage with no vendor, no `ids` category, no signature id, no
+  classification, none of the src/dst/port/proto, and no priority-derived level.
+- **Three parsers claimed the IDS alert about their own tool.** IDS signatures
+  name what they detect, and those names are tool names, so `parseMetasploit`,
+  `parseNmapText` and `parseNikto` each claimed one. The Metasploit parser
+  composes its message from a template, so a Priority-1 bind-shell detection
+  became a sentence no device wrote, graded `info`, with a `sourceIp` the alert
+  never carried.
+- **A guard matched the month.** `parseSymantecEP`'s `sep\b` was
+  case-insensitive, so `Sep  9` satisfied it. This does **not** reproduce through
+  `parseLogLine` — the dispatch pre-filter does not carry that alternative and no
+  corpus record changes — so it closes a trap rather than a live defect.
+
+Two `security-regression` assertions were reworked rather than patched: they
+pinned the pass-list alternations verbatim, so adding a word to either broke them
+while every mapping they check was still correct. They now read membership out of
+the band, and a new assertion compares the Go and Node word lists directly.
+
+Investigated and left alone, with the evidence: 363 corpus records grade a
+`severity=high` line at `info`, but they are one synthetic boilerplate line
+replicated per template parser, not vendor records; 358 parsers are unmoved by an
+injected `severity=`, but the injection adds a field those vendors do not emit;
+and exactly one non-boilerplate record declares an error-tier severity while
+grading below error, which is too thin to justify raising level at the choke
+point, so none was built.
+
 ## [2.1259.0] - 2026-09-08
 
 ### Fixed — parsers: escaped on the wire, decoded on arrival

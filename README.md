@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1259.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1260.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,17 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1259.0)** — **Values that arrive escaped now arrive decoded.** CEF
+> **Latest (2.1260.0)** — **The vendor said how bad it was.** Three vendors' TOP severity
+> band — Defender's `Severe`, Zabbix's `Disaster`, SonarQube's `Blocker` — fell
+> through the shared severity map to `info`, which is why four parsers had each
+> special-cased the word themselves; a BLOCKER SQL-injection finding graded
+> `error` as JSON and `info` over syslog. Suricata's syslog output was not
+> recognised as an IDS alert at all (the tag test named only `snort`, and
+> required a PID), so a `[Priority: 1]` ET TROJAN alert arrived with no vendor,
+> no sid and no classification. And three parsers keyed on a tool name claimed
+> the IDS alert *about* that tool as if it were the tool's own log.
+
+> **2.1259.0** — **Values that arrive escaped now arrive decoded.** CEF
 > extension values were never unescaped (the header always was), so a
 > spec-conforming emitter's Windows paths and `DOMAIN\user` values were stored,
 > displayed and rule-matched with their separators doubled. Sysmon's XML
