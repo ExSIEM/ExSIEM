@@ -10,5 +10,5 @@
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- gin_trgm_ops lets the planner satisfy ILIKE '%substring%' via the index.
-CREATE INDEX IF NOT EXISTS idx_alerts_description_trgm
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_description_trgm
     ON alerts USING GIN (description gin_trgm_ops);

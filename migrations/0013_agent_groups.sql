@@ -25,4 +25,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_groups_tenant_name_unique ON agent_group
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS group_id varchar
   REFERENCES agent_groups(id) ON DELETE SET NULL;
 
-CREATE INDEX IF NOT EXISTS idx_agents_group ON agents (group_id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agents_group ON agents (group_id);

@@ -366,6 +366,10 @@ jobs:
         run: npx tsx tests/tests-bind-ephemeral-ports.test.ts
       - name: The distinct-count rollup must allocate sketches lazily and cap its map
         run: npx tsx tests/distinct-rollup-memory-bounds.test.ts
+      - name: An index build must not block ingest, and a failed one must not stay invalid
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/migration-index-concurrency.test.ts
       # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
       # This is the database-free half (seal/open helpers, marker leakage, tamper,
       # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again

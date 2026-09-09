@@ -85,9 +85,17 @@ ALTER TABLE audit_checkpoints ADD COLUMN IF NOT EXISTS seal_xid text;
 ALTER TABLE audit_checkpoints
   ADD COLUMN IF NOT EXISTS backdated_count integer NOT NULL DEFAULT 0;
 
+-- CONCURRENTLY, because security_audit_events is one of the largest tables on a
+-- live install and a plain CREATE INDEX takes a SHARE lock — which blocks every
+-- write to the audit trail for the duration of the build. On a SIEM that is an
+-- upgrade that silently stops recording. The applier runs a file containing
+-- CONCURRENTLY statement-by-statement in autocommit, so this file is no longer
+-- all-or-nothing; every statement above is IF NOT EXISTS, so a partial apply is
+-- re-runnable, and the applier refuses to record the file until it completes.
+--
 -- One index serves both halves. The sealer scans `sealed_seq IS NULL ORDER BY
 -- created_at, id` — one contiguous btree group, already in that order, covering
 -- only the unsealed tail. The verifier reads `sealed_seq = N ORDER BY
 -- created_at, id`, the same shape one group along.
-CREATE INDEX IF NOT EXISTS idx_security_events_seal
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_events_seal
   ON security_audit_events (sealed_seq, created_at, id);
