@@ -3,6 +3,50 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1269.0] - 2026-09-09
+
+### Fixed — parsers: a column trusted by index, and indicators suppressed
+
+Four findings, all from one question: when a parser holds the right value, does
+it survive into the column that is read?
+
+- **PAN-OS column 31 was trusted by index.** The parser's own note says these late
+  columns are validated "rather than trusted by index alone… the field is omitted
+  instead of being labelled as something it is not" — `severity` is checked
+  against PAN-OS's five words, `threatid` against being a bare number, and `misc`
+  not at all. Column 31 is `misc` on THREAT/WILDFIRE and a byte count on TRAFFIC,
+  so a TRAFFIC record put `8452` into `fields.requestUrl` and `uri=8452` into the
+  message. Nine corpus records carried a non-URL there.
+- **A WILDFIRE file name is not a requested URL.** The same column holds the
+  submitted file on a WildFire verdict; `invoice.exe` now goes to `fileName`.
+- **SharePoint published the site, not the document.** On `AnonymousLinkCreated`
+  the only URL indicator came from the sweep over `message`, which carries `site=`
+  and the bare file name — so the column got `…/sites/finance` instead of
+  `…/sites/finance/Shared Documents/Q3-Forecast.xlsx`. The sweep could not have
+  found the document anyway: SharePoint and OneDrive paths contain spaces and the
+  URL matcher stops at whitespace. The parser already held `ObjectId` and now
+  publishes it, with spaces encoded.
+- **A parser publishing one indicator suppressed the whole sweep.** The post-parse
+  step read `if (result.iocs == null)`. Six vulnerability scanners (trivy, grype,
+  anchore, mend, jfrog-xray, container-scan) publish the package hash and thereby
+  dropped the CVE; proofpoint-tap-json published the threat URL and dropped both
+  the sender and the recipient. They are merged now — with one guard: a message
+  can be truncated mid-URL, and sweeping the cut text yields `url:http://203.0`,
+  so anything the sweep finds that is a strict prefix of an indicator already
+  present is a fragment, not a second observable.
+
+Each fix was reverted individually and shown to fail. A full IOC dump over all
+3198 corpus records shows exactly nine rows changed, every one an addition of the
+right kind; a full routing dump shows zero.
+
+Investigated and left alone, with the evidence: `fields.requestUrl` is filled from
+any `url`/`uri` key, so seven scanner parsers file a *reference* there (mend.io's
+advisory page, a CWE definition, a CIS benchmark). The malicious URLs in the same
+position sit under the same key name, so key alone cannot separate them — and a
+rule requiring the record to be HTTP-request shaped was measured and discarded
+because it would have stripped `requestUrl` from Suricata, Zeek, Imperva and
+Corelight records carrying real request paths.
+
 ## [2.1268.0] - 2026-09-09
 
 ### The login method, a field order, and a title that named the wrong runtime
