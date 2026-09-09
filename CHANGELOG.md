@@ -3,6 +3,53 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1262.0] - 2026-09-09
+
+### Fixed — parsers: things in the indicator column that are not indicators
+
+`iocs` is a persisted column read by ExQL search, the attack-chain predictor and
+threat-intel matching. An entry that is not an observable is worse than a missing
+one: it looks like a lead, it is shareable, and it can never match. Eight corpus
+records change and no real indicator is lost.
+
+- **Schema and namespace URIs.** `http://schemas.microsoft.com/win/2004/08/events/event`
+  is on every Windows EVTX XML record and the xmlsoap claim URIs on every SAML
+  assertion — 13 of the corpus's 117 URLs — so this attached one meaningless
+  indicator to every Windows event and every federated logon. The scheduled-task
+  reader already declined to sweep its blob for exactly this reason; that
+  judgement now lives at the shared extractor.
+- **Loopback and RFC1918 URLs.** An nginx upstream at `127.0.0.1:8080` and a Loki
+  line's `10.4.2.19:8080` describe this estate's own plumbing; neither can be
+  matched against a feed or shared.
+- **Punctuation swept up with the URL.** The matcher stops at whitespace, so a URL
+  written inside prose kept its closing character — `https://snyk.io)` is not a
+  URL anyone can fetch. A `)` is trimmed only when the URL contains no `(`, so a
+  genuinely parenthesised path survives.
+- **Kerberos principals filed as email addresses.** The email matcher takes
+  `user@REALM` as readily as an address, and `.local` (mDNS) and `.internal`
+  (private use) cannot be delivered to, so `jdoe@corp.local` and a PAM session's
+  `root@db01.internal` were published as threat indicators. The RFC 2606
+  documentation names are deliberately **not** filtered: the corpus uses them as
+  stand-ins for real domains, so covering them would measure the fixtures rather
+  than the product.
+- **Proofpoint TAP published its own console link as the threat URL.** `threatUrl`
+  is a TAP Dashboard deep link on the documented `threatsInfoMap[]` shape (where
+  the observable is `threat`) and the malicious link itself on the flatter
+  per-message shape. Reading the field name gets one of the two wrong either way,
+  so the host decides — a `threatUrl` on Proofpoint's own domain is a console
+  link, and publishing it put `proofpoint.com` into the column that is matched
+  against threat intel.
+
+Each fix was reverted individually and shown to fail. The Proofpoint gate did not
+go red on its first attempt — a hand-built object routed through the dispatcher
+reaches the *other* Proofpoint parser, so the assertion passed without running the
+changed code; it is now asserted against `parseProofpointTAPJson` directly.
+
+Recorded and not changed: 207 of the corpus's 328 indicators are email addresses,
+most of them the authenticated user's own UPN — the actor, which already has a
+column. Deciding that is not an indicator would change 200+ rows across 103
+parsers, a larger judgement than the present evidence supports.
+
 ## [2.1261.0] - 2026-09-09
 
 ### Entra and Azure Monitor, read from the audit log instead of the attacker's shell

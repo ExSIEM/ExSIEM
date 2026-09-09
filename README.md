@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1261.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,338 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1262.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,338 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,16 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1261.0)** — **The rules read the attacker's tooling, not the cloud's own audit log.** `Federated Identity Provider Hijacking` is T1484.002 at critical — add your own federation trust to an Entra tenant, then mint a token for any user in it — and every branch of it named a PowerShell cmdlet. The same backdoor installed from the portal or the Graph API leaves only `Update domain` with AuthenticationType moving to Federated, which matched nothing: replayed through the live pipeline, MISS. Also fixed: `\bipAddress` never matched Azure, which writes `callerIpAddress`, leaving a critical MFA-enrolment rule unsatisfiable on real records; `Admin deleted security info` — an attacker removing the victim's MFA method — matched no rule; and Azure's log STORE (Log Analytics workspace, tables, collection rules) could be destroyed with nothing firing, because "Activity Logs are immutable" had been read as "the logs cannot be attacked". Five Azure rules that shipped disabled were retired, one of them on a recorded reason that was simply false. Detection efficacy **1,218/1,218** at a **0.00%** false-positive rate.
+> **Latest (2.1262.0)** — **Things in the indicator column that are not indicators.**
+> `iocs` is matched against threat intel and pivoted on, so an entry that is not
+> an observable is worse than a missing one — it looks like a lead and can never
+> match. XML namespace URIs were being published as URL indicators (one on every
+> Windows event and every SAML assertion in an estate), along with loopback and
+> RFC1918 URLs, URLs carrying the punctuation that followed them in prose,
+> Kerberos principals filed as email addresses, and — from Proofpoint TAP — a
+> deep link into Proofpoint's own dashboard published as the threat URL.
+
+> **2.1261.0** — **The rules read the attacker's tooling, not the cloud's own audit log.** `Federated Identity Provider Hijacking` is T1484.002 at critical — add your own federation trust to an Entra tenant, then mint a token for any user in it — and every branch of it named a PowerShell cmdlet. The same backdoor installed from the portal or the Graph API leaves only `Update domain` with AuthenticationType moving to Federated, which matched nothing: replayed through the live pipeline, MISS. Also fixed: `\bipAddress` never matched Azure, which writes `callerIpAddress`, leaving a critical MFA-enrolment rule unsatisfiable on real records; `Admin deleted security info` — an attacker removing the victim's MFA method — matched no rule; and Azure's log STORE (Log Analytics workspace, tables, collection rules) could be destroyed with nothing firing, because "Activity Logs are immutable" had been read as "the logs cannot be attacked". Five Azure rules that shipped disabled were retired, one of them on a recorded reason that was simply false. Detection efficacy **1,218/1,218** at a **0.00%** false-positive rate.
 
 > **2.1260.0** — **The vendor said how bad it was.** Three vendors' TOP severity
 > band — Defender's `Severe`, Zabbix's `Disaster`, SonarQube's `Blocker` — fell
