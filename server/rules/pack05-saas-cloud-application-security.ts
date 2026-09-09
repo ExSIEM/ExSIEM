@@ -1084,7 +1084,16 @@ export const RULES_PACK05: SeedRule[] = [
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Intrusion",
-    alertTitle: "Privileged Kubernetes Container Deployed",
+    // THE TITLE SAID KUBERNETES FOR AN EVENT THAT NEED NOT INVOLVE IT. This
+    // rule deliberately absorbed the Docker forms when it took over three
+    // retired rules — `docker run --privileged` is one of its branches — so
+    // `dockerd: container create image=alpine:latest privileged=true` fires it,
+    // on a host that may have no Kubernetes at all, and the analyst was told a
+    // Kubernetes container had been deployed. Only the title is changed: the
+    // rule NAME is a stable identifier that three retirement mappings and a gate
+    // point at, and renaming it would buy an analyst nothing they can see. No
+    // playbook binds this title — checked.
+    alertTitle: "Privileged Container Deployed (Kubernetes or Docker)",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1610"],
   },

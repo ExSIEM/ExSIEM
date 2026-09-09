@@ -1767,4 +1767,14 @@ export const SCENARIOS: Scenario[] = [
   // The two rules trimmed this release keep their own evidence.
   { technique: "T1547.001", desc: "Run key written by a Windows 4657 registry audit record", line: "<13>Sep 10 09:01:01 WS01 Microsoft-Windows-Security-Auditing: 4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run Object Value Name: Updater New Value: C:\\Users\\Public\\evil.exe" },
   { technique: "T1195.002", desc: "Signed package failing its hash check against the build artifact", line: "<134>Sep 10 09:02:04 build01 jenkins: signed package acme-agent-7.1.2.msi has unexpected hash against build artifact" },
+
+  // ── 2.1267.0 — the login method and the field order ────────────────────
+  // sshd writes `Accepted <method> for <user>`, and on a hardened host the
+  // method is publickey — the one configuration the rule did NOT read.
+  { technique: "T1078.001", desc: "Direct root SSH login by public key from an external address", line: "<86>Sep 11 08:00:01 srv01 sshd[2201]: Accepted publickey for root from 45.9.148.99 port 51022 ssh2: RSA SHA256:abc" },
+  { technique: "T1078.001", desc: "Direct root SSH login via keyboard-interactive PAM", line: "<86>Sep 11 08:00:03 srv01 sshd[2203]: Accepted keyboard-interactive/pam for root from 10.0.0.5 port 51024 ssh2" },
+  // A Kubernetes audit record serialises verb → objectRef → user, so the
+  // identity trails the action. Both orders are now read.
+  { technique: "T1078.004", desc: "Unauthenticated pod creation in kube-system (identity last, as Kubernetes writes it)", line: "<86>Sep 11 08:00:06 k8s01 kube-apiserver: {\"verb\":\"create\",\"objectRef\":{\"resource\":\"pods\",\"namespace\":\"kube-system\"},\"user\":{\"username\":\"system:anonymous\"},\"responseStatus\":{\"code\":201}}" },
+  { technique: "T1078.004", desc: "Anonymous read of Kubernetes secrets (identity first)", line: "<86>Sep 11 08:00:07 k8s01 kube-apiserver: {\"user\":{\"username\":\"system:anonymous\"},\"verb\":\"get\",\"objectRef\":{\"resource\":\"secrets\"}}" },
 ];

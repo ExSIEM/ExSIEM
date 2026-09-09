@@ -19916,6 +19916,78 @@ function goCaseWords(src: string, probe: string): string[] {
     "873: …nor is a build whose signature and checksum both verify");
 }
 
+// ── 874. The authentication METHOD, and a serialiser's field order ─────────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+  const fires = (name: string, line: string): boolean => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `874: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `874: "${name}" has a positive regex condition`);
+      return pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+    }
+    ok(false, `874: could not find the rule "${name}"`);
+    return false;
+  };
+
+  // sshd writes `Accepted <method> for <user>`, and every branch of a CRITICAL
+  // rule about root login required the method to be `password`. A hardened host
+  // runs PermitRootLogin prohibit-password and disables password auth outright,
+  // so the one configuration this rule detected is the one most estates have
+  // already turned off — and the common case, publickey, matched nothing.
+  for (const [line, want, why] of [
+    ["sshd[2201]: Accepted publickey for root from 45.9.148.99 port 51022 ssh2: RSA SHA256:abc", true, "publickey, which is what a hardened host uses"],
+    ["sshd[2202]: Accepted password for root from 45.9.148.99 port 51023 ssh2", true, "password, the case it already had"],
+    ["sshd[2203]: Accepted keyboard-interactive/pam for root from 10.0.0.5 port 51024 ssh2", true, "keyboard-interactive/pam, method read as a token rather than enumerated"],
+    ["sshd[2204]: Accepted publickey for deploy from 10.0.0.5 port 51025 ssh2", false, "a service account — the USER is the claim, not the method"],
+    ["sshd[2205]: Accepted publickey for rootadm from 10.0.0.5 port 51026 ssh2", false, "an account merely starting with root"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Root Login Detected", line) === want,
+      `874: root login ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A Kubernetes audit record serialises verb → objectRef → user, so the
+  // identity TRAILS the action it took. Both `system:anonymous` branches
+  // required it to come first, so an unauthenticated pod creation in kube-system
+  // matched nothing at all.
+  for (const [line, want, why] of [
+    ['{"verb":"create","objectRef":{"resource":"pods","namespace":"kube-system"},"user":{"username":"system:anonymous"}}', true,
+      "the order Kubernetes actually writes — identity last"],
+    ['{"user":{"username":"system:anonymous"},"verb":"get","objectRef":{"resource":"secrets"}}', true,
+      "the order the rule already assumed — identity first"],
+    ['{"verb":"get","requestURI":"/healthz","user":{"username":"system:anonymous"}}', false,
+      "an unauthenticated /healthz probe, which is what /healthz is for"],
+    ['{"verb":"list","objectRef":{"resource":"pods"},"user":{"username":"system:serviceaccount:kube-system:default"}}', false,
+      "a service account doing a controller's ordinary work"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Kubernetes API Server Anonymous Access", line) === want,
+      `874: anonymous API access ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The rule deliberately absorbed the Docker forms when it took over three
+  // retired rules, so it fires on a host that may run no Kubernetes at all. Its
+  // TITLE is what the analyst reads, and it asserted Kubernetes.
+  const pack05 = read("server/rules/pack05-saas-cloud-application-security.ts");
+  const kAt = pack05.indexOf('name: "Kubernetes Privileged Container Deployment"');
+  ok(kAt > 0, "874: the privileged-container rule was located");
+  const kBlk = pack05.slice(kAt, pack05.indexOf("\n  },", kAt));
+  const title = /alertTitle: "([^"]*)"/.exec(kBlk)?.[1] ?? "";
+  ok(/docker/i.test(kBlk),
+    "874: …and it still carries the Docker branches it absorbed from three retired rules");
+  ok(!/^Privileged Kubernetes/.test(title),
+    `874: …so its alert title does not assert Kubernetes for an event that need not involve it  [${title}]`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

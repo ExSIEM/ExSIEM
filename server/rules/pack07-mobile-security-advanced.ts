@@ -1453,7 +1453,21 @@ export const RULES_PACK07: SeedRule[] = [
       // readiness probe in the cluster hits them unauthenticated, constantly. The
       // finding is anonymous reaching an actual RESOURCE, or the API server being
       // started with anonymous auth left on.
-      { field: "message", operator: "regex", value: "(?i)(--anonymous-auth[\\s=]{1,3}true|system:anonymous[^\\n]{0,200}\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch|delete|list|watch|get)|system:anonymous[^\\n]{0,140}(pods|secrets|configmaps|nodes|clusterrole|deployments)|system:unauthenticated[^\\n]{0,90}(cluster-admin|system:masters|binding))" },
+      // BOTH `system:anonymous` BRANCHES REQUIRED IT TO COME FIRST, AND IN A
+      // KUBERNETES AUDIT RECORD IT COMES LAST. The audit event is serialised
+      // verb → objectRef → user, so a real line reads
+      // `{"verb":"create","objectRef":{"resource":"pods","namespace":
+      // "kube-system"},"user":{"username":"system:anonymous"}}` — the identity
+      // trails the action it took. Replayed through the live pipeline: MISS, on
+      // a CRITICAL rule, for an unauthenticated pod creation in kube-system.
+      //
+      // The reverse direction is added rather than the gaps widened, because
+      // widening alone would have made the two halves able to come from
+      // different records in a batched line. This is the same ordering
+      // assumption the supply-chain rule already records ("package … signed"
+      // versus "signed package"): a serialiser's field order is not a fact about
+      // the attack.
+      { field: "message", operator: "regex", value: "(?i)(--anonymous-auth[\\s=]{1,3}true|system:(anonymous|unauthenticated)[^\\n]{0,200}(\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch|delete|list|watch|get)|pods|secrets|configmaps|nodes|clusterrole|deployments)|(\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch|delete|list|watch|get)|\\\"?resource\\\"?[\\s:=\\\"]{1,4}(pods|secrets|configmaps|nodes|clusterrole|deployments))[^\\n]{0,200}system:(anonymous|unauthenticated)|system:unauthenticated[^\\n]{0,90}(cluster-admin|system:masters))" },
       { field: "message", operator: "not_regex", value: "(?i)(\\/healthz|\\/livez|\\/readyz|\\/version\\b|\\/openapi|\\/\\.well-known)" },
     ],
     ruleLogic: { threshold: 1 },

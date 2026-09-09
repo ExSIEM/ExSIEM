@@ -1719,10 +1719,22 @@ export const RULES_PACK14: SeedRule[] = [
   },
   {
     name: "Root Login Detected",
-    description: "Detects direct root login via SSH password which is a high-risk security event.",
+    description: "Detects a direct interactive root login over SSH, by any authentication method — sshd writes `Accepted <method> for root`, and the method is publickey far more often than password.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Accepted password for root|Accepted.*password.*root.*ssh2|sshd.*Accepted.*root.*password|root.*login.*accepted.*ssh)" },
+      // ALL FOUR BRANCHES REQUIRED THE WORD `password`, AND THE COMMON CASE IS
+      // NOT A PASSWORD. A hardened host runs `PermitRootLogin prohibit-password`
+      // and disables password auth entirely, so root arrives as
+      // `Accepted publickey for root from 45.9.148.99 port 51022 ssh2` — which
+      // matched nothing, in a CRITICAL rule whose whole subject is that login.
+      // Replayed through the live pipeline: MISS. The one configuration this
+      // rule did detect is the one most estates have already turned off.
+      //
+      // sshd's format is `Accepted <method> for <user>`, so the method is read
+      // as a token rather than enumerated: publickey, password, keyboard-
+      // interactive/pam, gssapi-with-mic and hostbased all land the same way.
+      // The trailing `\b` keeps `root` from matching `rootadm` or `root-svc`.
+      { field: "message", operator: "regex", value: "(?i)(Accepted\\s+[\\w/-]{1,24}\\s+for\\s+root\\b|sshd[^\\n]{0,40}Accepted[^\\n]{0,30}\\broot\\b|root[^\\n]{0,20}login[^\\n]{0,20}accepted[^\\n]{0,20}ssh|session opened for user root\\b[^\\n]{0,40}sshd)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

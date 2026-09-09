@@ -2088,6 +2088,16 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // `SOFTWARE` is a registry hive and a path segment everywhere; `Backdoor:`
   // prefixes a large share of every AV vendor's threat names. Pairing the two
   // reported an ordinary endpoint detection as a supply-chain compromise.
+  // ── 2.1267.0 — the login that is not root, and the probe that is not access ──
+  { id: "ssh-publickey-service-account", bucket: "clean", why: "A deploy account logging in by key. Widening the root rule from `Accepted password` to `Accepted <method>` must not widen it to every successful SSH login — the user is the claim.",
+    line: `<86>Aug 11 08:0{i}:04 srv0{i} sshd[220{i}]: Accepted publickey for deploy from 10.0.0.{i} port 5102{i} ssh2: RSA SHA256:xyz` },
+  { id: "ssh-publickey-rootadm-account", bucket: "clean", why: "An account whose name merely starts with root. The trailing word boundary is what separates `root` from `rootadm` and `root-svc`.",
+    line: `<86>Aug 11 08:0{i}:05 srv0{i} sshd[220{i}]: Accepted publickey for rootadm from 10.0.0.{i} port 5102{i} ssh2` },
+  { id: "k8s-anonymous-healthz-probe", bucket: "clean", why: "A load balancer hitting /healthz unauthenticated, which is what /healthz is for. The anonymous-access rule excludes the health and version endpoints by name, and reading both field orders must not lose that exclusion.",
+    line: `<86>Aug 11 08:0{i}:08 k8s0{i} kube-apiserver: {"verb":"get","requestURI":"/healthz","user":{"username":"system:anonymous"}}` },
+  { id: "k8s-serviceaccount-list-pods", bucket: "clean", why: "A service account listing pods — the ordinary work of every controller in the cluster. Only system:anonymous and system:unauthenticated are the subject here.",
+    line: `<86>Aug 11 08:0{i}:09 k8s0{i} kube-apiserver: {"verb":"list","objectRef":{"resource":"pods"},"user":{"username":"system:serviceaccount:kube-system:default"}}` },
+
   { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
     line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
 
