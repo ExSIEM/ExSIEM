@@ -779,6 +779,23 @@ purpose is moving data off the hot tier.
 |---|---|---|
 | `CLUSTER_LEADER_ELECTION` | `false` | Elect ONE node (Postgres advisory lock) to run the singleton engines — UEBA, alert stitching, storage tiering, the SOAR scheduler, partition/rollup refreshers. Leave off on a single node. **Set `true` on every node of a multi-node deployment**: without it each node runs every scheduled engine once per node, so a scheduled playbook can fire on each of them (only `maxConcurrentExecutions` and the cooldown then stand between a two-node cluster and a double-fired containment). Leadership is released and re-elected when the leader stops. Per-node engines (ingest drain, capacity monitor) stay per-node either way. |
 
+## Dashboard Rollups
+
+The dashboard reads pre-aggregated hourly counts rather than scanning raw logs. A
+background refresher keeps a trailing window current; a second one maintains the
+HyperLogLog sketches behind the *distinct users / distinct IPs* tiles.
+
+| Variable | Default | Description |
+|---|---|---|
+| `ROLLUP_REFRESHER` | `true` | Set to `false` to stop the hourly-count refresher. The dashboard then shows whatever the last pass left behind. |
+| `ROLLUP_REFRESH_MS` | `60000` | How often (ms) the trailing window is recomputed. |
+| `ROLLUP_REAGG_HOURS` | `2` | Size of the trailing window, in hours. Widen it if events arrive late enough that a 2-hour window closes before they land. |
+| `DISTINCT_ROLLUP_REFRESHER` | `true` | Same switch for the distinct-count (HyperLogLog) refresher. |
+| `DISTINCT_ROLLUP_REFRESH_MS` | `60000` | Refresh interval (ms) for the distinct-count rollups. |
+| `DISTINCT_ROLLUP_MAX_CELLS` | `5000` (floor `100`) | Cap on how many aggregation cells one refresh pass holds in memory. **Only applies to the JavaScript fallback**, used when the Postgres `hll` extension is not installed; with the extension the aggregation happens in the database and no cap is needed. A cell is one `(tenant, hour, source, level, category)` combination and costs up to 32 KB once both of its sketches exist, so the default bounds a pass at roughly 160 MB. Past the cap the pass stops adding *new* cells — the ones it already has stay accurate — and logs a warning naming how many were dropped. Raise it if that warning appears on a wide estate; the alternative is a worker that grows until it is killed. |
+
+---
+
 ## Agent Manifest Signing
 
 | Variable | Default | Description |
