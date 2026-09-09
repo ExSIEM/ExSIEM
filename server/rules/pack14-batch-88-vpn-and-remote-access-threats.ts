@@ -1290,7 +1290,18 @@ export const RULES_PACK14: SeedRule[] = [
       // condition and the rule shipped with nothing to match on. The verification
       // ledger caught it as DEAD. Recompressed to 478 and re-proven, and
       // invariant 850 now fails the build on any rule the shape gate would drop.
-      { field: "message", operator: "regex", value: "(?i)((^|Event\\s?ID\\D{0,4})4657\\b|(Registry (value set|object added|key created)|\\bSetValue|value written|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,160}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,160}(Registry value set|\\bSetValue|Details:|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}\\.(exe|dll|bat|ps1|vbs)[^\\n]{0,40}\\b(set|added|written|created)|Winlogon[^\\n]{0,60}(Shell|Userinit)[^\\n]{0,60}\\b(set|added|written))" },
+      // `4657` STOOD ALONE, AND 4657 IS NOT ABOUT RUN KEYS. It is Windows'
+      // generic "a registry value was modified" — every value, every key. So a
+      // Defender policy write (`…\Policies\Microsoft\Windows Defender\
+      // DisableAntiSpyware`) raised "Windows Run Key Modified" at high severity,
+      // and on any estate with 4657 auditing enabled so did everything else.
+      // The rest of this pattern is built on the principle that the LOCATION is
+      // the whole claim, and that branch was the one place it was missing.
+      //
+      // Fixed by folding 4657's own wording into the write-verb group, which is
+      // already paired with the Run path — shorter than pinning the event id to
+      // the path, and it keeps a genuine 4657 on a Run key firing.
+      { field: "message", operator: "regex", value: "(?i)((Registry (value set|object added|key created)|\\bSetValue|value written|value was modified|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,160}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,160}(Registry value set|\\bSetValue|Details:|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}\\.(exe|dll|bat|ps1|vbs)[^\\n]{0,40}\\b(set|added|written|created)|Winlogon[^\\n]{0,60}(Shell|Userinit)[^\\n]{0,60}\\b(set|added|written))" },
       { field: "message", operator: "not_regex", value: "(?i)(\\b(reg(\\.exe)?\\s{1,3}(query|export)|query|export|get-itemproperty|enumerate)\\b|Registry value queried|RegistryEvent[^\\n]{0,40}(QueryValue|EnumerateKey))" },
     ],
     ruleLogic: { threshold: 1 },

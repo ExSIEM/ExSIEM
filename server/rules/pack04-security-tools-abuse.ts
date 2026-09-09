@@ -1255,7 +1255,22 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized machines attempting to register as domain controllers in the Active Directory environment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*domain.*controller|unauthori[sz]ed.*dc.*register|new.*dc.*not.*approved|\\bDCShadow|IDL_DRSAddEntry.*unauthori[sz]ed|dcpromo.*unapproved)" },
+      // Four of the six branches waited for the log to say "unauthorised",
+      // "not approved" or "unapproved" — a conclusion, and the one this rule
+      // exists to reach. Active Directory never writes it. What it DOES write is
+      // the registration itself: 4662 granting `DS-Install-Replica`, an
+      // `nTDSDSA` object appearing under Sites, `IDL_DRSAddEntry` on the wire,
+      // and the two SPNs a machine account must gain to be treated as a DC —
+      // `GC/` and the DRS interface GUID E3514235-4B06-11D1-AB04-00C04FC2DCD2,
+      // which is what DCShadow adds and then removes. Replayed a real 4662
+      // carrying DS-Install-Replica through the live pipeline: MISS.
+      //
+      // A PLANNED DC PROMOTION WILL ALSO RAISE THIS, and that is the intended
+      // behaviour rather than an oversight: promoting a domain controller is a
+      // rare, change-controlled event, and a SIEM that stays silent through one
+      // cannot tell you about the unplanned one either. Stated here so the next
+      // reader does not "fix" it by requiring a word no product emits.
+      { field: "message", operator: "regex", value: "(?i)(rogue[^\\n]{0,20}domain[^\\n]{0,20}controller|\\bDCShadow|DS-Install-Replica|\\bnTDSDSA\\b|IDL_DRSAddEntry|E3514235-4B06-11D1-AB04-00C04FC2DCD2|(spn|servicePrincipalName)[^\\n]{0,60}\\bGC/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -8,8 +8,8 @@
     "dead": 0,
     "untested": 616,
     "accumulatesOnBenign": 14,
-    "attackLines": 1228,
-    "benignEvents": 2388,
+    "attackLines": 1233,
+    "benignEvents": 2394,
     "disabled": [
       {
         "name": "Credential Theft Followed by Privileged Action",

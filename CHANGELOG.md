@@ -3,6 +3,62 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1266.0] - 2026-09-09
+
+### A generic event id, two ubiquitous words, and a rule waiting for a word nothing writes
+
+**4657 is not about Run keys.** It is Windows' generic "a registry value was
+modified" — every value, every key — and it was the first alternative of
+`Windows Registry Run Key Persistence`, standing on its own. So a Defender policy
+write raised "Windows Run Key Modified" at high severity, and on any estate with
+registry auditing enabled so did every other audited write. The rest of that
+pattern is built on the principle its own header states — the location is the
+whole claim — and this branch was the one place it was missing. Fixed by folding
+4657's wording (`value was modified`) into the write-verb group that is already
+paired with the Run path: shorter than pinning the event id to the path, and a
+genuine 4657 on a Run key still fires.
+
+**`SOFTWARE` and `Backdoor` are both everywhere.** `Signed Software Update with
+Malicious Payload` paired them across sixty characters, and `SOFTWARE` is a
+registry hive and a path segment in half of Windows while `Backdoor:` prefixes a
+large share of every AV vendor's threat names. So
+`Defender scanned C:\Program Files\Common Files\SOFTWARE\updater.exe and found
+Backdoor:Win32/Emotet` — an ordinary endpoint detection — was reported as a
+signed update delivering a supply-chain payload, at critical. The trigger now
+names the artefact rather than the industry: `signed <package|update|install>`,
+or `software`/`firmware`/`driver` immediately followed by `update`. A backslash is
+not in the separator class, so a `…\SOFTWARE\updater.exe` path no longer reads as
+"software update".
+
+That fix ran the pattern to 501 characters on the first attempt — one over the
+cap, which does not degrade a rule but **disables** it, and the genuine
+supply-chain line stopped matching. Three verb lists lost their least
+load-bearing alternative to pay for it.
+
+**DCShadow was waiting for a word Active Directory never writes.** Four of the six
+branches of `Rogue Domain Controller Detected` required "unauthorised", "not
+approved" or "unapproved" — the conclusion the rule exists to reach. It now reads
+the registration itself: 4662 granting `DS-Install-Replica`, an `nTDSDSA` object
+appearing under Sites, `IDL_DRSAddEntry`, and the SPNs a machine account must gain
+to be treated as a domain controller (`GC/` and the DRS interface GUID). A planned
+DC promotion will also raise this, and that is intended rather than overlooked —
+recorded in the rule so the next reader does not "fix" it back.
+
+**A recurring mistake in the benign corpus, named so it stops.** For the third
+release running, a decoy written to demonstrate a misattribution had to be
+withdrawn because the line was not benign at all — this time a Defender-disabling
+registry write and an AV backdoor detection, both of which *should* alert, just
+not as the rule under investigation. The corpus answers one question: should ANY
+rule fire? Which rule fires is a different question and belongs in the gate. That
+distinction is now written at the head of the section, alongside the two earlier
+cases (a blocked 3389 probe, a CreateRemoteThread into services.exe).
+
+Verification ledger: PROVEN **708** and UNTESTED **616** both held while three
+rules changed shape. Detection efficacy **1,233/1,233**. False-positive rate
+**0.00%**. Alert multiplicity **1.40** across **1,124** detected scenarios. Gate
+873 pins all three fixes, including the 500-character cap on each pattern it
+reads, and every one was shown to fail by reintroducing the defect.
+
 ## [2.1265.0] - 2026-09-09
 
 ### Two misattributions: an alert naming the wrong thing is worse than no alert

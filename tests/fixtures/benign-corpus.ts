@@ -2062,6 +2062,35 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // never that it alerted; it was WHICH rule alerted, and that is what gate 872
   // asks.
 
+  // ── 2.1266.0 — ubiquitous words, and a generic event id ───────────────
+  // 4657 is Windows' generic "a registry value was modified" — every value, in
+  // every key. It stood alone in the Run-key rule, so any audited registry write
+  // raised "Windows Run Key Modified".
+  // WHAT BELONGS HERE, AND WHAT DOES NOT. This corpus answers one question:
+  // should ANY rule fire on this line? A line that proves some rule is reading
+  // the WRONG evidence is a different question — which rule fires — and it does
+  // not belong here just because one rule got it wrong. Three releases running,
+  // a decoy was written for a misattribution and had to be withdrawn because the
+  // line was not benign at all: a blocked 3389 probe (reconnaissance), a
+  // CreateRemoteThread into services.exe (injection), and in this release a
+  // Defender-disabling registry write and an AV backdoor detection — both of
+  // which SHOULD alert, just not as the rule under investigation. Those two now
+  // live in gate 873, which asks which rule fires rather than whether one does.
+  { id: "reg-4657-tcpip-parameters", bucket: "clean", why: "A TCP/IP parameter tuned by a build script. An audited 4657 registry write with no Run key in it — 4657 alone carries no location, which is why it no longer stands as a branch on its own.",
+    line: `<13>Aug  9 11:0{i}:02 WS0{i} Microsoft-Windows-Security-Auditing: 4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters Object Value Name: EnableICMPRedirect New Value: 0` },
+  // NOT PUT HERE: OneDrive's own Run-key write. The rule fires on it, and it
+  // fires correctly — a Run-key modification is exactly what the rule reads, by
+  // design. Filing it as traffic that must raise nothing would have made the
+  // corpus contradict itself, the same way a blocked 3389 probe did in 2.1265.0.
+  // Whether threshold 1 on every installer's Run entry is the right sensitivity
+  // is a separate question from the one this release answers, which is whether
+  // the rule reads the right KEY. Gate 873 asks that directly instead.
+  // `SOFTWARE` is a registry hive and a path segment everywhere; `Backdoor:`
+  // prefixes a large share of every AV vendor's threat names. Pairing the two
+  // reported an ordinary endpoint detection as a supply-chain compromise.
+  { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
+    line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
+
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

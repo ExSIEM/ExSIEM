@@ -19836,6 +19836,86 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 873. A generic event id, and two words that are everywhere ─────────────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+
+  const conditionsOf = (name: string): { pos: RegExp[]; neg: RegExp[] } => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500,
+          `873: "${name}" stays inside the 500-char shape cap — over it the rule is rejected and stops running  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `873: "${name}" has a positive regex condition`);
+      return { pos, neg };
+    }
+    ok(false, `873: could not find the rule "${name}"`);
+    return { pos: [], neg: [] };
+  };
+  const fires = (name: string, line: string) => {
+    const { pos, neg } = conditionsOf(name);
+    return pos.length > 0 && pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+
+  // 4657 IS NOT ABOUT RUN KEYS. It is Windows' generic "a registry value was
+  // modified" — every value, every key — and it stood alone as the first
+  // alternative, so on any estate with registry auditing enabled every audited
+  // write raised "Windows Run Key Modified" at high severity. The rest of that
+  // pattern is built on the location being the whole claim; this branch was the
+  // one place it was missing.
+  for (const [line, want, why] of [
+    ["4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run Object Value Name: Updater", true,
+      "a 4657 whose object name IS the Run key"],
+    ["Registry value set TargetObject: HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Backdoor Details: C:\\evil.exe", true,
+      "the Sysmon rendering of the same write"],
+    ["4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows Defender Object Value Name: DisableAntiSpyware", false,
+      "a Defender policy write — a real attack, but not this one"],
+    ["4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", false,
+      "an ordinary parameter write with no Run key in it"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Windows Registry Run Key Persistence", line) === want,
+      `873: Run-key persistence ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Four of six branches of a CRITICAL rule waited for Active Directory to write
+  // "unauthorised", "not approved" or "unapproved". It never does. What it does
+  // write is the registration itself.
+  for (const [line, why] of [
+    ["4662 Object Type: domainDNS Properties: DS-Install-Replica Subject Account Name: mallory", "the replication right being granted"],
+    ["4742 A computer account was changed. Account Name: WS01$ servicePrincipalName: GC/ws01.corp.local/corp.local", "a workstation gaining a domain controller's SPN"],
+    ["5137 A directory service object was created. Object DN: CN=WS01,CN=Servers,CN=Sites Object Class: nTDSDSA", "the nTDSDSA object that makes it a DC"],
+  ] as Array<[string, string]>) {
+    ok(fires("Rogue Domain Controller Detected", line), `873: DCShadow is detected from ${why}`);
+  }
+  const dcSrc = read("server/rules/pack04-security-tools-abuse.ts");
+  const dcAt = dcSrc.indexOf('name: "Rogue Domain Controller Detected"');
+  ok(!/unauthori\[sz\]ed/.test(dcSrc.slice(dcAt, dcSrc.indexOf("ruleLogic", dcAt)).replace(/^[ \t]*\/\/[^\n]*$/gm, "")),
+    "873: …and no branch of it waits for the log to call the registration unauthorised");
+
+  // `SOFTWARE` is a registry hive and a path segment in half the estate;
+  // `Backdoor:` prefixes a large share of every AV vendor's threat names.
+  // Pairing them across 60 characters reported an ordinary endpoint detection as
+  // a signed supply-chain compromise, at critical.
+  ok(fires("Signed Software Update with Malicious Payload",
+    "jenkins: signed package acme-agent-7.1.2.msi has unexpected hash against build artifact"),
+    "873: a signed package failing its hash check is still a supply-chain finding");
+  ok(!fires("Signed Software Update with Malicious Payload",
+    "Microsoft Defender Antivirus scanned C:\\Program Files\\Common Files\\SOFTWARE\\updater.exe and found Backdoor:Win32/Emotet"),
+    "873: …and an AV backdoor detection in a path containing SOFTWARE is not one");
+  ok(!fires("Signed Software Update with Malicious Payload",
+    "jenkins: software update bundle published, signature valid, checksum verified"),
+    "873: …nor is a build whose signature and checksum both verify");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

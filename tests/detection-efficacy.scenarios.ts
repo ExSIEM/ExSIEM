@@ -1756,4 +1756,15 @@ export const SCENARIOS: Scenario[] = [
   // that had been standing on blocked packets, which is the whole point — a
   // rule called "Repeated Failed Logons" should be proved by a failed logon.
   { technique: "T1110.001", desc: "Failed RDP logon from an external source (Windows 4625, logon type 10)", line: "<13>Sep  9 10:01:06 WS01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Account Name: administrator Logon Type: 10 Source Network Address: 203.0.113.7 Failure Reason: Unknown user name or bad password" },
+
+  // ── 2.1266.0 — DCShadow, and the genuine cases the trims must keep ─────
+  // DCShadow registers a rogue replica. Active Directory records the
+  // registration; it never records the word "unauthorised", which is what four
+  // of the six branches of this critical rule used to require.
+  { technique: "T1207", desc: "DS-Install-Replica granted — a rogue replica being registered", line: "<13>Sep 10 09:01:04 DC01 Microsoft-Windows-Security-Auditing: 4662 Object Type: domainDNS Properties: DS-Install-Replica Subject Account Name: mallory" },
+  { technique: "T1207", desc: "Workstation account gaining the GC/ SPN a domain controller carries", line: "<13>Sep 10 09:01:05 DC01 Microsoft-Windows-Security-Auditing: 4742 A computer account was changed. Account Name: WS01$ servicePrincipalName: GC/ws01.corp.local/corp.local Subject Account Name: mallory" },
+  { technique: "T1207", desc: "nTDSDSA object created under Sites — the DC registration itself", line: "<13>Sep 10 09:01:06 DC01 Microsoft-Windows-Security-Auditing: 5137 A directory service object was created. Object DN: CN=WS01,CN=Servers,CN=Default-First-Site-Name,CN=Sites Object Class: nTDSDSA" },
+  // The two rules trimmed this release keep their own evidence.
+  { technique: "T1547.001", desc: "Run key written by a Windows 4657 registry audit record", line: "<13>Sep 10 09:01:01 WS01 Microsoft-Windows-Security-Auditing: 4657 A registry value was modified. Object Name: \\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run Object Value Name: Updater New Value: C:\\Users\\Public\\evil.exe" },
+  { technique: "T1195.002", desc: "Signed package failing its hash check against the build artifact", line: "<134>Sep 10 09:02:04 build01 jenkins: signed package acme-agent-7.1.2.msi has unexpected hash against build artifact" },
 ];
