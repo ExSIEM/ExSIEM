@@ -1672,7 +1672,25 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects multi-factor authentication being disabled, deactivated or reset to none for a user — Entra 'Disable Strong Authentication', Okta factor deactivation, or perUserMfaState set to disabled.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bDisable|\\bRemove|\\bDelete)\\s+Strong\\s?Authentication|StrongAuthenticationRequirement[^\\n]{0,60}(\\bDisabled|\\[\\]|\\bnull)|user\\.mfa\\.factor\\.(\\bdeactivate|reset_all)|(\\bdisable|\\bremove|\\brevoke)[^\\n]{0,20}(\\bMFA|two.factor|\\b2FA|multi.factor)[^\\n]{0,30}(\\bfor|\\buser|\\baccount|\\brequire)|perUserMfaState[^\\n]{0,20}disabled|MFA[^\\n]{0,20}(requirement|enforcement)[^\\n]{0,20}(\\bremoved|\\bdisabled|turned off))" },
+      // `Disable Strong Authentication` is only one of the two operations Entra
+      // writes for this, and the rule had the less common one. The everyday
+      // spelling is `Admin deleted security info` — an administrator removing
+      // someone ELSE'S authentication method — with `User deleted security info`
+      // as its self-service twin. Neither matched: "deleted security info"
+      // shares no vocabulary with any branch above. Replayed a real
+      // `Admin deleted security info` record through the live pipeline: MISS.
+      //
+      // This is the step that makes an account takeover stick. The attacker
+      // holding a session does not need to disable MFA policy-wide; deleting the
+      // victim's registered method and enrolling their own is quieter and
+      // survives a password reset. Same technique (T1556.006), same severity,
+      // same rule.
+      // One branch, not two: `(delete|remove|reset)[a-z]{0,3}` already covers
+      // "Admin deleted security info", "User deleted security info" and
+      // "Admin reset security info", so an explicit actor-prefixed branch beside
+      // it was 68 characters of the 500-char shape budget buying nothing — and
+      // the pattern was over the cap because of it.
+      { field: "message", operator: "regex", value: "(?i)((\\bDisable|\\bRemove|\\bDelete)\\s+Strong\\s?Authentication|(delete|remove|reset)[a-z]{0,3}\\s+security\\s?info|StrongAuthenticationRequirement[^\\n]{0,60}(\\bDisabled|\\[\\]|\\bnull)|user\\.mfa\\.factor\\.(\\bdeactivate|reset_all)|(\\bdisable|\\bremove|\\brevoke)[^\\n]{0,20}(\\bMFA|two.factor|\\b2FA|multi.factor)[^\\n]{0,30}(\\bfor|\\buser|\\baccount|\\brequire)|perUserMfaState[^\\n]{0,20}disabled|MFA[^\\n]{0,20}(requirement|enforcement)[^\\n]{0,20}(\\bremoved|\\bdisabled|turned off))" },
     ],
     ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 10,

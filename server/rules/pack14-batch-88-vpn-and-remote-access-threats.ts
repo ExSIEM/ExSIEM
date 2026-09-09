@@ -1532,7 +1532,22 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects MFA method registration from new countries which may indicate account takeover.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bregist|\\badd|\\bupdat)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice))[^\\n]{0,300}(countryOrRegion|\\blocation|\\bipAddress)|(countryOrRegion|\\blocation)[^\\n]{0,300}(\\bregist|\\badd)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice)))" },
+      // `\bipAddress` NEVER MATCHED AZURE, WHICH SPELLS IT callerIpAddress.
+      // There is no word boundary between the `r` and the `I`, so the one field
+      // an Entra audit record actually carries the address in could not satisfy
+      // the location half of this rule. On the parsed path it is worse: the
+      // compact message drops the address entirely, so neither path could ever
+      // reach a location and this critical rule was unreachable on real data.
+      // Replayed a genuine `User registered security info` record through the
+      // live pipeline before the change: MISS on both paths.
+      //
+      // Fixed by naming the field as vendors spell it — a `\w{0,10}` prefix
+      // covers callerIpAddress, clientIpAddress and ipAddress alike — rather
+      // than by deleting the location requirement, which is what makes this
+      // rule different from "somebody enrolled MFA" and is the reason it can sit
+      // at critical: every new employee registers a method, and only the ones
+      // arriving from somewhere unexpected are worth waking a person for.
+      { field: "message", operator: "regex", value: "(?i)((\\bregist|\\badd|\\bupdat)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice))[^\\n]{0,300}(countryOrRegion|\\blocation|\\b\\w{0,10}ipAddress)|(countryOrRegion|\\blocation|\\b\\w{0,10}ipAddress)[^\\n]{0,300}(\\bregist|\\badd)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:\\bmethod|\\bdevice)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

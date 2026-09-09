@@ -3,6 +3,79 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1261.0] - 2026-09-09
+
+### Entra and Azure Monitor, read from the audit log instead of the attacker's shell
+
+Every fix below was found the same way: replay a real Azure record through the
+live pipeline and see what fires. Six replayed as MISS.
+
+**`Federated Identity Provider Hijacking` only worked against attackers who chose
+PowerShell.** It is T1484.002 at critical — add your own federation trust to a
+tenant and you can mint a token for any user in it — and every branch named a
+cmdlet (`Set-MsolDomainFederationSettings`, `AADInternals`). Installed from the
+Entra portal or the Graph API, the only trace is the tenant's audit log:
+`Update domain` (or `Set domain authentication`) with AuthenticationType moving
+Managed → Federated. That matched nothing.
+
+The direction has to be *enforced*, not asserted. A first attempt matched
+`"oldValue":"Federated","newValue":"Managed"` too — the remediation — and the
+false-positive bench caught it firing critical on the fix at 100/100. Both
+renderings are now handled, because a positive `message` test is widened to the
+raw line as well as the parsed message: the parsed message flattens to the new
+value alone, the raw record carries both. `ConvertTo-MgDomainManaged` was dropped
+from the cmdlet list for the same reason.
+
+**`\bipAddress` never matched Azure**, which spells it `callerIpAddress` — there
+is no word boundary between the `r` and the `I`. That made the location half of
+`Azure MFA Registration from Suspicious Location` unsatisfiable on real records
+on both ingest paths, so a critical rule was unreachable. Fixed by naming the
+field as vendors spell it, not by deleting the location requirement: every new
+joiner enrols a method, and the location is what makes this worth waking someone.
+
+**`Admin deleted security info` matched no rule at all.** That is the step that
+makes an account takeover stick — quieter than disabling MFA policy-wide, and it
+survives a password reset. `MFA Requirement Removed from a User Account` carried
+only the rarer `Disable Strong Authentication` spelling.
+
+**Azure's log store could be destroyed silently.** `Azure Audit Log Cleared` had
+shipped disabled for years on `contains "Delete ActivityLog"`, an operation Azure
+does not emit. The recorded reason — Activity Logs are immutable — was true, and
+the conclusion drawn from it was wrong: what an attacker destroys is where the
+logs were *exported*. Deleting the Log Analytics workspace takes the history with
+it, `purge/action` erases rows, and deleting the data collection rule stops
+collection at the source. All three missed everywhere in the library. Re-enabled
+on a real condition, and deliberately with no `source` gate — on the pushed ingest
+path `source` falls back to the log source's *configured name*, so
+`source contains "azure"` is a bet on what the customer typed.
+
+**Five disabled Azure rules retired.** Four were duplicates of a live rule that
+already fires on the same record, checked by replay rather than by reading — and
+one of the recorded reasons was simply false: `Azure AD Global Admin Added` was
+disabled because "the role name lives in properties.targetResources", but the
+parser flattens it into the message and the rule would have worked. Two more were
+disabled for reasons that ignored the message/raw widening. The fifth,
+`Azure AD Password Reset for Admin`, has no survivor: "for Admin" is not decidable
+from a record that carries only a UPN, and unscoped it would be helpdesk noise at
+critical severity.
+
+**`tools/rule-firing-probe.ts` corrected.** Shipped last release claiming to model
+both ingest paths, it routed anything starting with `{` to `normalizeLog` *alone*,
+skipping `parseLogLine`'s JSON parsers — which is where a vendor record gets its
+`source`, `category` and flattened `message`. Azure records came back blank and
+every azure-scoped rule read as unable to fire: the same false-dead conclusion the
+tool exists to prevent. Both paths are now evaluated for JSON and the union
+reported, tagged `[parsed]` / `[pushed]`, with the pushed model mirroring
+`productionSiem` field by field.
+
+Verification ledger: PROVEN 704 → **705**, UNTESTED **617** unchanged, rules
+1,338 (−5 retired, +1 re-enabled). Detection efficacy **1,218/1,218**.
+False-positive rate **0.00%**. Alert multiplicity **1.41** across **1,111**
+detected scenarios. Gate 870 pins all six fixes and every one was shown to fail by
+reintroducing the defect — including one mutation that exposed a defect in the
+gate itself: it sliced the rule block only as far as `ruleLogic`, so re-disabling
+the rule left its enabled-check untouched and passing.
+
 ## [2.1260.0] - 2026-09-09
 
 ### Fixed — parsers: the vendor said how bad it was
