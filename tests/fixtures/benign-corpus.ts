@@ -2045,6 +2045,23 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "okta-impersonation-session-end", bucket: "clean", why: "A support impersonation session ENDING. That is the safe direction; alerting on it would double every real alert, so only initiate/grant/extend are read.",
     line: `{"actor":{"alternateId":"support{i}@corp.com"},"eventType":"user.session.impersonation.end","outcome":{"result":"SUCCESS"}}` },
 
+  // ── 2.1264.0 — two paths on one line, and a packet that never authenticated ──
+  // A Sysmon event names a SOURCE image and a TARGET image. The masquerading
+  // rule bridged a 60-character gap from one to the other, so a binary in Temp
+  // touching the real System32 lsass.exe was reported as a file masquerading as
+  // a system process — a file that does not exist.
+  { id: "sysmon-processaccess-temp-to-system", bucket: "clean", why: "A helper in Temp opening a handle to the genuine System32 svchost.exe. The source path and the system-process name belong to DIFFERENT paths on this line; masquerading means they are the same path.",
+    line: `<13>Aug  7 09:0{i}:01 WS0{i} Microsoft-Windows-Sysmon: 10 ProcessAccess: SourceImage: C:\\Users\\bob\\AppData\\Local\\Temp\\helper{i}.exe TargetImage: C:\\Windows\\System32\\svchost.exe GrantedAccess: 0x1000` },
+  { id: "sysmon-processaccess-programdata-agent", bucket: "clean", why: "A vendor agent under ProgramData opening a query-limited handle (0x1000) to services.exe — inventory, not injection. Nothing is masquerading either: the agent runs under its own name, and the system-process name on this line belongs to a different path.",
+    line: `<13>Aug  7 09:0{i}:02 WS0{i} Microsoft-Windows-Sysmon: 10 ProcessAccess: SourceImage: C:\\ProgramData\\vendor\\agent{i}.exe TargetImage: C:\\Windows\\System32\\services.exe GrantedAccess: 0x1000` },
+  // NOT PUT HERE: a firewall blocking a probe to 3389. It was, briefly, and it
+  // was wrong twice over. That traffic is RECONNAISSANCE — it is carried as a
+  // T1046 attack scenario instead — and the port-scan and deny-burst rules
+  // counting it is precisely their job, so filing it as traffic that must raise
+  // nothing put the same line on both sides of the question. What was wrong was
+  // never that it alerted; it was WHICH rule alerted, and that is what gate 872
+  // asks.
+
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

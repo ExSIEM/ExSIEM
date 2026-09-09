@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1264.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1265.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,340 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1264.0)** — **Identity guards that named no identity.** A parser gated on
+> **Latest (2.1265.0)** — **Two alerts that named something that had not happened.** A Sysmon line carries a SOURCE image and a TARGET image, and `Process Masquerading as System Process` bridged a 60-character gap from one to the other — so a loader in `\Temp\` opening a handle to the genuine `C:\Windows\System32\lsass.exe` raised a CRITICAL alert describing a file that does not exist. And a blocked packet is not a failed logon: `filter block in … to 10.0.4.12:3389` raised "RDP Brute Force - Repeated Failed Logons", sending the analyst to check account lockouts for a connection that never reached authentication — on every internet-facing firewall, because 3389 is scanned around the clock. That lane could only be removed because the rules that mean it were widened first: `Firewall Deny Burst` and the port-scan rule knew `action=deny` and `blocked` but not pfsense's `filter block` or a bare iptables `DENY`, which is why the traffic had been reaching the RDP rule and nothing else. Detection efficacy **1,228/1,228** at a **0.00%** false-positive rate.
+
+> **2.1264.0** — **Identity guards that named no identity.** A parser gated on
 > `SEP\b` case-insensitively, so `Sep` — the month — satisfied it: 75 of the
 > corpus's dated records are claimed as Symantec Endpoint Protection once
 > re-dated to September, each then asserting a risk verdict no device wrote.

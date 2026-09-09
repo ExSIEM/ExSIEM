@@ -3,6 +3,67 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1265.0] - 2026-09-09
+
+### Two misattributions: an alert naming the wrong thing is worse than no alert
+
+Both defects here fired at CRITICAL or HIGH under a name that did not describe
+the event. That is worse than silence, because the analyst acts on the name.
+
+**One line, two paths.** A Sysmon ProcessAccess or CreateRemoteThread record
+names a SourceImage and a TargetImage. `Process Masquerading as System Process`
+allowed `[^\n]{0,60}` between the suspicious directory and the system-process
+name, so the two halves could come from different paths — a loader in
+`\AppData\Local\Temp\` touching the real `C:\Windows\System32\lsass.exe` was
+reported as a file masquerading as a system process, describing a file that does
+not exist. An EDR agent under `\ProgramData\` did the same against
+`services.exe`. The gap now forbids whitespace, which is what always separates
+two paths on one line and never appears inside one; nesting still works, so
+`\Public\Downloads\sub\svchost.exe` is still caught. This is the third variant of
+this bug in the same rule — the header already records `lsass.exe.*Temp` matching
+a procdump output path, and a first branch with no path test at all.
+
+**A blocked packet never authenticated.** `RDP Brute Force - Repeated Failed
+Logons` treated `BLOCK`, `DROP`, `DENY` and `rejected` as failed logons. The lane
+was deliberate — carried over from a retired rule so that "a firewall counting
+blocked connections to 3389" survived a merge — but the rule's name and
+description promise Windows 4625 at logon type 10, and 3389 is scanned around the
+clock, so at threshold 8 per source a single scanner tripped it on any
+internet-facing firewall.
+
+Removing it required fixing something else first. `Firewall Deny Burst From One
+Source` and `Port Scan - Single Source Hitting Many Destination Ports` — which
+share their conditions verbatim and differ only in what they aggregate —
+recognised `action=deny` and `blocked`, but not pfsense's `filter block in on
+igb0` or a bare iptables `DENY`. That is *why* the traffic had been reaching the
+RDP rule and nothing else, and deleting the lane without widening these would
+have dropped it rather than moved it. Verified by replay before and after: the
+blocked probe now reaches both firewall rules in all three vendors' spellings,
+and a genuine 4625 still reaches the RDP rule.
+
+**A benign-corpus entry was withdrawn as wrong.** A blocked probe to 3389 was
+briefly filed as clean traffic, which put the same line on both sides of the
+question: it is reconnaissance, and the port-scan rules counting it is their job.
+It ships as a T1046 attack scenario instead. A second decoy asserted that a
+CreateRemoteThread into `services.exe` was benign; it is not, and
+`Fileless Malware - Process Injection` was right to fire on it. Replaced with a
+query-limited ProcessAccess, which is what an inventory agent actually does.
+
+**Pre-existing bench intermittency documented, not fixed.**
+`bench-threshold-false-positives` occasionally reports one alert where a re-run
+reports none; the alert is always `Database Bulk Data Export` on the nightly
+pg_dump template, which the summary otherwise classifies as POLICY and excludes.
+It was reproduced on the released 2.1263.0 tree with every rule edit stashed, so
+it predates this batch. Root cause not diagnosed — recorded in the tool's header
+with the trigger and the evidence rather than left for the next session to
+rediscover.
+
+Verification ledger: PROVEN **708** and UNTESTED **616** both held while two rules
+changed shape. Detection efficacy **1,228/1,228**. False-positive rate **0.00%**.
+Alert multiplicity **1.41** across **1,119** detected scenarios. Gate 872 pins
+both fixes and the widening that made the second one possible; all three were
+shown to fail by reintroducing the defect.
+
 ## [2.1264.0] - 2026-09-09
 
 ### Fixed — parsers: identity guards that named no identity

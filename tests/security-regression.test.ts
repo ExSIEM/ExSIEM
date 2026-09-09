@@ -19750,6 +19750,92 @@ function goCaseWords(src: string, probe: string): string[] {
     "871: …and reading whether it has one is not");
 }
 
+// ── 872. One line, two paths — and a packet that never authenticated ───────
+{
+  // Two misattributions, both of which fired a CRITICAL or HIGH alert naming
+  // something that had not happened. That is worse than silence: the analyst
+  // acts on the name, and the name is wrong.
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+
+  /** Every regex condition of a named rule, compiled the way safeRegex does. */
+  const ruleConditions = (name: string): RegExp[] => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const out: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[1] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `872: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        out.push(new RegExp(cleaned, "i"));
+      }
+      ok(out.length > 0, `872: "${name}" has at least one regex condition`);
+      return out;
+    }
+    ok(false, `872: could not find the rule "${name}"`);
+    return [];
+  };
+  /** A rule with ANDed conditions matches a line only when every one does. */
+  const allMatch = (res: RegExp[], line: string) => res.length > 0 && res.every((r) => r.test(line));
+
+  // A Sysmon event names a SOURCE image and a TARGET image. `[^\n]{0,60}`
+  // between the suspicious directory and the system-process name let the two
+  // halves come from DIFFERENT paths, so a loader in Temp opening a handle to
+  // the real C:\Windows\System32\lsass.exe was reported as a file masquerading
+  // as a system process — describing a file that does not exist.
+  const masq = ruleConditions("Process Masquerading as System Process");
+  for (const [line, want, why] of [
+    ["Process Create: Image: C:\\Users\\Public\\svchost.exe CommandLine: svchost.exe -k netsvcs", true,
+      "a system-process NAME running from a world-writable directory"],
+    ["Process Create: Image: C:\\Windows\\Temp\\lsass.exe CommandLine: lsass.exe", true,
+      "the same thing in Windows\\Temp"],
+    ["Process Create: Image: C:\\Users\\Public\\Downloads\\sub\\svchost.exe", true,
+      "…still caught one directory deeper, because a path is one unbroken token"],
+    ["ProcessAccess: SourceImage: C:\\Users\\bob\\AppData\\Local\\Temp\\loader.exe TargetImage: C:\\Windows\\System32\\lsass.exe", false,
+      "a Temp binary touching the GENUINE System32 lsass — two paths, one line"],
+    ["CreateRemoteThread: SourceImage: C:\\ProgramData\\vendor\\agent.exe TargetImage: C:\\Windows\\System32\\services.exe", false,
+      "an agent in ProgramData touching the genuine services.exe"],
+  ] as Array<[string, boolean, string]>) {
+    ok(allMatch(masq, line) === want, `872: masquerading ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // A blocked packet is not a failed logon. `filter block in … to 10.0.4.12:3389`
+  // raised "RDP Brute Force - Repeated Failed Logons" — sending the analyst to
+  // check account lockouts for a connection that never reached authentication.
+  // 3389 is scanned around the clock, so at threshold 8 per source a single
+  // scanner tripped it.
+  const rdp = ruleConditions("RDP Brute Force - Repeated Failed Logons");
+  ok(allMatch(rdp, "4625 An account failed to log on. Logon Type: 10 Source Network Address: 203.0.113.7"),
+    "872: RDP brute force fires on the evidence it names — a Windows 4625 at logon type 10");
+  for (const line of [
+    "pfsense: filter block in on igb0 proto tcp from 203.0.113.7:51001 to 10.0.4.12:3389 flags S",
+    "iptables: IN=eth0 SRC=203.0.113.7 DST=10.0.4.12 PROTO=TCP SPT=44000 DPT=3389 DENY",
+  ]) {
+    ok(!allMatch(rdp, line),
+      `872: …and not on a blocked packet, which never authenticated  [${line.slice(0, 40)}]`);
+  }
+
+  // Removing that lane could only be done because the rules that DO mean it were
+  // widened first — they recognised `action=deny` and `blocked` but not
+  // pfsense's `filter block` or a bare iptables `DENY`, so that traffic had been
+  // reaching the RDP rule and nothing else. Deleting the lane without this would
+  // have dropped the traffic rather than moved it.
+  for (const n of ["Firewall Deny Burst From One Source", "Port Scan - Single Source Hitting Many Destination Ports"]) {
+    const fw = ruleConditions(n);
+    for (const line of [
+      "pfsense: filter block in on igb0 proto tcp from 203.0.113.7:51001 to 10.0.4.12:3389 flags S",
+      "iptables: IN=eth0 SRC=203.0.113.7 DST=10.0.4.12 PROTO=TCP SPT=44000 DPT=3389 DENY",
+      "fortigate: action=deny srcip=203.0.113.7 dstip=10.0.4.12 dstport=3389 proto=tcp",
+    ]) {
+      ok(allMatch(fw, line),
+        `872: "${n}" reads the blocked packet, in every vendor's spelling  [${line.slice(0, 26)}]`);
+    }
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

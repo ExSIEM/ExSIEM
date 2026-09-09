@@ -469,7 +469,20 @@ export const RULES_PACK04: SeedRule[] = [
       // unmeasured until a benign System32 DLL-load line existed to catch it,
       // then hit 100/100. Every branch now carries the location, because the
       // location is the whole claim.
-operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\n]{0,60}(\\bsvchost|\\blsass|\\bcsrss|\\bwinlogon|\\bexplorer|\\bservices|\\bspoolsv|\\btaskhostw|\\bdllhost|\\bconhost|\\bsmss|\\bwininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
+      //
+      // THE SAME CROSS-FIELD BRIDGE, ONE MORE TIME. `[^\n]{0,60}` between the
+      // directory and the process name let the two halves come from DIFFERENT
+      // paths on the same line, so a Sysmon ProcessAccess whose SourceImage sits
+      // in Temp and whose TargetImage is the real `C:\Windows\System32\lsass.exe`
+      // raised CRITICAL "Process Masquerading" — describing a file that does not
+      // exist. An EDR agent in ProgramData touching services.exe did the same.
+      // Both replayed through the live pipeline, both fired.
+      //
+      // The gap now forbids whitespace, which is what always separates the two
+      // paths (`…\Temp\loader.exe TargetImage: C:\…`) while never appearing
+      // inside one. Nesting still works — `\Public\Downloads\sub\svchost.exe` is
+      // one unbroken token — so genuine masquerades a directory deeper are kept.
+operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\s\\n]{0,60}(\\bsvchost|\\blsass|\\bcsrss|\\bwinlogon|\\bexplorer|\\bservices|\\bspoolsv|\\btaskhostw|\\bdllhost|\\bconhost|\\bsmss|\\bwininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

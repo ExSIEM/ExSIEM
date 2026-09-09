@@ -1743,4 +1743,17 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1098.001", desc: "Console password set on a service account that had none", line: "{\"eventSource\":\"iam.amazonaws.com\",\"eventName\":\"CreateLoginProfile\",\"userIdentity\":{\"type\":\"IAMUser\",\"userName\":\"attacker\"},\"requestParameters\":{\"userName\":\"svc-deploy\"},\"sourceIPAddress\":\"45.9.148.99\"}" },
   { technique: "T1078.004", desc: "Okta admin starting an impersonation session against a user", line: "{\"actor\":{\"alternateId\":\"mallory@corp.com\"},\"eventType\":\"user.session.impersonation.initiate\",\"outcome\":{\"result\":\"SUCCESS\"},\"client\":{\"ipAddress\":\"45.9.148.99\"}}" },
   { technique: "T1556.006", desc: "Okta MFA sign-on policy deactivated tenant-wide", line: "{\"actor\":{\"alternateId\":\"mallory@corp.com\"},\"eventType\":\"policy.lifecycle.deactivate\",\"target\":[{\"displayName\":\"Require MFA\"}],\"outcome\":{\"result\":\"SUCCESS\"}}" },
+
+  // ── 2.1264.0 — the genuine cases the misattribution fixes must keep ────
+  // Both misattributions this release were rules firing on the wrong evidence,
+  // so the risk in fixing them is losing the RIGHT evidence. These pin it.
+  { technique: "T1036.005", desc: "Binary named svchost.exe running from a world-writable directory", line: "<13>Sep  9 10:01:03 WS01 Microsoft-Windows-Sysmon: 1 Process Create: Image: C:\\Users\\Public\\svchost.exe CommandLine: svchost.exe -k netsvcs ParentImage: C:\\Windows\\explorer.exe" },
+  { technique: "T1036.005", desc: "lsass.exe running out of C:\\Windows\\Temp", line: "<13>Sep  9 10:01:04 WS01 Microsoft-Windows-Sysmon: 1 Process Create: Image: C:\\Windows\\Temp\\lsass.exe CommandLine: lsass.exe" },
+  { technique: "T1046", desc: "pfsense blocking a probe to RDP — scan traffic, in pfsense's own spelling", line: "<134>Sep  9 10:01:05 fw01 pfsense: filter block in on igb0 proto tcp from 203.0.113.7:51001 to 10.0.4.12:3389 flags S" },
+  { technique: "T1046", desc: "iptables denying the same probe with a bare DENY verb", line: "<134>Sep  9 10:01:07 fw01 iptables: IN=eth0 SRC=203.0.113.7 DST=10.0.4.12 PROTO=TCP SPT=44000 DPT=3389 DENY" },
+  // The RDP rule keeps its own proof on the evidence it actually names: a
+  // Windows 4625 at logon type 10. Removing its firewall lane cost it a proof
+  // that had been standing on blocked packets, which is the whole point — a
+  // rule called "Repeated Failed Logons" should be proved by a failed logon.
+  { technique: "T1110.001", desc: "Failed RDP logon from an external source (Windows 4625, logon type 10)", line: "<13>Sep  9 10:01:06 WS01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Account Name: administrator Logon Type: 10 Source Network Address: 203.0.113.7 Failure Reason: Unknown user name or bad password" },
 ];
