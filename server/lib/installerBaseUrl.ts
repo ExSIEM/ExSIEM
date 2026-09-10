@@ -1,0 +1,377 @@
+/**
+ * The address an installer bakes in — the one every agent dials forever after.
+ *
+ * WHAT WENT WRONG. Three routes computed it inline, identically:
+ *
+ *   const baseUrl = (process.env.PUBLIC_BASE_URL
+ *     || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`)
+ *
+ * PUBLIC_BASE_URL is unset on every default install (install.sh never writes
+ * it), so the fallback decided it: the Host header of the browser that clicked
+ * Download. An administrator working on the ExSIEM box — the ordinary first-run
+ * case — is browsing http://127.0.0.1:5000, so that string was written into the
+ * agent's config, shipped to a laptop across the building, and dialled there,
+ * where 127.0.0.1 is the laptop. The Windows .exe preflights before it touches
+ * the machine, so it refused to install at all; the .ps1, .sh, .deb and .msi
+ * installed happily and reported nothing, which is the worse half.
+ *
+ * This is the same defect as B54-UX-006 (the mobile QR code encoding the
+ * administrator's own loopback origin), and it survived that fix because the
+ * classifier written to prevent it lived in `client/src` where the server could
+ * not reach it. It is now in `shared/deploymentOrigin.ts` and this module is
+ * the server's caller.
+ *
+ * THE RULE. An address chosen automatically must be one another machine can
+ * dial. The Host header is used only when it already is one; otherwise this
+ * module answers the question the operator actually meant — "what do OTHER
+ * devices reach this host at?" — from the host itself:
+ *
+ *   1. an explicit override the operator typed (they know their network)
+ *   2. PUBLIC_BASE_URL, the durable answer
+ *   3. the request's own host, when it is not loopback (a reverse proxy, or an
+ *      administrator already browsing by IP or name)
+ *   4. this host's DNS name, forward-confirmed to resolve back to an address
+ *      this host actually holds — preferred over a bare IP because it survives
+ *      DHCP, and because that is what an endpoint's resolver will use
+ *   5. this host's routable LAN address
+ *
+ * Loopback never appears in 3–5. It CAN be reached through 1 — an agent on the
+ * SIEM host itself is a real deployment — but only because someone typed it.
+ */
+
+import type { Request } from "express";
+import { networkInterfaces, hostname } from "os";
+import { promises as dnsPromises } from "dns";
+import { classifyHost, type OriginClass } from "@shared/deploymentOrigin";
+
+export type BaseUrlSource = "override" | "PUBLIC_BASE_URL" | "request" | "dns-name" | "interface";
+
+export interface InstallerAddressCandidate {
+  /** Absolute base URL, no trailing slash. */
+  url: string;
+  kind: "dns-name" | "interface";
+  /** Where it came from, in the operator's terms. */
+  detail: string;
+}
+
+export interface ResolvedInstallerBaseUrl {
+  /** Absolute base URL, no trailing slash — what gets baked in. */
+  url: string;
+  source: BaseUrlSource;
+  originClass: OriginClass;
+  /** Another machine can route to this host. Always true unless overridden. */
+  reachable: boolean;
+  /** https — agents verify certificates only against this. */
+  secure: boolean;
+  /** One sentence naming where the address came from. */
+  note: string;
+  /** Every address this host answers to, best first, for an operator picker. */
+  candidates: InstallerAddressCandidate[];
+  /** Worth saying even when the address is fine (e.g. plain HTTP, LAN-only). */
+  guidance: string[];
+}
+
+/** No usable address could be determined, and none was supplied. */
+export class InstallerBaseUrlError extends Error {
+  constructor(
+    message: string,
+    readonly candidates: InstallerAddressCandidate[],
+    readonly guidance: string[],
+  ) {
+    super(message);
+    this.name = "InstallerBaseUrlError";
+  }
+}
+
+/** Strip a trailing slash and any whitespace. */
+function tidy(url: string): string {
+  return String(url || "").trim().replace(/\/+$/, "");
+}
+
+/**
+ * Parse to an absolute http(s) origin, or null.
+ *
+ * Deliberately narrower than `new URL()`: a path, query or fragment is dropped
+ * rather than carried, because everything downstream concatenates
+ * `${base}/api/...` and a base with a path would produce a URL nobody wrote.
+ */
+export function toBaseUrl(raw: string | null | undefined): string | null {
+  const value = tidy(raw ?? "");
+  if (!value) return null;
+  let u: URL;
+  try { u = new URL(value); } catch { return null; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  // Bracketed IPv6 survives `new URL().origin`, but the installer generators'
+  // own sanitizer rejects brackets — so refuse it here, where the message can
+  // still say something useful, rather than throwing "Unsafe base URL" later.
+  if (u.hostname.includes(":")) return null;
+  return u.origin;
+}
+
+// Interfaces that exist on a host without being how anything reaches it: the
+// container and VM bridges, the tunnels, the overlays. They are not excluded
+// (a Tailscale address may be exactly how a remote endpoint gets here) — they
+// are ranked below a physical NIC, so a laptop with Docker installed does not
+// hand out 172.17.0.1.
+const VIRTUAL_IFACE = /^(docker|br-|veth|virbr|vmnet|vboxnet|tun|tap|utun|wg|zt|tailscale|nebula|lxcbr|cni|flannel|kube|Hyper-V|vEthernet|Loopback Pseudo)/i;
+
+interface OwnAddress {
+  address: string;
+  iface: string;
+  originClass: OriginClass;
+  rank: number;
+}
+
+/**
+ * Every IPv4 address this host holds that another machine could dial, best
+ * first.
+ *
+ * IPv4 only, and that is a decision rather than an omission: the generated
+ * installers embed the URL in shell, PowerShell and JSON string literals whose
+ * sanitizer rejects the brackets an IPv6 authority requires. An IPv6-only
+ * deployment sets PUBLIC_BASE_URL, which is not parsed by that path.
+ */
+export function ownRoutableAddresses(): OwnAddress[] {
+  const out: OwnAddress[] = [];
+  const ifaces = networkInterfaces();
+  for (const [iface, addrs] of Object.entries(ifaces)) {
+    for (const a of addrs || []) {
+      // Node <18 reports family as a string, >=18 as a number. Accept both.
+      const isV4 = a.family === "IPv4" || (a.family as unknown as number) === 4;
+      if (!isV4 || a.internal) continue;
+      const originClass = classifyHost(a.address);
+      if (originClass !== "private-lan" && originClass !== "public") continue;
+      // A link-local 169.254.x address means DHCP failed. It classifies as
+      // private-lan and is technically on-link, but baking it into a fleet's
+      // config pins them to an address this host loses the moment DHCP works.
+      const linkLocal = a.address.startsWith("169.254.");
+      const rank = linkLocal ? 3 : VIRTUAL_IFACE.test(iface) ? 2 : originClass === "public" ? 0 : 1;
+      out.push({ address: a.address, iface, originClass, rank });
+    }
+  }
+  return out.sort((x, y) => x.rank - y.rank || x.iface.localeCompare(y.iface) || x.address.localeCompare(y.address));
+}
+
+/** Give up on a resolver rather than hang a download behind it. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([
+    p.catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms).unref?.()),
+  ]);
+}
+
+/**
+ * A DNS name for this host that actually resolves back to it.
+ *
+ * FORWARD CONFIRMATION IS THE POINT. `os.hostname()` is whatever the machine
+ * calls itself, which on a cloud instance is frequently a name only that
+ * machine can resolve (`ip-10-0-1-5`) and on a laptop is often nothing at all.
+ * A name is returned only when resolving it yields an address this host holds,
+ * so an endpoint's own resolver will land here and not somewhere else.
+ *
+ * Both directions are tried: the configured hostname, and the PTR record of
+ * each routable address (which is how a DHCP-registered host usually gets a
+ * name it did not configure itself).
+ */
+export async function resolvableHostNames(own: OwnAddress[], timeoutMs = 1500): Promise<string[]> {
+  const ours = new Set(own.map((a) => a.address));
+  if (ours.size === 0) return [];
+
+  const seen = new Set<string>();
+  const names: string[] = [];
+  const consider = (raw: string | null | undefined) => {
+    const n = String(raw || "").trim().replace(/\.$/, "").toLowerCase();
+    if (!n || seen.has(n)) return;
+    // A single-label name resolves only through a local suffix search that the
+    // endpoint may not share; a loopback alias resolves to the endpoint itself.
+    if (classifyHost(n) === "loopback") return;
+    seen.add(n);
+    names.push(n);
+  };
+
+  consider(hostname());
+  const ptrs = await withTimeout(
+    Promise.all(own.slice(0, 4).map((a) => dnsPromises.reverse(a.address).catch(() => [] as string[]))),
+    timeoutMs,
+  );
+  for (const list of ptrs || []) for (const n of list) consider(n);
+
+  const confirmed: string[] = [];
+  for (const name of names) {
+    const looked = await withTimeout(dnsPromises.lookup(name, { all: true, family: 4 }), timeoutMs);
+    if (!looked) continue;
+    if (looked.some((r) => ours.has(r.address))) confirmed.push(name);
+  }
+  // A fully-qualified name beats a bare label: it resolves from anywhere the
+  // domain does, rather than only where the search suffix matches.
+  return confirmed.sort((a, b) => Number(b.includes(".")) - Number(a.includes(".")) || a.localeCompare(b));
+}
+
+let cache: { at: number; key: string; candidates: InstallerAddressCandidate[] } | null = null;
+const CACHE_MS = 60_000;
+
+/**
+ * The addresses this host can offer an agent, best first.
+ *
+ * Cached for a minute: the Agents page asks on every dialog open, and a DNS
+ * round trip per keystroke-free page load is not worth the freshness on data
+ * that changes when a NIC does.
+ */
+export async function installerAddressCandidates(proto: string, port: string): Promise<InstallerAddressCandidate[]> {
+  const key = `${proto}|${port}`;
+  if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) return cache.candidates;
+
+  const own = ownRoutableAddresses();
+  const authority = (host: string) => (port ? `${host}:${port}` : host);
+  const candidates: InstallerAddressCandidate[] = [];
+
+  for (const name of await resolvableHostNames(own)) {
+    candidates.push({
+      url: `${proto}://${authority(name)}`,
+      kind: "dns-name",
+      detail: `DNS name of this host — resolves to an address this machine holds`,
+    });
+  }
+  for (const a of own) {
+    candidates.push({
+      url: `${proto}://${authority(a.address)}`,
+      kind: "interface",
+      detail: `${a.originClass === "public" ? "Public" : "LAN"} address on interface ${a.iface}`,
+    });
+  }
+
+  cache = { at: Date.now(), key, candidates };
+  return candidates;
+}
+
+/** Only for tests: drop the memoized candidate list. */
+export function _resetInstallerAddressCache(): void {
+  cache = null;
+}
+
+/** The port an agent should dial: the one this request came in on, else PORT. */
+function requestPort(req: Pick<Request, "get" | "protocol" | "headers">): string {
+  const fwdPort = String((req.headers?.["x-forwarded-port"] as string) || "").split(",")[0].trim();
+  if (/^\d{1,5}$/.test(fwdPort)) return fwdPort;
+  const host = String(req.get?.("host") || "");
+  const m = host.match(/:(\d{1,5})$/);
+  if (m) return m[1];
+  const envPort = String(process.env.PORT || "").trim();
+  if (/^\d{1,5}$/.test(envPort)) return envPort;
+  return "5000";
+}
+
+/** The scheme an agent should dial, honouring a terminating reverse proxy. */
+function requestProto(req: Pick<Request, "get" | "protocol" | "headers">): string {
+  const fwd = String((req.headers?.["x-forwarded-proto"] as string) || "").split(",")[0].trim().toLowerCase();
+  return fwd === "https" || fwd === "http" ? fwd : (req.protocol === "https" ? "https" : "http");
+}
+
+/** The origin this request arrived through, exactly as the old inline code built it. */
+function requestOrigin(req: Pick<Request, "get" | "protocol" | "headers">): string | null {
+  const fwdHost = String((req.headers?.["x-forwarded-host"] as string) || "").split(",")[0].trim();
+  const host = fwdHost || String(req.get?.("host") || "");
+  if (!host) return null;
+  return toBaseUrl(`${requestProto(req)}://${host}`);
+}
+
+function describe(url: string, source: BaseUrlSource, note: string, candidates: InstallerAddressCandidate[]): ResolvedInstallerBaseUrl {
+  const originClass = classifyHost(new URL(url).hostname);
+  const secure = url.toLowerCase().startsWith("https://");
+  const reachable = originClass === "private-lan" || originClass === "public";
+  const guidance: string[] = [];
+  if (!reachable) {
+    guidance.push(`${url} cannot be dialled from another machine — an agent that receives it will try to reach ITSELF. Use it only for an agent running on this host.`);
+  }
+  if (!secure && reachable) {
+    guidance.push("This is a plain-HTTP address, so agents will not verify a TLS certificate. Put ExSIEM behind HTTPS and set PUBLIC_BASE_URL to that address before enrolling endpoints you care about.");
+  }
+  if (originClass === "private-lan") {
+    guidance.push("This is a private address: only endpoints on this network can reach it. Endpoints elsewhere need a public hostname or a VPN.");
+  }
+  return { url, source, originClass, reachable, secure, note, candidates, guidance };
+}
+
+export interface ResolveOpts {
+  /** An address the operator typed. Honoured verbatim, loopback included. */
+  override?: string | null;
+  /**
+   * Where this host's own addresses come from. Defaults to the real interface
+   * and DNS lookup; injected by the gate so "this host has no routable address"
+   * can be exercised on a machine that has one.
+   */
+  discover?: (proto: string, port: string) => Promise<InstallerAddressCandidate[]>;
+}
+
+/**
+ * Decide the address to bake into an installer.
+ *
+ * Throws `InstallerBaseUrlError` only when there is genuinely nothing to offer:
+ * no override, no PUBLIC_BASE_URL, a loopback request, and a host with no
+ * routable address of its own. That host cannot be reached by an agent no
+ * matter what is written into the file, so producing one would be a lie.
+ */
+export async function resolveInstallerBaseUrl(
+  req: Pick<Request, "get" | "protocol" | "headers">,
+  opts: ResolveOpts = {},
+): Promise<ResolvedInstallerBaseUrl> {
+  const proto = requestProto(req);
+  const port = requestPort(req);
+  const candidates = await (opts.discover ?? installerAddressCandidates)(proto, port);
+
+  // 1. What the operator typed. Loopback is allowed HERE and only here: an
+  //    agent on the ExSIEM host itself is a real deployment, and the person
+  //    entering the address is the one who knows which case this is.
+  if (opts.override != null && String(opts.override).trim() !== "") {
+    const url = toBaseUrl(opts.override);
+    if (!url) {
+      throw new InstallerBaseUrlError(
+        `"${String(opts.override).trim().slice(0, 200)}" is not an http(s) address. Use a form like https://siem.example.com or http://192.168.1.10:5000.`,
+        candidates,
+        ["Include the scheme and, unless it is 80 or 443, the port."],
+      );
+    }
+    return describe(url, "override", "The address you entered for this download.", candidates);
+  }
+
+  // 2. The durable answer. Trusted as typed, for the same reason as an
+  //    override: an operator set it deliberately.
+  const configured = toBaseUrl(process.env.PUBLIC_BASE_URL);
+  if (configured) {
+    return describe(configured, "PUBLIC_BASE_URL", "PUBLIC_BASE_URL, the address configured for this instance.", candidates);
+  }
+
+  // 3. The request's own host — but only when it is already an address another
+  //    machine could dial. This is the branch that used to run unconditionally.
+  const origin = requestOrigin(req);
+  if (origin) {
+    const cls = classifyHost(new URL(origin).hostname);
+    if (cls === "private-lan" || cls === "public") {
+      return describe(origin, "request", "The address you are reaching ExSIEM at in this browser.", candidates);
+    }
+  }
+
+  // 4/5. The request came in over loopback. Ask the host what it answers to.
+  const best = candidates[0];
+  if (best) {
+    return describe(
+      best.url,
+      best.kind === "dns-name" ? "dns-name" : "interface",
+      origin
+        ? `You are browsing ExSIEM at ${origin}, which an endpoint would resolve to itself — so this host's own ${best.kind === "dns-name" ? "DNS name" : "network address"} was used instead. Set PUBLIC_BASE_URL to make this permanent.`
+        : `This host's own ${best.kind === "dns-name" ? "DNS name" : "network address"}. Set PUBLIC_BASE_URL to make this permanent.`,
+      candidates,
+    );
+  }
+
+  throw new InstallerBaseUrlError(
+    origin
+      ? `This ExSIEM host has no network address an agent could dial. You are browsing it at ${origin}, which resolves to the endpoint itself, and no routable interface was found on this machine.`
+      : "This ExSIEM host has no network address an agent could dial, and the request carried no host to fall back to.",
+    candidates,
+    [
+      "Set PUBLIC_BASE_URL to the address endpoints reach this instance at, e.g. PUBLIC_BASE_URL=https://siem.example.com, and restart ExSIEM.",
+      "If this host really has only a loopback interface (a laptop with no network, a container on none), the agent must run on this same machine — pass the address explicitly to download an installer for it.",
+    ],
+  );
+}

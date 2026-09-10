@@ -220,6 +220,63 @@ function psDq(v: string): string {
   return safeText(v).replace(/(["`$])/g, "`$1");
 }
 
+/**
+ * The `--url` block a CREDENTIAL-BEARING script carries.
+ *
+ * A per-agent installer used to hard-code its address with no way to change it:
+ * `EXSIEM_URL="…"` and nothing that read an argument. When the server baked the
+ * wrong address — which it did, for every download made while an administrator
+ * was browsing on the ExSIEM box — the file was simply scrap, and the operator's
+ * only recourse was to hand-edit agent-config.json on each endpoint AFTER a
+ * failed install. The address is not a secret and not a credential; there is no
+ * reason it cannot be corrected at run time by the person holding the file.
+ *
+ * TLS_VERIFY is derived here rather than baked, for the reason the bootstrap
+ * script already documents: a script generated over http that is then pointed
+ * at the real https endpoint must not keep tlsVerify=false.
+ */
+function shUrlOverrideBlock(defaultUrl: string, scriptName: string): string {
+  return `
+# The address this agent will dial. Baked in at download time; override it here
+# when this file was generated from a different address than your endpoints use
+# (e.g. you downloaded it while browsing ExSIEM on the server itself).
+EXSIEM_URL="\${EXSIEM_URL:-${shDq(defaultUrl)}}"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --url)
+      [ $# -ge 2 ] || { echo "--url requires a value" >&2; exit 1; }
+      EXSIEM_URL="$2"; shift 2 ;;
+    -h|--help)
+      cat >&2 <<'USAGE'
+ExSIEM endpoint agent installer
+
+  --url <https://...>   Address this endpoint should reach ExSIEM at. Defaults
+                        to the address baked in when this file was downloaded.
+  -h, --help            Show this message.
+
+This installer already carries its own agent credential; only the address is
+adjustable. The EXSIEM_URL environment variable is honoured too.
+USAGE
+      exit 0 ;;
+    *) echo "Unknown option: $1 (try ${scriptName} --help)" >&2; exit 1 ;;
+  esac
+done
+
+case "$EXSIEM_URL" in
+  http://*|https://*) ;;
+  *) echo "--url must start with http:// or https:// (got: $EXSIEM_URL)" >&2; exit 1 ;;
+esac
+
+# Derived from the URL actually in force, never baked: a file generated over
+# http and re-pointed at https with --url must verify that certificate.
+case "$EXSIEM_URL" in
+  https://*) TLS_VERIFY=true ;;
+  *)         TLS_VERIFY=false ;;
+esac
+`;
+}
+
 // ── Linux (systemd) ───────────────────────────────────────────────────────────
 function buildLinuxSh(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
@@ -298,9 +355,8 @@ case "$EXSIEM_URL" in
   https://*) TLS_VERIFY=true ;;
   *)         TLS_VERIFY=false ;;
 esac
-` : `EXSIEM_URL="${shDq(url)}"
-EXSIEM_CREDENTIAL="${shDq(cred.value)}"
-`}INSTALL_DIR="/opt/exsiem-agent"
+` : `EXSIEM_CREDENTIAL="${shDq(cred.value)}"
+${shUrlOverrideBlock(url, "exsiem-agent-install-linux.sh")}`}INSTALL_DIR="/opt/exsiem-agent"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Please run as root (e.g. curl -fsSL ${shDq(url)}/install-agent.sh | sudo bash -s -- --token exse_...)." >&2
@@ -407,7 +463,7 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${opts.bootstrap ? "$CRED_KIND" : cred.kind}": "$EXSIEM_CREDENTIAL",
-  "tlsVerify": ${opts.bootstrap ? "$TLS_VERIFY" : (url.startsWith("https://") ? "true" : "false")}
+  "tlsVerify": $TLS_VERIFY
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -445,8 +501,8 @@ function buildMacCommand(opts: InstallerOpts): GeneratedInstaller {
 # Double-click in Finder or run: bash exsiem-agent-install-macos.command
 set -euo pipefail
 
-EXSIEM_URL="${shDq(url)}"
 EXSIEM_CREDENTIAL="${shDq(cred.value)}"
+${shUrlOverrideBlock(url, "exsiem-agent-install-macos.command")}
 INSTALL_DIR="/opt/exsiem-agent"
 PLIST="/Library/LaunchDaemons/com.exsiem.agent.plist"
 
@@ -538,7 +594,7 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${cred.kind}": "$EXSIEM_CREDENTIAL",
-  "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
+  "tlsVerify": $TLS_VERIFY
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -573,6 +629,15 @@ function buildWindowsPs1(opts: InstallerOpts): GeneratedInstaller {
 # Run in an elevated PowerShell:  powershell -ExecutionPolicy Bypass -File exsiem-agent-install-windows.ps1
 # Supported: Windows 10 / 11 and Windows Server 2016 / 2019 / 2022 / 2025
 # (Windows PowerShell 5.1+; the ScheduledTasks module ships with all of these).
+#
+# -Url overrides the address baked in at download time. Use it when this file
+# was generated from an address your endpoints do not share — a loopback address
+# baked in while browsing ExSIEM on the server itself resolves, on this machine,
+# to this machine:
+#   powershell -ExecutionPolicy Bypass -File .\\exsiem-agent-install-windows.ps1 -Url https://siem.example.com
+param(
+  [string]$Url = "${psDq(url)}"
+)
 $ErrorActionPreference = "Stop"
 
 # Windows Server 2016 and older Windows 10 builds run PowerShell 5.1, whose
@@ -586,8 +651,14 @@ try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 }
 
-$ExsiemUrl = "${psDq(url)}"
+$ExsiemUrl = $Url.Trim().TrimEnd("/")
+if ($ExsiemUrl -notmatch '^https?://') {
+  throw "-Url must start with http:// or https:// (got: $ExsiemUrl)"
+}
 $ExsiemCredential = "${psDq(cred.value)}"
+# Derived from the URL in force, never baked: a script generated over http and
+# re-pointed at https with -Url must verify that certificate.
+$ExsiemTlsVerify = $ExsiemUrl.ToLower().StartsWith("https://")
 $InstallDir = "C:\\ExSIEM-Agent"
 
 # Harden the install directory BEFORE anything is written into it.
@@ -732,7 +803,7 @@ foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
 }
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" } catch {}
 
-$config = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
+$config = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = $ExsiemTlsVerify } | ConvertTo-Json
 # Inherits the SYSTEM+Administrators-only DACL applied by
 # Initialize-SecureInstallDir above -- the Windows equivalent of the chmod 600
 # the Linux/macOS/.deb paths apply to this same file. It holds the apiKey.

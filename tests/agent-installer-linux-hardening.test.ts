@@ -94,9 +94,20 @@ ok(/"tlsVerify": \$TLS_VERIFY/.test(bootHttp),
   "a script generated from an http server still decides at run time (the unsafe case)");
 ok(!/"tlsVerify": false/.test(bootHttp),
   "…so it cannot bake tlsVerify=false into an install that ends up on https");
-// A per-agent (non-bootstrap) installer has a fixed URL, so baking is correct there.
-ok(/"tlsVerify": true/.test(linux),
-  "a per-agent installer, whose URL is fixed at download, still bakes the value");
+// A per-agent (non-bootstrap) installer USED to have a fixed URL, so baking the
+// boolean was correct there. It no longer does: the address is not a credential
+// and `--url` re-points a downloaded installer, which is how an operator repairs
+// one generated from the wrong address without regenerating it. The moment the
+// URL can change at run time, a baked literal is the same unsafe case this
+// section already pins for the bootstrap script — generated over http, pointed
+// at https, certificate verification silently off.
+ok(/"tlsVerify": \$TLS_VERIFY/.test(linux),
+  "a per-agent installer derives tlsVerify at run time too, because --url can change the scheme");
+ok(!/"tlsVerify": (true|false)/.test(linux),
+  "…so no baked boolean survives there either");
+const linuxHttp = generateInstaller("linux", { agentName: "a", apiKey: "exs_k", baseUrl: "http://10.0.0.5:5000" }, []).body.toString();
+ok(/"tlsVerify": \$TLS_VERIFY/.test(linuxHttp) && !/"tlsVerify": false/.test(linuxHttp),
+  "…including one generated over http and later re-pointed at https with --url");
 
 // ── The bootstrap script carries no credential ───────────────────────────────
 section("the unauthenticated bootstrap script carries no secret");

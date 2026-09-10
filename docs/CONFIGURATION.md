@@ -423,7 +423,26 @@ only genuinely new titles ask the breaker.
 |---|---|---|
 | `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. |
 
-Without it, each surface guesses from the current request. On a first-run self-hosted setup that guess is the administrator's own browser origin — commonly `http://127.0.0.1:5000` — and a phone scanning a QR code built from it resolves `127.0.0.1` to itself. The Mobile App page refuses to publish a QR code for a loopback or unspecified address and asks for the real one instead; setting `PUBLIC_BASE_URL` makes the correct address the default.
+Without it, each surface resolves an address per request. That used to mean the administrator's own browser origin verbatim — commonly `http://127.0.0.1:5000` — which a phone scanning a QR code resolves to itself, and which an endpoint agent dials as *itself*. Both surfaces now refuse a loopback answer they were not explicitly given:
+
+| Order | Source | Notes |
+|---|---|---|
+| 1 | An address typed for one download | The **Change** control in the Agents page install dialog, or `baseUrl` in the body of `POST /api/agents/fleet-installer`. Honoured verbatim — including a loopback address, which is correct for an agent watching the ExSIEM host itself. The per-agent `GET` accepts `?baseUrl=` only from the UI's own request (it must carry `X-Requested-With`), and the unauthenticated `/install-agent.sh` accepts none at all: that address becomes a root-level download URL on every endpoint that runs the file, so it must not be settable by a link someone can be sent. |
+| 2 | `PUBLIC_BASE_URL` | The durable answer. Skips every guess below. |
+| 3 | The request's own host | Used only when another machine could dial it — a reverse proxy's `X-Forwarded-Host`, or an administrator already browsing by IP or hostname. |
+| 4 | This host's DNS name | `os.hostname()` and the PTR records of this host's own addresses, each **forward-confirmed** to resolve back to an address this machine holds. Preferred over a raw address because it survives a DHCP lease change. |
+| 5 | This host's LAN address | A routable IPv4 from a real interface; container and VM bridges (`docker0`, `virbr0`, `vEthernet`) and link-local `169.254.x` rank below one. |
+
+If none of those yields an address — a host with nothing but loopback — the download is **refused** with the reason rather than producing a file no endpoint can use.
+
+Two consequences worth knowing:
+
+- The choice is visible before it is baked in. The Agents page shows the address in the install dialog, names where it came from, and offers this host's other addresses to pick from. The download responses carry it in `X-ExSIEM-Installer-Base-Url`.
+- The address is not a credential, so an already-downloaded installer can be re-pointed rather than regenerated: `--url https://siem.example.com` (Linux `.sh`, macOS `.command`, `ExSIEMAgent.exe`), `-Url https://siem.example.com` (Windows `.ps1`), or `EXSIEM_URL` in the environment. `tlsVerify` is derived from the address in force, so re-pointing an HTTP-generated installer at HTTPS verifies the certificate.
+
+On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
+
+An agent that was already installed with a wrong address does not need reinstalling: edit `url` in `agent-config.json` (`/opt/exsiem-agent/` on Linux and macOS, `C:\Program Files\ExSIEM Agent\` or `C:\ExSIEM-Agent\` on Windows), set `tlsVerify` to match the scheme, and restart the service (`systemctl restart exsiem-agent`, or `Restart-ScheduledTask -TaskName "ExSIEM Agent"`).
 
 Prefer an HTTPS value: phone browsers withhold service workers, "Add to Home Screen" and push notifications outside a secure context, so **Enable Offense Alerts** cannot work from a plain-HTTP address no matter how reachable it is.
 

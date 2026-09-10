@@ -6481,7 +6481,7 @@ normally handles both and a `git clone` does not:
 | Setting | Why it matters from source |
 |---|---|
 | `BACKUP_DIR` | Where the Backup & Recovery dashboard writes. Unset, it defaults to `/var/lib/exsiem/backups`, which nothing has created for the account you are running as — the dashboard blocks **Create Backup** until it is writable. |
-| `PUBLIC_BASE_URL` | The address other devices reach you at. Unset, the Mobile App page falls back to the browser's own origin, and a QR code built from `http://127.0.0.1:5000` sends a phone to itself. |
+| `PUBLIC_BASE_URL` | The address other devices reach you at — **endpoint agents and phones both**. Unset, ExSIEM works it out per request: it uses the address you are browsing at when that is one another machine can dial, and otherwise falls back to this host's own DNS name or LAN address, so an installer downloaded while you are on `http://127.0.0.1:5000` is never given an address that resolves to the endpoint itself. Set it and the guessing stops. |
 
 Both are documented with the exact commands in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 

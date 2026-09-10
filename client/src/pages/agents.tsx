@@ -25,6 +25,36 @@ import { insertAgentSchema, type InsertAgent, type Agent as AgentRow } from "@sh
 // undefined and the action stays available rather than being wrongly blocked.
 type Agent = AgentRow & { liveQueryEnabled?: boolean };
 
+/**
+ * The address the server will bake into an installer, as it reports it.
+ *
+ * This is shown BEFORE the download rather than discovered from a failed
+ * install. Every installer used to inherit the Host header of the browser that
+ * clicked Download, so an administrator working on the ExSIEM box shipped
+ * http://127.0.0.1:5000 to the whole fleet with nothing on this page saying so.
+ * The server now refuses to choose an unreachable address on its own
+ * (server/lib/installerBaseUrl.ts); this panel makes the choice visible and
+ * lets the operator overrule it for one download.
+ */
+interface InstallerAddressCandidate {
+  url: string;
+  kind: "dns-name" | "interface";
+  detail: string;
+}
+interface ResolvedServerAddress {
+  url: string;
+  source: "override" | "PUBLIC_BASE_URL" | "request" | "dns-name" | "interface";
+  originClass: string;
+  reachable: boolean;
+  secure: boolean;
+  note: string;
+  candidates: InstallerAddressCandidate[];
+  guidance: string[];
+}
+type InstallerServerAddress =
+  | ResolvedServerAddress
+  | { error: string; guidance: string[]; candidates: InstallerAddressCandidate[] };
+
 // The REGISTRATION FORM's schema — the operator-provided fields only.
 //
 // This form used to resolve against `insertAgentSchema` directly. That is the
@@ -215,12 +245,23 @@ export default function AgentsPage() {
   // Whether THIS server can hand out the Windows MSI (cached + customisable).
   // Asked only while the dialog is open; the answer changes only when an
   // operator runs the fetch script or installs msitools, so no polling.
-  const installerCaps = useQuery<{ windowsExe?: { available: boolean; reason?: string }; windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string } }>({
+  const installerCaps = useQuery<{
+    windowsExe?: { available: boolean; reason?: string };
+    windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string };
+    serverAddress?: InstallerServerAddress;
+  }>({
     queryKey: ["/api/agents/installer-capabilities"],
     queryFn: () => apiJson("/api/agents/installer-capabilities"),
     enabled: !!installAgent,
     staleTime: 60_000,
   });
+  // An address the operator typed for THIS download, overriding what the server
+  // worked out. Empty means "use the server's answer", which is the normal case.
+  const [addressOverride, setAddressOverride] = useState("");
+  const [editingAddress, setEditingAddress] = useState(false);
+  const serverAddress = installerCaps.data?.serverAddress;
+  const resolvedAddress = "url" in (serverAddress ?? {}) ? (serverAddress as ResolvedServerAddress) : null;
+  const effectiveAddress = addressOverride.trim() || resolvedAddress?.url || "";
   const [showCapabilities, setShowCapabilities] = useState(false);
   const [agentSearch, setAgentSearch] = useState("");
   const [connFilter, setConnFilter] = useState<"all" | "online" | "offline">("all");
@@ -259,10 +300,15 @@ export default function AgentsPage() {
     queryType: string; name: string; path: string; dir: string; namePattern: string; reason: string; ttlSecs: string;
   }>({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", reason: "", ttlSecs: "300" });
 
-  const downloadInstaller = async (agent: Agent, os: string, filename: string) => {
+  const downloadInstaller = async (agent: Agent, os: string, filename: string, baseUrl?: string) => {
     setDownloadingOs(os);
     try {
-      const res = await apiRequest(`/api/agents/${agent.id}/installer?os=${os}`, "GET");
+      // baseUrl is the address the agent will dial for the rest of its life.
+      // Sent only when the operator overrode it; otherwise the server resolves
+      // it (server/lib/installerBaseUrl.ts) and never picks a loopback one.
+      const query = `os=${encodeURIComponent(os)}` +
+        (baseUrl ? `&baseUrl=${encodeURIComponent(baseUrl)}` : "");
+      const res = await apiRequest(`/api/agents/${agent.id}/installer?${query}`, "GET");
       // The server may legitimately hand back a DIFFERENT installer than the one
       // asked for — the PowerShell script when the Windows MSI is not cached or
       // cannot be customised — and it says so in a header. Name the file from
@@ -1463,7 +1509,7 @@ export default function AgentsPage() {
         </Dialog>
 
         {/* Install dialog — per-OS downloadable installers with the key baked in */}
-        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) setInstallAgent(null); }}>
+        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) { setInstallAgent(null); /* A typed address belongs to one download, not to the next agent someone opens. */ setAddressOverride(""); setEditingAddress(false); } }}>
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Deploy agent: {installAgent?.name}</DialogTitle>
@@ -1531,12 +1577,91 @@ export default function AgentsPage() {
                       </TabsList>
 
                       <TabsContent value="install" className="space-y-5 pt-4">
-                        {/* Step 2 — download the installer (key baked in) */}
+                        {/* Step 2 — the address this endpoint will dial, shown before
+                            it is baked in rather than discovered from a failed install. */}
                         <div className="space-y-2">
-                          <Label className="block text-sm font-medium">2. Download the installer</Label>
+                          <Label className="block text-sm font-medium">2. Address this endpoint will use</Label>
+                          {installerCaps.isLoading && (
+                            <p className="text-xs text-muted-foreground">Working out how endpoints reach this server…</p>
+                          )}
+                          {serverAddress && "error" in serverAddress && (
+                            <div className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs" data-testid="notice-address-unresolved">
+                              <AlertTriangle className="w-4 h-4 shrink-0 text-destructive" />
+                              <div className="space-y-1">
+                                <p className="font-medium">ExSIEM cannot tell what address your endpoints should dial.</p>
+                                <p className="text-muted-foreground">{serverAddress.error}</p>
+                                {serverAddress.guidance.map((g, i) => (
+                                  <p key={i} className="text-muted-foreground">{g}</p>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {resolvedAddress && !editingAddress && (
+                            <div className="rounded-lg border p-3 bg-muted/50 space-y-2" data-testid="panel-installer-address">
+                              <div className="flex items-center gap-2">
+                                <code className="text-xs break-all flex-1" data-testid="text-installer-base-url">{effectiveAddress}</code>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => { setAddressOverride(effectiveAddress); setEditingAddress(true); }}
+                                  data-testid="button-edit-installer-address"
+                                >
+                                  Change
+                                </Button>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                {addressOverride.trim() ? "The address you entered for this download." : resolvedAddress.note}
+                              </p>
+                              {!addressOverride.trim() && resolvedAddress.guidance.map((g, i) => (
+                                <p key={i} className="text-xs text-amber-600 dark:text-amber-500" data-testid="text-installer-address-guidance">{g}</p>
+                              ))}
+                            </div>
+                          )}
+                          {resolvedAddress && editingAddress && (
+                            <div className="rounded-lg border p-3 space-y-2">
+                              <Input
+                                value={addressOverride}
+                                onChange={(e) => setAddressOverride(e.target.value)}
+                                placeholder="https://siem.example.com"
+                                data-testid="input-installer-address"
+                              />
+                              <div className="flex flex-wrap gap-2">
+                                {resolvedAddress.candidates.map((c) => (
+                                  <Button
+                                    key={c.url}
+                                    variant="outline"
+                                    size="sm"
+                                    className="text-xs"
+                                    title={c.detail}
+                                    onClick={() => setAddressOverride(c.url)}
+                                    data-testid={`button-address-candidate-${c.kind}`}
+                                  >
+                                    {c.url}
+                                  </Button>
+                                ))}
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                This is baked into the installer and is what the agent dials forever after. Endpoints
+                                must be able to reach it — a loopback address like <code>127.0.0.1</code> resolves to
+                                the endpoint itself. Set <code>PUBLIC_BASE_URL</code> on the server to make an answer
+                                permanent instead of typing it per download.
+                              </p>
+                              <div className="flex gap-2">
+                                <Button size="sm" onClick={() => setEditingAddress(false)} data-testid="button-use-installer-address">Use this address</Button>
+                                <Button size="sm" variant="outline" onClick={() => { setAddressOverride(""); setEditingAddress(false); }}>
+                                  Reset
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Step 3 — download the installer (key baked in) */}
+                        <div className="space-y-2">
+                          <Label className="block text-sm font-medium">3. Download the installer</Label>
                           <Button
-                            onClick={() => downloadInstaller(installAgent, opt.os, opt.filename)}
-                            disabled={downloadingOs === opt.os}
+                            onClick={() => downloadInstaller(installAgent, opt.os, opt.filename, addressOverride.trim() || undefined)}
+                            disabled={downloadingOs === opt.os || (!!serverAddress && "error" in serverAddress && !addressOverride.trim())}
                           >
                             {downloadingOs === opt.os
                               ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating…</>
@@ -1582,7 +1707,7 @@ export default function AgentsPage() {
 
                         {/* Step 3 — run this on the endpoint to install */}
                         <div className="space-y-2">
-                          <Label className="block text-sm font-medium">3. Run this on the endpoint to install</Label>
+                          <Label className="block text-sm font-medium">4. Run this on the endpoint to install</Label>
                           <div className="flex items-center gap-2 rounded-lg border p-3 bg-muted/50">
                             <code className="text-xs break-all flex-1">{opt.installCmd}</code>
                             <Button
@@ -1615,7 +1740,7 @@ export default function AgentsPage() {
             })()}
 
             <DialogFooter>
-              <Button variant="outline" onClick={() => setInstallAgent(null)}>Close</Button>
+              <Button variant="outline" onClick={() => { setInstallAgent(null); setAddressOverride(""); setEditingAddress(false); }}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

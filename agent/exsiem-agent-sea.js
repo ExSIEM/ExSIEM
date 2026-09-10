@@ -144,11 +144,57 @@ function probe(target, opts) {
  * redeeming it would consume a use and register a duplicate agent. That is
  * stated rather than glossed over.
  */
+/**
+ * Is this address one that means "this machine"?
+ *
+ * Used to tell a WRONG ADDRESS from a network fault. A loopback address that
+ * answers is a legitimate on-host agent and is left alone; one that does not
+ * answer is almost always an installer generated while an administrator browsed
+ * ExSIEM on the server, and saying "nothing is listening" about it sends the
+ * operator hunting a firewall that does not exist.
+ *
+ * Deliberately a narrow local copy of the loopback half of
+ * shared/deploymentOrigin.ts: this file ships as a standalone executable with
+ * no bundler and no imports, and these four forms are the part of that
+ * classifier which cannot change.
+ */
+function loopbackHost(rawUrl) {
+  let h;
+  try { h = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, ""); } catch { return false; }
+  return h === "localhost" || h.endsWith(".localhost") || h === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) || h === "0.0.0.0" || h === "::";
+}
+
 async function preflight(config) {
   const base = config.url.replace(/\/+$/, "");
   const tlsVerify = config.tlsVerify;
 
   const health = await probe(`${base}/api/health`, { tlsVerify });
+
+  // A loopback address that ANSWERS is a real deployment: an agent watching the
+  // ExSIEM host itself. A loopback address that does not answer is almost never
+  // a network fault — it is the wrong address, written by an installer generated
+  // while an administrator browsed ExSIEM on the server. Both look identical to
+  // a probe, so the difference is drawn here, from whether anything replied.
+  //
+  // The distinction matters because of what the operator does next: "nothing is
+  // listening at http://127.0.0.1:5000" sends them after a firewall that does
+  // not exist, on a machine where nothing is wrong.
+  if (!health.ok && loopbackHost(base)) {
+    return {
+      ok: false,
+      stage: "address",
+      message:
+        `this agent is configured to reach ExSIEM at ${base}, and nothing answered there. ` +
+        `That address means THIS MACHINE, not the ExSIEM server — it only works for an agent ` +
+        `running on the ExSIEM host itself.\n\n` +
+        `If ExSIEM is on another machine, re-run with its address:\n` +
+        `  ${EXE_NAME} --url https://siem.example.com\n\n` +
+        `On the server, setting PUBLIC_BASE_URL to that address stops installers being ` +
+        `generated this way.`,
+    };
+  }
+
   if (!health.ok) {
     const why = {
       dns: `the hostname in ${base} does not resolve from this machine — check the URL, this machine's DNS, or use an IP address`,
@@ -267,9 +313,19 @@ function defaultInstallDir() {
  * credential from each source is how an agent ends up authenticating as
  * something nobody intended.
  */
-function buildAgentConfig(baked, env) {
+function buildAgentConfig(baked, env, override) {
   const e = env || {};
-  const url = String((baked && baked.url) || e.EXSIEM_URL || "").trim().replace(/\/+$/, "");
+  // ADDRESS PRECEDENCE, and it is not the credential's. --url beats the baked
+  // value on purpose: the address is not a secret, and a per-agent executable
+  // downloaded while an administrator was browsing ExSIEM on the server itself
+  // used to carry http://127.0.0.1:5000 with no way to correct it -- every
+  // endpoint dialling itself, and the whole file scrap. The server no longer
+  // bakes an unreachable address (server/lib/installerBaseUrl.ts), but files
+  // already downloaded still carry one, and a network can always disagree with
+  // what the server could see of itself.
+  const url = String(
+    (override && String(override).trim()) || (baked && baked.url) || e.EXSIEM_URL || "",
+  ).trim().replace(/\/+$/, "");
   if (!url) {
     throw new Error(
       "no server URL: this is the credential-free build, so set EXSIEM_URL (and EXSIEM_API_KEY or " +
@@ -496,7 +552,7 @@ function confirmRunning(waitMs) {
 
 async function install(opts) {
   const o = opts || {};
-  const config = buildAgentConfig(BAKED, process.env);
+  const config = buildAgentConfig(BAKED, process.env, o.url);
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
   if (process.platform === "win32" && !isElevated()) {
     throw new Error(
@@ -615,6 +671,8 @@ const HELP = `ExSIEM Agent installer
   ${EXE_NAME} --version      print the agent version
   ${EXE_NAME} --silent       install with no window held open (GPO / Intune / SCCM)
   ${EXE_NAME} --force        install even if the server cannot be reached yet
+  ${EXE_NAME} --url <addr>   dial ExSIEM at this address instead of the one
+                             baked in when this file was downloaded
 
 Environment (only needed for the credential-free build downloaded from
 /downloads/agent/${EXE_NAME}; a per-agent download from the Agents page already
@@ -660,11 +718,23 @@ async function main() {
   if (has("--version")) { console.log(BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"); return finish(0, silent); }
 
   const force = has("--force");
+  // --url <addr> and --url=<addr> both, because deployment tools write each.
+  let url = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = String(argv[i]);
+    if (/^--url=/i.test(a)) { url = a.slice(6); break; }
+    if (a.toLowerCase() === "--url") { url = argv[i + 1] || ""; break; }
+  }
+  if (url !== null && !/^https?:\/\//i.test(String(url).trim())) {
+    warn(`--url must start with http:// or https:// (got: ${String(url).trim() || "(nothing)"})`);
+    return finish(1, silent);
+  }
+
   let code = 0;
   try {
     if (has("--uninstall")) uninstall();
     else if (has("--status")) code = (await status()) ? 0 : 1;
-    else await install({ force });
+    else await install({ force, url });
   } catch (e) {
     code = 1;
     warn("");

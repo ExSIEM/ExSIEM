@@ -304,8 +304,13 @@ NODE_ENV=production
   `SESSION_SECRET`, so set it separately — otherwise rotating the session secret
   invalidates every existing forensic signature and audit seal.
 - **`PUBLIC_BASE_URL`** is the address other devices reach this instance at, used for
-  the mobile install QR code and agent-installer callbacks. Behind a reverse proxy it
-  should be the public HTTPS URL, not the app's own port.
+  the mobile install QR code and for the callback address baked into every endpoint
+  installer. Behind a reverse proxy it should be the public HTTPS URL, not the app's
+  own port. Unset, ExSIEM resolves an address per download — the one you are browsing
+  at when another machine could dial it, otherwise this host's DNS name or LAN address
+  — and never a loopback one; but that answer follows whichever interface it finds, so
+  a multi-homed or multi-NIC host should set this explicitly. The Agents page shows the
+  address before you download and lets you change it for a single installer.
 
 Both are detailed in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 

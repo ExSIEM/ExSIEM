@@ -2,6 +2,12 @@ import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
 import { maskModel, maskModelHeaders, unmaskModelHeadersInto } from "./lib/aiModelMask";
 import { localStoragePathProblem } from "./lib/localStoragePath";
+import {
+  resolveInstallerBaseUrl,
+  installerAddressCandidates,
+  InstallerBaseUrlError,
+  type ResolvedInstallerBaseUrl,
+} from "./lib/installerBaseUrl";
 import { backtestCorrelationRule, backtestDays } from "./ruleBacktest";
 
 /** Rendered report PDFs, per (tenant, report), kept for an hour — see GET /api/reports/:id/download.pdf. */
@@ -3036,12 +3042,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // rotates it on every download, so it must stay behind an admin session.
   // Requiring that for every endpoint is the problem fleet enrollment exists to
   // remove; this route is the other half of the answer.
-  app.get('/install-agent.sh', apiLimiter, (req, res) => {
+  app.get('/install-agent.sh', apiLimiter, async (req, res) => {
     try {
-      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-      const baseUrl = (process.env.PUBLIC_BASE_URL
-        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      // The baked URL is only the DEFAULT here — this script takes --url — but
+      // it is the value every copy-pasted one-liner actually uses, so it gets
+      // the same guarantee as the rest: never an address that resolves to the
+      // endpoint running the script. See server/lib/installerBaseUrl.ts.
+      // NO query override on this route, deliberately. It is unauthenticated and
+      // its output is piped straight into `sudo bash`, so an address carried in
+      // the URL would make
+      //   https://siem.example.com/install-agent.sh?baseUrl=http://evil.example
+      // a link that looks like this server and installs an agent that fetches
+      // its runtime, as root, from somewhere else. The script takes --url at run
+      // time instead, where the operator types it on their own command line.
+      let resolved: ResolvedInstallerBaseUrl;
+      try {
+        resolved = await resolveInstallerBaseUrl(req);
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        res.status(409).type("text/plain").setHeader("Cache-Control", "no-store");
+        return res.send(
+          `# ExSIEM could not determine an address for endpoints to dial.\n#\n` +
+          `# ${e.message}\n#\n` +
+          e.guidance.map((g) => `#   - ${g}\n`).join("") +
+          `#\n# This script also takes the address at run time:\n` +
+          `#   curl -fsSL <this-url> | sudo bash -s -- --token exse_... --url https://siem.example.com\n`,
+        );
+      }
+      const baseUrl = resolved.url;
+      if (resolved.source !== "PUBLIC_BASE_URL" && resolved.source !== "override") {
+        routeLog.warn(
+          `GET /install-agent.sh: PUBLIC_BASE_URL is unset, so the one-liner defaults to ${baseUrl} (${resolved.source}). ` +
+          `Set PUBLIC_BASE_URL to pin the address endpoints dial.`,
+        );
+      }
       const installer = generateInstaller("linux", {
         agentName: "fleet",
         bootstrap: true,
@@ -6493,8 +6527,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // it can say "you will get the PowerShell script, here is why" up front,
   // instead of the operator discovering it from the downloaded filename.
   // Literal path, registered before /api/agents/:id like /config and /enroll.
-  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, async (_req, res) => {
+  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    // The address that will be baked in, resolved exactly as the download
+    // routes resolve it, so the dialog can SHOW it before anyone runs the file
+    // on an endpoint. Silence here is what let http://127.0.0.1:5000 reach a
+    // fleet: the operator had no way to see the value until an agent failed.
+    let serverAddress: (Omit<ResolvedInstallerBaseUrl, "candidates"> & { candidates: ResolvedInstallerBaseUrl["candidates"] }) | { error: string; guidance: string[]; candidates: ResolvedInstallerBaseUrl["candidates"] };
+    try {
+      serverAddress = await resolveInstallerBaseUrl(req);
+    } catch (e: any) {
+      if (!(e instanceof InstallerBaseUrlError)) throw e;
+      serverAddress = { error: e.message, guidance: e.guidance, candidates: e.candidates };
+    }
     // windowsExe is the one the page leads with, so report it first. It needs
     // only what ships with ExSIEM plus the official node.exe (public,
     // checksum-verified, cached after the first build) — no release asset, no
@@ -6504,6 +6549,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     res.json({
       windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
       windowsMsi: windowsMsiCapability(),
+      serverAddress,
     });
   });
 
@@ -7187,15 +7233,46 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // persist only its hash, and embed the plaintext in this installer — the
       // key exists only inside the downloaded file. Downloading a new installer
       // rotates the credential ("latest installer wins").
+      // The address endpoints will dial, resolved BEFORE the key is rotated.
+      // Order matters: rotating first and failing here would leave the deployed
+      // agent locked out ("latest installer wins") in exchange for a download
+      // that never happened. See server/lib/installerBaseUrl.ts for why this is
+      // no longer just the Host header.
+      // ?baseUrl= is honoured ONLY for a request the Agents page itself made.
+      //
+      // The value ends up inside a root/SYSTEM installer that downloads its
+      // runtime from that address, so a URL carrying one is a link which looks
+      // like this server and produces an agent pointed somewhere else — sent to
+      // an operator who is already logged in, the Sec-Fetch-Site guard above
+      // does not stop a top-level navigation they click themselves. The client
+      // sets X-Requested-With on every call (client/src/lib/queryClient.ts) for
+      // exactly this class of problem: a navigation, an <img>, and a
+      // cross-origin form post cannot set a custom header. Without it the
+      // override is dropped and the resolved address is used instead — a
+      // non-browser caller that needs a specific address sets PUBLIC_BASE_URL,
+      // which is not a per-request decision.
+      const fromOwnPage = String(req.get("x-requested-with") || "").toLowerCase() === "xmlhttprequest";
+      const requestedBase = typeof req.query.baseUrl === "string" ? req.query.baseUrl : undefined;
+      if (requestedBase && !fromOwnPage) {
+        res.setHeader("X-ExSIEM-Installer-Base-Url-Override", "ignored; not a request from the ExSIEM UI");
+        routeLog.warn(`GET /api/agents/:id/installer: ignored a baseUrl override on a request that did not come from the ExSIEM UI (no X-Requested-With)`);
+      }
+      let resolved: ResolvedInstallerBaseUrl;
+      try {
+        resolved = await resolveInstallerBaseUrl(req, { override: fromOwnPage ? requestedBase : undefined });
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        return res.status(409).json({ message: e.message, guidance: e.guidance, candidates: e.candidates });
+      }
+      const baseUrl = resolved.url;
+
       const apiKey = await storage.rotateAgentApiKey(id);
       if (!apiKey) return res.status(409).json({ message: "Could not issue an API key for this agent" });
 
-      // Server base URL: explicit override, else derive from the request
-      // (honoring the reverse-proxy forwarded proto/host).
-      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-      const baseUrl = (process.env.PUBLIC_BASE_URL
-        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      // The page shows this so the operator can see the address BEFORE running
+      // the file on an endpoint, and change it if their network disagrees.
+      res.setHeader("X-ExSIEM-Installer-Base-Url", baseUrl);
+      res.setHeader("X-ExSIEM-Installer-Base-Url-Source", resolved.source);
 
       // The .deb embeds the runtime files; read them from disk for that OS.
       let runtimeFiles: RuntimeFile[] = [];
@@ -7270,7 +7347,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // The client reads the two headers above to name the file and explain a
       // fallback; without this they are invisible to fetch() on a same-origin
       // request behind some proxies that strip non-listed headers.
-      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {
@@ -15603,10 +15680,22 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(409).json({ message: "That enrollment token has expired" });
       }
 
-      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-      const baseUrl = (process.env.PUBLIC_BASE_URL
-        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      // One artifact, many machines — so an address only THIS machine can
+      // resolve is a whole fleet that never reports. See
+      // server/lib/installerBaseUrl.ts.
+      // Safe to take from the body: a crafted link cannot POST a JSON body
+      // cross-site, and this route is already authenticated and content-dev
+      // gated. The GET route above has to be stricter for exactly that reason.
+      let resolved: ResolvedInstallerBaseUrl;
+      try {
+        resolved = await resolveInstallerBaseUrl(req, { override: req.body?.baseUrl });
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        return res.status(409).json({ message: e.message, guidance: e.guidance, candidates: e.candidates });
+      }
+      const baseUrl = resolved.url;
+      res.setHeader("X-ExSIEM-Installer-Base-Url", baseUrl);
+      res.setHeader("X-ExSIEM-Installer-Base-Url-Source", resolved.source);
 
       let runtimeFiles: RuntimeFile[] = [];
       if (os === "debian") {
@@ -15642,7 +15731,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         installer = { filename: EXE_DOWNLOAD_FILENAME, contentType: EXE_CONTENT_TYPE, body };
         res.setHeader("Content-Type", installer.contentType);
         res.setHeader("Content-Disposition", `attachment; filename="${installer.filename}"`);
-        res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+        res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
         res.setHeader("Cache-Control", "no-store");
         return res.send(installer.body);
       }
@@ -15674,7 +15763,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
-      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {

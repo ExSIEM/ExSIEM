@@ -450,8 +450,20 @@ the installer and the thing the scheduled task runs:
 | `ExSIEMAgent.exe --uninstall` | remove the task |
 | `ExSIEMAgent.exe --version` | the agent version baked in |
 | `ExSIEMAgent.exe --force` | install even though the server could not be reached (a machine imaged before it can see ExSIEM) |
+| `ExSIEMAgent.exe --url <addr>` | dial ExSIEM at this address instead of the one baked in at download time |
 | `ExSIEMAgent.exe --silent` | no window held open (`/S`, `/quiet`, `/qn` too) — for GPO / Intune / SCCM |
 | `ExSIEMAgent.exe --run` | the agent itself; what the task invokes, not for hand use |
+
+**The address is correctable without a new download.** `--url` overrides what the
+server baked in, because the address is not a credential and the machine holding
+the file often knows the network better than the server did. Installers generated
+before ExSIEM resolved this properly can carry `http://127.0.0.1:<port>` — the
+address of whatever machine runs them — and the preflight now says exactly that
+rather than reporting a port that is not listening. `-Url` does the same for the
+PowerShell installer and `--url` for the Linux `.sh` and macOS `.command`;
+`tlsVerify` follows the scheme actually in force, so re-pointing an HTTP-generated
+installer at HTTPS verifies the certificate. On the server, `PUBLIC_BASE_URL` is
+the durable fix — see **docs/CONFIGURATION.md → Public Address**.
 
 **It finds a previous install that used a different directory.** All three
 Windows installers register the same scheduled task, so a later install replaces
