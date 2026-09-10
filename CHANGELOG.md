@@ -3,6 +3,58 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1270.0] - 2026-09-10
+
+### The field an EDR names its file in, and a Mac dialog that asks for a password
+
+**`FileName=` is not an upload.** `Malicious File Extension Uploaded` had already
+learned that the extension has to sit on a filename rather than in a URL — the
+comment recording that fix is still there. The half it had not learned is that
+the EVENT still has to be a transfer. CrowdStrike, SentinelOne and Defender all
+write `FileName=<something>.exe` on ordinary detections, so
+`DetectionSummaryEvent … Technique="Credential Dumping" FileName=lsass.exe`
+raised "Suspicious File Upload" at high severity. A transfer-context condition is
+now required alongside; the PUT and multipart branches satisfy it trivially,
+while the bare `filename=` branch — the one that over-reached — has to earn it.
+
+**Microsoft 365 mailbox auditing had no home.**
+`Set-OrganizationConfig -AuditDisabled $true` switches auditing off for an entire
+tenant and `Set-MailboxAuditBypassAssociation` exempts a single mailbox from it.
+Both replayed as a MISS: `Windows Audit Policy Disabled` and `Database Audit Log
+Disabled` are each about something else. It is the same technique (T1562.008) as
+deleting a CloudTrail, so it joins `Cloud Logging Disabled or Deleted`, which
+already covers three other clouds. Two redundant spellings were folded to pay for
+the room.
+
+**A new rule for the macOS stealer prompt.** AppleScript can draw a dialog that
+looks exactly like a system prompt, and `with hidden answer` turns it into a
+password field — the user types their login password into a box the attacker
+drew, and the keychain opens. Nothing in the library read it. Both halves are
+required, because `display dialog` on its own is how a great deal of legitimate
+Mac automation talks to a user; management tooling and AppleScript's own
+`with administrator privileges` elevation prompt are excluded by name.
+
+**A fix that was made and then withdrawn, with the reason recorded.**
+`launchctl load` was added to the macOS persistence rule on the reasoning that a
+plist does nothing until launchd is told about it — true of the attacker, and
+equally true of every Mac in the estate, which loads dozens of agents at every
+login. The benign corpus already carried that exact template with the finding
+recorded on it from an earlier attempt at the same change. Reverted, and gate 875
+now pins the outcome so the argument does not win on a third telling. Creating
+the plist is the act this rule reads; loading one out of /tmp belongs to the
+launchctl execution rule.
+
+Three benign-corpus entries were withdrawn for the same reason as in the previous
+two releases: an EDR detection and a quarantine record are not benign lines, they
+are lines the endpoint rules are right to fire on. Only the upload attribution was
+wrong, and that question belongs in the gate.
+
+Verification ledger: PROVEN 708 → **709**, UNTESTED **616** held. Detection
+efficacy **1,241/1,241**. False-positive rate **0.00%**. Alert multiplicity
+**1.40** across **1,132** detected scenarios. Gate 875 pins all three fixes and
+the reverted one, including the 500-character cap on each pattern it reads; every
+one was shown to fail by reintroducing the defect.
+
 ## [2.1268.0] - 2026-09-09
 
 ### The login method, a field order, and a title that named the wrong runtime

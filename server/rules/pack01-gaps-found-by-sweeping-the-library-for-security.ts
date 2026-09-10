@@ -1397,6 +1397,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // form submission. The extension now has to be on a FILENAME -- a multipart
       // filename=, a path the server says it stored, or a WebDAV PUT.
       { field: "message", operator: "regex", value: "(?i)((filename\\s*=\\s*\"?[^\"\\n]{0,80}|stored[\\s_-]{0,3}as[\\s:]{0,3}|saved[\\s_-]{0,3}to[\\s:]{0,3}|upload\\w{0,3}[\\s:]{0,3})[^\\n\"]{0,80}\\.(exe|bat|cmd|ps1|vbs|hta|msi|dll|scr|pif|lnk|wsf|jar|php|asp|aspx|jsp|jspx|war)\\b|\\bPUT\\b[^\\n]{0,80}\\.(exe|bat|cmd|ps1|vbs|hta|msi|scr|php|asp|aspx|jsp|jspx|war)(\\s|$|\"|\\?)|multipart/form-data[^\\n]{0,200}filename[^\\n]{0,60}\\.(exe|bat|cmd|ps1|vbs|hta|msi|dll|scr|php|asp|aspx|jsp|war)\\b)" },
+      // `FileName=` IS WHAT AN EDR CALLS THE FILE IT DETECTED, NOT AN UPLOAD.
+      // The rule had already learned once that the extension has to sit on a
+      // filename rather than in a URL; the half it had not learned is that the
+      // EVENT still has to be a transfer. CrowdStrike, SentinelOne and Defender
+      // all write `FileName=<something>.exe` on ordinary detections, so
+      // `DetectionSummaryEvent … Technique="Credential Dumping"
+      // FileName=lsass.exe` raised "Suspicious File Upload" at high severity —
+      // an alert about an upload that never happened, on one of the most common
+      // event shapes an endpoint product emits. Replayed through the live
+      // pipeline; it fired.
+      //
+      // Kept as a second condition rather than folded into the first: the PUT
+      // and multipart branches already carry their own transfer context and
+      // satisfy this trivially, while the bare `filename=` branch — the one that
+      // over-reached — is the one that now has to earn it.
+      { field: "message", operator: "regex", value: "(?i)(\\bPOST\\b|\\bPUT\\b|multipart/form-data|content-disposition|\\bupload|\\bWebDAV\\b|\\bstored\\b|\\bsaved\\b|\\bMOVE\\b|\\bCOPY\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

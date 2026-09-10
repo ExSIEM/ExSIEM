@@ -1036,7 +1036,17 @@ export const RULES_PACK10: SeedRule[] = [
       // spellings: PutEventSelectors is already in the API-name list, and the
       // full google.logging.v2.ConfigServiceV2 method name is covered by the
       // shorter logging.sinks/buckets form beside it.
-      { field: "message", operator: "regex", value: "(?i)(\\b(StopLogging|DeleteTrail|PutEventSelectors|DeleteLogGroup|DeleteLogStream|DeleteFlowLogs|StopConfigurationRecorder|DeleteConfigurationRecorder|DeleteDeliveryChannel)\\b|UpdateTrail[^\\n]{0,200}IsLogging[^\\n]{0,20}false|Microsoft\\.Insights/diagnosticSettings/delete|logging\\.(sinks|buckets)\\.(delete|update)|(cloud\\s?trail|audit[\\s_-]?log\\w{0,4}|diagnostic[\\s_-]?setting\\w{0,2}|log[\\s_-]?sink)[\\s_-]{0,4}(\\w{1,6}\\s){0,3}(disabl|delet|stopp|turned[\\s_-]?off))" },
+      //
+      // MICROSOFT 365 MAILBOX AUDITING BELONGS HERE TOO, and had no home
+      // anywhere. `Set-OrganizationConfig -AuditDisabled $true` switches auditing
+      // off for an entire tenant and `Set-MailboxAuditBypassAssociation` exempts
+      // one mailbox from it — the same technique (T1562.008) as deleting a
+      // CloudTrail, in a cloud this rule already covers three others of. Both
+      // replayed through the live pipeline: MISS, with `Windows Audit Policy
+      // Disabled` and `Database Audit Log Disabled` both being about something
+      // else. Two more redundant spellings were folded to pay for the room —
+      // `(Stop|Delete)ConfigurationRecorder` and `DeleteLog(Group|Stream)`.
+      { field: "message", operator: "regex", value: "(?i)(\\b(StopLogging|DeleteTrail|PutEventSelectors|DeleteLog(Group|Stream)|DeleteFlowLogs|(Stop|Delete)ConfigurationRecorder|DeleteDeliveryChannel)\\b|UpdateTrail[^\\n]{0,200}IsLogging[^\\n]{0,20}false|Microsoft\\.Insights/diagnosticSettings/delete|logging\\.(sinks|buckets)\\.(delete|update)|Audit(Disabled|BypassEnabled)[^\\n]{0,12}true|(cloud\\s?trail|audit[\\s_-]?log\\w{0,4}|diagnostic[\\s_-]?setting\\w{0,2}|log[\\s_-]?sink)[\\s_-]{0,4}(\\w{1,6}\\s){0,3}(disabl|delet|stopp|turned[\\s_-]?off))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

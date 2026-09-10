@@ -1777,4 +1777,15 @@ export const SCENARIOS: Scenario[] = [
   // identity trails the action. Both orders are now read.
   { technique: "T1078.004", desc: "Unauthenticated pod creation in kube-system (identity last, as Kubernetes writes it)", line: "<86>Sep 11 08:00:06 k8s01 kube-apiserver: {\"verb\":\"create\",\"objectRef\":{\"resource\":\"pods\",\"namespace\":\"kube-system\"},\"user\":{\"username\":\"system:anonymous\"},\"responseStatus\":{\"code\":201}}" },
   { technique: "T1078.004", desc: "Anonymous read of Kubernetes secrets (identity first)", line: "<86>Sep 11 08:00:07 k8s01 kube-apiserver: {\"user\":{\"username\":\"system:anonymous\"},\"verb\":\"get\",\"objectRef\":{\"resource\":\"secrets\"}}" },
+
+  // ── 2.1269.0 — the macOS stealer prompt, and M365 auditing ────────────
+  // The signature move of the macOS stealer family: AppleScript draws a dialog
+  // that looks like a system prompt, `with hidden answer` makes it a password
+  // field, and the keychain opens.
+  { technique: "T1056.002", desc: "Fake password prompt drawn by osascript", line: "<86>Sep 12 09:10:06 mac01 syslog: osascript -e 'display dialog \"Enter your password\" default answer \"\" with hidden answer with title \"System Preferences\"'" },
+  { technique: "T1056.002", desc: "Fake credential prompt worded as a macOS system request", line: "<86>Sep 12 09:20:02 mac01 syslog: osascript -e 'display dialog \"To continue, macOS needs your credentials\" default answer \"\" with hidden answer'" },
+  // Same technique as deleting a CloudTrail, in a cloud the rule already covers
+  // three others of.
+  { technique: "T1562.008", desc: "Microsoft 365 tenant-wide mailbox auditing switched off", line: "{\"Operation\":\"Set-OrganizationConfig\",\"UserId\":\"mallory@corp.com\",\"Parameters\":[{\"Name\":\"AuditDisabled\",\"Value\":\"True\"}]}" },
+  { technique: "T1562.008", desc: "One mailbox exempted from auditing via a bypass association", line: "{\"Operation\":\"Set-MailboxAuditBypassAssociation\",\"UserId\":\"mallory@corp.com\",\"Parameters\":[{\"Name\":\"AuditBypassEnabled\",\"Value\":\"True\"},{\"Name\":\"Identity\",\"Value\":\"ceo@corp.com\"}]}" },
 ];

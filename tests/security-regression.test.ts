@@ -20002,6 +20002,97 @@ function goCaseWords(src: string, probe: string): string[] {
     `874: …so its alert title does not assert Kubernetes for an event that need not involve it  [${title}]`);
 }
 
+// ── 875. The field an EDR names its file in ────────────────────────────────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+  const fires = (name: string, line: string): boolean => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `875: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `875: "${name}" has a positive regex condition`);
+      return pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+    }
+    ok(false, `875: could not find the rule "${name}"`);
+    return false;
+  };
+
+  // `FileName=` IS WHAT AN EDR CALLS THE FILE IT DETECTED. The rule had already
+  // learned that the extension must sit on a filename rather than in a URL; the
+  // half it had not learned is that the EVENT must still be a transfer.
+  // CrowdStrike, SentinelOne and Defender all write `FileName=<x>.exe` on
+  // ordinary detections, which is one of the most common shapes an endpoint
+  // product emits — so "Suspicious File Upload" fired at high severity on an
+  // upload that never happened.
+  for (const [line, want, why] of [
+    ['POST /upload.php HTTP/1.1 Content-Disposition: form-data; name="file"; filename="shell.php"', true,
+      "a real multipart upload"],
+    ['PUT /webdav/cmd.aspx HTTP/1.1', true, "a WebDAV PUT of a server-executable file"],
+    ['file stored as /var/www/uploads/shell.php', true, "a server saying where it put the file"],
+    ['DetectionSummaryEvent PatternDispositionValue=2048 Technique="Credential Dumping" FileName=lsass.exe', false,
+      "an EDR detection naming the file it detected"],
+    ['sentinelone: threat mitigated FileName=invoice.exe path=C:\\Users\\bob\\Downloads status=quarantined', false,
+      "a quarantine record naming the binary it acted on"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Malicious File Extension Uploaded", line) === want,
+      `875: suspicious upload ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // AppleScript can draw a dialog that looks like a system prompt, and
+  // `with hidden answer` turns it into a password field — the signature move of
+  // the macOS stealer family, and nothing in the library read it.
+  for (const [line, want, why] of [
+    [`osascript -e 'display dialog "Enter your password" default answer "" with hidden answer'`, true,
+      "a hidden-answer prompt asking for the login password"],
+    [`osascript -e 'display dialog "To continue, macOS needs your credentials" default answer "" with hidden answer'`, true,
+      "the same thing worded as a system request"],
+    [`osascript -e 'tell application "Finder" to get name of every disk'`, false,
+      "osascript doing something that is not a dialog at all"],
+    [`jamf: osascript -e 'display dialog "Your Mac will restart in 5 minutes" buttons {"OK"}' Self Service`, false,
+      "a management notification — display dialog alone is ordinary Mac automation"],
+    [`osascript -e 'do shell script "installer -pkg x.pkg" with administrator privileges'`, false,
+      "AppleScript's own elevation prompt, which the system draws rather than the script"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("macOS Fake Credential Prompt via osascript", line) === want,
+      `875: macOS fake credential prompt ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // Switching off Microsoft 365 mailbox auditing is the same technique as
+  // deleting a CloudTrail (T1562.008), in a cloud this rule already covers three
+  // others of — and it had no home anywhere.
+  for (const line of [
+    '{"Operation":"Set-OrganizationConfig","Parameters":[{"Name":"AuditDisabled","Value":"True"}]}',
+    '{"Operation":"Set-MailboxAuditBypassAssociation","Parameters":[{"Name":"AuditBypassEnabled","Value":"True"}]}',
+  ]) {
+    ok(fires("Cloud Logging Disabled or Deleted", line),
+      `875: M365 mailbox auditing being switched off is read as logging destruction  [${line.slice(14, 46)}]`);
+  }
+
+  // `launchctl load` WAS ADDED TO THE macOS PERSISTENCE RULE AND TAKEN BACK OUT.
+  // The argument for it is good and wrong: the load is what activates a plist,
+  // and it is also what every Mac does at every login for every legitimately
+  // installed agent. The benign corpus already carried that exact template with
+  // the finding recorded on it from an earlier attempt. This pins the outcome so
+  // the argument does not win on a third telling.
+  const mac = read("server/rules/pack03-powershell-advanced-attacks.ts");
+  const mAt = mac.indexOf('name: "macOS LaunchAgent / LaunchDaemon Persistence"');
+  ok(mAt > 0, "875: the macOS persistence rule was located");
+  const mBlk = mac.slice(mAt, mac.indexOf("ruleLogic", mAt)).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  ok(!/launchctl\\\\s\+\(\?:load/.test(mBlk) && !/launchctl\s*\\\\s\+/.test(mBlk),
+    "875: …and `launchctl load` is not write evidence in it — creating the plist is the act, loading one is Tuesday");
+  ok(/ES_EVENT_TYPE_NOTIFY_/.test(mBlk) && /FileCreate/.test(mBlk),
+    "875: …while the file-creation evidence it does read is still there");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

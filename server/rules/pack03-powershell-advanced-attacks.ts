@@ -1065,6 +1065,17 @@ export const RULES_PACK03: SeedRule[] = [
       // third condition excludes package-installer provenance, because Docker,
       // Zoom, jamf and every backup agent write here legitimately.
       { field: "message", operator: "regex", value: "(?i)/Library/(?:LaunchAgents|LaunchDaemons)/[^\\n/]{0,64}\\.plist\\b" },
+      // `launchctl load` DOES NOT BELONG IN THIS LIST, and it was added here in
+      // 2.1269.0 and taken straight back out. The reasoning that put it in — a
+      // plist does nothing until launchd is told about it, so the load is the
+      // act — is true of the attacker and equally true of every Mac in the
+      // estate: `launchctl load -w /Library/LaunchAgents/com.zoom.updater.plist`
+      // runs at every login for every legitimately installed agent, and the
+      // benign corpus already carried that exact template with the finding
+      // recorded on it from a previous attempt. Creating the plist is the act
+      // this rule reads; loading one out of /tmp belongs to the launchctl
+      // execution rule. Kept as a note because the argument for adding it is
+      // persuasive enough to be made a third time.
       { field: "message", operator: "regex", value: "(?i)(\\bcreated|\\bwritten|\\bnew\\s+file|\\bdropped|\\bmodif|\\bchmod|\\bchown|\\brenam|\\bplutil\\b|defaults\\s+write|\\btee\\b|>>|syscall=(?:82|87|257|263|316)|FileCreate|ES_EVENT_TYPE_NOTIFY_(?:CREATE|WRITE|RENAME|EXCHANGEDATA))" },
       { field: "message", operator: "not_regex", value: "(?i)(\\bpkgutil\\b|\\bsoftwareupdate\\b|/usr/sbin/installer\\b|\\binstaller\\[|\\bPackageKit\\b|\\bmunki\\b|\\bjamf\\b|\\bMDM\\s+profile|\\bChef\\s+Client|\\bansible\\b|\\bpuppet\\b)" },
     ],
@@ -1119,6 +1130,41 @@ export const RULES_PACK03: SeedRule[] = [
     alertTitle: "macOS Keychain Accessed by Unauthorized Process",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1555.001"],
+  },
+  {
+    name: "macOS Fake Credential Prompt via osascript",
+    description: "Detects osascript being used to display a password dialog — the way every macOS infostealer asks the user for their login password, because it needs one to unlock the keychain and cannot get it any other way.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Nothing in the library read this, and it is the signature move of the
+      // whole macOS stealer family: AppleScript can draw a dialog that looks
+      // exactly like a system prompt, and `with hidden answer` turns it into a
+      // password field. The user types their login password into a box the
+      // attacker drew, and the keychain opens. Replayed
+      // `osascript -e 'display dialog "Enter your password" default answer ""
+      // with hidden answer'` through the live pipeline: MISS.
+      //
+      // Two halves are required and both are needed. `display dialog` alone is
+      // how a great deal of legitimate Mac automation talks to a user — Jamf
+      // scripts, self-service installers, IT notification tooling — so on its own
+      // it is noise. `with hidden answer` is what makes the box a password
+      // field, and password-adjacent wording is what makes it a credential
+      // request; either one beside the dialog is the claim.
+      { field: "message", operator: "regex", value: "(?i)osascript[^\\n]{0,200}display\\s+dialog" },
+      { field: "message", operator: "regex", value: "(?i)(with\\s+hidden\\s+answer|\\bpassword\\b|\\bpasswd\\b|\\bcredential|keychain|unlock[^\\n]{0,20}(account|login|mac))" },
+      // An administrator's own prompt is not this. Management tooling names
+      // itself, and a script that asks for a password in order to RUN something
+      // with elevated rights (`with administrator privileges`) is AppleScript's
+      // documented, system-drawn prompt rather than one the attacker painted.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bjamf\\b|\\bmunki\\b|\\bmosyle\\b|\\bkandji\\b|\\bworkspace\\s?one\\b|\\bintune\\b|self[\\s_-]?service|with\\s+administrator\\s+privileges)" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "host" },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Credential Access",
+    alertTitle: "macOS Fake Password Prompt Displayed by Script",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1056.002"],
   },
   {
     name: "macOS TCC Database Modified",

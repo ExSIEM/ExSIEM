@@ -2098,6 +2098,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "k8s-serviceaccount-list-pods", bucket: "clean", why: "A service account listing pods — the ordinary work of every controller in the cluster. Only system:anonymous and system:unauthenticated are the subject here.",
     line: `<86>Aug 11 08:0{i}:09 k8s0{i} kube-apiserver: {"verb":"list","objectRef":{"resource":"pods"},"user":{"username":"system:serviceaccount:kube-system:default"}}` },
 
+  // ── 2.1269.0 — Mac automation that talks to a user ────────────────────
+  // NOT PUT HERE, for the fourth release running: an EDR detection naming a
+  // `.exe` in its FileName= field. The upload rule was wrong to read it, and the
+  // endpoint rules are right to — so the line is not benign and belongs in gate
+  // 875, which asks which rule fires rather than whether one does. The rule is
+  // simple and I keep breaking it: if ANY rule should alert, the line is not a
+  // clean template.
+  { id: "macos-selfservice-dialog", bucket: "clean", why: "A Self Service notification dialog. `display dialog` is how a great deal of legitimate Mac automation talks to a user; the credential prompt needs a hidden answer or password wording, and management tooling is excluded by name.",
+    line: `<86>Aug 12 09:0{i}:13 mac0{i} jamf: osascript -e 'display dialog "Your Mac will restart in {i} minutes" buttons {"OK"}' — Self Service notification` },
+  { id: "macos-admin-privileges-prompt", bucket: "clean", why: "AppleScript's own documented elevation prompt. `with administrator privileges` draws a system dialog rather than one the script painted, which is the opposite of the technique.",
+    line: `<86>Aug 12 09:0{i}:14 mac0{i} syslog: osascript -e 'do shell script "installer -pkg update{i}.pkg" with administrator privileges'` },
+
   { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
     line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
 
