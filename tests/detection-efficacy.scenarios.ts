@@ -1812,4 +1812,16 @@ export const SCENARIOS: Scenario[] = [
   // not the underscored msPKI constant the rule had.
   { technique: "T1649", desc: "Certificate template updated to let the enrollee supply the subject (ESC1 setup)", line: "<13>Sep 14 08:00:03 CA01 Microsoft-Windows-Security-Auditing: 4899 A Certificate Services template was updated. Template: User EnrolleeSuppliesSubject enabled" },
   { technique: "T1649", desc: "certutil setting EDITF_ATTRIBUTESUBJECTALTNAME2 on the CA (ESC6)", line: "<13>Sep 14 08:00:20 CA01 certutil: -setreg policy\\EditFlags +EDITF_ATTRIBUTESUBJECTALTNAME2" },
+
+  // ── 2.1275.0 — the S3 guardrail calls, each under its own name ─────────
+  // The bucket actually being deleted keeps its rule; the ten API names that
+  // merely start the same way must not borrow it.
+  { technique: "T1485", desc: "S3 bucket deleted", line: "{\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"DeleteBucket\",\"requestParameters\":{\"bucketName\":\"corp-invoices\"},\"userIdentity\":{\"userName\":\"mallory\"}}" },
+  // Removing the public-access block IS the exposure — there is no principal to
+  // name, which is why it could never satisfy the made-public rule before.
+  { technique: "T1537", desc: "S3 public-access block removed, taking the guardrail off", line: "{\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"DeletePublicAccessBlock\",\"requestParameters\":{\"bucketName\":\"corp-invoices\"},\"userIdentity\":{\"userName\":\"mallory\"}}" },
+  { technique: "T1537", desc: "Public-access block rewritten with its protections false", line: "{\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"PutPublicAccessBlock\",\"requestParameters\":{\"bucketName\":\"corp-invoices\",\"PublicAccessBlockConfiguration\":{\"BlockPublicAcls\":false,\"RestrictPublicBuckets\":false}},\"userIdentity\":{\"userName\":\"mallory\"}}" },
+  // The events the word-boundary fix would otherwise have made silent.
+  { technique: "T1562.001", desc: "S3 bucket encryption deleted", line: "{\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"DeleteBucketEncryption\",\"requestParameters\":{\"bucketName\":\"corp-invoices\"},\"userIdentity\":{\"userName\":\"mallory\"}}" },
+  { technique: "T1562.001", desc: "S3 versioning suspended, removing overwrite recovery", line: "{\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"PutBucketVersioning\",\"requestParameters\":{\"bucketName\":\"corp-invoices\",\"VersioningConfiguration\":{\"Status\":\"Suspended\"}},\"userIdentity\":{\"userName\":\"mallory\"}}" },
 ];

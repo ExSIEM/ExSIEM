@@ -2143,6 +2143,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "nas-retention-set-to-ninety", bucket: "clean", why: "A retention policy being LENGTHENED. The verb and the noun both match; the number is what makes it an attack, and 90 days is hardening.",
     line: `<13>Aug 14 08:0{i}:23 nas0{i} synology: Snapshot retention policy for share finance set to 90 days by admin` },
 
+  // ── 2.1275.0 — the other ten DeleteBucket* calls, and hardening ────────
+  // `contains "DeleteBucket"` matched eleven real S3 API names and only one is a
+  // deletion. This is the noisiest of the other ten.
+  { id: "s3-delete-bucket-tagging-terraform", bucket: "clean", why: "Terraform adjusting bucket tags. DeleteBucketTagging shares twelve characters with DeleteBucket and nothing else — every IaC run reported data loss at high severity until the token gained a trailing boundary.",
+    line: `{"eventSource":"s3.amazonaws.com","eventName":"DeleteBucketTagging","requestParameters":{"bucketName":"corp-scratch-{i}"},"userIdentity":{"userName":"terraform"}}` },
+  { id: "s3-delete-bucket-cors-devops", bucket: "clean", why: "A CORS configuration being removed during a deployment. Another of the ten, and equally not a deletion.",
+    line: `{"eventSource":"s3.amazonaws.com","eventName":"DeleteBucketCors","requestParameters":{"bucketName":"corp-web-{i}"},"userIdentity":{"userName":"devops"}}` },
+  // Both new branches read a protection being taken OFF. These are the same
+  // calls in the hardening direction, which must stay silent.
+  { id: "s3-versioning-enabled", bucket: "clean", why: "Versioning being switched ON. The protection rule reads Suspended, because versioning cannot be deleted — only suspended — and Enabled is the recovery path being restored.",
+    line: `{"eventSource":"s3.amazonaws.com","eventName":"PutBucketVersioning","requestParameters":{"bucketName":"corp-invoices-{i}","VersioningConfiguration":{"Status":"Enabled"}},"userIdentity":{"userName":"devops"}}` },
+  { id: "s3-public-access-block-hardened", bucket: "clean", why: "A public-access block being written with its protections TRUE. The made-public rule reads the same call with them false; alerting on the hardening is the inversion this library checks for by name.",
+    line: `{"eventSource":"s3.amazonaws.com","eventName":"PutPublicAccessBlock","requestParameters":{"bucketName":"corp-invoices-{i}","PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"RestrictPublicBuckets":true}},"userIdentity":{"userName":"devops"}}` },
+
   { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
     line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
 

@@ -20254,6 +20254,80 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+// ── 878. Eleven API names start with DeleteBucket; one is a deletion ───────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+  // These rules pair a message test with `source contains "amazonaws.com"`, so
+  // the source is supplied rather than read off the line under test.
+  const fires = (name: string, line: string): boolean => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `878: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `878: "${name}" has a positive regex condition`);
+      return pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+    }
+    ok(false, `878: could not find the rule "${name}"`);
+    return false;
+  };
+
+  // S3 has eleven operations whose names begin `DeleteBucket`, and exactly one of
+  // them deletes a bucket. A plain `contains` matched all eleven, so
+  // `DeleteBucketTagging by terraform` reported data loss on every IaC run and
+  // `DeleteBucketEncryption` — a bucket's encryption being switched OFF — was
+  // reported as the bucket being gone, sending the analyst after missing data
+  // while never mentioning that the data is now unencrypted.
+  ok(fires("AWS S3 Bucket Deletion", '"eventName":"DeleteBucket","requestParameters":{"bucketName":"corp-invoices"}'),
+    "878: bucket deletion still fires on the one operation that deletes a bucket");
+  for (const op of ["DeleteBucketEncryption", "DeleteBucketPolicy", "DeleteBucketReplication",
+    "DeleteBucketTagging", "DeleteBucketCors", "DeleteBucketLifecycle", "DeleteBucketWebsite",
+    "DeleteBucketOwnershipControls"]) {
+    ok(!fires("AWS S3 Bucket Deletion", `"eventName":"${op}","requestParameters":{"bucketName":"corp-invoices"}`),
+      `878: …and not on ${op}, which deletes something other than the bucket`);
+  }
+
+  // Removing the public-access block IS the exposure. It sat in the API-name list
+  // of the made-public rule, which then demanded a public-principal token within
+  // 400 characters — and the call has no principal, so the one event that takes
+  // the guardrail off was listed and unreachable.
+  ok(fires("AWS S3 Bucket Made Public", '"eventName":"DeletePublicAccessBlock","requestParameters":{"bucketName":"corp-invoices"}'),
+    "878: the public-access block being removed is read as exposure, with no principal to name");
+  ok(fires("AWS S3 Bucket Made Public", '"eventName":"PutPublicAccessBlock","requestParameters":{"PublicAccessBlockConfiguration":{"BlockPublicAcls":false,"RestrictPublicBuckets":false}}'),
+    "878: …as is the block being rewritten with its protections false");
+  ok(!fires("AWS S3 Bucket Made Public", '"eventName":"PutPublicAccessBlock","requestParameters":{"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"RestrictPublicBuckets":true}}'),
+    "878: …and the hardening direction stays quiet");
+  ok(fires("AWS S3 Bucket Made Public", '"eventName":"PutBucketAcl","requestParameters":{"AccessControlPolicy":{"Grant":{"Grantee":"AllUsers"}}}'),
+    "878: …while an ACL grant still needs its public principal, which is what makes it public");
+
+  // The word-boundary fix would otherwise have left these firing nothing at all —
+  // nothing else in the library reads them. A wrong alert is worse than none, but
+  // none is not the goal.
+  for (const [line, want, why] of [
+    ['"eventName":"DeleteBucketEncryption","requestParameters":{"bucketName":"b"}', true, "encryption deleted"],
+    ['"eventName":"DeleteBucketReplication","requestParameters":{"bucketName":"b"}', true, "replication removed"],
+    ['"eventName":"PutBucketVersioning","requestParameters":{"VersioningConfiguration":{"Status":"Suspended"}}', true,
+      "versioning suspended — it cannot be deleted, and without it an overwrite has no recovery"],
+    ['"eventName":"PutBucketVersioning","requestParameters":{"VersioningConfiguration":{"Status":"Enabled"}}', false,
+      "versioning being switched on, which is the recovery path being restored"],
+    ['"eventName":"DeleteBucketTagging","requestParameters":{"bucketName":"b"}', false,
+      "a tag being removed, which protects nothing"],
+    ['"eventName":"DeleteBucketPolicy","requestParameters":{"bucketName":"b"}', false,
+      "a bucket policy being removed — deliberately absent, because a policy is often what GRANTS access and the direction cannot be told from the event"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("AWS S3 Bucket Protection Removed", line) === want,
+      `878: bucket protection removal ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

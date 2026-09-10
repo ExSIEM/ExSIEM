@@ -37,7 +37,20 @@ export const RULES_PACK02: SeedRule[] = [
       // source scoping to AWS, which the generic ones lacked, and gains the
       // PublicAccessBlock case — removing the block is how a bucket is opened up
       // now, and no rule read it. Enabling the block stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((PutBucketAcl|PutBucketPolicy|PutPublicAccessBlock|DeletePublicAccessBlock)[^\\n]{0,400}(\\bAllUsers|AuthenticatedUsers|\"Principal\"\\s*:\\s*\"\\*\"|Principal[^\\n]{0,20}\\*|public-read|public-read-write|\"BlockPublicAcls\"\\s*:\\s*false|RestrictPublicBuckets[^\\n]{0,10}false)|s3[^\\n]{0,40}(\\bbucket|\\bacl)[^\\n]{0,40}public[^\\n]{0,20}(\\bread|\\baccess|\\bexpose)|bucket[^\\n]{0,20}policy[^\\n]{0,20}(\\bAllowAll|\\bpublic))" },
+      // `DeletePublicAccessBlock` COULD NEVER FIRE HERE. It sat in the API-name
+      // list, which then demands a public-principal token — AllUsers,
+      // `"Principal":"*"`, public-read — within 400 characters. Removing the
+      // public-access block HAS no principal: the whole call is
+      // `{"eventName":"DeletePublicAccessBlock","requestParameters":
+      // {"bucketName":"…"}}`, and the exposure IS the removal. So the one event
+      // that takes the guardrail off was listed and unreachable, and it replayed
+      // as a MISS.
+      //
+      // Split out: removing the block, or writing one with its protections set
+      // false, is the claim on its own. The ACL and policy calls keep the
+      // principal requirement, because for those the principal is exactly what
+      // separates a public grant from an ordinary one.
+      { field: "message", operator: "regex", value: "(?i)(DeletePublicAccessBlock|PutPublicAccessBlock[^\\n]{0,200}(BlockPublic(Acls|Policy)|RestrictPublicBuckets|IgnorePublicAcls)[^\\n]{0,12}false|(PutBucketAcl|PutBucketPolicy|PutPublicAccessBlock)[^\\n]{0,400}(\\bAllUsers|AuthenticatedUsers|\"Principal\"\\s*:\\s*\"\\*\"|Principal[^\\n]{0,20}\\*|public-read|public-read-write)|s3[^\\n]{0,40}(\\bbucket|\\bacl)[^\\n]{0,40}public[^\\n]{0,20}(\\bread|\\baccess|\\bexpose)|bucket[^\\n]{0,20}policy[^\\n]{0,20}(\\bAllowAll|\\bpublic))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -46,6 +59,38 @@ export const RULES_PACK02: SeedRule[] = [
     alertTitle: "AWS S3 Bucket Made Public",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1537"],
+  },
+  {
+    name: "AWS S3 Bucket Protection Removed",
+    description: "A protection being taken off an S3 bucket — encryption deleted, versioning suspended, replication removed, or an object legal hold switched off. Each is a control that was there and now is not.",
+    ruleType: "pattern_match",
+    conditions: [
+      // These events had a home and it was the WRONG one. `AWS S3 Bucket
+      // Deletion` matched `contains "DeleteBucket"`, so DeleteBucketEncryption
+      // and DeleteBucketReplication were reported as the bucket being deleted.
+      // Fixing that with a word boundary left them firing nothing at all, and
+      // nothing else in the library reads them — so this exists to catch what
+      // that fix would otherwise have made silent. A wrong alert is worse than
+      // none, but none is not the goal.
+      //
+      // Versioning is the ransomware-relevant one: it cannot be deleted, only
+      // suspended, and a bucket without versioning has no recovery from an
+      // overwrite. Legal hold OFF is the same shape for Object Lock.
+      //
+      // `DeleteBucketPolicy` is deliberately NOT here. Removing a bucket policy
+      // can tighten access as easily as loosen it — a policy is often what
+      // GRANTS the access — so it is genuinely ambiguous from the event alone,
+      // and guessing a direction would be inventing a verdict.
+      { field: "message", operator: "regex", value: "(?i)(DeleteBucket(Encryption|Replication)\\b|PutBucketVersioning[^\\n]{0,200}\"?Status\"?[\\s:=\"]{1,4}Suspended|PutObjectLegalHold[^\\n]{0,160}\"?Status\"?[\\s:=\"]{1,4}OFF\\b|DeleteObjectLockConfiguration\\b)" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "AWS S3 Bucket Protection Removed",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.001"],
   },
   {
     name: "Azure Global Administrator Role Assigned",

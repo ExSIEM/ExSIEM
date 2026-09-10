@@ -3,6 +3,54 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1277.0] - 2026-09-10
+
+### Eleven API names start with DeleteBucket; one is a deletion
+
+**`contains "DeleteBucket"` matched eleven real S3 operations.** Only
+`DeleteBucket` deletes a bucket. The other ten — `DeleteBucketPolicy`,
+`DeleteBucketEncryption`, `DeleteBucketReplication`, `DeleteBucketLifecycle`,
+`DeleteBucketTagging`, `DeleteBucketCors`, `DeleteBucketWebsite`,
+`DeleteBucketOwnershipControls` and three `DeleteBucket*Configuration` calls —
+all raised "AWS S3 Bucket Deleted" at high severity. Two consequences, and the
+second is worse: `DeleteBucketTagging by terraform` means every IaC run that
+adjusts a tag reports data loss, and `DeleteBucketEncryption` is reported as the
+bucket being gone, so the analyst goes looking for missing data and never learns
+the data is now unencrypted. A trailing word boundary is the whole fix.
+
+**`DeletePublicAccessBlock` was listed and unreachable.** It sat in the API-name
+list of `AWS S3 Bucket Made Public`, which then demands a public-principal token
+— AllUsers, `"Principal":"*"`, public-read — within 400 characters. The call has
+no principal: removing the block IS the exposure. So the single event that takes
+the guardrail off could never fire, and it replayed as a MISS. Split out, along
+with the block being rewritten with its protections set false. The ACL and policy
+calls keep the principal requirement, because for those the principal is exactly
+what separates a public grant from an ordinary one.
+
+**A new rule, because the fix would otherwise have created a blind spot.**
+Nothing else in the library reads `DeleteBucketEncryption` or
+`DeleteBucketReplication`, so the word-boundary fix would have traded a wrong
+alert for silence. `AWS S3 Bucket Protection Removed` covers encryption deleted,
+replication removed, versioning suspended and an object legal hold switched off.
+Versioning is the ransomware-relevant one: it cannot be deleted, only suspended,
+and a bucket without it has no recovery from an overwrite. `DeleteBucketPolicy` is
+deliberately absent — removing a policy can tighten access as easily as loosen it,
+since a policy is often what GRANTS the access, and guessing a direction would be
+inventing a verdict.
+
+**A probe line that was fiction, caught before it became a fix.** The first pass
+at this used `DeleteBucketPublicAccessBlock`, which is not an AWS operation at all
+— the real names are `PutPublicAccessBlock` and `DeletePublicAccessBlock`. The
+defect was then re-established against the five genuine event names before
+anything was changed. A fix built on an invented log line would have been fiction
+that happened to compile.
+
+Verification ledger: PROVEN 711 → **713**, UNTESTED 616 → **615**. Detection
+efficacy **1,255/1,255**. False-positive rate **0.00%**. Alert multiplicity
+**1.40** across **1,148** detected scenarios. Gate 878 pins all three changes,
+including each of the eight non-deletion operations by name, and every mutation
+was shown to fail.
+
 ## [2.1274.0] - 2026-09-10
 
 ### The backup window, and a flag spelled two ways

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1274.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1277.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,343 detection rules mapped to MITRE ATT&CK
-(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,328 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,344 detection rules mapped to MITRE ATT&CK
+(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,329 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -201,7 +201,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1274.0)** — **Nobody deletes an immutability policy; they shorten it.** `Backup System Destruction` could only see immutability being `disabled`, `removed` or `turned off` — and that is not the move. An operator shortens the window: `Repository "Immutable-S3" immutability period changed from 30 days to 0` and `Snapshot retention policy for share finance set to 0` both replayed as a MISS. A retention window of zero is a deleted backup that has not been deleted yet, and it is quieter than destruction precisely because nothing is destroyed — which is why it is the step before the encryption, not after it. Also fixed: the ADCS rule carried the msPKI CONSTANT `ENROLLEE_SUPPLIES_SUBJECT` while the Certification Authority console, certutil and event 4899 all write it CamelCase, so it read the flag's name in documentation and not in the event that turns the flag on. Detection efficacy **1,250/1,250** at a **0.00%** false-positive rate.
+> **Latest (2.1277.0)** — **S3 has eleven operations whose names begin `DeleteBucket`, and exactly one of them deletes a bucket.** A plain `contains` matched all eleven, so `DeleteBucketTagging by terraform` reported data loss on every IaC run, and `DeleteBucketEncryption` — a bucket's encryption being switched OFF — was reported as the bucket being gone, sending the analyst after missing data while never mentioning that the data is now unencrypted. A trailing word boundary fixes it. That left those events firing nothing at all, so a new rule gives them a correct home. And `DeletePublicAccessBlock` was listed in the made-public rule but unreachable: that rule demands a public-principal token, and removing the guardrail HAS no principal — the removal is the exposure. Detection efficacy **1,255/1,255** at a **0.00%** false-positive rate.
+
+> **2.1274.0** — **Nobody deletes an immutability policy; they shorten it.** `Backup System Destruction` could only see immutability being `disabled`, `removed` or `turned off` — and that is not the move. An operator shortens the window: `Repository "Immutable-S3" immutability period changed from 30 days to 0` and `Snapshot retention policy for share finance set to 0` both replayed as a MISS. A retention window of zero is a deleted backup that has not been deleted yet, and it is quieter than destruction precisely because nothing is destroyed — which is why it is the step before the encryption, not after it. Also fixed: the ADCS rule carried the msPKI CONSTANT `ENROLLEE_SUPPLIES_SUBJECT` while the Certification Authority console, certutil and event 4899 all write it CamelCase, so it read the flag's name in documentation and not in the event that turns the flag on. Detection efficacy **1,250/1,250** at a **0.00%** false-positive rate.
 
 > **2.1273.0** — **The verdict column saying what the record does not.** A Cisco
 > ASA connection *teardown* — how a session normally ends, and typically the
@@ -6969,7 +6971,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,270 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,271 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7235,7 +7237,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,270 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,271 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7412,7 +7414,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,270 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,271 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

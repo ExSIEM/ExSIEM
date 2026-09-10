@@ -364,7 +364,25 @@ const AWS_RULES: CloudRule[] = [
     outputCategory: "Data Protection",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "DeleteBucket" },
+      // `contains "DeleteBucket"` MATCHES ELEVEN REAL API NAMES AND ONLY ONE OF
+      // THEM IS A DELETION. S3 has DeleteBucketPolicy, DeleteBucketEncryption,
+      // DeleteBucketReplication, DeleteBucketLifecycle, DeleteBucketTagging,
+      // DeleteBucketCors, DeleteBucketWebsite, DeleteBucketOwnershipControls and
+      // three DeleteBucket*Configuration calls — every one of which raised
+      // "AWS S3 Bucket Deleted" at high severity. Two consequences, and the
+      // second is worse than the first: `DeleteBucketTagging by terraform` means
+      // every IaC run that adjusts a tag reports data loss, and
+      // `DeleteBucketEncryption` — switching a bucket's encryption OFF — is
+      // reported as the bucket being gone, so the analyst goes looking for
+      // missing data and never learns that the data is now unencrypted.
+      //
+      // A trailing word boundary is the whole fix: "DeleteBucket" followed by a
+      // capital letter has no boundary between them, while `"DeleteBucket"` in
+      // CloudTrail is followed by a quote and the parsed form by a space.
+      // Verified against all five real event names, not an invented one — a
+      // first probe of this used `DeleteBucketPublicAccessBlock`, which is not an
+      // AWS operation at all, and a fix built on that would have been fiction.
+      { field: "message", operator: "regex", value: "DeleteBucket\\b" },
       { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-018", threshold: 1 },
