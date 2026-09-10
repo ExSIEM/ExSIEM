@@ -23490,6 +23490,44 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  /**
+   * Can anything actually get here?
+   *
+   * Everything else in this area decides what address to HAND OUT. This one
+   * asks whether it works, and is careful about the difference between the two
+   * things it can say: that the socket is open on the address endpoints are
+   * given (provable from here, by dialling it), and that something on another
+   * machine has actually arrived (provable only by a request that already did —
+   * so agent check-ins are the evidence, not a probe).
+   *
+   * Admin-only: it names this host's addresses and reports fleet-wide contact,
+   * which is operator information rather than analyst information.
+   */
+  app.get("/api/system/reachability", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const { checkReachability } = await import("./lib/reachabilityCheck");
+      // Fleet-wide, deliberately: reachability is a property of the HOST, not
+      // of a tenant, and a superadmin looking at a silent instance needs to
+      // know whether ANY endpoint has ever arrived.
+      const rows = await db.execute(sql`
+        SELECT COUNT(*)::int AS total,
+               MAX(GREATEST(COALESCE(last_heartbeat_at, 'epoch'::timestamp),
+                            COALESCE(last_seen, 'epoch'::timestamp))) AS last_contact
+        FROM agents
+      `);
+      const row: any = (rows as any).rows?.[0] ?? {};
+      const rawLast = row.last_contact ? new Date(row.last_contact) : null;
+      // 'epoch' is the COALESCE filler for "never", not a real contact.
+      const lastSeen = rawLast && rawLast.getTime() > 0 ? rawLast : null;
+
+      res.json(await checkReachability(req, { total: Number(row.total ?? 0), lastSeen }));
+    } catch (error: any) {
+      routeLog.error(`GET /api/system/reachability failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Could not check reachability" });
+    }
+  });
+
   app.get("/api/system/hardware", isAuthenticated, apiLimiter, async (req: any, res) => {
     // Authorization role comes ONLY from the DB-backed session field, never the
     // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could

@@ -272,6 +272,51 @@ console.log("\n=== the matrix renders from the shared table, not a copy ===");
     `no capability label is duplicated into the component${hardcoded.length ? ` (${hardcoded.join(", ")})` : ""}`);
 }
 
+// ── What the page tells an operator to install FIRST ─────────────────────────
+//
+// Nothing checked the blurbs, so one of them went stale in the direction that
+// costs coverage: the macOS option said "Requires Homebrew Node" long after the
+// installer had gained the same private-Node download the Linux and PowerShell
+// ones have. A stated prerequisite an operator cannot meet on a managed fleet
+// does not produce a support ticket — it produces a platform nobody enrols.
+//
+// The check is on the SCRIPT, not on the wording: an option may only claim a
+// prerequisite the generated installer actually still has.
+{
+  console.log("\n=== an installer's stated prerequisites match what it does ===");
+  const { generateInstaller } = await import("../server/agentInstaller");
+
+  // The three script installers all provision Node themselves. If that ever
+  // stops being true, the "no prerequisites" claims below become false and this
+  // fails first.
+  for (const os of ["linux", "macos", "windows-ps1"] as const) {
+    const body = generateInstaller(os, { agentName: "a", apiKey: "exs_k", baseUrl: "https://s.example.com" }, []).body.toString("utf8");
+    ok(/nodejs\.org/.test(body) && /SHASUMS256\.txt/.test(body),
+      `the ${os} installer downloads and verifies its own Node runtime`);
+
+    const opt = AGENT_INSTALLER_OPTIONS.find((o) => o.os === os);
+    ok(!!opt, `${os} is offered on the Agents page`);
+    const blurb = String(opt?.blurb ?? "");
+    ok(!/requires?\s+(homebrew|node|npm)/i.test(blurb),
+      `…so the ${os} option does not tell the operator to install one first (got: "${blurb}")`);
+  }
+
+  // The .deb pulls Node via apt and Docker bundles it, so neither may claim a
+  // manual prerequisite either.
+  for (const os of ["debian", "docker", "windows-exe"] as const) {
+    const blurb = String(AGENT_INSTALLER_OPTIONS.find((o) => o.os === os)?.blurb ?? "");
+    ok(!/requires?\s+(homebrew|node|npm)/i.test(blurb),
+      `the ${os} option claims no manual runtime prerequisite (got: "${blurb}")`);
+  }
+
+  // Every option must actually say something. An empty blurb is a silent
+  // platform in a dropdown of platforms.
+  for (const o of AGENT_INSTALLER_OPTIONS) {
+    ok(String(o.blurb ?? "").trim().length > 20, `${o.os} has a blurb worth reading`);
+    ok(String(o.installCmd ?? "").trim().length > 0, `${o.os} says what to run`);
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
 process.exit(0);

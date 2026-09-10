@@ -1217,6 +1217,8 @@ jobs:
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
       - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)
         run: npx tsx tests/installer-csrf-guard.test.ts
+      - name: Reachability self-check does not overstate what it proved (a green own-address probe with nothing having arrived is UNKNOWN, not ok; the limit is stated in the evidence)
+        run: npx tsx tests/reachability-check.test.ts
       - name: Installers never bake an address that resolves to the endpoint (the Host header of an admin browsing on the box shipped 127.0.0.1 to the fleet; the resolver prefers a forward-confirmed DNS name, then a routable LAN address, and refuses rather than guess loopback)
         run: npx tsx tests/installer-base-url-guard.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)

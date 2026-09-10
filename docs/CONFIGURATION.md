@@ -450,6 +450,18 @@ Two consequences worth knowing:
 
 On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
 
+### Checking it actually works
+
+**System Health → Reachability** (also `GET /api/system/reachability`, admin only) reports three things, kept separate because they are not equally provable:
+
+| Finding | What it means | How it is established |
+|---|---|---|
+| Address | The address endpoints are being told to use | The resolution above |
+| Bound | This host answers on that address | ExSIEM dials its own advertised address. Catches a server bound to loopback only, the wrong port, and this host's own firewall. |
+| Agents | Something on another machine actually got here | Agent check-ins. Not a probe — no amount of probing from this process can prove a different machine can route to it. |
+
+A green "Bound" with no agent that has ever checked in reports as **unknown**, not OK: the probe never left the machine. The gap between "Bound" and "Agents" is a network this code cannot see — a switch, a VLAN, a security group, a client-side firewall — and the panel says so rather than implying the check covered it.
+
 An agent that was already installed with a wrong address does not need reinstalling: edit `url` in `agent-config.json` (`/opt/exsiem-agent/` on Linux and macOS, `C:\Program Files\ExSIEM Agent\` or `C:\ExSIEM-Agent\` on Windows), set `tlsVerify` to match the scheme, and restart the service (`systemctl restart exsiem-agent`, or `Restart-ScheduledTask -TaskName "ExSIEM Agent"`).
 
 Prefer an HTTPS value: phone browsers withhold service workers, "Add to Home Screen" and push notifications outside a secure context, so **Enable Offense Alerts** cannot work from a plain-HTTP address no matter how reachable it is.
