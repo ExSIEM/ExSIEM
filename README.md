@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1275.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1276.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1275.0)** — **One concept, one bucket.** `category` is a filter and grouping
+> **Latest (2.1276.0)** — **The bastion command that no threat-hunting query could see.** Teleport is the SSH bastion: every privileged shell in the estate passes through it, and its `exec` events are the record of what was typed. The parser filed the command, the binary and the login it ran as under `command_line`, `process_name` and `target_user` — snake_case, where the other 166 keys in the field map are camelCase and where sysmon and falco write `commandLine` and `processName`. A LOLBin or credential-access hunt written the ordinary way read sysmon, read falco, and skipped the bastion in silence. The corpus carries what that costs: an operator opening a root session through the bastion and running `cat /etc/shadow` — present in the record, invisible to every query that would have caught it. All three now use the canonical spelling, and a gate recomputes the fold over every key the parser library emits, so the next snake_case twin goes red before it ships.
+
+> **2.1275.0** — **One concept, one bucket.** `category` is a filter and grouping
 > dimension, and the house convention for it was already declared and already
 > implemented — most parsers just never reached the helper. Fifteen concepts were
 > split across two spellings apiece: `cloud_security` beside `cloud-security`,

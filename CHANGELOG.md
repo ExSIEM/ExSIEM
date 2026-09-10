@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1276.0] - 2026-09-10
+
+### Fixed
+
+- **Teleport `exec` events reach the field names hunts are written against.** The bastion parser wrote `command_line`, `process_name` and `target_user`; the rest of the library — 166 of 180 keys, sysmon and falco included — writes `commandLine`, `processName` and `targetUser`. Queries for LOLBin execution or credential access matched everywhere except the one host every privileged session passes through. All three keys are now canonical.
+- **A gate that catches the next one.** `parser-universe` folds every `fields.*` key the corpus produces (`toLowerCase`, separators stripped) and fails if one concept appears under two spellings, then pins the Teleport record by name.
+
 ## [2.1275.0] - 2026-09-10
 
 ### Fixed — parsers: one concept, one bucket
