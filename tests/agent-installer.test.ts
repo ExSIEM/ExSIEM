@@ -24,10 +24,13 @@ async function main() {
 
   // ── Windows PowerShell installer ────────────────────────────────────────────
   section("Windows installer — popular-edition compatibility");
-  const win = generateInstaller("windows", opts as any, runtimeFiles as any);
+  // "windows" is now the MSI, produced by baking a cached package the CI build
+  // made; that path is exercised in tests/agent-msi-bake.test.ts. The script
+  // moved to "windows-ps1" and everything below is about the script.
+  const win = generateInstaller("windows-ps1", opts as any, runtimeFiles as any);
   const ps = win.body.toString("utf8");
 
-  assert(win.filename.endsWith(".ps1"), "windows: filename is a .ps1");
+  assert(win.filename.endsWith(".ps1"), "windows-ps1: filename is a .ps1");
   assert(ps.includes(opts.apiKey), "windows: embeds the API key");
   assert(ps.includes(opts.baseUrl), "windows: embeds the server URL");
 
@@ -95,7 +98,9 @@ async function main() {
   const { tmpdir } = await import("os");
   const { join } = await import("path");
   const tmp = mkdtempSync(join(tmpdir(), "exsiem-inst-"));
-  for (const os of ["linux", "macos", "windows"] as const) {
+  // The Node auto-download lives in the SCRIPT installers; the MSI bundles Node
+  // and is exercised in tests/agent-msi-bake.test.ts.
+  for (const os of ["linux", "macos", "windows-ps1"] as const) {
     const s = generateInstaller(os, opts as any, runtimeFiles as any).body.toString("utf8");
     // Server-first: the fetch helper hits /downloads/node/ before the "$base/"
     // (nodejs.org) fallback CALL. ($base is *assigned* earlier, so compare
@@ -121,7 +126,24 @@ async function main() {
   const sharedOsSet = AGENT_INSTALLER_OPTIONS.map((o: any) => o.os).sort();
   assert(JSON.stringify(sharedOsSet) === JSON.stringify([...INSTALLER_OS_LIST].sort()),
     "shared AGENT_INSTALLER_OPTIONS covers exactly INSTALLER_OS_LIST");
+  const { installerFilename, MsiUnavailableError } = await import("../server/agentInstaller");
   for (const o of AGENT_INSTALLER_OPTIONS) {
+    // installerFilename() is the single source of truth every builder reads,
+    // so parity with the UI table is checked against it directly — including
+    // for "windows", whose builder needs a cached MSI that a unit test does
+    // not have.
+    assert(installerFilename(o.os) === o.filename, `${o.os}: UI filename matches installerFilename() (${o.filename})`);
+    if (o.os === "windows") {
+      // Without a cached package the generator must REFUSE with the typed
+      // error the route turns into a visible fallback — never hand back a
+      // .ps1 body under an .msi filename.
+      let threw: unknown = null;
+      try { generateInstaller("windows", opts as any, runtimeFiles as any); } catch (e) { threw = e; }
+      assert(threw instanceof MsiUnavailableError, "windows: no cached MSI → MsiUnavailableError, not a silent substitute");
+      assert(typeof (threw as any)?.reason === "string" && /fetch-agent-msi|not cached|msitools/i.test((threw as any).reason),
+        "windows: the error names the remedy (fetch script / msitools)");
+      continue;
+    }
     const gen = generateInstaller(o.os, opts as any, runtimeFiles as any);
     assert(gen.filename === o.filename, `${o.os}: UI filename matches generated (${o.filename})`);
     assert(typeof o.installCmd === "string" && o.installCmd.length > 0, `${o.os}: has a non-empty install command`);

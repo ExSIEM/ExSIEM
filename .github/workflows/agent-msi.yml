@@ -1,0 +1,217 @@
+# Build the ExSIEM Windows agent MSI.
+#
+# This is the ONLY place the MSI is compiled. Nothing in this repository builds
+# it on a developer machine, because WiX and light/candle are Windows-only — so
+# this workflow is the gate that proves packaging/msi/ExSIEMAgent.wxs is valid at
+# all. A change to the .wxs that does not run through here has not been checked.
+#
+# The MSI carries a SHARED enrollment token supplied at install time, not a
+# baked-in per-agent key, so one artifact deploys to a whole fleet:
+#
+#   msiexec /i ExSIEMAgent.msi /qn \
+#     EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_...
+#
+# NOT SIGNED here. An unsigned MSI that installs a SYSTEM-level scheduled task
+# will be flagged by SmartScreen and blocked by most application allowlisting, so
+# a production rollout must Authenticode-sign the artifact with the deploying
+# organisation's own certificate. Signing is deliberately left out of CI rather
+# than done with a throwaway certificate, which would look like a solved problem
+# while providing none of the trust.
+name: Agent MSI
+
+on:
+  push:
+    paths:
+      - 'packaging/msi/**'
+      - 'agent/**'
+      - 'server/agentInstaller.ts'
+      - '.github/workflows/agent-msi.yml'
+  pull_request:
+    paths:
+      - 'packaging/msi/**'
+      - 'agent/**'
+      - 'server/agentInstaller.ts'
+      - '.github/workflows/agent-msi.yml'
+  # A release gets the MSI attached as an asset. That is how a server obtains
+  # it: tools/fetch-agent-msi.sh downloads
+  # releases/download/v<VERSION>/ExSIEMAgent-<AGENT_VERSION>.msi (+ .sha256).
+  #
+  # THE `release:` TRIGGER ALONE IS NOT ENOUGH, and this is the whole reason
+  # workflow_call exists below. GitHub does not start a workflow run from an
+  # event created with the default GITHUB_TOKEN — release.yml cuts releases
+  # with `gh release create` under `GH_TOKEN: ${{ github.token }}`, so
+  # `release: published` NEVER fires for them. Measured on this repository:
+  # zero workflow runs with event=release across 2,000+ runs, and v2.1238.0
+  # (author github-actions[bot]) carries an empty asset list. The trigger is
+  # kept for a release published by a human or a PAT; release.yml CALLS this
+  # workflow for the ones it cuts itself.
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the built MSI to"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Attach the built MSI to this existing release tag (e.g. v2.1238.0). Leave empty to build only."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-msi:
+    runs-on: windows-latest
+    permissions:
+      # Only a run that has a release to attach to uploads; a push/PR run has
+      # nothing to attach.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve agent version and runtime manifest from source
+        id: manifest
+        shell: pwsh
+        run: |
+          # Both values are READ FROM server/agentInstaller.ts rather than
+          # restated here. A second copy of the file list is exactly how the
+          # installers came to ship a stale subset of the agent's modules and
+          # produced agents that exited with MODULE_NOT_FOUND on every endpoint.
+          $src = Get-Content server/agentInstaller.ts -Raw
+          $ver = [regex]::Match($src, 'AGENT_VERSION\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $ver) { throw "Could not read AGENT_VERSION from server/agentInstaller.ts" }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Agent version: $ver"
+
+      - name: Stage agent runtime files
+        shell: pwsh
+        run: |
+          $src = Get-Content server/agentInstaller.ts -Raw
+          $m = [regex]::Match($src, 'RUNTIME_JS\s*=\s*\[(.*?)\]', 'Singleline')
+          if (-not $m.Success) { throw "Could not read RUNTIME_JS from server/agentInstaller.ts" }
+          $files = [regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
+          New-Item -ItemType Directory -Force -Path staging/sca-policies | Out-Null
+          foreach ($f in $files) {
+            if (-not (Test-Path "agent/$f")) { throw "RUNTIME_JS lists $f but agent/$f does not exist" }
+            Copy-Item "agent/$f" "staging/$f"
+          }
+          # Hard-fail, not SilentlyContinue: an MSI that creates sca-policies\
+          # and ships it empty installs an agent whose configuration assessment
+          # logs "Policy file not found" and evaluates nothing — the Docker
+          # defect tests/agent-installer-artifacts.test.ts was written for.
+          if (-not (Test-Path "agent/sca-policies/windows-baseline.json")) { throw "agent/sca-policies/windows-baseline.json is missing — the MSI must ship the Windows SCA baseline" }
+          Copy-Item "agent/sca-policies/windows-baseline.json" "staging/sca-policies/"
+          Copy-Item "packaging/msi/msi-configure.js" "staging/"
+          Write-Host "Staged $($files.Count) runtime modules"
+
+      - name: Stage pinned Node runtime
+        shell: pwsh
+        run: |
+          # The agent needs a Node runtime and a fleet endpoint cannot be assumed
+          # to have one. Pinned to the same version the script installers fetch
+          # (NODE_DIST_VERSION), read from source for the same reason as above.
+          $src = Get-Content server/agentInstaller.ts -Raw
+          $nodeVer = [regex]::Match($src, 'NODE_DIST_VERSION\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $nodeVer) { throw "Could not read NODE_DIST_VERSION from server/agentInstaller.ts" }
+          $zip = "node-$nodeVer-win-x64.zip"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$nodeVer/$zip" -OutFile $zip
+          # Verify against the official checksum file before trusting the binary.
+          Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$nodeVer/SHASUMS256.txt" -OutFile SHASUMS256.txt
+          $expected = (Select-String -Path SHASUMS256.txt -Pattern ([regex]::Escape($zip))).Line.Split(' ')[0]
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($expected -ne $actual) { throw "Node checksum mismatch: expected $expected got $actual" }
+          Expand-Archive $zip -DestinationPath nodetmp
+          New-Item -ItemType Directory -Force -Path staging/node | Out-Null
+          Copy-Item "nodetmp/node-$nodeVer-win-x64/node.exe" "staging/node/node.exe"
+
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+
+      - name: Harvest staged files and build MSI
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          # StagingDir absolute: <Files Include> resolves against the current
+          # directory, and passing a relative path made the harvest silently
+          # match nothing rather than fail.
+          $staging = (Resolve-Path staging).Path
+          # -arch x64: the package installs into ProgramFiles64Folder and ships an
+          # x64 node.exe, so a default (x86) build would redirect it to
+          # "Program Files (x86)" and mislabel the payload.
+          wix build packaging/msi/ExSIEMAgent.wxs `
+            -arch x64 `
+            -d AgentVersion="$ver" `
+            -d StagingDir="$staging" `
+            -ext WixToolset.Util.wixext `
+            -out "ExSIEMAgent-$ver.msi"
+
+      - name: Verify the MSI was produced
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          $msi = "ExSIEMAgent-$ver.msi"
+          if (-not (Test-Path $msi)) { throw "MSI was not produced" }
+          $size = (Get-Item $msi).Length
+          # A few hundred bytes means WiX emitted a shell with no payload. Node
+          # alone is ~30 MB, so anything under 10 MB did not embed the runtime.
+          if ($size -lt 10MB) { throw "MSI is only $size bytes — the payload did not embed" }
+          Write-Host "Built $msi ($([math]::Round($size/1MB,1)) MB)"
+          # The sidecar the fetch script verifies against. `sha256sum` format
+          # (hash, two spaces, filename) so the same awk reads both.
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          "$hash  $msi" | Out-File -Encoding ascii -NoNewline "$msi.sha256"
+          Get-Content "$msi.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exsiem-agent-msi
+          path: |
+            ExSIEMAgent-*.msi
+            ExSIEMAgent-*.msi.sha256
+          if-no-files-found: error
+
+      # The tag comes from whichever path reached here: the release event, or
+      # the `release_tag` input when release.yml calls this workflow (or a human
+      # dispatches it against an existing tag). `inputs` is null for push/PR, so
+      # the expression is empty there and the step does not run.
+      - name: Attach to the GitHub Release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          if (-not $env:RELEASE_TAG) { throw "No release tag to attach to" }
+          # --clobber: a re-run of the release job must replace, not fail on,
+          # an asset it already uploaded.
+          gh release upload "$env:RELEASE_TAG" `
+            "ExSIEMAgent-$ver.msi" "ExSIEMAgent-$ver.msi.sha256" --clobber
+          Write-Host "Attached ExSIEMAgent-$ver.msi to $env:RELEASE_TAG"
+
+      # Prove the asset is actually on the release rather than trusting the
+      # upload's exit code. A release whose assets are empty is exactly the
+      # failure this workflow existed to prevent and did not.
+      - name: Verify the asset is on the release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          $names = gh release view "$env:RELEASE_TAG" --json assets --jq '.assets[].name'
+          Write-Host "Assets on $($env:RELEASE_TAG): $names"
+          if ($names -notcontains "ExSIEMAgent-$ver.msi") { throw "ExSIEMAgent-$ver.msi is NOT on $env:RELEASE_TAG after upload" }
+          if ($names -notcontains "ExSIEMAgent-$ver.msi.sha256") { throw "the .sha256 sidecar is NOT on $env:RELEASE_TAG — fetch-agent-msi.sh verifies fail-closed and would refuse the package" }

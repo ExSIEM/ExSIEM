@@ -27,13 +27,13 @@
     "route": "GET /api/admin/audit/verify",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/agent-version",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/agents/actions/pending",
@@ -147,7 +147,7 @@
     "route": "GET /api/backup/status",
     "file": "server/routes/missingRoutes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/blade/detectors",
@@ -165,13 +165,13 @@
     "route": "GET /api/clickhouse/status",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/clickhouse/storage-tiers",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/cluster/ai-pool",
@@ -237,13 +237,13 @@
     "route": "GET /api/geoip/maxmind",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/geoip/maxmind/lookup/:ip",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/health",
@@ -261,7 +261,7 @@
     "route": "GET /api/ldap/config",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/license/status",
@@ -291,31 +291,31 @@
     "route": "GET /api/logs/live/stats",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/maintenance-alerts",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/maintenance-alerts/config",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/meta/api-docs",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/meta/routes",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/metrics",
@@ -345,7 +345,7 @@
     "route": "GET /api/performance/system",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/push/status",
@@ -369,7 +369,7 @@
     "route": "GET /api/siem/ai-task-types",
     "file": "server/routes/productionSiem.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/siem/compliance-frameworks",
@@ -393,7 +393,7 @@
     "route": "GET /api/siem/metrics/performance",
     "file": "server/routes/productionSiem.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/siem/mitre-techniques",
@@ -429,19 +429,19 @@
     "route": "GET /api/siem/system-health",
     "file": "server/routes/productionSiem.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/soar/templates",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/storage/disk-tiers",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/support/status",
@@ -489,31 +489,31 @@
     "route": "GET /api/threat-actors",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/threat-actors/:id",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/threat-intel/catalogue",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/timescaledb/status",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /api/user",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "GET /health",
@@ -549,7 +549,7 @@
     "route": "POST /api/admin/audit/seal",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/agents/actions/:actionId/result",
@@ -615,7 +615,7 @@
     "route": "POST /api/assets/bulk-import",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/auth/accept-eula",
@@ -711,7 +711,7 @@
     "route": "POST /api/clickhouse/move-cold",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/cluster/enrollment-tokens",
@@ -753,13 +753,13 @@
     "route": "POST /api/geoip/maxmind/sync",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/geoip/maxmind/test",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/license/activate",
@@ -777,19 +777,19 @@
     "route": "POST /api/maintenance-alerts/:id/ack",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/maintenance-alerts/run",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/objects/upload",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/siem/log-sources/:id/ingest",
@@ -807,13 +807,13 @@
     "route": "POST /api/storage/disk-tiers/designate",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/storage/disk-tiers/measure",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST /api/support/register",
@@ -849,7 +849,7 @@
     "route": "POST /api/threat-actors/attribute",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "POST ${base}/event",
@@ -873,18 +873,24 @@
     "route": "PUT /api/geoip/maxmind",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "PUT /api/ldap/config",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
     "route": "PUT /api/maintenance-alerts/config/:key",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/agents/enroll",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "Fleet self-enrollment: the caller has NO agent identity yet, which is the point. The shared enrollment token (X-Enrollment-Token header) is the credential, checked atomically in storage.consumeAgentEnrollmentToken with expiry/revocation/max-uses; tenant comes from the TOKEN row, never the request; enrollLimiter counts failed attempts only so a NAT'd fleet is not throttled while guessing is. See shared/schema.ts agentEnrollmentTokens."
   }
 ]

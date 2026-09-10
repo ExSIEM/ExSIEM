@@ -804,6 +804,55 @@ HyperLogLog sketches behind the *distinct users / distinct IPs* tiles.
 
 ---
 
+## Agent Fleet Enrollment
+
+Set on the **endpoint**, not on the server. These are the credential the agent
+presents at startup; exactly one of the two is required.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_API_KEY` | *(unset)* | This agent's **own** unique key. What the per-agent installer bakes in. Mutually exclusive with `EXSIEM_ENROLL_TOKEN`. |
+| `EXSIEM_ENROLL_TOKEN` | *(unset)* | A **shared fleet enrollment token** (`exse_…`), for one artifact deployed to many machines. On first boot the agent calls `POST /api/agents/enroll`, receives its own unique key, writes that key to `agent-config.json` and **deletes the shared token from its config** — so the token is not left sitting on every endpoint it enrolled. Because the key is persisted, a restart never re-enrolls, which is what stops reboots from draining a token's `maxUses` or accumulating duplicate agent rows. Mutually exclusive with `EXSIEM_API_KEY`. |
+
+Tokens are minted server-side (`POST /api/agent-enrollment-tokens`, admin) and
+only their SHA-256 is stored — the plaintext is shown once at creation and cannot
+be read back. Each token is tenant-scoped, expiring (30 days by default, one year
+maximum), optionally capped by `maxUses`, and revocable at any time. The tenant an
+enrolling agent lands in is taken from the token row, never from the agent's
+request.
+
+Give a token a `defaultGroupId` so enrolled agents inherit that group's config
+template. Without it they enroll with every capability off, which is valid but
+means a fleet arrives silent.
+
+## Windows Agent MSI
+
+The Agents page hands a Windows user `ExSIEMAgent.msi` with that agent's server
+URL and key already inside — double-click, approve UAC, done. The package is built
+by CI on a Windows runner (nothing on a Linux server can build it) and attached to
+each GitHub Release; the server **customises** a cached copy per download by
+writing the values into the MSI's Property table with `msitools`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the GitHub Release and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
+| `EXSIEM_RELEASE_REPO` | `Arkus626/ExSIEM-fixed` | `owner/repo` whose GitHub Releases the fetch script downloads from. Set it for a fork or a private mirror. |
+
+Two things can be missing on a server and the Agents page reports which:
+
+- **No cached MSI** — Windows downloads fall back to the PowerShell installer
+  (`exsiem-agent-install-windows.ps1`) under its own name, with the reason in an
+  `X-ExSIEM-Installer-Fallback` response header. Fix: run the fetch script, restart.
+- **No `msitools`** — the generic MSI is still served for `msiexec`/GPO use, but
+  per-agent downloads fall back to the script. Fix: `apt install msitools` (it is in
+  `install.sh`'s base tools and the Docker image), restart.
+
+A baked MSI is unsigned by construction: baking modifies the file. Sign the
+**generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet rollouts, and
+pass `EXSIEM_URL` / `EXSIEM_ENROLL_TOKEN` on the `msiexec` line.
+
+---
+
 ## Performance Tuning Summary
 
 For a dedicated 500K+ EPS deployment:

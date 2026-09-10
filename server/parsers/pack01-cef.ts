@@ -2296,7 +2296,21 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   // labelled as something it is not. `severity` must be one of PAN-OS's own
   // five words; `threatid` must not be a bare number (that would be a port or
   // a count from a shifted column).
-  const panMisc = fields[31]?.trim() || "";
+  // `misc` was the one of the three that trusted its index, and it shows: on the
+  // corpus it delivered `8452`, `60`, `0` and the literal word `desc` into
+  // `fields.requestUrl` and into the message as `uri=`. Column 31 is `misc` on
+  // THREAT/WILDFIRE but a byte or packet count on TRAFFIC, which is exactly the
+  // shifted-layout case the note above describes — so validate it the same way.
+  // PAN-OS puts either a URL (host+path, with or without a scheme) or a file
+  // name here; neither is ever a bare integer, and both carry a `.` or a `/`.
+  const panMiscRaw = fields[31]?.trim() || "";
+  const panMiscLooksReal = !!panMiscRaw && !/^\d+$/.test(panMiscRaw) && /[./]/.test(panMiscRaw);
+  // A URL and a file name are different columns downstream. `misc` on a URL
+  // filtering or THREAT record is a path; on a WILDFIRE verdict it is the file
+  // that was submitted, and `invoice.exe` is not a URL that was requested.
+  const panMiscIsUrl = panMiscLooksReal && (panMiscRaw.includes("/") || /^https?:/i.test(panMiscRaw));
+  const panMisc = panMiscLooksReal ? panMiscRaw : "";
+  const panMiscFile = panMiscLooksReal && !panMiscIsUrl ? panMiscRaw : "";
   const panThreatRaw = fields[32]?.trim() || "";
   const panThreat = panThreatRaw && !/^\d+$/.test(panThreatRaw) ? panThreatRaw : "";
   const panSevRaw = fields[34]?.trim().toLowerCase() || "";
@@ -2330,7 +2344,8 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
       ...(fields[2]?.trim() ? { deviceSerial: fields[2].trim().slice(0, 64) } : {}),
       ...(panThreat ? { threatName: panThreat.slice(0, 200) } : {}),
       ...(panSev ? { statedSeverity: panSev } : {}),
-      ...(panMisc ? { requestUrl: panMisc.slice(0, 500) } : {}),
+      ...(panMiscIsUrl ? { requestUrl: panMisc.slice(0, 500) } : {}),
+      ...(panMiscFile ? { fileName: panMiscFile.slice(0, 300) } : {}),
     },
     rawLine: line,
     parserUsed: "paloalto",

@@ -110,9 +110,19 @@ function loadConfig() {
     process.exit(1);
   }
 
+  // A per-agent key OR a fleet enrollment token is required — one of the two,
+  // never neither.
+  //
+  // The enrollment token is how a single deployment artifact (one MSI pushed by
+  // GPO/Intune/SCCM to a whole OU) onboards many machines: with no apiKey but a
+  // token present, the agent calls POST /api/agents/enroll once on first boot,
+  // is issued its OWN unique key, and persists it to agent-config.json. Every
+  // boot after that finds the key and never enrols again — which is what stops
+  // a reboot from draining a token's maxUses.
   const apiKey = get("EXSIEM_API_KEY", "apiKey", null);
-  if (!apiKey) {
-    console.error("[config] EXSIEM_API_KEY is required. Set it via env or agent-config.json.");
+  const enrollToken = get("EXSIEM_ENROLL_TOKEN", "enrollToken", null);
+  if (!apiKey && !enrollToken) {
+    console.error("[config] EXSIEM_API_KEY or EXSIEM_ENROLL_TOKEN is required. Set one via env or agent-config.json.");
     process.exit(1);
   }
 
@@ -138,6 +148,9 @@ function loadConfig() {
   return {
     url: exsiemUrl.replace(/\/$/, ""),
     apiKey,
+    // Consumed once by ensureEnrolled() at startup and then irrelevant. Never
+    // sent anywhere except the enrollment call itself.
+    enrollToken,
     tenantId: get("EXSIEM_TENANT_ID", "tenantId", null),
     intervalSecs: parseInt(get("AGENT_INTERVAL", "intervalSecs", "30"), 10),
     hostname: get("AGENT_HOSTNAME", "hostname", os.hostname()),
@@ -798,7 +811,7 @@ function enforceFingerprintPin(req, pin) {
   });
 }
 
-function doRequest(url, method, body, timeoutMs = 10000) {
+function doRequest(url, method, body, timeoutMs = 10000, extraHeaders = null) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const data = JSON.stringify(body);
@@ -810,10 +823,15 @@ function doRequest(url, method, body, timeoutMs = 10000) {
       headers: {
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(data),
-        "Authorization": `Bearer ${config.apiKey}`,
+        // Omitted entirely before enrollment. There is exactly one moment in an
+        // agent's life with no key — the enrollment call — and sending the
+        // literal string "Bearer null" there would put a nonsense credential in
+        // the server's auth path and its logs for no benefit.
+        ...(config.apiKey ? { "Authorization": `Bearer ${config.apiKey}` } : {}),
         "X-Agent-Version": AGENT_VERSION,
         "X-Agent-Hostname": config.hostname,
         ...(config.tenantId ? { "X-Tenant-Id": config.tenantId } : {}),
+        ...(extraHeaders || {}),
       },
       timeout: timeoutMs,
     };
@@ -4323,7 +4341,117 @@ async function selfProtectTick() {
 }
 
 // ── Main loop ─────────────────────────────────────────────────────────────────
+// ── Fleet self-enrollment ─────────────────────────────────────────────────────
+// Exchange a SHARED enrollment token for this machine's OWN unique agent key,
+// exactly once, on first boot. No-op when a key is already present.
+//
+// This is what lets one artifact deploy to a fleet. The alternative it replaces
+// is one hand-downloaded, uniquely-keyed installer per endpoint, which is fine
+// for ten machines and cannot be done at all for a thousand.
+//
+// Persisting the key is not an optimisation, it is the correctness property.
+// The token may carry a maxUses cap, so if a restart re-enrolled, a fleet would
+// burn its budget on reboots and every machine would also accumulate a duplicate
+// agent row on the server. Writing the key back to agent-config.json means
+// exactly one enrolment per host, ever.
+async function ensureEnrolled() {
+  if (config.apiKey) return true;
+  if (!config.enrollToken) return false; // loadConfig already rejected this case
+
+  const url = `${config.url}/api/agents/enroll`;
+  const body = {
+    hostname: config.hostname,
+    platform: `${os.type()} ${os.release()}`.slice(0, 100),
+    version: AGENT_VERSION,
+    nodeVersion: process.version,
+  };
+
+  // A fleet rollout is a thundering herd: a whole OU powers on at once and every
+  // machine calls this within the same few minutes. Retry with backoff and
+  // jitter so a transient 429/503 does not leave a machine permanently
+  // unenrolled, and so the retries themselves do not re-synchronise into a
+  // second herd.
+  const MAX_ATTEMPTS = 5;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      // doRequest resolves only on 2xx and REJECTS every other status with an
+      // "HTTP <code>: <body>" Error, so the non-2xx handling lives in the catch.
+      const res = await doRequest(url, "POST", body, 15000, {
+        "X-Enrollment-Token": config.enrollToken,
+      });
+      const data = typeof res.body === "string" ? JSON.parse(res.body) : res.body;
+      if (!data || !data.apiKey) throw new Error("enrollment response carried no apiKey");
+      config.apiKey = data.apiKey;
+      persistEnrolledKey(data.apiKey, data.agentId, data.agentName);
+      console.log(`[enroll] Enrolled as "${data.agentName}" (${data.agentId}).`);
+      return true;
+    } catch (e) {
+      // 401 means the token is invalid, expired, revoked or exhausted. Retrying
+      // cannot change any of those, and each retry burns this IP's failure
+      // budget in the server's enrollLimiter — which on a NATed office is a
+      // budget shared with every other machine still trying to enrol. Stop.
+      if (/^HTTP 401\b/.test(e.message || "")) {
+        console.error("[enroll] Enrollment token rejected (invalid, expired, revoked, or fully used). Not retrying.");
+        return false;
+      }
+      if (attempt === MAX_ATTEMPTS) {
+        console.error(`[enroll] Enrollment failed after ${MAX_ATTEMPTS} attempts: ${e.message}`);
+        return false;
+      }
+      const backoff = Math.min(30000, 2000 * 2 ** (attempt - 1));
+      const jitter = Math.floor(Math.random() * 1000);
+      console.warn(`[enroll] Attempt ${attempt} failed (${e.message}); retrying in ${Math.round((backoff + jitter) / 1000)}s`);
+      await new Promise((r) => setTimeout(r, backoff + jitter));
+    }
+  }
+  return false;
+}
+
+// Write the issued key back into agent-config.json, preserving whatever else the
+// installer put there. BOM-less UTF-8 on purpose — Windows PowerShell's
+// `Set-Content -Encoding UTF8` writes a byte-order mark, JSON.parse refuses it,
+// and every host so configured exited "EXSIEM_URL is required" on the next boot.
+function persistEnrolledKey(apiKey, agentId, agentName) {
+  const configPath = path.join(process.cwd(), "agent-config.json");
+  try {
+    let existing = {};
+    if (fs.existsSync(configPath)) {
+      try {
+        existing = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^﻿/, ""));
+      } catch { existing = {}; }
+    }
+    existing.apiKey = apiKey;
+    existing.agentId = agentId;
+    existing.agentName = agentName;
+    // Drop the shared token once it has been redeemed. Leaving a fleet-wide
+    // credential sitting on every endpoint it enrolled would mean one stolen
+    // laptop yields a token that can enrol attacker-controlled machines into the
+    // tenant for the rest of its validity window. The per-agent key that
+    // replaces it is scoped to this one agent.
+    delete existing.enrollToken;
+    fs.writeFileSync(configPath, JSON.stringify(existing, null, 2), { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(configPath, 0o600); } catch {}
+  } catch (e) {
+    // Not fatal for THIS run — the key is in memory and the agent works. It is
+    // fatal for the next boot, which would re-enrol and create a duplicate row,
+    // so it is an error rather than a warning.
+    console.error(`[enroll] Could not persist the issued key to agent-config.json (${e.message}). ` +
+      `This host will re-enrol on next start and appear as a duplicate agent.`);
+  }
+}
+
 async function main() {
+  // Exchange the fleet enrollment token for this host's own key BEFORE anything
+  // that needs to authenticate. Everything downstream — the banner, register(),
+  // the first config pull — assumes config.apiKey is set.
+  if (!config.apiKey) {
+    const ok = await ensureEnrolled();
+    if (!ok) {
+      console.error("[enroll] Cannot continue without an agent key. Exiting.");
+      process.exit(1);
+    }
+  }
+
   // Apply any previously centrally-pushed config before the first banner/run
   // so a restart doesn't briefly regress to operator-authored defaults.
   loadRuntimeConfigOverlay();

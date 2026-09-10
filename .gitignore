@@ -72,3 +72,4 @@ _probe*.mts
 _rot*.mts
 _dbg*.mts
 _purge*.mts
+agent-dist/

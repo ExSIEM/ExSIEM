@@ -99,6 +99,8 @@ import {
   agents,
   agentGroups,
   type AgentGroup, type InsertAgentGroup,
+  agentEnrollmentTokens,
+  type AgentEnrollmentToken,
   agentHealthPolicies,
   type AgentHealthPolicy, type InsertAgentHealthPolicy,
   agentActivity,
@@ -541,6 +543,33 @@ export interface IStorage {
   // (fingerprint null, authMethod back to 'api_key' — revert to Bearer-only).
   setAgentCertPin(id: string, fingerprint: string | null, authMethod: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
+
+  // Agent enrollment tokens (fleet deployment). The shared credential that lets
+  // one deployment artifact enrol many endpoints, each receiving its own unique
+  // agent key. See shared/schema.ts agentEnrollmentTokens for the security
+  // properties this is required to preserve.
+  createAgentEnrollmentToken(input: {
+    tenantId: string;
+    name: string;
+    description?: string | null;
+    defaultGroupId?: string | null;
+    expiresInDays: number;
+    maxUses?: number | null;
+    createdBy?: string | null;
+  }): Promise<{ token: AgentEnrollmentToken; plaintext: string }>;
+  getAgentEnrollmentTokens(tenantId: string): Promise<AgentEnrollmentToken[]>;
+  revokeAgentEnrollmentToken(id: string, revokedBy: string | null): Promise<AgentEnrollmentToken | undefined>;
+  /**
+   * Validate and atomically consume one use of an enrollment token.
+   *
+   * Returns the token row on success, or null when the token is unknown,
+   * revoked, expired, or has exhausted maxUses. The bounds live in the UPDATE's
+   * WHERE clause rather than in a read-then-write, because a fleet rollout is a
+   * thundering herd by construction: a whole OU powering on at 09:00 enrols
+   * concurrently, and a check-then-increment would let maxUses be overshot by
+   * however many requests are in flight.
+   */
+  consumeAgentEnrollmentToken(plaintext: string): Promise<AgentEnrollmentToken | null>;
 
   // Fleet health SLA (Wave 8b) — cross-tenant list for the health sweep + the
   // per-tenant SLA policy (one row per tenant, upserted).
@@ -3581,6 +3610,97 @@ export class DatabaseStorage implements IStorage {
     await db.delete(agents).where(eq(agents.id, id));
   }
 
+  // ── Agent enrollment tokens ─────────────────────────────────────────────────
+  async createAgentEnrollmentToken(input: {
+    tenantId: string;
+    name: string;
+    description?: string | null;
+    defaultGroupId?: string | null;
+    expiresInDays: number;
+    maxUses?: number | null;
+    createdBy?: string | null;
+  }): Promise<{ token: AgentEnrollmentToken; plaintext: string }> {
+    const crypto = await import('crypto');
+    // `exse_` rather than the agents' `exs_` so a leaked string is identifiable
+    // on sight as a fleet enrollment credential and not one agent's key — they
+    // have very different blast radii and a responder should not have to look
+    // it up to tell them apart.
+    const plaintext = `exse_${crypto.randomBytes(32).toString('hex')}`;
+    const tokenHash = crypto.createHash('sha256').update(plaintext).digest('hex');
+    const expiresAt = new Date(Date.now() + input.expiresInDays * 86400_000);
+    const [token] = await db.insert(agentEnrollmentTokens).values({
+      tenantId: input.tenantId,
+      name: input.name,
+      description: input.description ?? null,
+      defaultGroupId: input.defaultGroupId ?? null,
+      tokenHash,
+      tokenPrefix: plaintext.slice(0, 8),
+      maxUses: input.maxUses ?? null,
+      expiresAt,
+      createdBy: input.createdBy ?? null,
+    }).returning();
+    return { token, plaintext };
+  }
+
+  async getAgentEnrollmentTokens(tenantId: string): Promise<AgentEnrollmentToken[]> {
+    return await db.select().from(agentEnrollmentTokens)
+      .where(eq(agentEnrollmentTokens.tenantId, tenantId))
+      .orderBy(desc(agentEnrollmentTokens.createdAt), desc(agentEnrollmentTokens.id))
+      .limit(1000);
+  }
+
+  async revokeAgentEnrollmentToken(id: string, revokedBy: string | null): Promise<AgentEnrollmentToken | undefined> {
+    const [result] = await db.update(agentEnrollmentTokens)
+      .set({ revokedAt: new Date(), revokedBy: revokedBy ?? null, updatedAt: new Date() })
+      .where(eq(agentEnrollmentTokens.id, id))
+      .returning();
+    return result;
+  }
+
+  async consumeAgentEnrollmentToken(plaintext: string): Promise<AgentEnrollmentToken | null> {
+    if (!plaintext || plaintext.trim().length === 0) return null;
+    const { createHash } = await import('crypto');
+    const tokenHash = createHash('sha256').update(plaintext.trim()).digest('hex');
+    try {
+      // Every bound is in the WHERE clause so the whole check-and-consume is one
+      // atomic statement. Splitting it into a SELECT then an UPDATE would let N
+      // concurrent enrolments all read use_count = maxUses - 1 and all proceed.
+      const r = await db.execute(sql`
+        UPDATE agent_enrollment_tokens
+        SET use_count = use_count + 1, last_used_at = NOW(), updated_at = NOW()
+        WHERE token_hash = ${tokenHash}
+          AND revoked_at IS NULL
+          AND expires_at > NOW()
+          AND (max_uses IS NULL OR use_count < max_uses)
+        RETURNING *
+      `);
+      const row = (r.rows as any[])[0];
+      if (!row) return null;
+      // db.execute returns raw snake_case columns; map to the camelCase shape the
+      // rest of the codebase expects rather than leaking two shapes of the same row.
+      return {
+        id: row.id,
+        tenantId: row.tenant_id,
+        name: row.name,
+        description: row.description,
+        tokenHash: row.token_hash,
+        tokenPrefix: row.token_prefix,
+        defaultGroupId: row.default_group_id,
+        maxUses: row.max_uses,
+        useCount: row.use_count,
+        expiresAt: row.expires_at,
+        lastUsedAt: row.last_used_at,
+        revokedAt: row.revoked_at,
+        revokedBy: row.revoked_by,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      } as AgentEnrollmentToken;
+    } catch {
+      return null;
+    }
+  }
+
   // ── Agent groups ────────────────────────────────────────────────────────────
   async getAgentGroups(tenantId: string): Promise<AgentGroup[]> {
     return await db.select().from(agentGroups)
@@ -6205,6 +6325,74 @@ export class MemStorage implements IStorage {
   async deleteAgent(id: string): Promise<void> {
     this.agents = this.agents || new Map();
     this.agents.delete(id);
+  }
+
+  // ── Agent enrollment tokens ─────────────────────────────────────────────────
+  agentEnrollmentTokens: Map<string, any> = new Map();
+
+  async createAgentEnrollmentToken(input: {
+    tenantId: string;
+    name: string;
+    description?: string | null;
+    defaultGroupId?: string | null;
+    expiresInDays: number;
+    maxUses?: number | null;
+    createdBy?: string | null;
+  }): Promise<{ token: AgentEnrollmentToken; plaintext: string }> {
+    const plaintext = `exse_${randomBytes(32).toString('hex')}`;
+    const tokenHash = createHash('sha256').update(plaintext).digest('hex');
+    const now = new Date();
+    const token: any = {
+      id: randomUUID(),
+      tenantId: input.tenantId,
+      name: input.name,
+      description: input.description ?? null,
+      tokenHash,
+      tokenPrefix: plaintext.slice(0, 8),
+      defaultGroupId: input.defaultGroupId ?? null,
+      maxUses: input.maxUses ?? null,
+      useCount: 0,
+      expiresAt: new Date(Date.now() + input.expiresInDays * 86400_000),
+      lastUsedAt: null,
+      revokedAt: null,
+      revokedBy: null,
+      createdBy: input.createdBy ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.agentEnrollmentTokens.set(token.id, token);
+    return { token: token as AgentEnrollmentToken, plaintext };
+  }
+
+  async getAgentEnrollmentTokens(tenantId: string): Promise<AgentEnrollmentToken[]> {
+    return Array.from(this.agentEnrollmentTokens.values())
+      .filter((t) => t.tenantId === tenantId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  async revokeAgentEnrollmentToken(id: string, revokedBy: string | null): Promise<AgentEnrollmentToken | undefined> {
+    const token = this.agentEnrollmentTokens.get(id);
+    if (!token) return undefined;
+    token.revokedAt = new Date();
+    token.revokedBy = revokedBy ?? null;
+    token.updatedAt = new Date();
+    return token as AgentEnrollmentToken;
+  }
+
+  async consumeAgentEnrollmentToken(plaintext: string): Promise<AgentEnrollmentToken | null> {
+    if (!plaintext || plaintext.trim().length === 0) return null;
+    const tokenHash = createHash('sha256').update(plaintext.trim()).digest('hex');
+    const token = Array.from(this.agentEnrollmentTokens.values()).find((t) => t.tokenHash === tokenHash);
+    if (!token) return null;
+    // Same bounds as the SQL WHERE clause, in the same order, so the in-memory
+    // store cannot accept an enrolment the database would have rejected.
+    if (token.revokedAt) return null;
+    if (new Date(token.expiresAt).getTime() <= Date.now()) return null;
+    if (token.maxUses != null && token.useCount >= token.maxUses) return null;
+    token.useCount += 1;
+    token.lastUsedAt = new Date();
+    token.updatedAt = new Date();
+    return token as AgentEnrollmentToken;
   }
 
   // ── Agent groups ────────────────────────────────────────────────────────────

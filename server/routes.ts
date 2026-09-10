@@ -68,7 +68,7 @@ import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from 
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
@@ -200,7 +200,7 @@ import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, en
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus } from './ssoConfig';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
-import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
+import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken } from './activeResponse';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, sweepAgentHealth, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
@@ -246,7 +246,8 @@ import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { findGenericMsi, windowsMsiCapability, genericMsiFilename, MSI_CONTENT_TYPE, MSI_DOWNLOAD_FILENAME } from './agentMsi';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
 import * as maxmind from './maxmindService';
@@ -3020,6 +3021,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  // ── One-line Linux install ──────────────────────────────────────────────────
+  //
+  //   curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_…
+  //
+  // Unauthenticated on purpose, and safe to be: this variant carries NO
+  // credential. It reads its token from --token (or EXSIEM_ENROLL_TOKEN) at run
+  // time, which is exactly what lets ONE cached URL serve one laptop, a
+  // cloud-init block, an Ansible play and a golden image alike.
+  //
+  // The per-agent installer at GET /api/agents/:id/installer cannot be served
+  // this way and never should be — it bakes a live key into the file and
+  // rotates it on every download, so it must stay behind an admin session.
+  // Requiring that for every endpoint is the problem fleet enrollment exists to
+  // remove; this route is the other half of the answer.
+  app.get('/install-agent.sh', apiLimiter, (req, res) => {
+    try {
+      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+      const baseUrl = (process.env.PUBLIC_BASE_URL
+        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      const installer = generateInstaller("linux", {
+        agentName: "fleet",
+        bootstrap: true,
+        baseUrl,
+      }, []);
+      res.setHeader("Content-Type", "text/x-shellscript; charset=utf-8");
+      // no-store: the baked default URL follows the host this was fetched
+      // through, so a cached copy could hand later callers the wrong server.
+      res.setHeader("Cache-Control", "no-store");
+      res.send(installer.body);
+    } catch (error: any) {
+      routeLog.error(`GET /install-agent.sh failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).type("text/plain").send("# Failed to generate the installer\n");
+    }
+  });
+
   // Serve the agent runtime files so generated installers (and the README's
   // download commands) can fetch them. These are public GPLv2 source with NO
   // secrets — and the endpoints running the installer have no browser session —
@@ -3044,6 +3081,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // hand-copied literal here would 404 it while the Linux one kept working.
         ...RUNTIME_POLICIES,
       ]);
+      // The GENERIC Windows MSI — no credential inside, so it is as public as
+      // the .js runtime beside it. This is what a GPO/Intune/SCCM rollout deploys
+      // with EXSIEM_URL / EXSIEM_ENROLL_TOKEN on the msiexec line, and the file
+      // an operator Authenticode-signs. Registered BEFORE the whitelist route so
+      // the literal is never captured by :file(*). Cached on the server by
+      // tools/fetch-agent-msi.sh; a real 404 (never the SPA page) when absent,
+      // so the fetch script's magic-number check and a curl -f both see it.
+      app.get(['/downloads/agent/ExSIEMAgent.msi', `/downloads/agent/${genericMsiFilename()}`], apiLimiter, (_req, res) => {
+        const msi = findGenericMsi();
+        if (!msi) return res.status(404).json({ message: windowsMsiCapability().reason });
+        res.setHeader('Content-Type', MSI_CONTENT_TYPE);
+        res.setHeader('Content-Disposition', `attachment; filename="${MSI_DOWNLOAD_FILENAME}"`);
+        res.sendFile(msi);
+      });
+      app.get(`/downloads/agent/${genericMsiFilename()}.sha256`, apiLimiter, (_req, res) => {
+        const msi = findGenericMsi();
+        const sums = msi ? `${msi}.sha256` : null;
+        if (!sums || !existsSync(sums)) return res.status(404).json({ message: 'Not found' });
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.sendFile(sums);
+      });
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
         const rel = String(req.params.file || '');
         if (!AGENT_DOWNLOADABLES.has(rel)) {
@@ -5993,6 +6051,111 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
+  // ── Fleet self-enrollment ───────────────────────────────────────────────────
+  // Machine endpoint. An endpoint presents a SHARED enrollment token and is
+  // issued its OWN unique agent key. This is what makes one deployment artifact
+  // (an MSI pushed by GPO/Intune/SCCM) able to onboard a whole fleet, instead of
+  // one hand-downloaded, uniquely-keyed installer per machine.
+  //
+  // Registered BEFORE GET /api/agents/:id — like /config and /enroll-cert — so
+  // the literal path is never captured as an :id.
+  //
+  // Deliberately NOT authenticateAgent(): the whole point is that the caller has
+  // no agent identity yet. The enrollment token is the only credential, which is
+  // why every bound on it (expiry, revocation, max-uses) is enforced atomically
+  // in storage.consumeAgentEnrollmentToken, and why enrollLimiter counts failed
+  // attempts so the token cannot be brute-forced while a legitimate herd passes.
+  app.post("/api/agents/enroll", enrollLimiter, async (req, res) => {
+    try {
+      const rawToken = String(req.headers["x-enrollment-token"] ?? "").trim();
+      if (!rawToken) {
+        return res.status(401).json({ message: "Missing enrollment token" });
+      }
+
+      const parsed = agentEnrollRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      }
+
+      // Consume FIRST. A malformed body must not spend a use, but an
+      // unknown/expired/revoked/exhausted token must not reveal that it was any
+      // of those four — the response below is identical for all of them, so a
+      // guesser learns only "not valid", never "valid but exhausted".
+      const token = await storage.consumeAgentEnrollmentToken(rawToken);
+      if (!token) {
+        return res.status(401).json({ message: "Invalid or expired enrollment token" });
+      }
+
+      const { hostname, platform, version, nodeVersion } = parsed.data;
+
+      // Agent NAME must be unique per tenant (agents_tenant_name_unique). Two
+      // machines can legitimately share a hostname (a re-imaged host, a cloned
+      // VM, two "DESKTOP-ABC123" defaults), so the name gets a short random
+      // discriminator rather than colliding or silently adopting the existing row.
+      //
+      // Adoption is refused on purpose: if enrolment could take over an existing
+      // agent by claiming its hostname, anyone holding the fleet token could
+      // become "dc01" and inherit that host's config and telemetry identity. A
+      // duplicate row after a re-image is visible and prunable; a hijacked
+      // identity is neither.
+      const safeHost = hostname.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200) || "endpoint";
+      const suffix = randomBytes(3).toString("hex");
+      const agentName = `${safeHost}-${suffix}`.slice(0, 200);
+
+      const created = await storage.createAgent({
+        name: agentName,
+        type: "endpoint",
+        // Tenant comes from the TOKEN ROW, never from the request body. A
+        // caller-supplied tenantId is exactly how cluster enrollment let any key
+        // holder bind a node to an arbitrary victim tenant (EX-002).
+        tenantId: token.tenantId,
+        hostname: safeHost,
+        operatingSystem: platform ? String(platform).slice(0, 100) : undefined,
+        agentVersion: version ? String(version).slice(0, 50) : undefined,
+        // Inherit the token's group so a fleet arrives with capabilities already
+        // configured. Without this, every self-enrolled agent sits silent —
+        // every capability ships off by default — and the operator is back to
+        // touching a thousand machines, which is the problem this route exists
+        // to remove.
+        groupId: token.defaultGroupId ?? undefined,
+        description: `Self-enrolled via token "${token.name}"`,
+        config: {
+          reported: {
+            nodeVersion: nodeVersion ? String(nodeVersion).slice(0, 50) : undefined,
+          },
+        },
+      } as any);
+
+      await storage.updateAgentLastSeen(created.id, req.ip);
+      await storage.recordAgentActivity({
+        agentId: created.id,
+        activityType: "enroll",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+      });
+
+      routeLog.info(
+        `Agent self-enrolled: ${agentName} (tenant ${token.tenantId}) via token ${token.tokenPrefix}… ` +
+        `[use ${token.useCount}${token.maxUses ? `/${token.maxUses}` : ""}]`
+      );
+
+      // The plaintext key is returned ONCE and never stored — createAgent
+      // persists only its SHA-256. The agent writes it to its own config and
+      // reuses it on every subsequent boot, so a restart never re-enrols and a
+      // token with maxUses is not drained by reboots.
+      res.status(201).json({
+        agentId: created.id,
+        agentName,
+        apiKey: (created as any).apiKey,
+        groupId: token.defaultGroupId ?? null,
+      });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/enroll failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Enrollment failed" });
+    }
+  });
+
   // Admin-facing: enqueue a privileged action against an agent. Elevated role
   // only (admin/superadmin) — active response executes privileged commands on
   // the endpoint. Tenant-scoped like the other /api/agents management routes.
@@ -6210,6 +6373,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // /api/agents/:id catch-all below, or "attack-coverage" is matched as an :id
   // and 404s ("Agent not found").
   registerAgentAttackCoverageRoutes(app);
+
+  // What the Agents page can offer for Windows on THIS server: whether the MSI
+  // is cached and whether it can be customised. Read by the install dialog so
+  // it can say "you will get the PowerShell script, here is why" up front,
+  // instead of the operator discovering it from the downloaded filename.
+  // Literal path, registered before /api/agents/:id like /config and /enroll.
+  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ windowsMsi: windowsMsiCapability() });
+  });
 
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
@@ -6833,14 +7006,37 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
       }
 
-      const installer = generateInstaller(os as InstallerOs, {
-        agentName: agent.name,
-        apiKey,
-        baseUrl,
-      }, runtimeFiles);
+      // "windows" is the MSI with this agent's URL and key baked into its
+      // Property table (server/agentMsi.ts). It needs two things a server may
+      // lack — the cached package and msitools — and when either is missing
+      // the generator throws MsiUnavailableError rather than substituting. The
+      // fallback below is deliberate and VISIBLE: the response carries the .ps1
+      // under its own filename plus a header naming the reason, and the Agents
+      // page shows that reason. A .ps1 body under an .msi label would be the
+      // silent version of the same failure.
+      let targetOs = os as InstallerOs;
+      let installer;
+      try {
+        installer = generateInstaller(targetOs, {
+          agentName: agent.name,
+          apiKey,
+          baseUrl,
+          msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
+        }, runtimeFiles);
+      } catch (e: any) {
+        if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
+        targetOs = "windows-ps1";
+        installer = generateInstaller(targetOs, { agentName: agent.name, apiKey, baseUrl }, runtimeFiles);
+        res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
+        routeLog.warn(`Windows MSI unavailable for agent ${id}; served the PowerShell installer instead: ${e.reason}`);
+      }
 
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
+      // The client reads the two headers above to name the file and explain a
+      // fallback; without this they are invisible to fetch() on a same-origin
+      // request behind some proxies that strip non-listed headers.
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {
@@ -15066,6 +15262,171 @@ Be specific, actionable, and concise. Use security terminology.`;
   // own overrides (see server/agentConfig.ts). Tenant-scoped; mutations require
   // the content-developer role (same bar as the per-agent config push). Updating
   // a group's config bumps its configUpdatedAt so every member re-pulls.
+  // ── Agent enrollment tokens (fleet deployment) ──────────────────────────────
+  // The shared credential an MSI/GPO rollout carries. Admin-managed; the
+  // plaintext is shown exactly once at creation and only its hash is kept.
+  app.get("/api/agent-enrollment-tokens", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tokens = await storage.getAgentEnrollmentTokens((req as any).tenantId);
+      // tokenHash never leaves the server. tokenPrefix is enough to tell two
+      // tokens apart in a list, and carries no usable secret.
+      res.json(tokens.map(({ tokenHash, ...rest }) => ({
+        ...rest,
+        isExpired: new Date(rest.expiresAt).getTime() <= Date.now(),
+        isExhausted: rest.maxUses != null && rest.useCount >= rest.maxUses,
+      })));
+    } catch (error: any) {
+      routeLog.error(`Error listing enrollment tokens: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list enrollment tokens" });
+    }
+  });
+
+  app.post("/api/agent-enrollment-tokens", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const parsed = createAgentEnrollmentTokenSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      }
+      const tenantId = (req as any).tenantId;
+
+      // A group from another tenant would silently hand this fleet someone
+      // else's config template, so verify membership rather than trusting the id.
+      if (parsed.data.defaultGroupId) {
+        const group = await storage.getAgentGroupById(parsed.data.defaultGroupId);
+        if (!group || group.tenantId !== tenantId) {
+          return res.status(400).json({ message: "defaultGroupId does not name a group in this tenant" });
+        }
+      }
+
+      const { token, plaintext } = await storage.createAgentEnrollmentToken({
+        tenantId,
+        name: parsed.data.name,
+        description: parsed.data.description ?? null,
+        defaultGroupId: parsed.data.defaultGroupId ?? null,
+        expiresInDays: parsed.data.expiresInDays,
+        maxUses: parsed.data.maxUses ?? null,
+        createdBy: (req as any).user?.id ?? null,
+      });
+
+      const { tokenHash, ...safe } = token;
+      // `token` is present in THIS response and never again — it is not stored.
+      res.status(201).json({ ...safe, token: plaintext });
+    } catch (error: any) {
+      routeLog.error(`Error creating enrollment token: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to create enrollment token" });
+    }
+  });
+
+  app.delete("/api/agent-enrollment-tokens/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tokens = await storage.getAgentEnrollmentTokens((req as any).tenantId);
+      // Scope the lookup to the caller's tenant so a known id from another
+      // tenant cannot be revoked (a denial-of-service on someone else's rollout).
+      const target = tokens.find((t) => t.id === req.params.id);
+      if (!target) return res.status(404).json({ message: "Enrollment token not found" });
+      // revoked_by REFERENCES users(id), so a placeholder string is a foreign-key
+      // violation, not a harmless default: "unknown" made this route 500 and left
+      // the token live. Revocation is the emergency control for a leaked fleet
+      // credential — it must not be the thing that breaks when the session shape
+      // is not what one call site assumed. Null is a real, permitted value.
+      const revoker = (req as any).user?.claims?.sub ?? (req as any).user?.id ?? null;
+      const revoked = await storage.revokeAgentEnrollmentToken(target.id, revoker);
+      if (!revoked) return res.status(404).json({ message: "Enrollment token not found" });
+      const { tokenHash, ...safe } = revoked;
+      res.json(safe);
+    } catch (error: any) {
+      routeLog.error(`Error revoking enrollment token: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to revoke enrollment token" });
+    }
+  });
+
+  // Generate a FLEET installer: one artifact, carrying a shared enrollment
+  // token instead of a per-agent key, deployable to every endpoint at once.
+  //
+  // POST rather than GET, and the token travels in the body rather than the
+  // path, because the plaintext is not stored server-side — only its hash is —
+  // so the operator's own copy is the only way to produce this. A GET would also
+  // put a live fleet credential into access logs and browser history.
+  app.post("/api/agents/fleet-installer", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const os = String(req.body?.os ?? "");
+      const rawToken = String(req.body?.token ?? "").trim();
+      if (!INSTALLER_OS_LIST.includes(os as InstallerOs)) {
+        return res.status(400).json({ message: `os must be one of: ${INSTALLER_OS_LIST.join(", ")}` });
+      }
+      if (!rawToken) return res.status(400).json({ message: "token is required" });
+
+      // Verify the token is real, live, and belongs to THIS tenant — without
+      // consuming a use. Generating an installer is not an enrollment, and
+      // charging a use here would let a maxUses budget be drained by an operator
+      // downloading the artifact a few times.
+      const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+      const tokens = await storage.getAgentEnrollmentTokens((req as any).tenantId);
+      const match = tokens.find((t) => t.tokenHash === tokenHash);
+      if (!match) return res.status(404).json({ message: "Unknown enrollment token for this tenant" });
+      if (match.revokedAt) return res.status(409).json({ message: "That enrollment token has been revoked" });
+      if (new Date(match.expiresAt).getTime() <= Date.now()) {
+        return res.status(409).json({ message: "That enrollment token has expired" });
+      }
+
+      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+      const baseUrl = (process.env.PUBLIC_BASE_URL
+        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+
+      let runtimeFiles: RuntimeFile[] = [];
+      if (os === "debian") {
+        const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+        const agentDir = [
+          pathResolve(process.cwd(), "agent"),
+          pathResolve(_serverDir, "..", "agent"),
+          pathResolve(_serverDir, "..", "..", "agent"),
+        ].find((p) => existsSync(p));
+        if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
+        for (const name of [...RUNTIME_JS, ...RUNTIME_POLICIES]) {
+          const p = pathResolve(agentDir, name);
+          if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
+        }
+      }
+
+      let targetOs = os as InstallerOs;
+      let installer;
+      try {
+        installer = generateInstaller(targetOs, {
+          agentName: `fleet:${match.name}`,
+          enrollToken: rawToken,
+          baseUrl,
+          msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
+        }, runtimeFiles);
+      } catch (e: any) {
+        if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
+        const generic = findGenericMsi();
+        if (generic) {
+          // The package is cached but cannot be customised (no msitools). For a
+          // FLEET that is still the right artifact: GPO/Intune/SCCM pass
+          // EXSIEM_URL and EXSIEM_ENROLL_TOKEN on the msiexec line, and the
+          // generic MSI is the one that can be Authenticode-signed. Serve it
+          // unmodified and say why.
+          installer = { filename: MSI_DOWNLOAD_FILENAME, contentType: MSI_CONTENT_TYPE, body: readFileSync(generic) };
+          res.setHeader("X-ExSIEM-Installer-Fallback", `generic MSI — ${String(e.reason).replace(/[\r\n]/g, " ").slice(0, 400)}`);
+        } else {
+          targetOs = "windows-ps1";
+          installer = generateInstaller(targetOs, { agentName: `fleet:${match.name}`, enrollToken: rawToken, baseUrl }, runtimeFiles);
+          res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
+        }
+      }
+
+      res.setHeader("Content-Type", installer.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+      res.setHeader("Cache-Control", "no-store");
+      res.send(installer.body);
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/fleet-installer failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to generate fleet installer" });
+    }
+  });
+
   app.get("/api/agent-groups", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;

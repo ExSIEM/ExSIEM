@@ -17,7 +17,7 @@
  */
 
 import {
-  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
+  NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS,
 } from "./parsers/common";
@@ -13897,9 +13897,35 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // Post-parse IOC sweep so every parser auto-surfaces hashes / URLs / CVEs /
   // emails into a structured field instead of leaving them in `message`.
   // Trigger-gated to stay free for trivial events (auth lines, heartbeats).
-  if (result.iocs == null) {
+  // A parser that published even one indicator used to suppress this sweep
+  // entirely, and the cost fell on the records that can least afford it: six
+  // vulnerability scanners (trivy, grype, anchore, mend, jfrog-xray,
+  // container-scan) publish the package HASH and thereby dropped the CVE — on a
+  // vulnerability finding the CVE is the indicator — and proofpoint-tap-json
+  // published the threat URL and dropped both the sender and the recipient.
+  // Merge instead: the parser's own indicators come first because they are read
+  // from named fields rather than swept out of prose, and the sweep tops up.
+  {
     const extracted = _extractIOCsFromMessage(result.message);
-    if (extracted) result.iocs = extracted;
+    if (result.iocs == null) {
+      if (extracted) result.iocs = extracted;
+    } else if (Array.isArray(result.iocs) && extracted?.length) {
+      const merged = result.iocs.map(String);
+      const have = new Set(merged);
+      for (const s of extracted) {
+        if (merged.length >= _IOC_MAX) break;
+        if (have.has(s)) continue;
+        // A message can be truncated — parseWindowsPowerShellEvent cuts its
+        // script block mid-URL — and sweeping the cut text yields
+        // `url:http://203.0`, a string that looks like an indicator, can never
+        // match, and is already covered by the full URL the parser published.
+        // Anything the sweep finds that is a strict prefix of something already
+        // here is that fragment, not a second observable.
+        if (merged.some((x) => x.length > s.length && x.startsWith(s))) continue;
+        merged.push(s); have.add(s);
+      }
+      result.iocs = merged;
+    }
   }
   // Post-parse detection-engineering field sweep — gives every parser a
   // uniform `fields` map (eventId, processName, commandLine, parentProcess,

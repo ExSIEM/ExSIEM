@@ -43,12 +43,12 @@ type Agent = AgentRow & { liveQueryEnabled?: boolean };
 const agentRegistrationSchema = insertAgentSchema.omit({ tenantId: true });
 type AgentRegistrationForm = z.infer<typeof agentRegistrationSchema>;
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
-import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName, detectAgentOs, type AgentInstallerOs } from "@shared/agentInstallers";
+import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName, detectAgentOs, capabilityOsFor, type AgentInstallerOs } from "@shared/agentInstallers";
 import { isAgentOutdated } from "@shared/agentVersion";
 import { defaultOnCountForOs } from "@shared/agentCapabilities";
 import { AgentCapabilityMatrix } from "@/components/AgentCapabilityMatrix";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud, Monitor, Apple, Container, Terminal, Package, ListChecks, type LucideIcon } from "lucide-react";
+import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud, Monitor, Apple, Container, Terminal, Package, ListChecks, FileCode, AlertTriangle, type LucideIcon } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { formatDateTime } from "@/lib/safeDate";
@@ -58,6 +58,7 @@ import { formatDateTime } from "@/lib/safeDate";
 // (with a generic icon) rather than being silently omitted.
 const OS_ICON: Record<string, LucideIcon> = {
   windows: Monitor,
+  "windows-ps1": FileCode,
   linux: Terminal,
   debian: Package,
   macos: Apple,
@@ -209,6 +210,15 @@ export default function AgentsPage() {
   // than handed a PowerShell script for their Mac.
   const detectedOs = detectAgentOs(typeof navigator !== "undefined" ? navigator.userAgent : "");
   const [installOs, setInstallOs] = useState<AgentInstallerOs | "">(detectedOs ?? "");
+  // Whether THIS server can hand out the Windows MSI (cached + customisable).
+  // Asked only while the dialog is open; the answer changes only when an
+  // operator runs the fetch script or installs msitools, so no polling.
+  const installerCaps = useQuery<{ windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string } }>({
+    queryKey: ["/api/agents/installer-capabilities"],
+    queryFn: () => apiJson("/api/agents/installer-capabilities"),
+    enabled: !!installAgent,
+    staleTime: 60_000,
+  });
   const [showCapabilities, setShowCapabilities] = useState(false);
   const [agentSearch, setAgentSearch] = useState("");
   const [connFilter, setConnFilter] = useState<"all" | "online" | "offline">("all");
@@ -245,11 +255,26 @@ export default function AgentsPage() {
     setDownloadingOs(os);
     try {
       const res = await apiRequest(`/api/agents/${agent.id}/installer?os=${os}`, "GET");
+      // The server may legitimately hand back a DIFFERENT installer than the one
+      // asked for — the PowerShell script when the Windows MSI is not cached or
+      // cannot be customised — and it says so in a header. Name the file from
+      // the response so a .ps1 is never saved as "ExSIEMAgent.msi", and tell
+      // the operator why in the same breath.
+      const cd = res.headers.get("content-disposition") ?? "";
+      const served = /filename="?([^";]+)"?/i.exec(cd)?.[1]?.trim() || filename;
+      const fallback = res.headers.get("x-exsiem-installer-fallback");
+      if (fallback) {
+        toast({
+          title: `Served ${served} instead of ${filename}`,
+          description: fallback,
+          variant: "destructive",
+        });
+      }
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = filename;
+      a.download = served;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1336,7 +1361,7 @@ export default function AgentsPage() {
                   {/* Step 1 — pick the OS. Big, first, and impossible to miss. */}
                   <div className="space-y-2">
                     <Label className="block text-sm font-medium">1. Operating system</Label>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
                       {INSTALLER_OPTIONS.map((o) => {
                         const Icon = OS_ICON[o.os] ?? Terminal;
                         const active = installOs === o.os;
@@ -1379,7 +1404,7 @@ export default function AgentsPage() {
                       <TabsList>
                         <TabsTrigger value="install" data-testid="tab-install">Install</TabsTrigger>
                         <TabsTrigger value="capabilities" data-testid="tab-capabilities">
-                          What it does ({defaultOnCountForOs(opt.os)} on by default)
+                          What it does ({defaultOnCountForOs(capabilityOsFor(opt.os))} on by default)
                         </TabsTrigger>
                       </TabsList>
 
@@ -1398,6 +1423,22 @@ export default function AgentsPage() {
                           <div className="rounded-lg border p-3 bg-muted/50">
                             <code className="text-xs break-all">{opt.filename}</code>
                           </div>
+                          {opt.os === "windows" && installerCaps.data && !installerCaps.data.windowsMsi.bakeable && (
+                            <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs" data-testid="notice-msi-unavailable">
+                              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                              <div className="space-y-1">
+                                <p className="font-medium">
+                                  This server cannot produce the MSI yet — the download will be the PowerShell installer instead.
+                                </p>
+                                <p className="text-muted-foreground">{installerCaps.data.windowsMsi.reason}</p>
+                                {installerCaps.data.windowsMsi.available && (
+                                  <p className="text-muted-foreground">
+                                    The generic package is still served for <code>msiexec</code>/GPO use at <code>/downloads/agent/ExSIEMAgent.msi</code>.
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
 
                         {/* Step 3 — run this on the endpoint to install */}
@@ -1419,13 +1460,14 @@ export default function AgentsPage() {
 
                         <p className="text-xs text-muted-foreground">
                           The installer contains this agent's API key — treat it as a secret. No prerequisites:
-                          the Windows/Linux/macOS installers auto-download a private Node.js runtime if the host
-                          doesn't already have Node 18+ (the Debian package pulls it via apt; Docker bundles it).
+                          the MSI bundles Node; the PowerShell/Linux/macOS installers auto-download a private
+                          Node.js runtime if the host doesn't already have Node 18+ (the Debian package pulls it
+                          via apt; Docker bundles it).
                         </p>
                       </TabsContent>
 
                       <TabsContent value="capabilities" className="pt-4">
-                        <AgentCapabilityMatrix os={opt.os} />
+                        <AgentCapabilityMatrix os={capabilityOsFor(opt.os)} />
                       </TabsContent>
                     </Tabs>
                   )}
@@ -1463,7 +1505,7 @@ export default function AgentsPage() {
                 </SelectContent>
               </Select>
               {installOs
-                ? <AgentCapabilityMatrix os={installOs} />
+                ? <AgentCapabilityMatrix os={capabilityOsFor(installOs)} />
                 : <p className="text-sm text-muted-foreground">Select an operating system to see its capabilities.</p>}
             </div>
 

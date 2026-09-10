@@ -39,7 +39,7 @@ function ok(cond: boolean, msg: string) {
 const { generateInstaller } = await import("../server/agentInstaller");
 
 const opts = { agentName: "win-host-01", apiKey: "ak_secret_enrollment_key", baseUrl: "https://siem.example" } as any;
-const ps1 = generateInstaller("windows", opts, []).body.toString();
+const ps1 = generateInstaller("windows-ps1", opts, []).body.toString();
 
 console.log("\n=== the install dir is secured, with an explicit inheritance-free DACL ===");
 ok(/function Initialize-SecureInstallDir\(\$path\)/.test(ps1),

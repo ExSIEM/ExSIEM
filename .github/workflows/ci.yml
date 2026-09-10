@@ -289,16 +289,26 @@ jobs:
         run: npx tsx tests/custom-parser-redos.test.ts
       # ── Full-codebase review round (auth / ingest / SOAR / deploy) ─────────
       - name: Syslog TCP reassembly is linear in bytes received (no O(n²) re-split on the main loop)
+        # Import-only dummy (see the security-regression step note): the test
+        # imports server modules that require server/db.ts to load, and never
+        # opens a pool. This step sat behind an earlier failing step for weeks,
+        # so the missing env was only seen once that step went green.
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/syslog-tcp-line-split.test.ts
       - name: HEC enforces the per-request event cap BEFORE mapping (no 10 s pre-413 burn)
         run: npx tsx tests/hec-event-cap-before-map.test.ts
       - name: OTLP decoder bounds attribute width (one record cannot carry 1.9 M KeyValues)
         run: npx tsx tests/otlp-attribute-cap.test.ts
       - name: WebSocket auth accepts Passport (OIDC/SAML) sessions
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/websocket-sso-session.test.ts
       - name: block_ip never asks the target host to block itself; queued actions are validated
         run: npx tsx tests/containment-block-ip-dispatch.test.ts
       - name: SOAR create_ticket assignee is tenant-scoped; run_script env is allow-listed
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/soar-tenant-scope-and-script-env.test.ts
       - name: dist/index.js has no static import of a devDependency (root Docker image boots)
         run: npx tsx tests/production-bundle-dev-imports.test.ts
@@ -312,6 +322,8 @@ jobs:
         run: npx tsx tests/audit-log-header-redaction.test.ts
       - name: Deploy surface (release.yml fork guard, Dockerfile ownership, compose master key, ART healthcheck)
         run: npx tsx tests/deploy-surface-hardening.test.ts
+      - name: Release assets reach the release (the attach workflows are CALLED — a release trigger never fires for a release cut with the default token)
+        run: npx tsx tests/release-assets-reach-the-release.test.ts
       - name: Boot-time DDL runs without statement_timeout
         run: npx tsx tests/ddl-executor-no-statement-timeout.test.ts
       - name: AI model test is a probe, not a loopback proxy
@@ -321,6 +333,8 @@ jobs:
       - name: Agent manifests can be signed with a dedicated key (master key never leaves the server)
         run: npx tsx tests/agent-manifest-signing-key.test.ts
       - name: Review round 2 — ExQL in-flight cap, batched retention, approval queueing, parser ceiling, WS flood
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/review-round2-deferred-fixes.test.ts
       - name: Review round 2 — LDAP/update/cluster trust, feeds + parsers, agent installers, client contract, db:push indexes, lifecycle
         env:
@@ -350,36 +364,12 @@ jobs:
         env:
           DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/agent-rate-limit-per-credential.test.ts
-      - name: An automated containment must not be permanent (lease expiry)
-        env:
-          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
-        run: npx tsx tests/containment-lease-expiry.test.ts
-      - name: The Sigma duplicate check must not sequentially scan every rule
-        env:
-          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
-        run: npx tsx tests/sigma-dedup-index.test.ts
-      - name: A tenant must be deletable once it has data (FK cascade)
-        env:
-          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
-        run: npx tsx tests/tenant-delete-cascades.test.ts
       - name: No test may bind a hard-coded port (the suite must run beside itself)
         run: npx tsx tests/tests-bind-ephemeral-ports.test.ts
       - name: The distinct-count rollup must allocate sketches lazily and cap its map
         run: npx tsx tests/distinct-rollup-memory-bounds.test.ts
-      - name: An index build must not block ingest, and a failed one must not stay invalid
-        env:
-          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
-        run: npx tsx tests/migration-index-concurrency.test.ts
-      - name: An anonymous federated search must not decrypt every stored key
-        env:
-          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
-        run: npx tsx tests/federated-key-lookup.test.ts
       - name: A shared indicator's digest must not be reversible
         run: npx tsx tests/community-indicator-digest.test.ts
-      - name: maxConcurrentExecutions must bound the approval path too
-        env:
-          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
-        run: npx tsx tests/soar-resume-concurrency-cap.test.ts
       # EX-SEC-001: a secure backup is confidential as a WHOLE (format 4 envelope).
       # This is the database-free half (seal/open helpers, marker leakage, tamper,
       # wrong passphrase, truncated tag, AAD); the db-simulation job runs it again
@@ -397,8 +387,12 @@ jobs:
         run: npx tsx tests/ingest-bounds-and-auth-order.test.ts
       - name: Master keys are held to the SESSION_SECRET strength rule at boot
         run: npx tsx tests/startup-key-strength.test.ts
-      - name: MFA backup-code consume is atomic (source half; the DB lane proves the race)
-        run: npx tsx tests/mfa-backup-code-atomic.test.ts
+      # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
+      # database branch through requireLiveDb, which by design exits NON-ZERO
+      # when CI provides no database — so a "source half" step in a job without
+      # PostgreSQL could only ever fail. It runs in db-simulation, against a
+      # real server, where both halves execute ("MFA backup code — 8 concurrent
+      # claims, exactly one wins").
       # EX-SC-003: production dependencies carry no unaccepted advisory. Blocking on
       # moderate: the last three were qs (DoS, array-limit bypass) and xmldom
       # (XML fragment injection) reachable from a shipped Express/SAML stack.
@@ -784,12 +778,26 @@ jobs:
         run: npx tsx tests/agent-installer.test.ts
       - name: Windows agent installer ACL (install dir is locked to SYSTEM+Administrators BEFORE any write; a pre-created unprivileged-owned dir is refused)
         run: npx tsx tests/agent-installer-windows-acl.test.ts
+      - name: Fleet enrollment bounds (shared-token expiry/revocation/max-uses, tenant bound to the token not the caller, no identity adoption, atomic SQL consume)
+        run: npx tsx tests/agent-enrollment.test.ts
+      - name: MSI fleet-install config (exactly one credential, unset msiexec properties arrive empty, credential file is not world-readable)
+        run: npx tsx tests/msi-configure.test.ts
+      - name: Installer hardening (Node download verifies or aborts on all three OSes; bootstrap tlsVerify follows the runtime URL)
+        run: npx tsx tests/agent-installer-linux-hardening.test.ts
+      - name: Install msitools + wixl (the MSI bake gate builds a fixture package and edits its Property table)
+        run: sudo apt-get update -qq && sudo apt-get install -y msitools wixl -qq
+      - name: Windows MSI property baking (per-agent and fleet bakes, re-bake replaces, IDT injection refused, source never modified)
+        run: npx tsx tests/agent-msi-bake.test.ts
       - name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)
         run: npx tsx tests/agent-version.test.ts
       - name: 'Agent capability matrix (every advertised capability has a shipped module, every Configure toggle is explained, per-OS claims match the installers, detectAgentOs refuses to guess)'
         run: npx tsx tests/agent-capabilities.test.ts
+      - name: GeoIP archive reader (only the CSVs are decompressed; an oversized entry is refused before decompression)
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/geoip-archive-unzip.test.ts
       - name: v7 audit regression (v7 tables in schema, agent security categories handled, alert enrich/investigate reachable, client↔server API paths agree)
         run: npx tsx tests/v7-audit-regression.test.ts
       - name: Cloud-poller cursor gate (zero-loss — cursor never advances past a backpressure-shed event)
@@ -1355,6 +1363,8 @@ jobs:
         run: npx tsx tests/b84-audit-findings.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
+      - name: Fleet enrollment against a real database (expiry correct under every server timezone, cap holds under a concurrent herd)
+        run: npx tsx tests/agent-enrollment-live.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)
         run: npx tsx tests/soc-gamification-metrics-race.test.ts
       - name: Offense stitch/pipeline dedup race (both engines share the advisory lock — no duplicate offense for one incident)
@@ -1446,6 +1456,27 @@ jobs:
         run: npx tsx tests/ueba-remote-overlap-dedup.test.ts
       - name: UEBA login-hours stddev floor 1.0h (tight baselines tolerate ±2h jitter; 3h+ still fires at sane severity)
         run: npx tsx tests/ueba-login-hours-floor.test.ts
+      # ── Gates with a LIVE half (moved here from security-gate) ──────────────
+      # Each of these opens a real connection: EXPLAIN plans, a real cascade
+      # delete, a CONCURRENTLY build left invalid, the federated key index, the
+      # SOAR concurrency cap under the engine's own advisory lock. They were
+      # first wired into security-gate with the import-only DATABASE_URL dummy
+      # — a job with no PostgreSQL — where the only possible outcome was
+      # ECONNREFUSED. Nobody saw it: they sat behind an earlier failure in that
+      # job and had never executed on main. This job has the database they
+      # were written against (all six pass here against a real server).
+      - name: An automated containment must not be permanent (lease expiry)
+        run: npx tsx tests/containment-lease-expiry.test.ts
+      - name: The Sigma duplicate check must not sequentially scan every rule
+        run: npx tsx tests/sigma-dedup-index.test.ts
+      - name: A tenant must be deletable once it has data (FK cascade)
+        run: npx tsx tests/tenant-delete-cascades.test.ts
+      - name: An index build must not block ingest, and a failed one must not stay invalid
+        run: npx tsx tests/migration-index-concurrency.test.ts
+      - name: An anonymous federated search must not decrypt every stored key
+        run: npx tsx tests/federated-key-lookup.test.ts
+      - name: maxConcurrentExecutions must bound the approval path too
+        run: npx tsx tests/soar-resume-concurrency-cap.test.ts
 
   # ── Detection quality gates (DB-backed) ─────────────────────────────────────
   # The efficacy floor, reachability audit, false-positive bench and

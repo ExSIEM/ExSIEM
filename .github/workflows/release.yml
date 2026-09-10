@@ -50,6 +50,11 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      # Consumed by the asset jobs below, which must attach to the tag this job
+      # actually created rather than re-deriving it.
+      tag: ${{ steps.ver.outputs.tag }}
+      skip: ${{ steps.gate.outputs.skip }}
     steps:
       - name: Resolve the commit to release (the green CI head, or current ref)
         id: sha
@@ -115,3 +120,38 @@ jobs:
             --title "ExSIEM ${{ steps.ver.outputs.tag }}" \
             --notes-file RELEASE_NOTES.md
           echo "✅ Released ${{ steps.ver.outputs.tag }} at ${{ steps.sha.outputs.sha }}"
+
+  # ── Release assets ──────────────────────────────────────────────────────────
+  # These are CALLED, not triggered. A `release: published` trigger looks like
+  # it does the same job and does not: GitHub refuses to start a workflow run
+  # from an event created with the default GITHUB_TOKEN, and the step above cuts
+  # the release with `gh release create` under `GH_TOKEN: ${{ github.token }}`.
+  #
+  # The evidence, measured rather than assumed: across 2,000+ workflow runs this
+  # repository has NEVER had one with event=release, and v2.1238.0 — authored by
+  # github-actions[bot] — carries an empty asset list. Both asset workflows had
+  # carried a `release:` trigger for weeks and had never once run. So every
+  # release shipped without the Windows agent MSI and without the signed
+  # kernel-telemetry add-ons, and the only symptom was a server reporting that
+  # no release carries the MSI.
+  #
+  # A failure here does not undo the release: it is already published by the
+  # time these start. It fails the run, visibly, with the assets missing.
+  attach-agent-msi:
+    needs: release
+    if: needs.release.outputs.skip == 'false'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/agent-msi.yml
+    with:
+      release_tag: ${{ needs.release.outputs.tag }}
+
+  attach-agent-addons:
+    needs: release
+    if: needs.release.outputs.skip == 'false'
+    permissions:
+      contents: write
+      id-token: write   # keyless signing, as the add-on job already declares
+    uses: ./.github/workflows/agent-addons.yml
+    with:
+      release_tag: ${{ needs.release.outputs.tag }}

@@ -17,6 +17,7 @@
  */
 
 import { gzipSync } from "zlib";
+import { bakeMsiProperties, windowsMsiCapability, MSI_CONTENT_TYPE } from "./agentMsi";
 
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
@@ -41,7 +42,11 @@ export const AGENT_VERSION = "1.29.6";
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"];
-export type InstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";
+// "windows" is the MSI — what the Agents page hands a Windows user by default.
+// "windows-ps1" is the PowerShell script it used to hand out, kept as the
+// advanced/fallback path and as what the route serves when the MSI cannot be
+// produced (not cached on the server, or msitools absent).
+export type InstallerOs = "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
 
 // Exported so tests assert against the real constant. A test carrying its own
 // copy of this string would keep passing if the policy were renamed here and
@@ -59,13 +64,17 @@ export const RUNTIME_POLICY_WINDOWS = "sca-policies/windows-baseline.json";
 export const RUNTIME_POLICIES = [RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS];
 
 /**
- * The policy an installer for `os` should provision. Windows gets the Windows
- * baseline; every other target is a POSIX host and gets the Linux one.
+ * The policy an installer for `os` should provision. Both Windows variants —
+ * the MSI and the PowerShell script — get the Windows baseline; every other
+ * target is a POSIX host and gets the Linux one. Keyed on the HOST the
+ * installer lands on, not the packaging format: when "windows-ps1" was split
+ * out of "windows" this compared the format name and quietly handed the
+ * script the Linux policy again, the exact defect the per-OS split fixed.
  * Also the default the agent itself falls back to — see scaPolicies in
  * agent/exsiem-agent.js, which makes the same choice from process.platform.
  */
 export function runtimePolicyFor(os: InstallerOs): string {
-  return os === "windows" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
+  return os === "windows" || os === "windows-ps1" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
 }
 
 // Node.js runtime the script installers auto-download when the host has no
@@ -77,8 +86,86 @@ export const NODE_DIST_VERSION = "v22.12.0";
 
 export interface InstallerOpts {
   agentName: string;
-  apiKey: string;
+  /**
+   * This agent's own unique key, for a per-endpoint installer. Mutually
+   * exclusive with `enrollToken` — exactly one credential is baked in.
+   */
+  apiKey?: string;
+  /**
+   * A SHARED fleet enrollment token, for an installer that is deployed to MANY
+   * machines (GPO / Intune / SCCM / a config-management push). The agent
+   * exchanges it for its own unique key on first boot and deletes it from its
+   * config, so the artifact is identical for every endpoint and no per-machine
+   * download is needed. Mutually exclusive with `apiKey`.
+   */
+  enrollToken?: string;
+  /**
+   * Emit a CREDENTIAL-FREE script that reads its token from `--token` (or the
+   * EXSIEM_ENROLL_TOKEN environment variable) at run time, instead of baking one
+   * in at download time.
+   *
+   * This is what makes a Linux one-liner possible:
+   *
+   *   curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_…
+   *
+   * A baked-credential script cannot be served that way — it would have to be
+   * generated per machine behind an admin session, which is the whole problem
+   * fleet enrollment exists to remove. Because this variant carries no secret,
+   * it can be served unauthenticated and cached, and the same URL works for one
+   * laptop, a cloud-init block, an Ansible play, or a golden image.
+   */
+  bootstrap?: boolean;
+  /**
+   * Absolute path of the cached generic MSI, for os === "windows". The route
+   * resolves it (server/agentMsi.ts findGenericMsi) and passes it in; the
+   * generator never goes looking for files itself. Absent → generateInstaller
+   * throws MsiUnavailableError and the ROUTE decides the fallback.
+   */
+  msiSourcePath?: string;
   baseUrl: string; // no trailing slash
+}
+
+/** Thrown by generateInstaller("windows") when no MSI can be produced. Carries
+ *  the operator-facing reason so the route can put it in a response header and
+ *  the Agents page can say why a .ps1 arrived under an MSI label. */
+export class MsiUnavailableError extends Error {
+  constructor(public readonly reason: string) { super(reason); this.name = "MsiUnavailableError"; }
+}
+
+/**
+ * The filename each installer is offered as. ONE source of truth: the UI's
+ * option table, the generated artifact and the docs all read this, so they
+ * cannot drift the way a per-OS literal in three places would.
+ */
+export function installerFilename(os: InstallerOs): string {
+  switch (os) {
+    case "windows":     return "ExSIEMAgent.msi";
+    case "windows-ps1": return "exsiem-agent-install-windows.ps1";
+    case "linux":       return "exsiem-agent-install-linux.sh";
+    case "debian":      return "exsiem-agent.deb";
+    case "macos":       return "exsiem-agent-install-macos.command";
+    case "docker":      return "docker-compose.yml";
+  }
+}
+
+/**
+ * The one credential an installer carries, resolved once so every per-OS builder
+ * agrees on which of the two it is. Throwing on "neither" and on "both" is
+ * deliberate: an installer with no credential produces an agent that exits on
+ * first boot, and one with both would leave a redundant fleet-wide token sitting
+ * on an endpoint that already has its own key.
+ */
+export function resolveInstallerCredential(opts: InstallerOpts): { kind: "apiKey" | "enrollToken"; value: string } {
+  const hasKey = typeof opts.apiKey === "string" && opts.apiKey.length > 0;
+  const hasTok = typeof opts.enrollToken === "string" && opts.enrollToken.length > 0;
+  if (hasKey && hasTok) throw new Error("Installer cannot carry both an apiKey and an enrollToken");
+  if (hasKey) return { kind: "apiKey", value: opts.apiKey as string };
+  if (hasTok) return { kind: "enrollToken", value: opts.enrollToken as string };
+  // A bootstrap script legitimately has no credential at generation time — it
+  // collects one from --token at run time. The empty value is never emitted;
+  // buildLinuxSh branches on opts.bootstrap before using it.
+  if (opts.bootstrap) return { kind: "enrollToken", value: "" };
+  throw new Error("Installer requires either an apiKey or an enrollToken");
 }
 
 export interface RuntimeFile {
@@ -129,16 +216,87 @@ function psDq(v: string): string {
 // ── Linux (systemd) ───────────────────────────────────────────────────────────
 function buildLinuxSh(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const body = `#!/usr/bin/env bash
 # ExSIEM endpoint agent installer (Linux / systemd) for "${shDq(opts.agentName)}"
 set -euo pipefail
 
-EXSIEM_URL="${shDq(url)}"
-EXSIEM_API_KEY="${shDq(opts.apiKey)}"
-INSTALL_DIR="/opt/exsiem-agent"
+${opts.bootstrap ? `# Credential-free by design: this script is served unauthenticated, so it must
+# never contain a secret. It takes one at run time.
+#
+#   curl -fsSL ${shDq(url)}/install-agent.sh | sudo bash -s -- --token exse_…
+#
+# The token is a FLEET enrollment token: this machine exchanges it for its own
+# unique agent key on first boot and then deletes it from its config.
+EXSIEM_URL="\${EXSIEM_URL:-${shDq(url)}}"
+EXSIEM_CREDENTIAL=""
+CRED_KIND="enrollToken"
+
+usage() {
+  cat >&2 <<'USAGE'
+ExSIEM endpoint agent installer (Linux / systemd)
+
+  --token <exse_...>    Fleet enrollment token (recommended). This host enrolls
+                        for its own unique key on first start.
+  --api-key <exs_...>   A single agent's own key, instead of a fleet token.
+  --url <https://...>   ExSIEM server URL. Defaults to the server this script
+                        was downloaded from.
+  -h, --help            Show this message.
+
+Environment variables EXSIEM_ENROLL_TOKEN, EXSIEM_API_KEY and EXSIEM_URL are
+honoured too, for cloud-init / Ansible / golden images where passing flags
+through a pipe is awkward. Use \`sudo -E\` so they survive the sudo boundary.
+USAGE
+}
+
+# Env first, flags override — flags are the more specific statement of intent.
+if [ -n "\${EXSIEM_ENROLL_TOKEN:-}" ]; then EXSIEM_CREDENTIAL="$EXSIEM_ENROLL_TOKEN"; CRED_KIND="enrollToken"; fi
+if [ -n "\${EXSIEM_API_KEY:-}" ]; then EXSIEM_CREDENTIAL="$EXSIEM_API_KEY"; CRED_KIND="apiKey"; fi
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --token|--enroll-token)
+      [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 1; }
+      EXSIEM_CREDENTIAL="$2"; CRED_KIND="enrollToken"; shift 2 ;;
+    --api-key)
+      [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 1; }
+      EXSIEM_CREDENTIAL="$2"; CRED_KIND="apiKey"; shift 2 ;;
+    --url)
+      [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 1; }
+      EXSIEM_URL="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
+  esac
+done
+
+if [ -z "$EXSIEM_CREDENTIAL" ]; then
+  echo "No credential supplied." >&2
+  echo "" >&2
+  usage
+  exit 1
+fi
+
+case "$EXSIEM_URL" in
+  http://*|https://*) ;;
+  *) echo "--url must start with http:// or https:// (got: $EXSIEM_URL)" >&2; exit 1 ;;
+esac
+
+# Derived from the URL actually in force, NOT baked at generation time. The
+# baked form was wrong in the dangerous direction: a bootstrap script generated
+# while the server was reached over http bakes tlsVerify=false, and an operator
+# who then points it at the real https endpoint with --url gets an agent that
+# skips certificate verification on every request — while carrying a fleet
+# enrollment token.
+case "$EXSIEM_URL" in
+  https://*) TLS_VERIFY=true ;;
+  *)         TLS_VERIFY=false ;;
+esac
+` : `EXSIEM_URL="${shDq(url)}"
+EXSIEM_CREDENTIAL="${shDq(cred.value)}"
+`}INSTALL_DIR="/opt/exsiem-agent"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Please run as root (e.g. sudo bash $0)." >&2
+  echo "Please run as root (e.g. curl -fsSL ${shDq(url)}/install-agent.sh | sudo bash -s -- --token exse_...)." >&2
   exit 1
 fi
 
@@ -175,7 +333,7 @@ ensure_node() {
     fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
-  echo "Node.js not found — downloading a private copy for the agent (nodejs.org)..." >&2
+  echo "Node.js not found — downloading a private copy for the agent (ExSIEM server, then nodejs.org)..." >&2
   local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
   arch=$(uname -m)
   case "$arch" in
@@ -198,12 +356,29 @@ ensure_node() {
   }
   fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
   # Verify only when sha256sum exists — guard it so a missing tool doesn't abort
-  # the install under 'set -e' (matches macOS shasum / Windows Get-FileHash which
-  # are always present).
-  if command -v sha256sum >/dev/null 2>&1 && fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
+  # the install under 'set -e'.
+  #
+  # Every branch below FAILS CLOSED. It used to fail open in two places, and this
+  # binary is unpacked and then run as root by the systemd unit, so "unverified"
+  # is the same as "attacker-supplied" for anyone able to influence the download
+  # (a plain-http install, a proxy, or the ExSIEM server's own node-dist path):
+  #   * a SHASUMS256.txt that could not be fetched skipped verification entirely;
+  #   * a SHASUMS256.txt with NO LINE for this tarball left $want empty, and
+  #     the old test "-n want AND want != got" is FALSE when want is empty —
+  #     so a tampered checksum file needed only to DELETE one line to disable the
+  #     check, which is strictly easier than forging a matching hash.
+  if command -v sha256sum >/dev/null 2>&1; then
+    fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
+      echo "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org." >&2
+      echo "Refusing to install an unverified Node runtime that would run as root." >&2
+      exit 1; }
     want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
     got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
-    if [ -n "$want" ] && [ "$want" != "$got" ]; then
+    if [ -z "$want" ]; then
+      echo "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node." >&2
+      exit 1
+    fi
+    if [ "$want" != "$got" ]; then
       echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
     fi
   fi
@@ -224,8 +399,8 @@ DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLIC
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
-  "apiKey": "$EXSIEM_API_KEY",
-  "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
+  "${opts.bootstrap ? "$CRED_KIND" : cred.kind}": "$EXSIEM_CREDENTIAL",
+  "tlsVerify": ${opts.bootstrap ? "$TLS_VERIFY" : (url.startsWith("https://") ? "true" : "false")}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -257,13 +432,14 @@ echo "ExSIEM agent installed and started. Check: systemctl status exsiem-agent"
 // ── macOS (launchd) ───────────────────────────────────────────────────────────
 function buildMacCommand(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const body = `#!/bin/bash
 # ExSIEM endpoint agent installer (macOS / launchd) for "${shDq(opts.agentName)}"
 # Double-click in Finder or run: bash exsiem-agent-install-macos.command
 set -euo pipefail
 
 EXSIEM_URL="${shDq(url)}"
-EXSIEM_API_KEY="${shDq(opts.apiKey)}"
+EXSIEM_CREDENTIAL="${shDq(cred.value)}"
 INSTALL_DIR="/opt/exsiem-agent"
 PLIST="/Library/LaunchDaemons/com.exsiem.agent.plist"
 
@@ -321,12 +497,21 @@ ensure_node() {
     curl -fsSL "$base/$1" -o "$2"
   }
   fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
-  if fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
-    want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
-    got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
-    if [ -n "$want" ] && [ "$want" != "$got" ]; then
-      echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
-    fi
+  # Fails closed on all three of: no checksum file, no entry for this tarball,
+  # and a mismatch. See the Linux builder for why an empty $want was the easier
+  # attack than forging a hash.
+  fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
+    echo "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org." >&2
+    echo "Refusing to install an unverified Node runtime that would run as root." >&2
+    exit 1; }
+  want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
+  got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
+  if [ -z "$want" ]; then
+    echo "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node." >&2
+    exit 1
+  fi
+  if [ "$want" != "$got" ]; then
+    echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
   fi
   mkdir -p "$INSTALL_DIR/node"
   tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
@@ -345,7 +530,7 @@ curl -fsSL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" -o "$INSTALL_DIR/${RU
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
-  "apiKey": "$EXSIEM_API_KEY",
+  "${cred.kind}": "$EXSIEM_CREDENTIAL",
   "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
 }
 EOF
@@ -376,6 +561,7 @@ echo "ExSIEM agent installed and started (launchd: com.exsiem.agent)."
 // ── Windows (scheduled task as SYSTEM) ────────────────────────────────────────
 function buildWindowsPs1(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const body = `# ExSIEM endpoint agent installer (Windows) for "${psDq(opts.agentName)}"
 # Run in an elevated PowerShell:  powershell -ExecutionPolicy Bypass -File exsiem-agent-install-windows.ps1
 # Supported: Windows 10 / 11 and Windows Server 2016 / 2019 / 2022 / 2025
@@ -394,7 +580,7 @@ try {
 }
 
 $ExsiemUrl = "${psDq(url)}"
-$ExsiemApiKey = "${psDq(opts.apiKey)}"
+$ExsiemCredential = "${psDq(cred.value)}"
 $InstallDir = "C:\\ExSIEM-Agent"
 
 # Harden the install directory BEFORE anything is written into it.
@@ -492,18 +678,29 @@ function Ensure-Node {
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $out
   }
   Get-NodeFile $zip "$tmp\\$zip"
+  # FAILS CLOSED on every branch. This previously failed open twice over: the
+  # outer catch swallowed a FAILED SHASUMS256.txt download, and the "if line"
+  # test skipped verification when the file carried no entry for this zip. Node is
+  # unpacked and then run as SYSTEM by the scheduled task, so an unverified
+  # download is an attacker-supplied SYSTEM binary for anyone who can influence
+  # it — and deleting one line from a checksum file is far easier than forging a
+  # SHA-256.
   try {
     Get-NodeFile "SHASUMS256.txt" "$tmp\\SHASUMS256.txt"
-    $line = (Select-String -Path "$tmp\\SHASUMS256.txt" -Pattern ([regex]::Escape($zip)) | Select-Object -First 1).Line
-    if ($line) {
-      $wantHash = ($line -split '\\s+')[0]
-      $gotHash = (Get-FileHash -Algorithm SHA256 "$tmp\\$zip").Hash
-      if ($wantHash -and ($wantHash.ToLower() -ne $gotHash.ToLower())) {
-        throw "Node download checksum mismatch — aborting for safety."
-      }
-    }
   } catch {
-    if ("$_" -like "*checksum mismatch*") { throw }
+    throw "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org. Refusing to install an unverified Node runtime that would run as SYSTEM."
+  }
+  $line = (Select-String -Path "$tmp\\SHASUMS256.txt" -Pattern ([regex]::Escape($zip)) | Select-Object -First 1).Line
+  if (-not $line) {
+    throw "SHASUMS256.txt carries no entry for $zip — refusing to install an unverified Node."
+  }
+  $wantHash = ($line -split '\\s+')[0]
+  $gotHash = (Get-FileHash -Algorithm SHA256 "$tmp\\$zip").Hash
+  if (-not $wantHash) {
+    throw "SHASUMS256.txt entry for $zip has no hash — refusing to install an unverified Node."
+  }
+  if ($wantHash.ToLower() -ne $gotHash.ToLower()) {
+    throw "Node download checksum mismatch — aborting for safety."
   }
   $unzip = Join-Path $InstallDir "node-tmp"
   if (Test-Path $unzip) { Remove-Item -Recurse -Force $unzip }
@@ -528,7 +725,7 @@ foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
 }
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY_WINDOWS}" -OutFile "$InstallDir\\${RUNTIME_POLICY_WINDOWS.replace("/", "\\")}" } catch {}
 
-$config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
+$config = @{ url = $ExsiemUrl; ${cred.kind} = $ExsiemCredential; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
 # Inherits the SYSTEM+Administrators-only DACL applied by
 # Initialize-SecureInstallDir above -- the Windows equivalent of the chmod 600
 # the Linux/macOS/.deb paths apply to this same file. It holds the apiKey.
@@ -552,7 +749,7 @@ Register-ScheduledTask -TaskName "ExSIEM Agent" -Action $action -Trigger $trigge
 Start-ScheduledTask -TaskName "ExSIEM Agent"
 Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
 `;
-  return { filename: "exsiem-agent-install-windows.ps1", contentType: "application/octet-stream", body: Buffer.from(body, "utf8") };
+  return { filename: installerFilename("windows-ps1"), contentType: "application/octet-stream", body: Buffer.from(body, "utf8") };
 }
 
 // ── Docker ────────────────────────────────────────────────────────────────────
@@ -571,6 +768,7 @@ Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
 // permanent restart loop for an agent that is otherwise fully functional.
 function buildDockerCompose(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
   const dl = RUNTIME_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
   const body = `# ExSIEM endpoint agent (Docker) for "${safeText(opts.agentName)}"
 # Save as docker-compose.yml and run:  docker compose up -d
@@ -582,7 +780,7 @@ services:
     network_mode: host
     environment:
       EXSIEM_URL: "${url}"
-      EXSIEM_API_KEY: "${opts.apiKey}"
+      ${cred.kind === "apiKey" ? "EXSIEM_API_KEY" : "EXSIEM_ENROLL_TOKEN"}: "${cred.value}"
       TLS_VERIFY: "${url.startsWith("https://") ? "true" : "false"}"
     volumes:
       - /var/log:/var/log:ro
@@ -651,6 +849,7 @@ function arMember(name: string, data: Buffer, mode: string): Buffer {
 }
 
 function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedInstaller {
+  const cred = resolveInstallerCredential(opts);
   const url = sanitizeBaseUrl(opts.baseUrl);
 
   const control =
@@ -674,7 +873,7 @@ function buildDeb(opts: InstallerOpts, runtimeFiles: RuntimeFile[]): GeneratedIn
   // preserve an operator-edited copy on upgrade instead of overwriting it.
   const configJson = JSON.stringify({
     url,
-    apiKey: opts.apiKey,
+    [cred.kind]: cred.value,
     tlsVerify: url.startsWith("https://"),
   }, null, 2) + "\n";
   const conffiles = "/opt/exsiem-agent/agent-config.json\n";
@@ -774,19 +973,42 @@ exit 0
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
+// ── Windows (MSI, properties baked) ───────────────────────────────────────────
+function buildWindowsMsi(opts: InstallerOpts): GeneratedInstaller {
+  const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
+  if (opts.bootstrap) {
+    // A credential-free MSI is just the generic package; nothing to bake. The
+    // fleet route serves that file directly, so reaching here is a caller bug.
+    throw new MsiUnavailableError("The MSI has no bootstrap mode — serve the generic package for a credential-free install");
+  }
+  if (!opts.msiSourcePath) {
+    throw new MsiUnavailableError(windowsMsiCapability().reason ?? "The Windows MSI is not available on this server");
+  }
+  const cap = windowsMsiCapability();
+  if (!cap.bakeable) throw new MsiUnavailableError(cap.reason ?? "The Windows MSI cannot be customised on this server");
+  const body = bakeMsiProperties(opts.msiSourcePath, {
+    EXSIEM_URL: url,
+    ...(cred.kind === "apiKey" ? { EXSIEM_API_KEY: cred.value } : { EXSIEM_ENROLL_TOKEN: cred.value }),
+  });
+  return { filename: installerFilename("windows"), contentType: MSI_CONTENT_TYPE, body };
+}
+
+// ── Dispatch ──────────────────────────────────────────────────────────────────
 export function generateInstaller(
   os: InstallerOs,
   opts: InstallerOpts,
   runtimeFiles: RuntimeFile[],
 ): GeneratedInstaller {
   switch (os) {
-    case "linux":   return buildLinuxSh(opts);
-    case "macos":   return buildMacCommand(opts);
-    case "windows": return buildWindowsPs1(opts);
-    case "docker":  return buildDockerCompose(opts);
-    case "debian":  return buildDeb(opts, runtimeFiles);
+    case "linux":       return buildLinuxSh(opts);
+    case "macos":       return buildMacCommand(opts);
+    case "windows":     return buildWindowsMsi(opts);
+    case "windows-ps1": return buildWindowsPs1(opts);
+    case "docker":      return buildDockerCompose(opts);
+    case "debian":      return buildDeb(opts, runtimeFiles);
     default: throw new Error(`Unsupported installer OS: ${os}`);
   }
 }
 
-export const INSTALLER_OS_LIST: InstallerOs[] = ["windows", "linux", "debian", "macos", "docker"];
+export const INSTALLER_OS_LIST: InstallerOs[] = ["windows", "windows-ps1", "linux", "debian", "macos", "docker"];

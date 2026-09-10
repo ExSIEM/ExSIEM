@@ -1256,6 +1256,20 @@ export function parseSharePointAudit(obj: any): NormalizedLog | null {
     sourceIp: safeIp(ipAddr),
     user: safeUser(userId),
     action: operation,
+    // The document that left the tenant is the pivot on a sharing event, and it
+    // was the one thing not published as an indicator. `ObjectId` is a URL and
+    // this parser holds it, but the only url IOC on an AnonymousLinkCreated came
+    // from the post-parse sweep over `message` — which carries `site=` and the
+    // bare file NAME, so what reached the column was
+    // `https://…/sites/finance`, the site, not `…/sites/finance/Shared
+    // Documents/Q3-Forecast.xlsx`, the file. The sweep could not have found it
+    // either way: SharePoint and OneDrive paths contain spaces, and the URL
+    // matcher stops at whitespace. Encode them so what is published is a URL
+    // that can actually be fetched, searched and matched.
+    iocs: (() => {
+      const u = typeof objectId === "string" ? _iocUrl(objectId.replace(/ /g, "%20")) : undefined;
+      return u ? [`url:${u}`] : undefined;
+    })(),
     fields: {
       ...(fileName ? { fileName: String(fileName).slice(0, 300) } : {}),
       ...(typeof objectId === "string" ? { filePath: objectId.slice(0, 400) } : {}),

@@ -80,6 +80,34 @@ export function isLocalRateLimitExempt(req: Request): boolean {
   return !forwarded; // proxied (XFF present) → NOT a local client → still rate-limited
 }
 
+// Agent fleet enrollment (POST /api/agents/enroll) — counts FAILURES ONLY.
+//
+// Neither existing limiter can be used here, and the reason is structural rather
+// than a matter of picking a bigger number. A fleet rollout is many machines
+// behind ONE egress address: a GPO that lands on a 2,000-seat office produces
+// 2,000 enrolments from a single corporate NAT IP within minutes. authLimiter
+// (5 per 15 min) would admit five of them; apiLimiter (500 per 15 min) would
+// admit a quarter of the office and silently strand the rest, which is the
+// failure mode most likely to be blamed on the agent rather than on throttling.
+//
+// What actually needs limiting is not enrolment, it is GUESSING. A valid token
+// enrolling two thousand endpoints is the feature working; an invalid token
+// tried two thousand times is an attack on a 256-bit secret. skipSuccessfulRequests
+// draws exactly that line — a successful enrolment costs nothing against the
+// window, so the herd passes, while wrong tokens burn the budget and lock out
+// after 20 failures per 15 minutes.
+export const enrollLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  skipSuccessfulRequests: true,
+  message: JSON.stringify({ message: "Too many failed enrollment attempts, please try again later" }),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req: Request) => isLocalRateLimitExempt(req),
+  keyGenerator: (req: Request) => req.ip || 'unknown',
+  validate: { keyGeneratorIpFallback: false }
+});
+
 /**
  * Endpoint-agent machine routes. Matched EXACTLY, never by prefix: the sibling
  * operator routes under the same namespace (POST /api/agents/queries/broadcast,
@@ -93,9 +121,19 @@ export function isLocalRateLimitExempt(req: Request): boolean {
  * heartbeat stopped advancing `lastHeartbeatAt`, and agentHealth raised a
  * high-severity "Agent silent" alert per agent while active-response polls
  * failed — a self-inflicted fleet outage in the most common topology.
+ *
+ * `enroll` is in this set even though it is the ONE machine route with no Bearer
+ * token — an enrolling host has no key yet, which is the whole point of it. It is
+ * listed so the GLOBAL apiLimiter skips it, because that limiter keys a
+ * token-less request as `${ip}:anonymous` and a fleet rollout is by construction
+ * thousands of machines behind one NAT: the whole office would land in a single
+ * 500/15min bucket and three quarters of it would be turned away mid-rollout.
+ * Enrollment is not left unlimited by this — it carries `enrollLimiter` at the
+ * route, which counts FAILURES only, so guessing a token is bounded while the
+ * legitimate herd passes.
  */
 export const AGENT_MACHINE_PATH_RE =
-  /^\/api\/agents\/(?:(?:config|version|addons|threat-rules|log-pipeline|detection-rules|logs|register|heartbeat|inventory|enroll-cert)$|(?:actions|queries)\/(?:pending$|[^/]+\/result$))/;
+  /^\/api\/agents\/(?:(?:config|version|addons|threat-rules|log-pipeline|detection-rules|logs|register|heartbeat|inventory|enroll|enroll-cert)$|(?:actions|queries)\/(?:pending$|[^/]+\/result$))/;
 
 /**
  * One bucket per agent credential rather than per source address. The key is a

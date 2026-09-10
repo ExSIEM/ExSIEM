@@ -1408,7 +1408,7 @@ const _IOC_JA3_LABEL = /ja3s?\s*[=:]\s*"?([a-fA-F0-9]{32})/gi;
 // line is whatever they ran. Insertion order into `found` is stable, so
 // stopping at 32 returns exactly the entries the trailing slice kept.
 // Measured in this tree on a 16 KB hash-dense line: 25.0 ms -> 0.4 ms.
-const _IOC_MAX = 32;
+export const _IOC_MAX = 32;
 /**
  * Is this http(s) string an INDICATOR, and if so what is its clean form?
  *

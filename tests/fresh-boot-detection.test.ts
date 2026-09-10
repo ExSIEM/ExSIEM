@@ -36,17 +36,38 @@ async function main() {
   //    this is what keeps a fresh install out of rotation during the blind window.
   ok(areRulesReady() === false, "F-001: areRulesReady() must be false before the initial rule load (empty cache)");
 
-  // Guarantee the DB has ≥1 enabled rule (a real install seeds ~1,800 built-ins).
+  // Guarantee the DB has ≥1 enabled rule that ACTUALLY COMPILES (a real install
+  // seeds ~1,800 built-ins).
+  //
+  // The probe rule used to be inserted with `conditions: '[]'`, and the pipeline
+  // refuses that — "conditions must be a non-empty array (got an empty array)"
+  // (server/realtimePipeline.ts). So the fixture this test relies on could never
+  // enter the cache, and the whole exercise depended on OTHER rules happening to
+  // be in the database. On a developer box seeded with the built-ins that is
+  // invisible; in db-simulation, where the tests that run earlier clean up their
+  // tenants, the probe rule was the only one left and the cache loaded ZERO:
+  //   [startup] ensureRulesLoaded timed out after 2000ms with 0 rules
+  //   ❌ F-001: ensureRulesLoaded() must return true once rules are present
+  // Reproduced here by disabling every other rule: 1 passed, 3 failed, the same
+  // three lines. The condition below is real, compiles, and matches a sentinel
+  // no log line carries.
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, ${T}, ${T + "@local"}) ON CONFLICT (id) DO NOTHING`);
   const ruleId = randomUUID();
   await db.execute(sql`
     INSERT INTO correlation_rules (id, tenant_id, name, rule_type, conditions, is_enabled)
-    VALUES (${ruleId}, ${T}, ${"freshboot-probe-rule"}, ${"pattern_match"}, ${sql`'[]'::jsonb`}, true)
+    VALUES (${ruleId}, ${T}, ${"freshboot-probe-rule"}, ${"pattern_match"},
+            ${sql`'[{"field":"message","operator":"contains","value":"freshboot-probe-sentinel-b41d7f"}]'::jsonb`}, true)
     ON CONFLICT (id) DO NOTHING`);
 
   // 2. After ensureRulesLoaded, the cache is populated and the node latches ready.
   const ready = await ensureRulesLoaded(15_000);
   ok(ready === true, "F-001: ensureRulesLoaded() must return true once rules are present");
+  // The fixture must be the thing that satisfies "rules are present" — otherwise
+  // this test passes on somebody else's rules and says nothing when its own can
+  // no longer compile, which is exactly how the empty-conditions probe survived.
+  const { _compiledRulesSnapshot } = await import("../server/realtimePipeline");
+  ok(_compiledRulesSnapshot().some((r: any) => r.id === ruleId),
+    "F-001: the probe rule itself compiled into the cache (the fixture is loadable, not just some other rule)");
   ok(areRulesReady() === true, "F-001: areRulesReady() must latch true after the rule cache is loaded");
 
   // 3. Latch stays true (a later transient empty reload must not un-ready a live node).

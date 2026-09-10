@@ -72,6 +72,64 @@ execution history for a walkthrough, an admin can click **Load Demo Data** in th
 (or `POST /api/demo/seed` with an admin session). It is never seeded automatically, so
 a production tenant shows only real ingested data.
 
+### Rolling agents out to a fleet
+
+**Step 0 — cache the Windows MSI on the server.** It is built by CI and attached to
+each GitHub Release; the server cannot build it. `install.sh` and `exsiem-update`
+fetch it for you on an internet-connected host. Otherwise, once:
+
+```bash
+bash tools/fetch-agent-msi.sh                        # from the release for this VERSION
+bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.6.msi   # air-gapped: a file you carried in
+sudo apt install msitools                            # lets the Agents page bake per-agent copies
+systemctl restart exsiem
+```
+
+Downloading a per-agent installer once per endpoint does not scale past a few
+dozen machines: each download carries a different key and rotates the previous
+one, so there is no single artifact to hand a deployment system.
+
+For anything larger, mint an **enrollment token** and deploy one artifact
+everywhere. Each endpoint exchanges the shared token for its own unique key on
+first boot and drops the token from its config.
+
+```bash
+# 1. Mint a token (admin session). The plaintext is shown ONCE and never stored.
+curl -X POST https://siem.example.com/api/agent-enrollment-tokens \
+  -H 'Content-Type: application/json' -H 'Authorization: Bearer <admin-key>' \
+  -d '{"name":"Corp laptops","expiresInDays":14,"maxUses":2000,
+       "defaultGroupId":"<group-uuid>"}'
+
+# 2. Deploy the same command to every machine (GPO / Intune / SCCM).
+#    ExSIEMAgent.msi comes from https://<your-server>/downloads/agent/ExSIEMAgent.msi
+#    once the server has cached it (step 0 below). Sign it with your certificate first.
+msiexec /i ExSIEMAgent.msi /qn \
+  EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
+
+# 2b. Linux endpoints — one line, same token, nothing to download first.
+curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_xxxxxxxx…
+
+#     Or via environment, for cloud-init / Ansible / a golden image (note sudo -E):
+#     EXSIEM_ENROLL_TOKEN=exse_... EXSIEM_URL=https://siem.example.com \
+#       bash -c 'curl -fsSL "$EXSIEM_URL/install-agent.sh" | sudo -E bash'
+
+# 3. Revoke when the rollout is done — do not wait for the expiry.
+curl -X DELETE https://siem.example.com/api/agent-enrollment-tokens/<id> \
+  -H 'Authorization: Bearer <admin-key>'
+```
+
+Set `defaultGroupId` to a group whose config template has the capabilities you
+want. Agent capabilities are all off by default, so without it the fleet enrolls
+successfully and then reports nothing.
+
+Scope `maxUses` to the size of the rollout and `expiresInDays` to its duration.
+Both bound what a token is worth if it leaks out of the deployment package, and
+neither can be widened after the fact — mint a new token instead.
+
+The MSI is produced by `.github/workflows/agent-msi.yml` and is **not signed**.
+Authenticode-sign it with your own certificate before deploying, or SmartScreen
+and application allowlisting will block it.
+
 ## Pre-Deployment Checklist
 
 - [ ] VM with Ubuntu 24.04 LTS or 26.04 LTS (minimum 4GB RAM, 20GB storage) — the only releases `install.sh` accepts. 24.04 is fully tested; 26.04 was verified against its PostgreSQL 18 (see [docs/UBUNTU_24_COMPATIBILITY.md](docs/UBUNTU_24_COMPATIBILITY.md))

@@ -2047,6 +2047,138 @@ export const insertAgentGroupSchema = createInsertSchema(agentGroups).omit({
 export type AgentGroup = typeof agentGroups.$inferSelect;
 export type InsertAgentGroup = z.infer<typeof insertAgentGroupSchema>;
 
+// ── Agent enrollment tokens (fleet deployment) ────────────────────────────────
+// A SHARED, tenant-scoped credential that lets an endpoint self-enroll and be
+// issued its OWN unique agent API key on first boot.
+//
+// Why this exists: the per-agent installer bakes a unique key into the download
+// and rotates it on every re-download ("latest installer wins"). That is correct
+// for a handful of endpoints and unusable past that — a thousand machines meant a
+// thousand UI visits, a thousand downloads and a thousand distinct artifacts, so
+// there was nothing a GPO/Intune/SCCM package could ship. One token + one MSI is
+// what makes a fleet rollout a single artifact.
+//
+// This is deliberately MULTI-USE, which is the opposite of
+// cluster_enrollment_tokens (single-use, see server/nodeRegistry.ts). The
+// difference is not an oversight. A cluster node is a rare, high-privilege,
+// operator-driven event where single-use is affordable; an endpoint rollout is a
+// bulk, unattended event where single-use cannot work at all. The bounds that
+// replace single-use are: an expiry (always set), an optional max-use count, and
+// revocation — plus the token buying only what enrollment buys, namely one
+// freshly-minted per-agent key.
+//
+// SECURITY PROPERTIES, stated because a shared credential deserves them stated:
+//  - Stored as SHA-256 ONLY (tokenHash), exactly like agents.apiKeyHash. The
+//    plaintext exists in the operator's clipboard and the deployment package,
+//    never at rest here. tokenPrefix is the first 8 plaintext chars, kept so the
+//    UI can identify a token in a list without holding the secret.
+//  - tenantId comes from the TOKEN ROW, never from the enrolling machine's
+//    request body. This is the same rule cluster enrollment learned the hard way
+//    (EX-002): a caller-supplied tenantId let any key holder bind itself to an
+//    arbitrary victim tenant.
+//  - Enrolling NEVER adopts an existing agent row. A token holder cannot claim
+//    to be "dc01" and take over that host's identity, config or telemetry
+//    stream; each enrollment creates a new row with a collision-safe name. The
+//    cost is that a re-imaged host appears as a new agent and the stale row must
+//    be pruned, which is visible and reversible. Identity hijack would be
+//    neither.
+//  - defaultGroupId is what makes a fleet rollout useful rather than merely
+//    possible. Every agent capability ships OFF by default, so a thousand
+//    self-enrolled agents would otherwise sit silent until someone configured
+//    each one. Enrolled agents join this group and inherit its config template
+//    immediately.
+export const agentEnrollmentTokens = pgTable("agent_enrollment_tokens", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  // Operator-facing label, e.g. "Corp laptops — GPO rollout Q3".
+  name: text("name").notNull(),
+  description: text("description"),
+  // SHA-256 of the plaintext token — the ONLY secret stored at rest.
+  tokenHash: text("token_hash").notNull(),
+  // First 8 chars of the plaintext, for identification in the UI. Not a secret:
+  // 8 chars of a 64-char hex token leaves 224 bits unguessed.
+  tokenPrefix: text("token_prefix").notNull(),
+  // Enrolled agents join this group and inherit its config template, so a fleet
+  // rollout arrives with capabilities already on. Nullable — no group means the
+  // agents enroll with everything off, which is valid but rarely what you want.
+  // ON DELETE SET NULL matches agents.groupId: deleting a group never breaks a
+  // token, it just stops assigning membership.
+  defaultGroupId: varchar("default_group_id").references((): any => agentGroups.id, { onDelete: "set null" }),
+  // NULL = unlimited within the expiry window. A number caps total enrollments,
+  // so a token scoped to a known rollout size cannot be replayed indefinitely if
+  // it leaks out of the deployment package.
+  maxUses: integer("max_uses"),
+  useCount: integer("use_count").notNull().default(0),
+  // NOT NULL on purpose — a shared credential with no expiry is a permanent one.
+  //
+  // withTimezone is REQUIRED here and is a deliberate deviation from the plain
+  // `timestamp()` most of this schema uses. This column is compared against
+  // NOW() inside consumeAgentEnrollmentToken's WHERE clause, and `timestamp
+  // without time zone` makes PostgreSQL cast NOW() to the SESSION's local time
+  // before comparing. Measured on a live PostgreSQL 16 with a value one hour in
+  // the future:
+  //
+  //   SET TimeZone='UTC'              → still_valid = t   (correct)
+  //   SET TimeZone='America/New_York' → still_valid = t   (but stays valid ~5h too long)
+  //   SET TimeZone='Asia/Tokyo'       → still_valid = f   (expired 8h EARLY)
+  //
+  // So a database east of UTC kills tokens before their stated expiry — a short
+  // rollout token could be dead on arrival — and one west of UTC keeps them
+  // alive past it, which is the security-relevant direction for a credential
+  // whose expiry is one of only three things bounding it. timestamptz stores an
+  // unambiguous instant, so `expires_at > NOW()` is correct under every session
+  // timezone, and node-postgres hands JS a correct Date instead of one
+  // reinterpreted in the app server's local zone.
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+  revokedAt: timestamp("revoked_at"),
+  revokedBy: varchar("revoked_by").references(() => users.id),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  // Enrollment looks up WHERE token_hash = $1 on every enrolling machine. A
+  // GPO rollout is a thundering herd by construction (a whole OU boots at once),
+  // so this lookup must never sequential-scan.
+  uniqueIndex("agent_enrollment_tokens_hash_unique").on(table.tokenHash),
+  index("idx_agent_enrollment_tokens_tenant").on(table.tenantId),
+]);
+
+export const insertAgentEnrollmentTokenSchema = createInsertSchema(agentEnrollmentTokens).omit({
+  id: true,
+  tokenHash: true,
+  tokenPrefix: true,
+  useCount: true,
+  lastUsedAt: true,
+  revokedAt: true,
+  revokedBy: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+/** Admin-facing create payload. The token itself is server-minted, never supplied. */
+export const createAgentEnrollmentTokenSchema = z.object({
+  name: z.string().min(1).max(200),
+  description: z.string().max(1000).optional(),
+  defaultGroupId: z.string().uuid().nullable().optional(),
+  // Bounded rather than open: a token that outlives the rollout it was made for
+  // is the failure mode this whole table is trying to avoid. One year is the
+  // ceiling, 30 days the default.
+  expiresInDays: z.number().int().min(1).max(365).default(30),
+  maxUses: z.number().int().min(1).max(100000).nullable().optional(),
+}).strict();
+
+/** Machine-facing enrollment payload. No tenantId — it comes from the token row. */
+export const agentEnrollRequestSchema = z.object({
+  hostname: z.string().min(1).max(253),
+  platform: z.string().max(100).optional(),
+  version: z.string().max(50).optional(),
+  nodeVersion: z.string().max(50).optional(),
+}).strict();
+
+export type AgentEnrollmentToken = typeof agentEnrollmentTokens.$inferSelect;
+export type InsertAgentEnrollmentToken = z.infer<typeof insertAgentEnrollmentTokenSchema>;
+
 // ── Agent health policy (fleet health SLA, Wave 8b) ────────────────────────────
 // One row per tenant (upserted). Defines the heartbeat SLA + resource-health
 // thresholds the server-side health sweep (server/agentHealth.ts) uses to flag

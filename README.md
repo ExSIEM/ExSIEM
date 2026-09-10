@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1270.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1269.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -34,7 +34,7 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
 **In the box:** 3,885 log parsers · 1,341 detection rules mapped to MITRE ATT&CK
-(1,284 out-of-box · 42 cloud · 31 AI/MCP), of which **1,326 are enabled on a fresh
+(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,326 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -201,7 +201,14 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1270.0)** — **`FileName=` is what an EDR calls the file it detected, not an upload.** `Malicious File Extension Uploaded` had already learned once that the extension must sit on a filename rather than in a URL; the half it had not learned is that the EVENT still has to be a transfer. CrowdStrike, SentinelOne and Defender all write `FileName=<x>.exe` on ordinary detections, so a credential-dumping detection on lsass.exe raised "Suspicious File Upload" at high severity — an alert about an upload that never happened, on one of the most common shapes an endpoint product emits. Also fixed: switching off Microsoft 365 mailbox auditing had no home anywhere in the library, and a new rule reads the macOS stealer family's signature move — an `osascript` dialog with `with hidden answer`, which is how they ask a user for the password that unlocks the keychain. Detection efficacy **1,241/1,241** at a **0.00%** false-positive rate.
+> **Latest (2.1269.0)** — **A column trusted by index, and indicators suppressed.**
+> PAN-OS column 31 is the URL on a THREAT record and a byte count on a TRAFFIC
+> one, and it was read without the validation its two neighbours already had —
+> so `8452` arrived as `fields.requestUrl`. A SharePoint anonymous-link event
+> published the *site* rather than the document that left the tenant. And any
+> parser that published one indicator switched the post-parse sweep off
+> entirely: six vulnerability scanners published the package hash and thereby
+> dropped the CVE, which on a vulnerability finding is the indicator.
 
 > **2.1268.0** — **The authentication method, and a serialiser's field order.** sshd writes `Accepted <method> for <user>`, and every branch of the CRITICAL `Root Login Detected` required that method to be `password` — so the one configuration it detected is the one most estates have already turned off, while `Accepted publickey for root from 45.9.148.99` matched nothing at all. Separately, a Kubernetes audit record serialises verb → objectRef → user, so the identity TRAILS the action; both `system:anonymous` branches required it to come first, and an unauthenticated pod creation in `kube-system` was invisible. Both replayed through the live pipeline as a MISS before the fix. And a rule that deliberately absorbed the Docker forms when it took over three retired rules still titled its alert "Privileged **Kubernetes** Container Deployed" — on hosts that may run no Kubernetes at all. Detection efficacy **1,237/1,237** at a **0.00%** false-positive rate.
 
@@ -6985,6 +6992,15 @@ the endpoint**:
 3. **Download and run** it on the endpoint (the dialog shows the exact command).
    The agent registers, applies its config, and starts reporting.
 
+**On Windows that is an MSI.** `ExSIEMAgent.msi` arrives with the agent's URL and
+key already in its Property table: double-click, approve the UAC prompt, and the
+agent is installed as a SYSTEM scheduled task with nothing to type. The package is
+built by CI and cached on your server by `bash tools/fetch-agent-msi.sh` (which
+`install.sh` and `exsiem-update` run for you); the server customises a copy per
+download using `msitools`. If either is missing the page **says so** and hands you
+the PowerShell script instead, under its own name — never a script disguised as an
+MSI. The script remains available as "Windows (PowerShell)".
+
 **No Node.js required on the endpoint.** The Windows/Linux/macOS installers check
 for Node 18+; if it's absent they download the official prebuilt Node runtime
 (architecture-detected), verify it against `SHASUMS256.txt`, and install a
@@ -7005,6 +7021,82 @@ from its last heartbeat — **Online / Stale / Offline / Never connected** — u
 the tenant's Fleet Health SLA as the boundary (so it never contradicts the Fleet
 Health page), plus search, Online/Offline filters, worst-first sort, per-agent
 CPU/RAM/disk usage, and bulk revoke.
+
+### Deploying to a fleet — one token, one artifact
+
+The three steps above bake **this agent's own key** into **this agent's own
+download**, and re-downloading rotates that key ("latest installer wins"). That
+is right for a handful of endpoints and does not scale: a thousand machines meant
+a thousand visits to the Agents page producing a thousand *different* files, so
+there was nothing a deployment system could ship.
+
+**Enrollment tokens** replace that with one shared credential and one artifact.
+Create a token on the Agents page (or `POST /api/agent-enrollment-tokens`), point
+every endpoint at it, and each machine exchanges the token for **its own unique
+key** on first boot and then deletes the shared token from its config.
+
+```bash
+# Silent install, identical on every machine — GPO / Intune / SCCM
+msiexec /i ExSIEMAgent.msi /qn \
+  EXSIEM_URL=https://siem.example.com \
+  EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
+```
+
+**Linux is a single line — nothing to download first:**
+
+```bash
+curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_xxxxxxxx…
+```
+
+`/install-agent.sh` is served unauthenticated because it carries **no
+credential** — it reads the token from `--token` (or `EXSIEM_ENROLL_TOKEN`, for
+cloud-init and Ansible where flags through a pipe are awkward) at run time. That
+is what lets one cached URL serve a laptop, a golden image and a config-management
+push alike. It installs a private checksum-verified Node if the host has none,
+writes a `0600` config, and registers the systemd unit.
+
+The generic MSI a rollout deploys is served unmodified at
+`/downloads/agent/ExSIEMAgent.msi` — no credential inside, so it is the file to
+Authenticode-sign. With `msitools` on the server, the fleet download from a token
+is instead an MSI with the token baked in, for the case where you want a
+double-clickable fleet installer rather than an msiexec line.
+
+The same token works with the `.deb` and the macOS installer; download a fleet
+build of any of them from the token, or set `EXSIEM_ENROLL_TOKEN` in the agent's
+environment.
+
+**Give the token a group.** Every agent capability ships **off by default**, so a
+thousand self-enrolled agents would otherwise sit silent until someone configured
+each one — which is the problem you were trying to escape. A token carries a
+`defaultGroupId`; agents that enroll with it join that group and inherit its
+config template immediately, arriving with FIM, process-exec, DNS and the rest
+already on.
+
+**What bounds a shared credential.** It is multi-use by design — a rollout cannot
+work otherwise — so the limits are elsewhere, and all three are enforced in a
+single atomic SQL statement rather than a read-then-write, because an OU powering
+on at 09:00 enrolls concurrently:
+
+| Bound | Behaviour |
+|---|---|
+| Expiry | Required, 30 days by default, one year maximum. A shared credential with no end date is a permanent one. |
+| Max uses | Optional cap. Scope a token to the rollout size and it cannot be replayed if it escapes the deployment package. |
+| Revocation | Immediate, without waiting for expiry. |
+
+Two properties worth knowing before you plan a rollout. The tenant an agent lands
+in comes from the **token row**, never from the enrolling machine's request, so a
+token holder cannot bind itself to another tenant. And enrolling **never adopts an
+existing agent**: each enrollment creates a new row with a collision-safe name, so
+nobody holding the fleet token can claim to be `dc01` and inherit that host's
+identity and telemetry. The cost is that a re-imaged host appears as a new agent
+and the stale row needs pruning — visible and reversible, which an identity
+takeover would not be.
+
+> **The MSI is built in CI, not in this repository** — see
+> `.github/workflows/agent-msi.yml`. It is **not Authenticode-signed**: an
+> unsigned MSI that installs a SYSTEM-level scheduled task will be flagged by
+> SmartScreen and blocked by most application allowlisting, so sign it with your
+> own certificate before a production rollout.
 
 ---
 

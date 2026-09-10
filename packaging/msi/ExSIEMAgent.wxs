@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ExSIEM endpoint agent — Windows Installer (MSI) package.
+
+  WHY AN MSI EXISTS AT ALL
+  ========================
+  The per-agent PowerShell installer bakes one machine's unique key into one
+  download and rotates that key every time it is re-downloaded. That is correct
+  for a handful of endpoints and cannot be used past that: a thousand machines
+  meant a thousand UI visits producing a thousand DIFFERENT artifacts, so there
+  was nothing a deployment system could ship. Group Policy, Intune and SCCM all
+  deploy MSIs natively and all need ONE file that is identical everywhere.
+
+  This package is that file. It carries a SHARED enrollment token rather than a
+  per-agent key; each endpoint exchanges the token for its own unique key on
+  first boot (POST /api/agents/enroll) and deletes the shared token from its
+  config once redeemed.
+
+  SILENT INSTALL (what a GPO / Intune / SCCM command line looks like):
+
+    msiexec /i ExSIEMAgent.msi /qn ^
+      EXSIEM_URL=https://siem.example.com ^
+      EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx...
+
+  Both properties are REQUIRED. The launch conditions below fail the install
+  loudly if either is missing, because an MSI that "succeeds" and leaves behind
+  an agent that cannot start is far worse to diagnose across a fleet than one
+  that refuses at install time with a message in the deployment report.
+
+  HOW THE AGENTS PAGE HANDS OUT A DOUBLE-CLICKABLE COPY
+  =====================================================
+  The properties are declared with no value, so this generic package refuses to
+  install on its own. The ExSIEM server keeps a cached copy (tools/fetch-agent-msi.sh)
+  and, per download, writes EXSIEM_URL plus either EXSIEM_API_KEY (one agent) or
+  EXSIEM_ENROLL_TOKEN (a fleet token) into the Property table with msitools
+  (server/agentMsi.ts). A Property-table row is a DEFAULT for a property, so
+  those copies install on double-click with nothing to type, while msiexec
+  command-line properties still override them. Baking modifies the file, so a
+  baked copy is unsigned even if this generic package was signed.
+
+  BUILT BY CI, NOT SIGNED. .github/workflows/agent-msi.yml compiles this on a
+  Windows runner and is the only thing that does — WiX is Windows-only, so a
+  change here that has not run through that job has not been checked. It took
+  four rounds to compile the first time (BinaryKey→BinaryRef, undefined
+  ComponentGroups, and a drive-root install path WiX refuses to auto-GUID), all
+  of which the job caught and none of which was visible from reading the file.
+
+  What CI proves: the package compiles and embeds its payload (a size floor
+  rejects an MSI that harvested nothing). What it does NOT prove: that
+  `msiexec /qn` writes the config, registers the task and enrols. That needs a
+  real Windows host.
+
+  NOT Authenticode-signed. An unsigned MSI installing a SYSTEM-level scheduled
+  task is flagged by SmartScreen and blocked by most application allowlisting, so
+  a production rollout must sign it with the deploying organisation's own
+  certificate. Signing is deliberately absent rather than done with a throwaway
+  certificate, which would look like a solved problem while providing no trust.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="ExSIEM Endpoint Agent"
+           Manufacturer="Stump Industries LLC"
+           Version="$(var.AgentVersion)"
+           UpgradeCode="6f3a1d84-6c1e-4c1f-9a2f-6b6f2a5e4d10"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <!-- Reinstalling a newer build replaces the old one in place rather than
+         producing two entries in Programs and Features — which on a fleet is the
+         difference between an upgrade and a slow accumulation of ghosts. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of the ExSIEM agent is already installed." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- ── Required deployment properties ──────────────────────────────────
+         Secure="yes" is what allows these to survive the elevation boundary:
+         without it, a property set on the msiexec command line is visible to
+         the client-side install but NOT to the elevated server-side custom
+         action that actually writes the config, and the agent would be
+         installed with an empty URL and token. -->
+    <Property Id="EXSIEM_URL" Secure="yes" />
+    <Property Id="EXSIEM_ENROLL_TOKEN" Secure="yes" />
+    <!-- Optional: a per-agent key instead of a fleet token, for the rare
+         single-machine MSI install. Exactly one of the two must be supplied. -->
+    <Property Id="EXSIEM_API_KEY" Secure="yes" />
+
+    <Launch Condition="EXSIEM_URL"
+            Message="EXSIEM_URL is required, e.g. msiexec /i ExSIEMAgent.msi /qn EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_..." />
+    <Launch Condition="EXSIEM_ENROLL_TOKEN OR EXSIEM_API_KEY"
+            Message="EXSIEM_ENROLL_TOKEN (fleet) or EXSIEM_API_KEY (single agent) is required." />
+    <Launch Condition="NOT (EXSIEM_ENROLL_TOKEN AND EXSIEM_API_KEY)"
+            Message="Supply EXSIEM_ENROLL_TOKEN or EXSIEM_API_KEY, not both." />
+
+    <!-- Program Files, NOT the drive root, and that is a security decision before
+         it is a convention.
+         
+         The PowerShell installer targets C:\ExSIEM-Agent and had to grow a whole
+         Initialize-SecureInstallDir routine to survive it: a directory created
+         directly under C:\ inherits the drive-root DACL, which grants
+         BUILTIN\Users both read+execute AND create-folders. A standard user can
+         therefore pre-create C:\ExSIEM-Agent before any admin runs the installer,
+         become CREATOR OWNER with inherited Full Control, and then overwrite
+         exsiem-agent.js or node\node.exe — which the scheduled task runs as
+         SYSTEM at every boot. Program Files is admin-only by default, so the
+         entire class of attack does not arise and no defensive routine is needed.
+
+         WiX also refuses to auto-generate component GUIDs outside a standard
+         directory (WIX0231), which is the same judgement expressed as a build
+         error. Installing here satisfies both.
+
+         Consequence worth stating: the MSI and the PowerShell installer put the
+         agent in different places. Both work — the agent reads its config from
+         its working directory and the task sets WorkingDirectory — but an
+         operator who has used both will find two paths on their fleet. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ExSIEM Agent">
+        <Directory Id="NodeDir" Name="node" />
+        <Directory Id="ScaPoliciesDir" Name="sca-policies" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- The agent runtime, the pinned Node build and the Windows SCA baseline,
+         harvested from the staging directory the CI job assembles.
+         
+         WiX 5's built-in <Files> element does this at build time, so there is no
+         heat.exe step and no generated .wxs to keep in sync. What gets staged is
+         decided by RUNTIME_JS in server/agentInstaller.ts — the same authoritative
+         manifest the script installers download from, pinned by
+         tests/agent-runtime-closure.test.ts — so this package cannot ship a stale
+         subset of the agent's modules. That matters more than it sounds: the agent
+         requires its collectors at TOP LEVEL, so a missing module is not a degraded
+         agent, it is one that exits with MODULE_NOT_FOUND and never registers.
+
+         StagingDir is passed by the workflow as an absolute path (-d StagingDir=…)
+         rather than assumed relative to this file, because <Files Include> resolves
+         against the current directory and the build is invoked from the repo root. -->
+    <ComponentGroup Id="AgentRuntimeFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(StagingDir)\*.js" />
+    </ComponentGroup>
+    <ComponentGroup Id="NodeRuntimeFiles" Directory="NodeDir">
+      <Files Include="$(StagingDir)\node\*" />
+    </ComponentGroup>
+    <ComponentGroup Id="ScaPolicyFiles" Directory="ScaPoliciesDir">
+      <Files Include="$(StagingDir)\sca-policies\*" />
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="ExSIEM Endpoint Agent" Level="1">
+      <ComponentGroupRef Id="AgentRuntimeFiles" />
+      <ComponentGroupRef Id="NodeRuntimeFiles" />
+      <ComponentGroupRef Id="ScaPolicyFiles" />
+      <ComponentRef Id="AgentConfigCleanup" />
+    </Feature>
+
+    <!-- agent-config.json is written by a custom action rather than declared as
+         a File, because it holds a live credential and must never be part of the
+         installed-file inventory (an MSI's file table is readable by any local
+         user through the installer cache). The same component owns its removal
+         on uninstall so a revoked endpoint does not leave a token on disk. -->
+    <Component Id="AgentConfigCleanup" Directory="INSTALLFOLDER" Guid="9b1e0c74-2f55-4f1a-8d61-1c6d6a2b7e33">
+      <RemoveFile Id="RemoveAgentConfig" Name="agent-config.json" On="uninstall" />
+      <RemoveFile Id="RemoveRuntimeConfig" Name="agent-runtime-config.json" On="uninstall" />
+      <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      <!-- A registry value gives the component a stable per-machine key path so
+           MSI has something to reference-count; the folder itself is not one. -->
+      <RegistryValue Root="HKLM" Key="SOFTWARE\ExSIEM\Agent" Name="InstallPath"
+                     Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+    </Component>
+
+    <!-- ── Custom actions ───────────────────────────────────────────────────
+         Deferred + Impersonate=no so they run elevated in the server-side
+         install sequence. The properties are handed over through CustomActionData
+         because a deferred action cannot read the property table directly. -->
+    <SetProperty Id="WriteAgentConfig"
+                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot;"
+                 Before="WriteAgentConfig"
+                 Sequence="execute" />
+    <CustomAction Id="WriteAgentConfig" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <SetProperty Id="RegisterAgentTask"
+                 Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --register-task"
+                 Before="RegisterAgentTask"
+                 Sequence="execute" />
+    <CustomAction Id="RegisterAgentTask" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <!-- Removing the scheduled task must happen BEFORE files are deleted, or the
+         task is left pointing at a node.exe that no longer exists and Windows
+         retries it forever. Return="ignore" so a manually-deleted task cannot
+         block an uninstall. -->
+    <SetProperty Id="UnregisterAgentTask"
+                 Value="schtasks.exe /Delete /TN &quot;ExSIEM Agent&quot; /F"
+                 Before="UnregisterAgentTask"
+                 Sequence="execute" />
+    <CustomAction Id="UnregisterAgentTask" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="UnregisterAgentTask" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot;" />
+      <Custom Action="WriteAgentConfig" After="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="RegisterAgentTask" After="WriteAgentConfig" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
+
+  </Package>
+</Wix>

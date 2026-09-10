@@ -259,6 +259,28 @@ curl -b cookies.txt -X POST http://localhost:5000/api/logs/ingest \
 
 Supported sources include Palo Alto, Cisco, Fortinet, pfSense, CrowdStrike, Microsoft Defender, Okta, AWS CloudTrail, and 70+ more. See the Log Sources page for the parser list.
 
+**To put an agent on an endpoint**, use the Agents page: one click creates the
+agent and produces an installer with its server URL and key already baked in.
+On Windows that is an MSI you double-click. If the page offers you a PowerShell
+script instead, it tells you why: the server has not cached the MSI yet (run
+`bash tools/fetch-agent-msi.sh`) or lacks `msitools` (`apt install msitools`).
+
+**On Linux, one line installs an agent** once you have an enrollment token
+(below), with no prior download:
+
+```bash
+curl -fsSL http://YOUR-SERVER:5000/install-agent.sh | sudo bash -s -- --token exse_...
+```
+
+**To put agents on a lot of endpoints**, do not repeat that per machine — each
+download carries a different key and rotates the last one. Mint an **enrollment
+token** instead and deploy one artifact everywhere with
+`EXSIEM_ENROLL_TOKEN` set; every endpoint exchanges the shared token for its own
+unique key on first boot. Give the token a default group or the fleet will enroll
+with every capability off and report nothing. Full walkthrough in
+[DEPLOYMENT.md](DEPLOYMENT.md#rolling-agents-out-to-a-fleet), variable reference
+in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#agent-fleet-enrollment).
+
 ### Step 5 — Configure AI (optional)
 
 Go to **Settings → AI Models → Add Model**.

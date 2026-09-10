@@ -45,8 +45,8 @@ async function main() {
     }
 
     // Windows PowerShell hashtable → tlsVerify = $true|$false
-    const winHttps = generateInstaller("windows", httpsOpts as any, runtimeFiles as any).body.toString("utf8");
-    const winHttp = generateInstaller("windows", httpOpts as any, runtimeFiles as any).body.toString("utf8");
+    const winHttps = generateInstaller("windows-ps1", httpsOpts as any, runtimeFiles as any).body.toString("utf8");
+    const winHttp = generateInstaller("windows-ps1", httpOpts as any, runtimeFiles as any).body.toString("utf8");
     ok(/tlsVerify\s*=\s*\$true/.test(winHttps), "windows: https config sets tlsVerify = $true");
     ok(/tlsVerify\s*=\s*\$false/.test(winHttp), "windows: http config sets tlsVerify = $false");
 

@@ -10,13 +10,23 @@
  *   • this file                — does each ARTIFACT actually deliver the manifest?
  *
  * The third is not implied by the first two. The script installers (Linux,
- * macOS, Windows) do not embed the agent: they download it, from a file list
- * baked into the script at generation time. That list is generated separately
- * from the payload the Debian package carries. A format could therefore ship a
- * correct manifest and still fetch the wrong set — an error the closure test
- * cannot see, because it never looks at an artifact, and the startup test
- * cannot see, because it builds its directory from the manifest rather than
- * from a generated installer.
+ * macOS, Windows PowerShell) do not embed the agent: they download it, from a
+ * file list baked into the script at generation time. That list is generated
+ * separately from the payload the Debian package carries. A format could
+ * therefore ship a correct manifest and still fetch the wrong set — an error
+ * the closure test cannot see, because it never looks at an artifact, and the
+ * startup test cannot see, because it builds its directory from the manifest
+ * rather than from a generated installer.
+ *
+ * The sixth variant, the Windows MSI ("windows"), is NOT generated from source:
+ * it is a CI-built binary the server caches and customises per download
+ * (server/agentMsi.ts). Its payload is inspected by tests/agent-msi-bake.test.ts
+ * against a fixture package. What THIS file pins for it is the failure mode:
+ * with no cached package the generator must throw the typed
+ * MsiUnavailableError — which the route turns into a PowerShell fallback under
+ * the .ps1's own name plus a header the UI surfaces — and never hand back a
+ * script body under an .msi filename, which would be the silent version of
+ * the same failure.
  *
  * Run:
  *   npx tsx tests/agent-installer-artifacts.test.ts
@@ -26,7 +36,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { generateInstaller, RUNTIME_JS, RUNTIME_POLICY, RUNTIME_POLICIES, runtimePolicyFor, type InstallerOs } from "../server/agentInstaller";
+import { generateInstaller, installerFilename, MsiUnavailableError, RUNTIME_JS, RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS, RUNTIME_POLICIES, runtimePolicyFor, type InstallerOs } from "../server/agentInstaller";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -48,9 +58,10 @@ const runtimeFiles = [...RUNTIME_JS, ...RUNTIME_POLICIES].map((name) => {
 });
 
 const OPTS = { agentName: "artifact-probe", apiKey: "exs_testonlykey_notasecret", baseUrl: "https://siem.test" };
-const FORMATS: InstallerOs[] = ["linux", "macos", "windows", "docker", "debian"];
+// The five variants built from source. "windows" (the MSI) is covered below.
+const FORMATS: InstallerOs[] = ["linux", "macos", "windows-ps1", "docker", "debian"];
 
-// ── Every format generates ──────────────────────────────────────────────────
+// ── Every source-built format generates ─────────────────────────────────────
 const artifacts = new Map<InstallerOs, { filename: string; body: Buffer }>();
 for (const os of FORMATS) {
   let built: { filename: string; body: Buffer } | null = null;
@@ -65,7 +76,45 @@ for (const os of FORMATS) {
     ok(built.body.length > 0, `${os}: generated ${built.filename} (${built.body.length} bytes)`);
   }
 }
-ok(artifacts.size === FORMATS.length, `all ${FORMATS.length} installer formats generate — a format that throws at generation is a format nobody can download`);
+ok(artifacts.size === FORMATS.length, `all ${FORMATS.length} source-built installer formats generate — a format that throws at generation is a format nobody can download`);
+
+// ── The MSI without a cached package: a TYPED refusal, never a substitute ───
+// This runs with no agent-dist cache (CI has none; a developer who has run
+// tools/fetch-agent-msi.sh is redirected at an empty directory for the probe).
+// The route relies on the error's CLASS to decide it may fall back to the .ps1
+// under the .ps1's own filename — a plain Error would be re-thrown as a 500,
+// and a returned body would be a script saved as ExSIEMAgent.msi.
+{
+  const empty = mkdtempSync(join(tmpdir(), "exsiem-no-msi-"));
+  const prior = process.env.EXSIEM_AGENT_DIST_DIR;
+  process.env.EXSIEM_AGENT_DIST_DIR = empty;
+  try {
+    let threw: unknown = null; let built: { filename: string; body: Buffer } | null = null;
+    try { built = generateInstaller("windows", OPTS, runtimeFiles as any); } catch (e) { threw = e; }
+    ok(built === null, `windows (MSI) with no cached package returns nothing — got ${built ? `${built.filename} (${built.body.length} bytes)` : "no body"}`);
+    ok(threw instanceof MsiUnavailableError,
+      `windows (MSI) with no cached package throws MsiUnavailableError (the class the route falls back on) — got ${threw instanceof Error ? threw.constructor.name : String(threw)}`);
+    const msg = threw instanceof Error ? threw.message : "";
+    ok(/fetch-agent-msi\.sh/.test(msg) && /EXSIEM_AGENT_DIST_DIR/.test(msg),
+      `the refusal names the remedy (tools/fetch-agent-msi.sh / EXSIEM_AGENT_DIST_DIR) — got: ${msg}`);
+    ok(installerFilename("windows") === "ExSIEMAgent.msi" && installerFilename("windows-ps1").endsWith(".ps1"),
+      "the MSI and the PowerShell script have distinct filenames, so a fallback can never arrive under the .msi name");
+  } finally {
+    if (prior === undefined) delete process.env.EXSIEM_AGENT_DIST_DIR; else process.env.EXSIEM_AGENT_DIST_DIR = prior;
+    rmSync(empty, { recursive: true, force: true });
+  }
+}
+
+// ── The policy chooser is keyed on the HOST, not the packaging format ───────
+// Both Windows variants land on a Windows host. When "windows-ps1" was split
+// out of "windows", a chooser comparing the format name handed the script the
+// Linux baseline again — the same defect the per-OS policies were added to fix.
+ok(runtimePolicyFor("windows") === RUNTIME_POLICY_WINDOWS,
+  "runtimePolicyFor(windows) is the Windows baseline");
+ok(runtimePolicyFor("windows-ps1") === RUNTIME_POLICY_WINDOWS,
+  "runtimePolicyFor(windows-ps1) is the Windows baseline — the PowerShell script installs on the same host as the MSI");
+ok(runtimePolicyFor("linux") === RUNTIME_POLICY && runtimePolicyFor("macos") === RUNTIME_POLICY && runtimePolicyFor("docker") === RUNTIME_POLICY && runtimePolicyFor("debian") === RUNTIME_POLICY,
+  "every POSIX target gets the Linux baseline");
 
 // ── Script installers: the download list must name every manifest file ──────
 // These fetch the runtime from the server rather than embedding it, so the
@@ -82,7 +131,7 @@ ok(artifacts.size === FORMATS.length, `all ${FORMATS.length} installer formats g
 // checks below are the ones that bite on a short manifest, because the deb
 // carries real file contents rather than a list it generated from the same
 // source as the expectation.
-for (const os of ["linux", "macos", "windows"] as const) {
+for (const os of ["linux", "macos", "windows-ps1"] as const) {
   const art = artifacts.get(os);
   if (!art) continue;
   const text = art.body.toString("utf8");
@@ -109,7 +158,7 @@ for (const os of ["linux", "macos", "windows"] as const) {
 // the check that was meant to prove SCA works on every platform was the thing
 // pinning it broken on one. It asks for the policy written for the target now,
 // and additionally that no installer carries the other OS's.
-for (const os of ["linux", "macos", "windows", "docker"] as const) {
+for (const os of ["linux", "macos", "windows-ps1", "docker"] as const) {
   const art = artifacts.get(os);
   if (!art) continue;
   const text = art.body.toString("utf8");

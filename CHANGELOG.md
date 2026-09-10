@@ -3,57 +3,49 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1270.0] - 2026-09-10
+## [2.1269.0] - 2026-09-09
 
-### The field an EDR names its file in, and a Mac dialog that asks for a password
+### Fixed — parsers: a column trusted by index, and indicators suppressed
 
-**`FileName=` is not an upload.** `Malicious File Extension Uploaded` had already
-learned that the extension has to sit on a filename rather than in a URL — the
-comment recording that fix is still there. The half it had not learned is that
-the EVENT still has to be a transfer. CrowdStrike, SentinelOne and Defender all
-write `FileName=<something>.exe` on ordinary detections, so
-`DetectionSummaryEvent … Technique="Credential Dumping" FileName=lsass.exe`
-raised "Suspicious File Upload" at high severity. A transfer-context condition is
-now required alongside; the PUT and multipart branches satisfy it trivially,
-while the bare `filename=` branch — the one that over-reached — has to earn it.
+Four findings, all from one question: when a parser holds the right value, does
+it survive into the column that is read?
 
-**Microsoft 365 mailbox auditing had no home.**
-`Set-OrganizationConfig -AuditDisabled $true` switches auditing off for an entire
-tenant and `Set-MailboxAuditBypassAssociation` exempts a single mailbox from it.
-Both replayed as a MISS: `Windows Audit Policy Disabled` and `Database Audit Log
-Disabled` are each about something else. It is the same technique (T1562.008) as
-deleting a CloudTrail, so it joins `Cloud Logging Disabled or Deleted`, which
-already covers three other clouds. Two redundant spellings were folded to pay for
-the room.
+- **PAN-OS column 31 was trusted by index.** The parser's own note says these late
+  columns are validated "rather than trusted by index alone… the field is omitted
+  instead of being labelled as something it is not" — `severity` is checked
+  against PAN-OS's five words, `threatid` against being a bare number, and `misc`
+  not at all. Column 31 is `misc` on THREAT/WILDFIRE and a byte count on TRAFFIC,
+  so a TRAFFIC record put `8452` into `fields.requestUrl` and `uri=8452` into the
+  message. Nine corpus records carried a non-URL there.
+- **A WILDFIRE file name is not a requested URL.** The same column holds the
+  submitted file on a WildFire verdict; `invoice.exe` now goes to `fileName`.
+- **SharePoint published the site, not the document.** On `AnonymousLinkCreated`
+  the only URL indicator came from the sweep over `message`, which carries `site=`
+  and the bare file name — so the column got `…/sites/finance` instead of
+  `…/sites/finance/Shared Documents/Q3-Forecast.xlsx`. The sweep could not have
+  found the document anyway: SharePoint and OneDrive paths contain spaces and the
+  URL matcher stops at whitespace. The parser already held `ObjectId` and now
+  publishes it, with spaces encoded.
+- **A parser publishing one indicator suppressed the whole sweep.** The post-parse
+  step read `if (result.iocs == null)`. Six vulnerability scanners (trivy, grype,
+  anchore, mend, jfrog-xray, container-scan) publish the package hash and thereby
+  dropped the CVE; proofpoint-tap-json published the threat URL and dropped both
+  the sender and the recipient. They are merged now — with one guard: a message
+  can be truncated mid-URL, and sweeping the cut text yields `url:http://203.0`,
+  so anything the sweep finds that is a strict prefix of an indicator already
+  present is a fragment, not a second observable.
 
-**A new rule for the macOS stealer prompt.** AppleScript can draw a dialog that
-looks exactly like a system prompt, and `with hidden answer` turns it into a
-password field — the user types their login password into a box the attacker
-drew, and the keychain opens. Nothing in the library read it. Both halves are
-required, because `display dialog` on its own is how a great deal of legitimate
-Mac automation talks to a user; management tooling and AppleScript's own
-`with administrator privileges` elevation prompt are excluded by name.
+Each fix was reverted individually and shown to fail. A full IOC dump over all
+3198 corpus records shows exactly nine rows changed, every one an addition of the
+right kind; a full routing dump shows zero.
 
-**A fix that was made and then withdrawn, with the reason recorded.**
-`launchctl load` was added to the macOS persistence rule on the reasoning that a
-plist does nothing until launchd is told about it — true of the attacker, and
-equally true of every Mac in the estate, which loads dozens of agents at every
-login. The benign corpus already carried that exact template with the finding
-recorded on it from an earlier attempt at the same change. Reverted, and gate 875
-now pins the outcome so the argument does not win on a third telling. Creating
-the plist is the act this rule reads; loading one out of /tmp belongs to the
-launchctl execution rule.
-
-Three benign-corpus entries were withdrawn for the same reason as in the previous
-two releases: an EDR detection and a quarantine record are not benign lines, they
-are lines the endpoint rules are right to fire on. Only the upload attribution was
-wrong, and that question belongs in the gate.
-
-Verification ledger: PROVEN 708 → **709**, UNTESTED **616** held. Detection
-efficacy **1,241/1,241**. False-positive rate **0.00%**. Alert multiplicity
-**1.40** across **1,132** detected scenarios. Gate 875 pins all three fixes and
-the reverted one, including the 500-character cap on each pattern it reads; every
-one was shown to fail by reintroducing the defect.
+Investigated and left alone, with the evidence: `fields.requestUrl` is filled from
+any `url`/`uri` key, so seven scanner parsers file a *reference* there (mend.io's
+advisory page, a CWE definition, a CIS benchmark). The malicious URLs in the same
+position sit under the same key name, so key alone cannot separate them — and a
+rule requiring the record to be HTTP-request shaped was measured and discarded
+because it would have stripped `requestUrl` from Suricata, Zeek, Imperva and
+Corelight records carrying real request paths.
 
 ## [2.1268.0] - 2026-09-09
 
