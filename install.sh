@@ -2308,6 +2308,25 @@ setup_application() {
         print_status "dist already built from this source ($_src_stamp) — skipping build"
     fi
 
+    # Windows agent EXECUTABLE. This server builds it, so unlike the MSI below
+    # there is no release, no msitools and no Windows machine in the way. Doing
+    # it now rather than on the first download does two things: it moves the
+    # ~15s node.exe fetch off the operator's first click, and it produces the
+    # credential-free build an .exe agent downloads to UPGRADE ITSELF — without
+    # which "Update agent" on a Windows endpoint has nothing to offer.
+    # Best-effort: a host with no internet yet is still a working ExSIEM, and
+    # the Agents page reports the state.
+    if [[ "$NETWORK_OFFLINE" != "true" ]]; then
+        print_status "Building the Windows agent executable (fetches and verifies the official node.exe once)..."
+        if sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /'; then
+            print_success "Windows agent executable ready (Agents page serves ExSIEMAgent.exe; .exe agents can self-upgrade)"
+        else
+            print_warning "Windows agent executable not built — the Agents page will build it on the first download. To do it now: cd $INSTALL_DIR && npm run agent:exe"
+        fi
+    else
+        print_warning "Offline: Windows agent executable not built. Seed the Node cache from a connected host (bash tools/fetch-node-dist.sh) and run: npm run agent:exe"
+    fi
+
     # Windows agent MSI. Built by CI and attached to the GitHub Release — the
     # server cannot build it — so cache it now while this host has internet.
     # Best-effort: a missing asset (no release has published this agent version
@@ -3848,6 +3867,23 @@ unset _nm _nm_bak
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
 sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
+
+# Rebuild the Windows agent executable for the version this update installs.
+# AGENT_VERSION is part of the cache key, so an update that moves it leaves the
+# previous .exe cached and unusable; building here means the first post-upgrade
+# download is fast AND — the part that matters — the credential-free build that
+# .exe agents pull to upgrade THEMSELVES exists for the new version. Without it
+# every Windows endpoint asks for an upgrade and is correctly told there are no
+# files, which reads as "remote update does not work".
+# Best-effort: never fails an update.
+if [[ -f "$INSTALL_DIR/tools/prepare-agent-exe.mjs" ]]; then
+    log "Building the Windows agent executable for this version..."
+    if sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash -c "cd '$INSTALL_DIR' && npm run --silent agent:exe" 2>&1 | sed 's/^/    /'; then
+        log "Windows agent executable ready"
+    else
+        warn "Windows agent executable not built — the Agents page builds it on the first download, but .exe agents cannot self-upgrade until it exists. To do it now: cd $INSTALL_DIR && npm run agent:exe"
+    fi
+fi
 
 # msitools is what lets the server bake each agent's URL and key into its own
 # copy of the MSI. install.sh puts it in the base tools, but an install created

@@ -7049,6 +7049,33 @@ the tenant's Fleet Health SLA as the boundary (so it never contradicts the Fleet
 Health page), plus search, Online/Offline filters, worst-first sort, per-agent
 CPU/RAM/disk usage, and bulk revoke.
 
+### Updating agents from the console
+
+The fleet card counts how many agents are behind this server's runtime and puts
+an **Update** link on that count. Press it and every outdated agent upgrades
+itself on its next poll — or select agents and use **Update selected**, or update
+a single endpoint from its **Active Response → Update Agent**. Agents that are
+offline right now pick the update up when they come back, within 24 hours.
+
+Each agent does the upgrade itself, the same way it would unattended: fetch the
+**signed manifest**, verify **every file's sha256**, swap **all-or-nothing** with
+a rollback copy, restart. A Windows agent installed as `ExSIEMAgent.exe` replaces
+its **executable** — the `.js` runtime is compiled inside it, so replacing those
+files would change nothing while looking, at every step, like a successful
+upgrade. An agent already on the current version reports "up to date" and does
+nothing.
+
+The command carries **no version and no URL**: an agent upgrades only to what
+this server signs, so a console cannot aim an endpoint's root-privileged
+self-replacement anywhere else. It is audited like any privileged action — a
+reason is required, and the outcome comes back per agent.
+
+**This is a separate switch from auto-upgrade.** `enableAutoUpgrade` ("replace
+yourself on a timer, unattended") stays **off** by default; `enableRemoteUpgrade`
+("accept an admin's Update") is **on**, and does not require arming Active
+Response first. Turn it off per agent, or fleet-wide via a group template, for a
+host whose software must change only through your own change process.
+
 ### Deploying to a fleet — one token, one artifact
 
 The three steps above bake **this agent's own key** into **this agent's own

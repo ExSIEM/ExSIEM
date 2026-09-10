@@ -266,6 +266,14 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ALL, module: "exsiem-selfupdate.js", configKey: "enableAutoUpgrade", defaultOn: false,
   },
   {
+    id: "remoteupgrade", label: "Update from the console", group: "Operations",
+    what: "Accepts an operator-issued \"Update agent\" and upgrades itself to the version this server signs.",
+    sends: "The outcome of the upgrade, and its version afterwards.",
+    // Same module as the automatic path: an operator pressing Update runs the
+    // same signed, sha256-verified, all-or-nothing swap. Only the trigger differs.
+    os: ALL, module: "exsiem-selfupdate.js", configKey: "enableRemoteUpgrade", defaultOn: true,
+  },
+  {
     id: "otlp", label: "OpenTelemetry export", group: "Operations",
     what: "Speaks OTLP directly, so the agent can feed an OTel pipeline as well as ExSIEM.",
     sends: "The same events, in OTLP form, to any collector you point it at.",

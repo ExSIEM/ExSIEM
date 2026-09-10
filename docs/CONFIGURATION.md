@@ -825,6 +825,41 @@ Give a token a `defaultGroupId` so enrolled agents inherit that group's config
 template. Without it they enroll with every capability off, which is valid but
 means a fleet arrives silent.
 
+## Updating agents from the console
+
+An admin can press **Update agent** on the Agents page — one endpoint, a
+selection, or every agent counted as outdated — and the agent upgrades itself on
+its next command poll. The command travels the same audited channel as active
+response (HMAC-signed, TTL'd, a mandatory reason, the outcome reported back) and
+carries **no parameters**: no target version and no URL, so a console cannot aim
+an agent's root-privileged self-replacement at anything this server did not sign.
+
+Two agent settings govern it, and they answer different questions:
+
+| Agent setting | Default | What it allows |
+|---|---|---|
+| `enableRemoteUpgrade` (env `ENABLE_REMOTE_UPGRADE`) | `true` | An admin pressing **Update agent**. Does **not** require `enableActiveResponse` — no fleet should have to arm its containment capability to be patched. |
+| `enableAutoUpgrade` (env `ENABLE_AUTO_UPGRADE`) | `false` | The agent upgrading itself on a timer, unattended. |
+
+A forced update skips the **timer**, never a **check**: the signed manifest, the
+per-file sha256, the all-or-nothing swap and the rollback copy all still apply.
+An agent with `enableRemoteUpgrade=false` reports the refusal rather than going
+quiet, so an operator sees why it did not happen.
+
+**Agents installed as `ExSIEMAgent.exe` upgrade their executable.** A single
+executable carries the whole agent compiled inside it, so the `.js` runtime beside
+it is never loaded — replacing those files would change nothing while looking
+like a successful upgrade at every step. Such an agent requests
+`GET /api/agents/version?kind=sea` and gets a signed manifest whose one file is
+the executable, built by this server (below). Until that build exists the manifest
+lists **no files** and the agent says so; `install.sh` and `exsiem-update` build
+it, and `npm run agent:exe` builds it by hand.
+
+For end-to-end authenticity — not just integrity — set
+`AGENT_MANIFEST_SIGNING_KEY` on the server and give agents that value as
+`UPDATE_VERIFY_TOKEN`. Without it the agent refuses unsigned delivery unless the
+operator has locally set `allowUnsignedUpgrade`.
+
 ## Windows Agent Executable
 
 The Windows option the Agents page leads with is `ExSIEMAgent.exe`: one

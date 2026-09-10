@@ -72,6 +72,35 @@ execution history for a walkthrough, an admin can click **Load Demo Data** in th
 (or `POST /api/demo/seed` with an admin session). It is never seeded automatically, so
 a production tenant shows only real ingested data.
 
+### Updating a fleet after it is deployed
+
+Nothing to redeploy. The Agents page counts the agents behind this server's
+runtime and updates them on command: **Update** on the outdated count, **Update
+selected**, or a single endpoint from its Active Response dialog. Agents offline
+at the time pick it up when they return, within 24 hours.
+
+Each agent verifies the upgrade itself — signed manifest, sha256 per file,
+all-or-nothing swap, rollback copy, restart. A Windows agent installed as
+`ExSIEMAgent.exe` replaces its **executable**, which the server builds and
+caches; `install.sh` and `exsiem-update` build it for you, and without it those
+agents are correctly told there is nothing to upgrade to:
+
+```bash
+cd /opt/exsiem && npm run agent:exe    # only if the install/update could not
+```
+
+Two switches, and they are not the same question:
+
+| Setting | Default | What it allows |
+|---|---|---|
+| `enableRemoteUpgrade` | **on** | An admin pressing **Update agent** in the console. |
+| `enableAutoUpgrade` | off | The agent upgrading itself on a timer, unattended. |
+
+Neither weakens verification: an operator-issued update skips the timer, never a
+check, and both refuse a manifest they cannot verify. For end-to-end
+authenticity set `AGENT_MANIFEST_SIGNING_KEY` on the server and give agents that
+value as `UPDATE_VERIFY_TOKEN` — see [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
 ### Rolling agents out to a fleet
 
 **Step 0 — nothing, for the Windows `.exe`.** `ExSIEMAgent.exe` is built by your

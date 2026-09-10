@@ -289,6 +289,77 @@ export function buildSeaExecutable(o: { base: string; builderNode: string; baked
 }
 
 /**
+ * The CREDENTIAL-FREE build, and the reason it exists.
+ *
+ * A running agent that upgrades itself must not have to be handed a credential
+ * to do it — it already has one, in the agent-config.json beside it, and the
+ * .exe reads its config from that file at run time. So the upgrade artifact
+ * carries nothing secret: it is the same executable with an empty bake, which
+ * makes it cacheable, identical for every agent in the fleet, and the one file
+ * worth Authenticode-signing. It doubles as the generic download at
+ * /downloads/agent/ExSIEMAgent.exe, where EXSIEM_URL + EXSIEM_API_KEY (or
+ * EXSIEM_ENROLL_TOKEN) in the environment take the place of the bake — the same
+ * role the generic MSI plays with properties on the msiexec line.
+ *
+ * Named by BOTH versions it depends on. AGENT_VERSION is what the manifest
+ * advertises and what an agent compares against; NODE_DIST_VERSION is the base
+ * binary. A cache keyed on only one of them would serve a stale executable
+ * after the other moved.
+ */
+export function genericExeFilename(): string {
+  return `ExSIEMAgent-${AGENT_VERSION}-node${NODE_DIST_VERSION}.exe`;
+}
+
+export function genericExePath(): string {
+  return join(exeCacheDir(), genericExeFilename());
+}
+
+/**
+ * The built generic executable, or null when it is not built yet.
+ *
+ * Non-blocking on purpose. The version manifest is polled by every agent on a
+ * timer; building takes ~12 seconds, and a manifest request must never be the
+ * thing that waits for it. A manifest that omits the executable is honest — the
+ * agent tries again on its next poll — whereas one that advertised a sha256 for
+ * a file the server cannot yet serve would send every agent in the fleet into a
+ * failed download.
+ */
+export function genericExeIfReady(): string | null {
+  const p = genericExePath();
+  return existsSync(p) ? p : null;
+}
+
+let genericBuild: Promise<string> | null = null;
+
+/**
+ * Build the credential-free executable, once. Concurrent callers share the
+ * single in-flight build rather than each spending 12 seconds and 80 MB of
+ * temporary files on an identical artifact.
+ */
+export async function ensureGenericWindowsExe(): Promise<string> {
+  const ready = genericExeIfReady();
+  if (ready) return ready;
+  if (genericBuild) return genericBuild;
+  genericBuild = (async () => {
+    const tooling = exeToolingAvailable();
+    if (!tooling.ok) throw new Error(tooling.reason);
+    const [base, builderNode] = await Promise.all([ensureWindowsNodeBase(), ensureBlobBuilderNode()]);
+    const buf = buildSeaExecutable({
+      base, builderNode,
+      baked: { agentVersion: AGENT_VERSION },   // no URL, no credential
+      outName: EXE_DOWNLOAD_FILENAME,
+    });
+    const dest = genericExePath();
+    mkdirSync(dirname(dest), { recursive: true });
+    const tmp = `${dest}.${process.pid}.part`;
+    writeFileSync(tmp, buf);
+    renameSync(tmp, dest);
+    return dest;
+  })();
+  try { return await genericBuild; } finally { genericBuild = null; }
+}
+
+/**
  * Build ExSIEMAgent.exe with `opts` baked in.
  *
  * The credential is a compile-time constant in the bundle, so the user

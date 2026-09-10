@@ -277,6 +277,13 @@ missing the page says so and hands you the script under its own name rather than
 a script disguised as an MSI. **Windows (PowerShell)** is that script on purpose,
 when you want to read what runs.
 
+**To update agents later**, you do not repeat any of this. The Agents page counts
+how many are behind and offers to update them: each one fetches the signed
+manifest, verifies every file, and swaps with a rollback copy. A Windows agent
+installed as `ExSIEMAgent.exe` replaces its executable. On by default; turn it
+off per agent in Configure if a host's software must change only through your own
+change process.
+
 **On Linux, one line installs an agent** once you have an enrollment token
 (below), with no prior download:
 

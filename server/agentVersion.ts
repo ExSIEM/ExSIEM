@@ -86,3 +86,39 @@ export function buildAgentVersionManifest(agentDir: string): AgentVersionManifes
   const signature = agentManifestHmac(canonicalManifest(AGENT_VERSION, files));
   return { version: AGENT_VERSION, files, signature };
 }
+
+/**
+ * The manifest for an agent installed as a SINGLE EXECUTABLE (the Windows
+ * .exe). Its only file is the executable.
+ *
+ * This variant is not an optimisation — it is the difference between an upgrade
+ * that lands and one that silently does nothing. A SEA carries the whole agent
+ * COMPILED INSIDE the .exe; the RUNTIME_JS files beside it are never loaded.
+ * Hand a SEA the ordinary manifest and it would download thirty-four .js files,
+ * verify every hash, swap them all in, restart — and run exactly the code it
+ * ran before, while reporting the new version. The manifest an agent is given
+ * must describe the thing that actually executes on it.
+ *
+ * `exePath` is the built credential-free executable
+ * (server/agentExe.ts ensureGenericWindowsExe). Null when this server has not
+ * built it yet: the manifest then carries NO files, which the agent reads as
+ * "nothing to upgrade to" and retries later — never a hash for bytes the server
+ * cannot serve.
+ */
+export function buildAgentSeaManifest(exePath: string | null): AgentVersionManifest {
+  const files: ManifestFile[] = [];
+  if (exePath && existsSync(exePath)) {
+    const { sha256, size } = fileHash(exePath);
+    files.push({ name: SEA_MANIFEST_FILENAME, sha256, size });
+  }
+  const signature = agentManifestHmac(canonicalManifest(AGENT_VERSION, files));
+  return { version: AGENT_VERSION, files, signature };
+}
+
+/**
+ * The name the SEA manifest uses, and therefore the path the agent downloads
+ * from (/downloads/agent/<name>) and the filename it swaps into its install
+ * directory. It must be the name the scheduled task launches, or the upgrade
+ * writes a file nothing runs.
+ */
+export const SEA_MANIFEST_FILENAME = "ExSIEMAgent.exe";

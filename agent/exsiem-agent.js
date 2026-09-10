@@ -35,7 +35,7 @@ const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
-const { createSelfUpdate } = require("./exsiem-selfupdate");
+const { createSelfUpdate, isSupervised } = require("./exsiem-selfupdate");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -449,6 +449,15 @@ function loadConfig() {
     // server's HMAC signing key) that enables end-to-end manifest signature
     // verification; the default path is sha256-per-file + TLS.
     enableAutoUpgrade: getBool("ENABLE_AUTO_UPGRADE", "enableAutoUpgrade", false),
+    // Whether this agent accepts an operator-issued "Update agent" from the
+    // console. ON by default, unlike enableAutoUpgrade: the two answer different
+    // questions. enableAutoUpgrade is "may this agent replace itself on a timer,
+    // unattended" — a real risk on a locked-down host, so opt-in. This is "may a
+    // named admin, over the authenticated channel that can already isolate this
+    // host, ask it to upgrade" — which is strictly less powerful than the
+    // containment commands the same channel carries, and is the difference
+    // between a fleet that can be patched from the console and one that cannot.
+    enableRemoteUpgrade: getBool("ENABLE_REMOTE_UPGRADE", "enableRemoteUpgrade", true),
     upgradeCheckSecs: Math.max(300, parseInt(get("UPGRADE_CHECK_SECS", "upgradeCheckSecs", "3600"), 10) || 3600),
     updateVerifyToken: get("UPDATE_VERIFY_TOKEN", "updateVerifyToken", null),
     // Explicit, informed waiver of the upgrade-manifest signature requirement.
@@ -617,7 +626,7 @@ const REMOTE_CONFIG_KEYS = [
   // by default, a pushed enable can only install what the operator's own key
   // signed — the fleet-wide toggle keeps working for an operator who has
   // provisioned the token, and is inert for a server that has not.
-  "enableAutoUpgrade", "upgradeCheckSecs",
+  "enableAutoUpgrade", "upgradeCheckSecs", "enableRemoteUpgrade",
   // enableSelfProtection is local-only like updateVerifyToken: the anti-tamper
   // loop must not be switchable off over the channel it distrusts. The
   // interval stays pushable.
@@ -2956,6 +2965,26 @@ async function scanContainers() {
 // HMAC signature), then swaps them into the install dir (this __dirname) with a
 // .bak rollback and restarts. OFF BY DEFAULT (config.enableAutoUpgrade). See the
 // module header + agent/README.md for the honest trust model.
+/**
+ * True when this agent IS the single Windows executable rather than a directory
+ * of .js files run by a separate Node.
+ *
+ * It changes what an upgrade means. A SEA carries the whole agent COMPILED
+ * INSIDE the executable, so the .js files beside it are inert: replacing them
+ * changes nothing about what runs, while looking, at every step, like a
+ * successful upgrade. So the agent tells the server which kind it is and the
+ * server answers with a manifest describing the file that actually executes.
+ *
+ * node:sea landed in Node 20.12; the agent supports Node 18, where the require
+ * throws. A plain install answers false either way, which is the correct answer.
+ */
+const IS_SEA = (() => {
+  try { return !!require("node:sea").isSea(); } catch { return false; }
+})();
+
+// __dirname is the directory holding the executable when this runs as a SEA
+// (verified: a SEA's __dirname is dirname(process.execPath)), and the directory
+// holding exsiem-agent.js otherwise. Both are the install directory.
 const INSTALL_DIR = __dirname;
 const UPGRADE_STAGING_DIR = path.join(process.cwd(), "agent-upgrade-staging");
 const UPGRADE_BACKUP_DIR = path.join(process.cwd(), "agent-upgrade-backup");
@@ -3008,8 +3037,16 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
       });
       res.on("end", () => {
         try {
-          out.end();
-          resolve();
+          // Resolve when the bytes are ON DISK, not when the last chunk was
+          // handed to the stream. out.end() only BEGINS the flush, and every
+          // caller here sha256s this path the moment the promise settles — the
+          // Node runtime bootstrap, the kernel-telemetry sidecars, and the
+          // self-upgrade. On a small file over a fast link the read won the
+          // race and hashed an empty file, so a download that was perfectly
+          // fine was reported as a checksum mismatch and refused. Caught by
+          // booting a real agent and commanding an upgrade
+          // (tests/agent-remote-upgrade.test.ts).
+          out.end(() => resolve());
         } catch (e) { reject(e); }
       });
     });
@@ -3025,7 +3062,17 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
 // service). When supervised, exit(0) and let it restart; bare runs just exit and
 // log "restart me".
 function restartAgent() {
-  const supervised = !!process.env.INVOCATION_ID || process.env.EXSIEM_SERVICE_MANAGED === "1";
+  // On Windows the ONLY supported deployment is the scheduled task the
+  // installers register, and that task restarts a FAILED run (-RestartCount),
+  // never a clean one. Neither INVOCATION_ID (systemd) nor a task-set env var
+  // exists there, so every Windows agent took the "no service manager" branch,
+  // exited 0 after an upgrade, and stayed stopped until the next reboot — the
+  // exact failure the exit-75 comment below was written to prevent, on the one
+  // platform where it never fired. New installs also set EXSIEM_SERVICE_MANAGED
+  // explicitly (exsiem-agent-sea.js run()); this covers the ones already out
+  // there. An operator running the agent by hand on Windows can set
+  // EXSIEM_SERVICE_MANAGED=0 to get the old exit code.
+  const supervised = isSupervised(PLATFORM, process.env);
   if (supervised) {
     console.log("[upgrade] New version installed — exiting with EX_TEMPFAIL (75) so the service manager restarts the agent.");
   } else {
@@ -3056,7 +3103,12 @@ const selfUpdate = createSelfUpdate({
   // be waiving the very check that protects against it.
   allowUnsignedUpgrade: () => config.allowUnsignedUpgrade,
   fetchManifest: async () => {
-    const res = await sendWithRetry(`${config.url}/api/agents/version`, "GET", {});
+    // ?kind=sea tells the server this agent is a single executable, so the
+    // manifest it signs names ExSIEMAgent.exe rather than the .js runtime that
+    // is compiled inside it and never loaded. Asking for the wrong one is an
+    // upgrade that verifies, swaps, restarts and changes nothing.
+    const url = `${config.url}/api/agents/version${IS_SEA ? "?kind=sea" : ""}`;
+    const res = await sendWithRetry(url, "GET", {});
     return JSON.parse(res.body || "{}");
   },
   downloadFile: (name, destPath) => downloadToFile(`${config.url}/downloads/agent/${name}`, destPath),
@@ -3665,8 +3717,60 @@ function makeActionRunner() {
   });
 }
 
+/**
+ * Run an operator-issued "Update agent".
+ *
+ * The SAME verification the unattended path uses — signed manifest, per-file
+ * sha256, all-or-nothing swap, rollback marker. What `force` skips is only the
+ * enableAutoUpgrade timer switch, because an admin clicking Update in the
+ * console is not an unattended upgrade. Never throws: a failed upgrade reports
+ * `failed` with the reason and the agent keeps running the version it has.
+ */
+async function runRemoteUpgrade() {
+  if (upgradeInProgress) {
+    return { status: "failed", result: { message: "an upgrade is already in progress on this agent", stdout: "", stderr: "", exitCode: null, commands: [] } };
+  }
+  upgradeInProgress = true;
+  try {
+    const r = await selfUpdate.check({ force: true });
+    // Map the module's own vocabulary onto the action status the console shows.
+    // "up-to-date" is a COMPLETED action: the agent did what was asked and is on
+    // the version the server advertises. Everything the module reports as a
+    // refusal stays failed, with its reason intact rather than flattened.
+    const ok = r.status === "applied" || r.status === "up-to-date";
+    const detail = {
+      applied: () => `upgraded ${r.fromVersion} -> ${r.toVersion}; restarting`,
+      "up-to-date": () => `already on ${r.currentVersion} (server advertises ${r.serverVersion})`,
+      "no-files": () => `server advertises ${r.serverVersion} but lists no files for this install kind` +
+        (IS_SEA ? " — this server has not built ExSIEMAgent.exe yet" : ""),
+      "verify-failed": () => `refused: ${r.reason}${r.file ? ` (${r.file})` : ""}`,
+      disabled: () => "self-upgrade is disabled on this agent",
+      "invalid-manifest": () => "the server returned an unusable version manifest",
+      error: () => `error: ${r.error}`,
+    }[r.status];
+    return {
+      status: ok ? "completed" : "failed",
+      result: {
+        message: detail ? detail() : `upgrade returned ${r.status}`,
+        upgrade: r, installKind: IS_SEA ? "executable" : "script",
+        stdout: "", stderr: "", exitCode: null, commands: [],
+      },
+    };
+  } catch (e) {
+    return { status: "failed", result: { message: `upgrade threw: ${e.message}`, stdout: "", stderr: "", exitCode: null, commands: [] } };
+  } finally {
+    upgradeInProgress = false;
+  }
+}
+
 async function actionsTick() {
-  if (shuttingDown || !config.enableActiveResponse) return;
+  // TWO capabilities feed this one queue, and they are not the same permission.
+  // enableActiveResponse (default OFF) is "this agent may be commanded to block,
+  // kill, disable and isolate". enableRemoteUpgrade (default ON) is "this agent
+  // may be asked to update itself". Requiring the containment switch for an
+  // update would mean no fleet could be patched from the console without first
+  // arming its most dangerous capability.
+  if (shuttingDown || (!config.enableActiveResponse && !config.enableRemoteUpgrade)) return;
   try {
     const res = await sendWithRetry(`${config.url}/api/agents/actions/pending`, "GET", {});
     const parsed = JSON.parse(res.body || "{}");
@@ -3675,11 +3779,27 @@ async function actionsTick() {
 
     const runner = makeActionRunner();
     for (const action of actions) {
+      const isUpgrade = action && action.actionType === "upgrade_agent";
       let outcome;
+      // A command this agent is not permitted to run is REPORTED, not dropped.
+      // Silence here looks identical to an offline agent in the console, and an
+      // operator waiting on a containment that was never permitted is worse off
+      // than one told why it did not happen.
+      const permitted = isUpgrade ? config.enableRemoteUpgrade : config.enableActiveResponse;
+      if (!permitted) {
+        outcome = { status: "failed", result: {
+          message: isUpgrade
+            ? "remote upgrade is disabled on this agent (enableRemoteUpgrade=false)"
+            : "active response is disabled on this agent (enableActiveResponse=false)",
+          stdout: "", stderr: "", exitCode: null, commands: [] } };
+      } else if (isUpgrade) {
+        outcome = await runRemoteUpgrade();
+      } else {
       try {
         outcome = runner.execute(action);
       } catch (e) {
         outcome = { status: "failed", result: { message: `execute threw: ${e.message}`, stdout: "", stderr: "", exitCode: null, commands: [] } };
+      }
       }
 
       // A containment that DID NOT take is the most dangerous outcome this
@@ -3792,6 +3912,8 @@ async function register() {
     if (PLATFORM === "linux" && config.enableFim && config.enableWhodata) capabilities.push("fim-whodata");
     if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
     if (config.enableActiveResponse) capabilities.push("active-response");
+    if (config.enableRemoteUpgrade) capabilities.push("remote-upgrade");
+    if (IS_SEA) capabilities.push("single-executable");
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
     if (config.enableLogPipeline) capabilities.push("log-pipeline");
@@ -4019,9 +4141,11 @@ async function pullRemoteConfig() {
     }
     // Active response: (dis)arm the poll loop live. Enabling re-resolves the
     // SIEM IP/gateway context the guardrails depend on.
-    if (changedKeys.some((k) => ["enableActiveResponse", "actionPollSecs"].includes(k))) {
-      if (config.enableActiveResponse) {
-        await resolveActiveResponseContext();
+    if (changedKeys.some((k) => ["enableActiveResponse", "enableRemoteUpgrade", "actionPollSecs"].includes(k))) {
+      if (config.enableActiveResponse || config.enableRemoteUpgrade) {
+        // The guardrail context is only needed by the containment actions, but
+        // resolving it is cheap and the poll may serve both.
+        if (config.enableActiveResponse) await resolveActiveResponseContext();
         setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
       } else if (managedIntervals.has("actions")) {
         clearInterval(managedIntervals.get("actions"));
@@ -4519,6 +4643,7 @@ async function main() {
   console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
+  console.log(`  RemoteUpg: ${config.enableRemoteUpgrade ? `ENABLED (an admin can update this ${IS_SEA ? "executable" : "agent"} from the console)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
   console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection / ${preDetect.summary().containerRuleCount} container)` : "disabled"}`);
   console.log(`  LogPipe  : ${config.enableLogPipeline ? `enabled (edge drop/sample/redact/enrich, ${logPipeline.ruleCount()} rules; agent-own events bypass)` : "disabled (passthrough)"}`);
@@ -4681,10 +4806,12 @@ async function main() {
     setManagedInterval("cloudmeta", () => { refreshCloudMeta(false); }, cloudMetaRefreshMs());
   }
 
-  // Active response poll loop — only armed when explicitly enabled. Resolves
-  // the SIEM IP + gateway the guardrails need before the first poll.
-  if (config.enableActiveResponse) {
-    await resolveActiveResponseContext();
+  // Command poll loop. Armed for active response (containment) OR remote
+  // upgrade — one queue, two capabilities, each checked per action. Resolves
+  // the SIEM IP + gateway the containment guardrails need before the first poll;
+  // an upgrade-only agent does not need that context and does not pay for it.
+  if (config.enableActiveResponse || config.enableRemoteUpgrade) {
+    if (config.enableActiveResponse) await resolveActiveResponseContext();
     setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
   }
 
