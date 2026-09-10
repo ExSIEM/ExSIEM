@@ -27,12 +27,23 @@
   an agent that cannot start is far worse to diagnose across a fleet than one
   that refuses at install time with a message in the deployment report.
 
-  NOT YET BUILT OR SIGNED IN THIS REPOSITORY. The build job in
-  .github/workflows/agent-msi.yml compiles this on a Windows runner; nothing
-  here has been compiled on a developer machine. Production deployment should
-  additionally Authenticode-sign the output — an unsigned MSI installing a
-  SYSTEM-level service will be flagged by SmartScreen and by most application
-  allowlisting.
+  BUILT BY CI, NOT SIGNED. .github/workflows/agent-msi.yml compiles this on a
+  Windows runner and is the only thing that does — WiX is Windows-only, so a
+  change here that has not run through that job has not been checked. It took
+  four rounds to compile the first time (BinaryKey→BinaryRef, undefined
+  ComponentGroups, and a drive-root install path WiX refuses to auto-GUID), all
+  of which the job caught and none of which was visible from reading the file.
+
+  What CI proves: the package compiles and embeds its payload (a size floor
+  rejects an MSI that harvested nothing). What it does NOT prove: that
+  `msiexec /qn` writes the config, registers the task and enrols. That needs a
+  real Windows host.
+
+  NOT Authenticode-signed. An unsigned MSI installing a SYSTEM-level scheduled
+  task is flagged by SmartScreen and blocked by most application allowlisting, so
+  a production rollout must sign it with the deploying organisation's own
+  certificate. Signing is deliberately absent rather than done with a throwaway
+  certificate, which would look like a solved problem while providing no trust.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
