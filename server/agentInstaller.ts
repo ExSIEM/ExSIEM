@@ -17,6 +17,7 @@
  */
 
 import { gzipSync } from "zlib";
+import { bakeMsiProperties, windowsMsiCapability, MSI_CONTENT_TYPE } from "./agentMsi";
 
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
@@ -41,7 +42,11 @@ export const AGENT_VERSION = "1.29.6";
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"];
-export type InstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";
+// "windows" is the MSI — what the Agents page hands a Windows user by default.
+// "windows-ps1" is the PowerShell script it used to hand out, kept as the
+// advanced/fallback path and as what the route serves when the MSI cannot be
+// produced (not cached on the server, or msitools absent).
+export type InstallerOs = "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
 
 // Exported so tests assert against the real constant. A test carrying its own
 // copy of this string would keep passing if the policy were renamed here and
@@ -106,7 +111,37 @@ export interface InstallerOpts {
    * laptop, a cloud-init block, an Ansible play, or a golden image.
    */
   bootstrap?: boolean;
+  /**
+   * Absolute path of the cached generic MSI, for os === "windows". The route
+   * resolves it (server/agentMsi.ts findGenericMsi) and passes it in; the
+   * generator never goes looking for files itself. Absent → generateInstaller
+   * throws MsiUnavailableError and the ROUTE decides the fallback.
+   */
+  msiSourcePath?: string;
   baseUrl: string; // no trailing slash
+}
+
+/** Thrown by generateInstaller("windows") when no MSI can be produced. Carries
+ *  the operator-facing reason so the route can put it in a response header and
+ *  the Agents page can say why a .ps1 arrived under an MSI label. */
+export class MsiUnavailableError extends Error {
+  constructor(public readonly reason: string) { super(reason); this.name = "MsiUnavailableError"; }
+}
+
+/**
+ * The filename each installer is offered as. ONE source of truth: the UI's
+ * option table, the generated artifact and the docs all read this, so they
+ * cannot drift the way a per-OS literal in three places would.
+ */
+export function installerFilename(os: InstallerOs): string {
+  switch (os) {
+    case "windows":     return "ExSIEMAgent.msi";
+    case "windows-ps1": return "exsiem-agent-install-windows.ps1";
+    case "linux":       return "exsiem-agent-install-linux.sh";
+    case "debian":      return "exsiem-agent.deb";
+    case "macos":       return "exsiem-agent-install-macos.command";
+    case "docker":      return "docker-compose.yml";
+  }
 }
 
 /**
@@ -710,7 +745,7 @@ Register-ScheduledTask -TaskName "ExSIEM Agent" -Action $action -Trigger $trigge
 Start-ScheduledTask -TaskName "ExSIEM Agent"
 Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
 `;
-  return { filename: "exsiem-agent-install-windows.ps1", contentType: "application/octet-stream", body: Buffer.from(body, "utf8") };
+  return { filename: installerFilename("windows-ps1"), contentType: "application/octet-stream", body: Buffer.from(body, "utf8") };
 }
 
 // ── Docker ────────────────────────────────────────────────────────────────────
@@ -934,19 +969,42 @@ exit 0
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
+// ── Windows (MSI, properties baked) ───────────────────────────────────────────
+function buildWindowsMsi(opts: InstallerOpts): GeneratedInstaller {
+  const url = sanitizeBaseUrl(opts.baseUrl);
+  const cred = resolveInstallerCredential(opts);
+  if (opts.bootstrap) {
+    // A credential-free MSI is just the generic package; nothing to bake. The
+    // fleet route serves that file directly, so reaching here is a caller bug.
+    throw new MsiUnavailableError("The MSI has no bootstrap mode — serve the generic package for a credential-free install");
+  }
+  if (!opts.msiSourcePath) {
+    throw new MsiUnavailableError(windowsMsiCapability().reason ?? "The Windows MSI is not available on this server");
+  }
+  const cap = windowsMsiCapability();
+  if (!cap.bakeable) throw new MsiUnavailableError(cap.reason ?? "The Windows MSI cannot be customised on this server");
+  const body = bakeMsiProperties(opts.msiSourcePath, {
+    EXSIEM_URL: url,
+    ...(cred.kind === "apiKey" ? { EXSIEM_API_KEY: cred.value } : { EXSIEM_ENROLL_TOKEN: cred.value }),
+  });
+  return { filename: installerFilename("windows"), contentType: MSI_CONTENT_TYPE, body };
+}
+
+// ── Dispatch ──────────────────────────────────────────────────────────────────
 export function generateInstaller(
   os: InstallerOs,
   opts: InstallerOpts,
   runtimeFiles: RuntimeFile[],
 ): GeneratedInstaller {
   switch (os) {
-    case "linux":   return buildLinuxSh(opts);
-    case "macos":   return buildMacCommand(opts);
-    case "windows": return buildWindowsPs1(opts);
-    case "docker":  return buildDockerCompose(opts);
-    case "debian":  return buildDeb(opts, runtimeFiles);
+    case "linux":       return buildLinuxSh(opts);
+    case "macos":       return buildMacCommand(opts);
+    case "windows":     return buildWindowsMsi(opts);
+    case "windows-ps1": return buildWindowsPs1(opts);
+    case "docker":      return buildDockerCompose(opts);
+    case "debian":      return buildDeb(opts, runtimeFiles);
     default: throw new Error(`Unsupported installer OS: ${os}`);
   }
 }
 
-export const INSTALLER_OS_LIST: InstallerOs[] = ["windows", "linux", "debian", "macos", "docker"];
+export const INSTALLER_OS_LIST: InstallerOs[] = ["windows", "windows-ps1", "linux", "debian", "macos", "docker"];

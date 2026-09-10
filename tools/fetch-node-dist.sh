@@ -64,7 +64,15 @@ for a in "${ARTIFACTS[@]}"; do
     if command -v sha256sum >/dev/null 2>&1; then
       want=$(awk -v f="$a" '$2==f {print $1}' "${OUT_DIR}/SHASUMS256.txt")
       got=$(sha256sum "${OUT_DIR}/${a}" | awk '{print $1}')
-      if [ -n "$want" ] && [ "$want" != "$got" ]; then
+      # Fail closed. An empty $want (no entry in SHASUMS256.txt — a truncated or
+      # substituted file) used to skip the check entirely; these binaries run
+      # as root on every endpoint the cache serves.
+      if [ -z "$want" ]; then
+        echo "     ! SHASUMS256.txt has no entry for ${a} — removing (unverifiable)" >&2
+        rm -f "${OUT_DIR}/${a}"
+        continue
+      fi
+      if [ "$want" != "$got" ]; then
         echo "     ! checksum mismatch for ${a} — removing" >&2
         rm -f "${OUT_DIR}/${a}"
         continue

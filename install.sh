@@ -590,6 +590,11 @@ preflight_checks() {
     command -v rsync &>/dev/null || missing+=(rsync)
     command -v curl  &>/dev/null || missing+=(curl)
     command -v ss    &>/dev/null || missing+=(iproute2)
+    # msitools lets the server bake each agent's URL and key into the Windows
+    # MSI so the Agents page hands Windows users an installer package with
+    # nothing to type (server/agentMsi.ts). Without it the page falls back to
+    # the PowerShell script and says so.
+    command -v msibuild &>/dev/null || missing+=(msitools)
     if [[ ${#missing[@]} -gt 0 ]]; then
         if [[ "$NETWORK_OFFLINE" == "true" ]]; then
             print_warning "Offline mode: missing base tools (${missing[*]}) will be reported by the offline preflight — not installing."
@@ -2303,6 +2308,22 @@ setup_application() {
         print_status "dist already built from this source ($_src_stamp) — skipping build"
     fi
 
+    # Windows agent MSI. Built by CI and attached to the GitHub Release — the
+    # server cannot build it — so cache it now while this host has internet.
+    # Best-effort: a missing asset (no release has published this agent version
+    # yet, or an air-gapped host) must not fail the install. The Agents page
+    # reports the exact state and offers the PowerShell installer meanwhile.
+    if [[ "$NETWORK_OFFLINE" != "true" ]]; then
+        print_status "Caching the Windows agent MSI from the GitHub Release..."
+        if sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /'; then
+            print_success "Windows agent MSI cached (Agents page will serve ExSIEMAgent.msi)"
+        else
+            print_warning "Windows agent MSI not cached — Windows downloads use the PowerShell installer until you run: bash $INSTALL_DIR/tools/fetch-agent-msi.sh"
+        fi
+    else
+        print_warning "Offline: Windows agent MSI not cached. Carry ExSIEMAgent-<version>.msi in and run: bash $INSTALL_DIR/tools/fetch-agent-msi.sh --from <file>"
+    fi
+
     # Verify all build artifacts the service needs at runtime. Previously we
     # only checked dist/index.js, so a partial build (e.g. dist/syslogWorker.js
     # missing because esbuild ran out of memory mid-build) would slip through
@@ -3827,6 +3848,17 @@ unset _nm _nm_bak
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
 sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
+
+# Refresh the cached Windows agent MSI: the update may have moved AGENT_VERSION,
+# and the Agents page serves the package for the version in the running source.
+# Best-effort — never fails an update; the page reports the state either way.
+if [[ -x "$INSTALL_DIR/tools/fetch-agent-msi.sh" || -f "$INSTALL_DIR/tools/fetch-agent-msi.sh" ]]; then
+    if sudo -u "$SVC_USER" HOME="$INSTALL_DIR" bash "$INSTALL_DIR/tools/fetch-agent-msi.sh" 2>&1 | sed 's/^/    /'; then
+        log "Windows agent MSI cached"
+    else
+        warn "Windows agent MSI not cached (no internet, or no release carries this agent version yet) — Windows downloads use the PowerShell installer until: bash $INSTALL_DIR/tools/fetch-agent-msi.sh"
+    fi
+fi
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────
 log "Running database migrations (additive only — no data loss)..."

@@ -825,6 +825,32 @@ Give a token a `defaultGroupId` so enrolled agents inherit that group's config
 template. Without it they enroll with every capability off, which is valid but
 means a fleet arrives silent.
 
+## Windows Agent MSI
+
+The Agents page hands a Windows user `ExSIEMAgent.msi` with that agent's server
+URL and key already inside — double-click, approve UAC, done. The package is built
+by CI on a Windows runner (nothing on a Linux server can build it) and attached to
+each GitHub Release; the server **customises** a cached copy per download by
+writing the values into the MSI's Property table with `msitools`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_AGENT_DIST_DIR` | `./agent-dist` | Directory holding `ExSIEMAgent-<agent version>.msi` (+ `.sha256`). Populate it with `bash tools/fetch-agent-msi.sh`, which downloads the package for this checkout's agent version from the GitHub Release and verifies it, or `--from <file>` on an air-gapped host. `install.sh` and `exsiem-update` run the fetch best-effort. |
+| `EXSIEM_RELEASE_REPO` | `Arkus626/ExSIEM-fixed` | `owner/repo` whose GitHub Releases the fetch script downloads from. Set it for a fork or a private mirror. |
+
+Two things can be missing on a server and the Agents page reports which:
+
+- **No cached MSI** — Windows downloads fall back to the PowerShell installer
+  (`exsiem-agent-install-windows.ps1`) under its own name, with the reason in an
+  `X-ExSIEM-Installer-Fallback` response header. Fix: run the fetch script, restart.
+- **No `msitools`** — the generic MSI is still served for `msiexec`/GPO use, but
+  per-agent downloads fall back to the script. Fix: `apt install msitools` (it is in
+  `install.sh`'s base tools and the Docker image), restart.
+
+A baked MSI is unsigned by construction: baking modifies the file. Sign the
+**generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet rollouts, and
+pass `EXSIEM_URL` / `EXSIEM_ENROLL_TOKEN` on the `msiexec` line.
+
 ---
 
 ## Performance Tuning Summary

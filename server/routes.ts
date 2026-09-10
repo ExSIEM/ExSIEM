@@ -246,7 +246,8 @@ import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { findGenericMsi, windowsMsiCapability, genericMsiFilename, MSI_CONTENT_TYPE, MSI_DOWNLOAD_FILENAME } from './agentMsi';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
 import * as maxmind from './maxmindService';
@@ -3080,6 +3081,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // hand-copied literal here would 404 it while the Linux one kept working.
         ...RUNTIME_POLICIES,
       ]);
+      // The GENERIC Windows MSI — no credential inside, so it is as public as
+      // the .js runtime beside it. This is what a GPO/Intune/SCCM rollout deploys
+      // with EXSIEM_URL / EXSIEM_ENROLL_TOKEN on the msiexec line, and the file
+      // an operator Authenticode-signs. Registered BEFORE the whitelist route so
+      // the literal is never captured by :file(*). Cached on the server by
+      // tools/fetch-agent-msi.sh; a real 404 (never the SPA page) when absent,
+      // so the fetch script's magic-number check and a curl -f both see it.
+      app.get(['/downloads/agent/ExSIEMAgent.msi', `/downloads/agent/${genericMsiFilename()}`], apiLimiter, (_req, res) => {
+        const msi = findGenericMsi();
+        if (!msi) return res.status(404).json({ message: windowsMsiCapability().reason });
+        res.setHeader('Content-Type', MSI_CONTENT_TYPE);
+        res.setHeader('Content-Disposition', `attachment; filename="${MSI_DOWNLOAD_FILENAME}"`);
+        res.sendFile(msi);
+      });
+      app.get(`/downloads/agent/${genericMsiFilename()}.sha256`, apiLimiter, (_req, res) => {
+        const msi = findGenericMsi();
+        const sums = msi ? `${msi}.sha256` : null;
+        if (!sums || !existsSync(sums)) return res.status(404).json({ message: 'Not found' });
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.sendFile(sums);
+      });
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
         const rel = String(req.params.file || '');
         if (!AGENT_DOWNLOADABLES.has(rel)) {
@@ -6352,6 +6374,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // and 404s ("Agent not found").
   registerAgentAttackCoverageRoutes(app);
 
+  // What the Agents page can offer for Windows on THIS server: whether the MSI
+  // is cached and whether it can be customised. Read by the install dialog so
+  // it can say "you will get the PowerShell script, here is why" up front,
+  // instead of the operator discovering it from the downloaded filename.
+  // Literal path, registered before /api/agents/:id like /config and /enroll.
+  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ windowsMsi: windowsMsiCapability() });
+  });
+
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
       const { id } = req.params;
@@ -6974,14 +7006,37 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
       }
 
-      const installer = generateInstaller(os as InstallerOs, {
-        agentName: agent.name,
-        apiKey,
-        baseUrl,
-      }, runtimeFiles);
+      // "windows" is the MSI with this agent's URL and key baked into its
+      // Property table (server/agentMsi.ts). It needs two things a server may
+      // lack — the cached package and msitools — and when either is missing
+      // the generator throws MsiUnavailableError rather than substituting. The
+      // fallback below is deliberate and VISIBLE: the response carries the .ps1
+      // under its own filename plus a header naming the reason, and the Agents
+      // page shows that reason. A .ps1 body under an .msi label would be the
+      // silent version of the same failure.
+      let targetOs = os as InstallerOs;
+      let installer;
+      try {
+        installer = generateInstaller(targetOs, {
+          agentName: agent.name,
+          apiKey,
+          baseUrl,
+          msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
+        }, runtimeFiles);
+      } catch (e: any) {
+        if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
+        targetOs = "windows-ps1";
+        installer = generateInstaller(targetOs, { agentName: agent.name, apiKey, baseUrl }, runtimeFiles);
+        res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
+        routeLog.warn(`Windows MSI unavailable for agent ${id}; served the PowerShell installer instead: ${e.reason}`);
+      }
 
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
+      // The client reads the two headers above to name the file and explain a
+      // fallback; without this they are invisible to fetch() on a same-origin
+      // request behind some proxies that strip non-listed headers.
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {
@@ -15334,14 +15389,36 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      const installer = generateInstaller(os as InstallerOs, {
-        agentName: `fleet:${match.name}`,
-        enrollToken: rawToken,
-        baseUrl,
-      }, runtimeFiles);
+      let targetOs = os as InstallerOs;
+      let installer;
+      try {
+        installer = generateInstaller(targetOs, {
+          agentName: `fleet:${match.name}`,
+          enrollToken: rawToken,
+          baseUrl,
+          msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
+        }, runtimeFiles);
+      } catch (e: any) {
+        if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
+        const generic = findGenericMsi();
+        if (generic) {
+          // The package is cached but cannot be customised (no msitools). For a
+          // FLEET that is still the right artifact: GPO/Intune/SCCM pass
+          // EXSIEM_URL and EXSIEM_ENROLL_TOKEN on the msiexec line, and the
+          // generic MSI is the one that can be Authenticode-signed. Serve it
+          // unmodified and say why.
+          installer = { filename: MSI_DOWNLOAD_FILENAME, contentType: MSI_CONTENT_TYPE, body: readFileSync(generic) };
+          res.setHeader("X-ExSIEM-Installer-Fallback", `generic MSI — ${String(e.reason).replace(/[\r\n]/g, " ").slice(0, 400)}`);
+        } else {
+          targetOs = "windows-ps1";
+          installer = generateInstaller(targetOs, { agentName: `fleet:${match.name}`, enrollToken: rawToken, baseUrl }, runtimeFiles);
+          res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
+        }
+      }
 
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {

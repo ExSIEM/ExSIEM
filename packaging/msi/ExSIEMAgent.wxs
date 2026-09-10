@@ -27,6 +27,17 @@
   an agent that cannot start is far worse to diagnose across a fleet than one
   that refuses at install time with a message in the deployment report.
 
+  HOW THE AGENTS PAGE HANDS OUT A DOUBLE-CLICKABLE COPY
+  =====================================================
+  The properties are declared with no value, so this generic package refuses to
+  install on its own. The ExSIEM server keeps a cached copy (tools/fetch-agent-msi.sh)
+  and, per download, writes EXSIEM_URL plus either EXSIEM_API_KEY (one agent) or
+  EXSIEM_ENROLL_TOKEN (a fleet token) into the Property table with msitools
+  (server/agentMsi.ts). A Property-table row is a DEFAULT for a property, so
+  those copies install on double-click with nothing to type, while msiexec
+  command-line properties still override them. Baking modifies the file, so a
+  baked copy is unsigned even if this generic package was signed.
+
   BUILT BY CI, NOT SIGNED. .github/workflows/agent-msi.yml compiles this on a
   Windows runner and is the only thing that does — WiX is Windows-only, so a
   change here that has not run through that job has not been checked. It took

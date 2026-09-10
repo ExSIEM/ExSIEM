@@ -45,7 +45,7 @@ function section(n: string) { console.log(`\n── ${n} ──`); }
 
 const linux = generateInstaller("linux", { agentName: "a", apiKey: "exs_k", baseUrl: "https://s.example.com" }, []).body.toString();
 const mac = generateInstaller("macos", { agentName: "a", apiKey: "exs_k", baseUrl: "https://s.example.com" }, []).body.toString();
-const win = generateInstaller("windows", { agentName: "a", apiKey: "exs_k", baseUrl: "https://s.example.com" }, []).body.toString();
+const win = generateInstaller("windows-ps1", { agentName: "a", apiKey: "exs_k", baseUrl: "https://s.example.com" }, []).body.toString();
 const boot = generateInstaller("linux", { agentName: "fleet", bootstrap: true, baseUrl: "https://s.example.com" }, []).body.toString();
 const bootHttp = generateInstaller("linux", { agentName: "fleet", bootstrap: true, baseUrl: "http://10.0.0.5:5000" }, []).body.toString();
 

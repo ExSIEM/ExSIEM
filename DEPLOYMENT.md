@@ -74,6 +74,17 @@ a production tenant shows only real ingested data.
 
 ### Rolling agents out to a fleet
 
+**Step 0 — cache the Windows MSI on the server.** It is built by CI and attached to
+each GitHub Release; the server cannot build it. `install.sh` and `exsiem-update`
+fetch it for you on an internet-connected host. Otherwise, once:
+
+```bash
+bash tools/fetch-agent-msi.sh                        # from the release for this VERSION
+bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.6.msi   # air-gapped: a file you carried in
+sudo apt install msitools                            # lets the Agents page bake per-agent copies
+systemctl restart exsiem
+```
+
 Downloading a per-agent installer once per endpoint does not scale past a few
 dozen machines: each download carries a different key and rotates the previous
 one, so there is no single artifact to hand a deployment system.
@@ -90,6 +101,8 @@ curl -X POST https://siem.example.com/api/agent-enrollment-tokens \
        "defaultGroupId":"<group-uuid>"}'
 
 # 2. Deploy the same command to every machine (GPO / Intune / SCCM).
+#    ExSIEMAgent.msi comes from https://<your-server>/downloads/agent/ExSIEMAgent.msi
+#    once the server has cached it (step 0 below). Sign it with your certificate first.
 msiexec /i ExSIEMAgent.msi /qn \
   EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
 

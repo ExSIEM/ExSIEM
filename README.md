@@ -6992,6 +6992,15 @@ the endpoint**:
 3. **Download and run** it on the endpoint (the dialog shows the exact command).
    The agent registers, applies its config, and starts reporting.
 
+**On Windows that is an MSI.** `ExSIEMAgent.msi` arrives with the agent's URL and
+key already in its Property table: double-click, approve the UAC prompt, and the
+agent is installed as a SYSTEM scheduled task with nothing to type. The package is
+built by CI and cached on your server by `bash tools/fetch-agent-msi.sh` (which
+`install.sh` and `exsiem-update` run for you); the server customises a copy per
+download using `msitools`. If either is missing the page **says so** and hands you
+the PowerShell script instead, under its own name — never a script disguised as an
+MSI. The script remains available as "Windows (PowerShell)".
+
 **No Node.js required on the endpoint.** The Windows/Linux/macOS installers check
 for Node 18+; if it's absent they download the official prebuilt Node runtime
 (architecture-detected), verify it against `SHASUMS256.txt`, and install a
@@ -7045,6 +7054,12 @@ cloud-init and Ansible where flags through a pipe are awkward) at run time. That
 is what lets one cached URL serve a laptop, a golden image and a config-management
 push alike. It installs a private checksum-verified Node if the host has none,
 writes a `0600` config, and registers the systemd unit.
+
+The generic MSI a rollout deploys is served unmodified at
+`/downloads/agent/ExSIEMAgent.msi` — no credential inside, so it is the file to
+Authenticode-sign. With `msitools` on the server, the fleet download from a token
+is instead an MSI with the token baked in, for the case where you want a
+double-clickable fleet installer rather than an msiexec line.
 
 The same token works with the `.deb` and the macOS installer; download a fleet
 build of any of them from the token, or set `EXSIEM_ENROLL_TOKEN` in the agent's

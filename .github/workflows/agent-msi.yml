@@ -32,6 +32,11 @@ on:
       - 'agent/**'
       - 'server/agentInstaller.ts'
       - '.github/workflows/agent-msi.yml'
+  # A published release gets the MSI attached as an asset. That is how a server
+  # obtains it: tools/fetch-agent-msi.sh downloads
+  # releases/download/v<VERSION>/ExSIEMAgent-<AGENT_VERSION>.msi (+ .sha256).
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -40,6 +45,9 @@ permissions:
 jobs:
   build-msi:
     runs-on: windows-latest
+    permissions:
+      # Only the release event uploads; a push/PR run has nothing to attach.
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -132,9 +140,29 @@ jobs:
           # alone is ~30 MB, so anything under 10 MB did not embed the runtime.
           if ($size -lt 10MB) { throw "MSI is only $size bytes — the payload did not embed" }
           Write-Host "Built $msi ($([math]::Round($size/1MB,1)) MB)"
+          # The sidecar the fetch script verifies against. `sha256sum` format
+          # (hash, two spaces, filename) so the same awk reads both.
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          "$hash  $msi" | Out-File -Encoding ascii -NoNewline "$msi.sha256"
+          Get-Content "$msi.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
           name: exsiem-agent-msi
-          path: ExSIEMAgent-*.msi
+          path: |
+            ExSIEMAgent-*.msi
+            ExSIEMAgent-*.msi.sha256
           if-no-files-found: error
+
+      - name: Attach to the GitHub Release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          # --clobber: a re-run of the release job must replace, not fail on,
+          # an asset it already uploaded.
+          gh release upload "${{ github.event.release.tag_name }}" `
+            "ExSIEMAgent-$ver.msi" "ExSIEMAgent-$ver.msi.sha256" --clobber
+          Write-Host "Attached ExSIEMAgent-$ver.msi to ${{ github.event.release.tag_name }}"

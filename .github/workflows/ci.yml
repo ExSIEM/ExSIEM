@@ -790,6 +790,10 @@ jobs:
         run: npx tsx tests/msi-configure.test.ts
       - name: Installer hardening (Node download verifies or aborts on all three OSes; bootstrap tlsVerify follows the runtime URL)
         run: npx tsx tests/agent-installer-linux-hardening.test.ts
+      - name: Install msitools + wixl (the MSI bake gate builds a fixture package and edits its Property table)
+        run: sudo apt-get update -qq && sudo apt-get install -y msitools wixl -qq
+      - name: Windows MSI property baking (per-agent and fleet bakes, re-bake replaces, IDT injection refused, source never modified)
+        run: npx tsx tests/agent-msi-bake.test.ts
       - name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)
