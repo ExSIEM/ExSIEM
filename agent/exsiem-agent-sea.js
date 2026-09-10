@@ -62,15 +62,46 @@ function defaultInstallDir() {
  * exactly one credential, an http(s) URL, and TLS verification derived from the
  * scheme rather than assumed — a plain-http lab must not silently turn
  * verification off for an https deployment.
+ *
+ * TWO SOURCES, and the baked one wins outright. A per-agent download from the
+ * Agents page has everything inside it, so the user types nothing. The
+ * CREDENTIAL-FREE build — served at /downloads/agent/ExSIEMAgent.exe, the one
+ * worth Authenticode-signing, and the one a running agent downloads to upgrade
+ * itself — has nothing inside it, and takes EXSIEM_URL plus EXSIEM_API_KEY or
+ * EXSIEM_ENROLL_TOKEN from the environment instead. That is the same role the
+ * generic MSI plays with properties on the msiexec line.
+ *
+ * The two are never MIXED: if the executable carries a credential, an
+ * environment credential is ignored rather than combined with it. Half a
+ * credential from each source is how an agent ends up authenticating as
+ * something nobody intended.
  */
-function buildAgentConfig(baked) {
-  const url = String(baked && baked.url ? baked.url : "").trim().replace(/\/+$/, "");
-  const tok = String(baked && baked.enrollToken ? baked.enrollToken : "").trim();
-  const key = String(baked && baked.apiKey ? baked.apiKey : "").trim();
-  if (!url) throw new Error("no server URL was baked into this executable");
+function buildAgentConfig(baked, env) {
+  const e = env || {};
+  const url = String((baked && baked.url) || e.EXSIEM_URL || "").trim().replace(/\/+$/, "");
+  if (!url) {
+    throw new Error(
+      "no server URL: this is the credential-free build, so set EXSIEM_URL (and EXSIEM_API_KEY or " +
+      "EXSIEM_ENROLL_TOKEN), or download a per-agent executable from the Agents page.",
+    );
+  }
   if (!/^https?:\/\//i.test(url)) throw new Error(`server URL must be http(s): got ${JSON.stringify(url)}`);
-  if (tok && key) throw new Error("this executable carries both an enrolment token and an API key");
-  if (!tok && !key) throw new Error("no credential was baked into this executable");
+
+  const bakedTok = String((baked && baked.enrollToken) || "").trim();
+  const bakedKey = String((baked && baked.apiKey) || "").trim();
+  let tok = bakedTok, key = bakedKey, from = "this executable";
+  if (!bakedTok && !bakedKey) {
+    tok = String(e.EXSIEM_ENROLL_TOKEN || "").trim();
+    key = String(e.EXSIEM_API_KEY || "").trim();
+    from = "the environment";
+  }
+  if (tok && key) throw new Error(`${from} carries both an enrolment token and an API key`);
+  if (!tok && !key) {
+    throw new Error(
+      "no credential: set EXSIEM_API_KEY or EXSIEM_ENROLL_TOKEN, or download a per-agent executable " +
+      "from the Agents page, which has one inside it already.",
+    );
+  }
   return {
     url,
     ...(tok ? { enrollToken: tok } : { apiKey: key }),
@@ -120,7 +151,7 @@ function registerTask(dir) {
 }
 
 function install() {
-  const config = buildAgentConfig(BAKED);
+  const config = buildAgentConfig(BAKED, process.env);
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
   fs.mkdirSync(dir, { recursive: true });
 
@@ -159,6 +190,14 @@ function run() {
   // launch from elsewhere).
   const dir = process.env.EXSIEM_INSTALL_DIR || path.dirname(process.execPath);
   try { process.chdir(dir); } catch { /* fall through to the agent's own error */ }
+
+  // --run is what the scheduled task invokes and nothing else does, so this is
+  // the one place that KNOWS the process is supervised. The agent exits 75
+  // (EX_TEMPFAIL) rather than 0 after an upgrade precisely so a supervisor
+  // restarts it; without this it would take the "no service manager" branch,
+  // exit 0, and the task — which restarts only a FAILED run — would leave the
+  // endpoint with no agent until the next reboot.
+  process.env.EXSIEM_SERVICE_MANAGED = "1";
   require("./exsiem-agent.js");
 }
 

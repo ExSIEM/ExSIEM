@@ -2258,6 +2258,12 @@ export const agentActivity = pgTable("agent_activity", {
 export const AGENT_ACTION_TYPES = [
   "block_ip", "unblock_ip", "kill_process", "disable_user",
   "isolate_host", "unisolate_host",
+  // Not a containment action. It rides this channel because the channel already
+  // has what a remote upgrade needs and nothing else in the product does: an
+  // HMAC over the command, a TTL, a mandatory reason, who asked, and a result
+  // the agent reports back. Its own capability gate is enableRemoteUpgrade, NOT
+  // enableActiveResponse — see agent/exsiem-agent.js actionsTick().
+  "upgrade_agent",
 ] as const;
 export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
 
@@ -2593,6 +2599,9 @@ export const updateAgentConfigSchema = z.object({
   // SAME value as the server's HMAC signing key, lets the agent verify the
   // manifest signature end to end (default path is sha256-per-file + TLS).
   enableAutoUpgrade: z.boolean().optional(),
+  // Whether an admin can press "Update agent" in the console. Pushable so a
+  // group template can set it fleet-wide, like enableAutoUpgrade beside it.
+  enableRemoteUpgrade: z.boolean().optional(),
   upgradeCheckSecs: z.number().int().min(300).max(604800).optional(),
   updateVerifyToken: z.string().min(8).max(256).optional(),
   // Agent self-protection / anti-tamper. OFF BY DEFAULT — opt-in (recommended

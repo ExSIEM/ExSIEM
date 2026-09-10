@@ -176,6 +176,12 @@ const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
   disable_user: z.object({ username: nameSchema }).strict(),
   isolate_host: z.object({}).strict().optional().transform((v) => v ?? {}),
   unisolate_host: z.object({}).strict().optional().transform((v) => v ?? {}),
+  // No parameters. The agent upgrades to whatever the SIGNED manifest at
+  // /api/agents/version advertises; there is deliberately no "install this
+  // version" or "fetch from this URL" here, because either would turn an
+  // operator's console into a way to point an agent's root-privileged
+  // self-replacement at something the server did not sign.
+  upgrade_agent: z.object({}).strict().optional().transform((v) => v ?? {}),
 };
 
 export function isValidActionType(t: any): t is AgentActionType {

@@ -208,7 +208,8 @@ import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isVa
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled } from './agentConfig';
-import { buildAgentVersionManifest } from './agentVersion';
+import { buildAgentVersionManifest, buildAgentSeaManifest } from './agentVersion';
+import { genericExeIfReady as seaExeIfReady, ensureGenericWindowsExe } from './agentExe';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule, VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck, sessionUserId } from './liveLogBus';
@@ -3102,6 +3103,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.sendFile(sums);
       });
+      // The credential-free Windows executable. Two jobs, one file:
+      //   • what a running .exe agent downloads to upgrade ITSELF (the SEA
+      //     manifest names it, and the agent verifies its sha256 first);
+      //   • the generic download for a rollout that supplies EXSIEM_URL and a
+      //     credential through the environment, and the file to Authenticode-sign.
+      // Built on demand and cached; the first request pays ~12s, the rest are a
+      // sendFile. A build failure is a 503 naming the reason, never the SPA page.
+      app.get('/downloads/agent/ExSIEMAgent.exe', apiLimiter, async (_req, res) => {
+        try {
+          const { ensureGenericWindowsExe, EXE_CONTENT_TYPE, EXE_DOWNLOAD_FILENAME } = await import('./agentExe');
+          const exe = await ensureGenericWindowsExe();
+          res.setHeader('Content-Type', EXE_CONTENT_TYPE);
+          res.setHeader('Content-Disposition', `attachment; filename="${EXE_DOWNLOAD_FILENAME}"`);
+          res.sendFile(exe);
+        } catch (e: any) {
+          const reason = String(e?.message ?? e).replace(/[\r\n]/g, ' ').slice(0, 500);
+          routeLog.error(`GET /downloads/agent/ExSIEMAgent.exe failed: ${reason}`);
+          res.status(503).json({ message: `Could not build ExSIEMAgent.exe on this server: ${reason}` });
+        }
+      });
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
         const rel = String(req.params.file || '');
         if (!AGENT_DOWNLOADABLES.has(rel)) {
@@ -4611,6 +4632,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
  * hash — but it removes the disclosure path without breaking a single deployed
  * forwarder, which a credential-format change would.
  */
+/**
+ * Kick off the credential-free .exe build without making anyone wait for it.
+ *
+ * Called from the agent version poll, which is on a timer across the whole
+ * fleet: it must return in milliseconds. ensureGenericWindowsExe() already
+ * collapses concurrent callers onto one build, so a hundred agents polling at
+ * once start one build between them. Errors are swallowed here on purpose —
+ * the poll's answer ("nothing to upgrade to yet") is already correct, and the
+ * build logs its own failure.
+ */
+let warmLogged = false;
+function warmGenericExe(): void {
+  ensureGenericWindowsExe().catch((e: any) => {
+    if (warmLogged) return;
+    warmLogged = true;   // once per process: every agent's poll would repeat it
+    routeLog.warn(`Could not build the credential-free ExSIEMAgent.exe (agents installed as .exe cannot self-upgrade until this works): ${e?.message ?? String(e)}`);
+  });
+}
+
 function maskForwarderIds<T extends Record<string, any> | null | undefined>(tenant: T, reveal: boolean): T {
   if (!tenant) return tenant;
   // The SECRET HASH is stripped for everyone, at every role, always. An offline
@@ -5382,7 +5422,26 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         pathResolve(_serverDir, "..", "..", "agent"),
       ].find((p) => existsSync(p));
       if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-      const manifest = buildAgentVersionManifest(agentDir);
+
+      // ?kind=sea — the agent is a SINGLE EXECUTABLE and says so. Its manifest
+      // names the .exe, because that is the only file that actually runs on it:
+      // the .js runtime is compiled INSIDE the executable, so handing a SEA the
+      // ordinary manifest would have it download, verify and swap thirty-four
+      // files, restart, run precisely the code it ran before, and report the new
+      // version. The kind is a SELECTOR, not a permission — both manifests are
+      // signed over their own contents, so choosing one grants nothing.
+      const manifest = String(req.query.kind || "") === "sea"
+        ? buildAgentSeaManifest(
+            // Non-blocking: an agent's poll must never wait ~12s for a build.
+            // Missing → a manifest with no files, which reads as "nothing to
+            // upgrade to"; the background build below makes the next poll work.
+            (() => {
+              const ready = seaExeIfReady();
+              if (!ready) void warmGenericExe();
+              return ready;
+            })(),
+          )
+        : buildAgentVersionManifest(agentDir);
       await storage.updateAgentLastSeen(agent.id, req.ip);
       res.json(manifest);
     } catch (error: any) {

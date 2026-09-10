@@ -122,6 +122,32 @@ function isSafeName(name) {
   return true;
 }
 
+/**
+ * Will a service manager restart this agent if it exits?
+ *
+ * It decides the EXIT CODE after an upgrade, and getting it wrong leaves an
+ * endpoint with no agent. The units and tasks the installers have shipped for
+ * years restart a FAILED process (systemd Restart=on-failure, the Windows task's
+ * -RestartCount), so a supervised agent must exit non-zero — 75, EX_TEMPFAIL —
+ * and an unsupervised one exits 0 and says "restart me".
+ *
+ * systemd sets INVOCATION_ID. launchd and the installers set
+ * EXSIEM_SERVICE_MANAGED. WINDOWS SETS NEITHER: its only supported deployment is
+ * the scheduled task, which cannot easily hand the process an environment
+ * variable — so every Windows agent read as unsupervised, exited 0 after an
+ * upgrade, and stayed stopped until the next reboot. Hence the platform default,
+ * and the explicit "0" escape hatch for someone running the agent by hand.
+ *
+ * Pure, so a test can ask it about a platform it is not running on.
+ */
+function isSupervised(platform, env) {
+  const e = env || {};
+  if (e.EXSIEM_SERVICE_MANAGED === "0") return false;
+  if (e.EXSIEM_SERVICE_MANAGED === "1") return true;
+  if (e.INVOCATION_ID) return true;
+  return platform === "win32";
+}
+
 function createSelfUpdate(opts = {}) {
   const fs = opts.fs || nodeFs;
   const installDir = opts.installDir;
@@ -174,14 +200,41 @@ function createSelfUpdate(opts = {}) {
     ensureParent(dst);
     fs.writeFileSync(dst, fs.readFileSync(src));
   }
+  // Files displaced to make room for a running executable. Deleted once the new
+  // version confirms healthy; left alone if it does not, because that is the
+  // copy a rollback restores from.
+  const displaced = [];
+
   function moveInto(src, dst) {
     ensureParent(dst);
     try {
       fs.renameSync(src, dst); // fast path (same filesystem)
-    } catch {
-      copyFile(src, dst);      // cross-device fallback
-      try { fs.rmSync(src, { force: true }); } catch {}
+      return;
+    } catch (err) {
+      // WINDOWS REFUSES TO OVERWRITE A RUNNING EXECUTABLE — and the agent that
+      // is performing this upgrade IS that executable when it was installed as
+      // ExSIEMAgent.exe. What Windows does allow is RENAMING a running image,
+      // so displace the target and then move the new one into the name the
+      // scheduled task launches. Without this the .exe upgrade fails at the
+      // last step with EPERM/EBUSY, having verified everything.
+      if (fs.existsSync(dst)) {
+        const aside = `${dst}.old-${Date.now()}`;
+        try {
+          fs.renameSync(dst, aside);
+          displaced.push(aside);
+          try { fs.renameSync(src, dst); return; }
+          catch (e2) {
+            // Put it back rather than leaving the install without the file the
+            // service starts. Then fall through to the copy path below.
+            try { fs.renameSync(aside, dst); displaced.pop(); } catch {}
+            void e2;
+          }
+        } catch { /* could not displace either — fall through */ }
+      }
+      void err;
     }
+    copyFile(src, dst);        // cross-device fallback
+    try { fs.rmSync(src, { force: true }); } catch {}
   }
   function writeMarker(m) {
     ensureParent(markerPath);
@@ -220,8 +273,14 @@ function createSelfUpdate(opts = {}) {
   // ── Main check: fetch manifest, verify, stage, swap, restart ────────────────
   async function check(runtimeOpts = {}) {
     const dryRun = !!runtimeOpts.dryRun;
+    // `force` is an operator pressing "Update agent" in the console, which is a
+    // different thing from the unattended timer that enableAutoUpgrade governs.
+    // It bypasses that switch and NOTHING else: the signature requirement, the
+    // per-file sha256 and the all-or-nothing swap all still apply, because they
+    // protect against a bad payload rather than against the operator.
+    const forced = !!runtimeOpts.force;
     try {
-      if (!isEnabled()) return { status: "disabled" };
+      if (!forced && !isEnabled()) return { status: "disabled" };
       if (typeof fetchManifest !== "function") return { status: "error", error: "no fetchManifest" };
 
       const manifest = await fetchManifest();
@@ -280,6 +339,23 @@ function createSelfUpdate(opts = {}) {
         return { status: "verify-failed", reason: "signature" };
       }
 
+      // A newer version that ships NOTHING is not an upgrade. Left unguarded
+      // this path stages zero files, backs up zero files, writes the marker,
+      // moves zero files and reports "applied" — the agent restarts, runs the
+      // code it already had, and the fleet view shows every endpoint upgraded.
+      // The SEA manifest can legitimately be empty (the server has not built
+      // ExSIEMAgent.exe yet), so this is a real state, not a theoretical one.
+      if (manifest.files.length === 0) {
+        emitEvent(
+          `Agent upgrade to ${manifest.version} SKIPPED: the server advertises the version but lists no files for this ` +
+          "install kind. For an agent installed as a single executable this means the server has not built " +
+          "ExSIEMAgent.exe yet; it will be offered again on the next check.",
+          "warn",
+          { event: "no-files", toVersion: manifest.version, fromVersion: currentVersion },
+        );
+        return { status: "no-files", serverVersion: manifest.version, currentVersion };
+      }
+
       // Stage every file, verifying sha256. ALL-OR-NOTHING: any bad entry or
       // hash mismatch aborts before ANY install-dir mutation.
       prepDir(stagingDir, true);
@@ -329,10 +405,19 @@ function createSelfUpdate(opts = {}) {
         files: staged,
         attempts: 0,
       });
+      displaced.length = 0;
       for (const name of staged) {
         moveInto(path.join(stagingDir, name), path.join(installDir, name));
       }
       cleanupDir(stagingDir);
+      // Re-write the marker now that the swap is done, so the paths displaced
+      // by it survive a restart and confirmUpgrade() can clean them up.
+      if (displaced.length) {
+        try {
+          const m = readMarker();
+          if (m) writeMarker({ ...m, displaced: displaced.slice() });
+        } catch {}
+      }
 
       emitEvent(
         `Agent upgrade applied: ${currentVersion} -> ${manifest.version}. Restarting.`,
@@ -384,6 +469,12 @@ function createSelfUpdate(opts = {}) {
       if (marker.toVersion === currentVersion) {
         removeMarker();
         cleanupDir(backupDir);
+        // The previous executable, renamed aside because Windows would not let
+        // it be overwritten while it was running. Now that its replacement has
+        // booted healthy, it is just a stale 80 MB file.
+        for (const aside of (marker.displaced || [])) {
+          try { if (fs.existsSync(aside)) fs.rmSync(aside, { force: true }); } catch {}
+        }
         emitEvent(
           `Agent upgrade confirmed healthy on ${currentVersion}`,
           "info",
@@ -402,6 +493,7 @@ function createSelfUpdate(opts = {}) {
 
 module.exports = {
   createSelfUpdate,
+  isSupervised,
   compareVersions,
   isNewerVersion,
   canonicalManifest,

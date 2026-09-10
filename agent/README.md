@@ -115,6 +115,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `DECOY_PORTS` | No | `2323=telnet,8087=http` | Comma-separated `port=persona` decoy listeners. Personas: `telnet`, `ssh`, `http`, `redis`, `generic` (persona sets the banner a scanner sees). Ports 22/3389/5514 (the agent's own live services) are refused; up to 16 listeners |
 | `DECOY_FILES` | No | — | Comma-separated absolute paths of canary bait files. Each is planted with obviously-fake content (chosen by name: `.env`→fake creds, `id_rsa`/`.key`→fake key, `password`→fake list) if absent and then watched; a write/rename/delete fires an event and the bait is re-planted. Up to 32 files. **Note:** `fs.watch` surfaces writes/renames/deletes portably, not pure reads — pair with `ENABLE_WHODATA` where read auditing matters |
 | `DECOY_MAX_EVENTS_PER_MIN` | No | `30` | Per-source-IP cap on decoy events per minute (a port sweep can't flood the pipeline); suppressed hits are counted and the count rides the next surfaced event |
+| `ENABLE_REMOTE_UPGRADE` | No | `true` | Whether an admin can press **Update agent** in the console and have this agent upgrade itself. Same signed manifest, sha256 and rollback as the timer below — it only skips `enableAutoUpgrade`. Set `false` for a host whose software must change only through your own change process. |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
 | `UPDATE_VERIFY_TOKEN` | No | — | Pre-shared secret (== the server's `AGENT_MANIFEST_SIGNING_KEY`, or the derived key from `GET /api/agents/manifest-key`) enabling end-to-end manifest **signature** verification; without it upgrades are refused unless `allowUnsignedUpgrade` is set locally |
@@ -392,7 +393,7 @@ The agent is managed from the SIEM, not just by hand-editing
 `enableLogPipeline`, `logPipelineRules`,
 `enableNetworkMonitor`, `netMonitorIntervalSecs`, `netMonitorIncludeInternal`,
 `enableContainerMonitor`, `containerMonitorIntervalSecs`,
-`enableAutoUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`,
+`enableAutoUpgrade`, `enableRemoteUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`,
 `enableSelfProtection`, `selfProtectionIntervalSecs`, plus the
 SCA/inventory/rootcheck toggles described below. Enabling/disabling active
 response and changing its poll interval take effect live (the poll loop is
@@ -436,6 +437,41 @@ re-pulls whenever that value is newer than what it last applied — so editing a
 group's template (which bumps the group's `configUpdatedAt`) makes **every
 member** re-pull and re-apply on its next heartbeat. Deleting a group unassigns
 its members (sets their group to none); it never deletes agents.
+
+### Updating an agent from the console
+
+`enableRemoteUpgrade` (env `ENABLE_REMOTE_UPGRADE`, **on** by default) lets an
+admin press **Update agent** on the Agents page — one endpoint, a selection, or
+every agent the fleet card counts as outdated — and have the agent upgrade
+itself on its next command poll.
+
+It is a separate switch from `enableAutoUpgrade` because it answers a different
+question. `enableAutoUpgrade` is *"may this agent replace itself on a timer,
+unattended"* — a real risk on a locked-down host, so it is opt-in.
+`enableRemoteUpgrade` is *"may a named admin, over the authenticated channel
+that can already isolate this host, ask it to upgrade"* — strictly less powerful
+than the containment commands the same channel carries.
+
+The command rides the active-response queue (HMAC-signed, TTL'd, a mandatory
+reason, and the outcome reported back), but it has **its own** capability gate:
+an update never requires arming `enableActiveResponse` first, and an agent with
+`enableRemoteUpgrade=false` reports the refusal rather than going quiet. The
+action carries **no parameters** — no target version, no URL — so a console can
+never aim an agent's root-privileged self-replacement at something the server
+did not sign. Everything below still applies: same signed manifest, same
+per-file sha256, same all-or-nothing swap and rollback. Pressing Update skips
+the *timer*, never a *check*.
+
+**An agent installed as `ExSIEMAgent.exe` upgrades its executable.** A single
+executable carries the whole agent compiled inside it, so the `.js` files beside
+it are never loaded. Such an agent asks for `GET /api/agents/version?kind=sea`
+and receives a manifest whose one file is `ExSIEMAgent.exe`; it verifies that
+file's sha256, and because Windows will not overwrite a running image, it renames
+the running one aside before moving the new one into the name the scheduled task
+launches. The displaced copy is what a rollback restores from, and is deleted
+only once the new version has booted healthy. If the server has not built the
+credential-free executable yet, the manifest lists **no files** and the agent
+says so instead of restarting into the same code and reporting a new version.
 
 ### Signed self-upgrade
 

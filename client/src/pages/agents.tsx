@@ -97,6 +97,7 @@ interface AgentConfig {
   enableLiveQuery?: boolean;
   queryPollSecs?: number;
   enableAutoUpgrade?: boolean;
+  enableRemoteUpgrade?: boolean;
   upgradeCheckSecs?: number;
   queueMaxDiskMb?: number;
   enableKernelTelemetry?: boolean;
@@ -225,6 +226,8 @@ export default function AgentsPage() {
   const [connFilter, setConnFilter] = useState<"all" | "online" | "offline">("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showBulkRevoke, setShowBulkRevoke] = useState(false);
+  const [bulkUpgradeIds, setBulkUpgradeIds] = useState<string[]>([]);
+  const [bulkUpgradeReason, setBulkUpgradeReason] = useState("Fleet update to the agent version this server ships");
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
   const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
@@ -242,7 +245,7 @@ export default function AgentsPage() {
     enableWhodata: boolean; registryPaths: string;
     enableActiveResponse: boolean; actionPollSecs: string;
     enableLiveQuery: boolean; queryPollSecs: string;
-    enableAutoUpgrade: boolean; upgradeCheckSecs: string;
+    enableAutoUpgrade: boolean; upgradeCheckSecs: string; enableRemoteUpgrade: boolean;
     queueMaxDiskMb: string;
     enableKernelTelemetry: boolean; kernelTelemetryAutoProvision: boolean;
     kernelTelemetrySidecarPath: string; kernelTelemetrySidecarSha256: string;
@@ -316,6 +319,7 @@ export default function AgentsPage() {
       enableLiveQuery: cfg.enableLiveQuery ?? false,
       queryPollSecs: String(cfg.queryPollSecs ?? 30),
       enableAutoUpgrade: cfg.enableAutoUpgrade ?? false,
+      enableRemoteUpgrade: cfg.enableRemoteUpgrade ?? true,
       upgradeCheckSecs: String(cfg.upgradeCheckSecs ?? 3600),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
       enableKernelTelemetry: cfg.enableKernelTelemetry ?? false,
@@ -543,6 +547,39 @@ export default function AgentsPage() {
     },
   });
 
+  // Bulk "update the agents that are behind". One enqueue per agent through the
+  // same audited action endpoint a single update uses — no second code path
+  // that could drift from it, and each agent still verifies the signed manifest
+  // itself. Tolerates partial failure so one unreachable agent does not abort
+  // the batch.
+  const bulkUpgradeMutation = useMutation({
+    mutationFn: async ({ ids, reason }: { ids: string[]; reason: string }) => {
+      const results = await Promise.allSettled(
+        ids.map((id) => apiJson(`/api/agents/${id}/actions`, "POST", {
+          actionType: "upgrade_agent", params: {}, reason, ttlSecs: 86400,
+        })),
+      );
+      return { total: ids.length, failed: results.filter((r) => r.status === "rejected").length };
+    },
+    onSuccess: ({ total, failed }) => {
+      invalidateAgentQueries();
+      setSelectedIds(new Set());
+      setBulkUpgradeIds([]);
+      toast({
+        title: failed ? "Update queued with failures" : "Update queued",
+        // 24h TTL, not the 15-minute default: a laptop that is off now should
+        // still pick the update up when it comes back, which is most of a fleet.
+        description: failed
+          ? `${total - failed} agent(s) queued, ${failed} rejected.`
+          : `${total} agent(s) will upgrade on their next poll and report the outcome. Offline agents pick it up within 24 hours.`,
+        variant: failed ? "destructive" : undefined,
+      });
+    },
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Bulk update failed", variant: "destructive" });
+    },
+  });
+
   const updateConfigMutation = useMutation({
     mutationFn: async ({ agentId, config }: { agentId: string; config: Record<string, unknown> }) => {
       return await apiJson(`/api/agents/${agentId}/config`, "PATCH", config);
@@ -703,6 +740,7 @@ export default function AgentsPage() {
         enableLiveQuery: configForm.enableLiveQuery,
         queryPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.queryPollSecs, 10) || 30)),
         enableAutoUpgrade: configForm.enableAutoUpgrade,
+        enableRemoteUpgrade: configForm.enableRemoteUpgrade,
         upgradeCheckSecs: Math.min(604800, Math.max(300, parseInt(configForm.upgradeCheckSecs, 10) || 3600)),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
@@ -790,6 +828,15 @@ export default function AgentsPage() {
     }
     return { online, offline: agents.length - online, outdated };
   }, [agents, connByAgent, serverAgentVersion]);
+
+  // The agents the Outdated tile is counting, so "update the ones that are
+  // behind" is one click rather than a manual selection across pages. Only the
+  // agents this page has loaded — the tile's count can come from the server-side
+  // fleet summary and be larger, which the dialog says rather than hides.
+  const outdatedIds = useMemo(
+    () => agents.filter((a) => isAgentOutdated(a.agentVersion, serverAgentVersion)).map((a) => a.id),
+    [agents, serverAgentVersion],
+  );
 
   const toggleSelect = useCallback((id: string) => setSelectedIds((prev) => {
     const n = new Set(prev);
@@ -1276,6 +1323,22 @@ export default function AgentsPage() {
                       disabled={!configForm.enableAutoUpgrade}
                     />
                   </div>
+                  {/* Separate switch, and separate question. The one above is
+                      "may this agent replace itself on a timer, unattended".
+                      This one is "may an admin ask it to". */}
+                  <div className="flex items-center space-x-2 pt-1">
+                    <Switch
+                      checked={configForm.enableRemoteUpgrade}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableRemoteUpgrade: v })}
+                      data-testid="switch-remote-upgrade"
+                    />
+                    <Label>Allow "Update agent" from this console</Label>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    On by default. The upgrade runs the same signed, sha256-verified, all-or-nothing swap as the
+                    timer above — an admin pressing Update only skips the timer, never a check. Turn it off for a
+                    host whose software must change only through your own change process.
+                  </p>
                 </div>
 
                 <div className="space-y-3 pt-3 border-t">
@@ -1559,6 +1622,7 @@ export default function AgentsPage() {
                     <SelectItem value="disable_user">Disable User</SelectItem>
                     <SelectItem value="isolate_host">Isolate Host</SelectItem>
                     <SelectItem value="unisolate_host">Un-isolate Host</SelectItem>
+                    <SelectItem value="upgrade_agent">Update Agent</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1595,6 +1659,16 @@ export default function AgentsPage() {
                   {responseForm.actionType === "isolate_host"
                     ? "Installs a default-drop firewall policy that permits only the SIEM link, DNS and DHCP. The prior ruleset is snapshotted so it can be restored."
                     : "Restores the firewall ruleset snapshotted when the host was isolated."}
+                </p>
+              )}
+
+              {responseForm.actionType === "upgrade_agent" && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50" data-testid="text-upgrade-explainer">
+                  Tells the agent to upgrade itself to the runtime this server signs
+                  {serverAgentVersion ? ` (v${serverAgentVersion})` : ""}. It fetches the
+                  signed manifest, verifies every file's sha256, swaps all-or-nothing with a rollback copy, and
+                  restarts. An agent installed as <code>ExSIEMAgent.exe</code> replaces its executable instead —
+                  the .js runtime is compiled inside it. Nothing happens if it is already current.
                 </p>
               )}
 
@@ -1806,6 +1880,17 @@ export default function AgentsPage() {
                     : fleetCounts.outdated).toLocaleString()}
                 </div>
                 <div className="text-xs text-muted-foreground">Outdated</div>
+                {outdatedIds.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto p-0 text-xs"
+                    onClick={() => setBulkUpgradeIds(outdatedIds)}
+                    data-testid="button-update-outdated"
+                  >
+                    Update {outdatedIds.length}
+                  </Button>
+                )}
               </div>
               <div>
                 <div className="text-2xl font-bold">{groups.length}</div>
@@ -1872,11 +1957,57 @@ export default function AgentsPage() {
               <ShieldAlert className="w-4 h-4 mr-1.5" />
               Revoke selected
             </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setBulkUpgradeIds(Array.from(selectedIds))}
+              disabled={bulkUpgradeMutation.isPending}
+              data-testid="button-bulk-upgrade"
+            >
+              <Download className="w-4 h-4 mr-1.5" />
+              Update selected
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
               Clear
             </Button>
           </div>
         )}
+
+        {/* Bulk update confirmation — a reason is required, exactly as for a
+            single action, because this is the same audited endpoint. */}
+        <Dialog open={bulkUpgradeIds.length > 0} onOpenChange={(o) => { if (!o) setBulkUpgradeIds([]); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Update {bulkUpgradeIds.length} agent(s)?</DialogTitle>
+              <DialogDescription>
+                Each selected agent upgrades itself to the runtime this server signs
+                {serverAgentVersion ? ` (v${serverAgentVersion})` : ""}: signed manifest,
+                sha256 per file, all-or-nothing swap with a rollback copy, then a restart. An agent already on that
+                version reports "up to date" and does nothing. Agents that are offline now pick it up when they
+                come back, within 24 hours.
+              </DialogDescription>
+            </DialogHeader>
+            <div>
+              <Label className="text-xs text-muted-foreground">Reason (required — for audit)</Label>
+              <Textarea
+                rows={2}
+                value={bulkUpgradeReason}
+                onChange={(e) => setBulkUpgradeReason(e.target.value)}
+                data-testid="input-bulk-upgrade-reason"
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setBulkUpgradeIds([])}>Cancel</Button>
+              <Button
+                onClick={() => bulkUpgradeMutation.mutate({ ids: bulkUpgradeIds, reason: bulkUpgradeReason })}
+                disabled={bulkUpgradeMutation.isPending || bulkUpgradeReason.trim().length < 3}
+                data-testid="button-confirm-bulk-upgrade"
+              >
+                {bulkUpgradeMutation.isPending ? "Queuing…" : `Update ${bulkUpgradeIds.length}`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* Bulk revoke confirmation */}
         <Dialog open={showBulkRevoke} onOpenChange={setShowBulkRevoke}>
