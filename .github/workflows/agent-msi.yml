@@ -107,8 +107,13 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.manifest.outputs.version }}"
+          # StagingDir absolute: <Files Include> resolves against the current
+          # directory, and passing a relative path made the harvest silently
+          # match nothing rather than fail.
+          $staging = (Resolve-Path staging).Path
           wix build packaging/msi/ExSIEMAgent.wxs `
             -d AgentVersion="$ver" `
+            -d StagingDir="$staging" `
             -ext WixToolset.Util.wixext `
             -out "ExSIEMAgent-$ver.msi"
 

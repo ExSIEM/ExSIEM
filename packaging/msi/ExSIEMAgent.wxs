@@ -77,11 +77,31 @@
       </Directory>
     </StandardDirectory>
 
-    <!-- The agent runtime, the pinned Node build and the Windows SCA baseline.
-         ComponentGroups are generated at build time by heat.exe from the staging
-         directory the CI job assembles, so this package can never ship a stale
-         subset of RUNTIME_JS — the manifest that decides what is staged lives in
-         server/agentInstaller.ts and is pinned by tests/agent-runtime-closure. -->
+    <!-- The agent runtime, the pinned Node build and the Windows SCA baseline,
+         harvested from the staging directory the CI job assembles.
+         
+         WiX 5's built-in <Files> element does this at build time, so there is no
+         heat.exe step and no generated .wxs to keep in sync. What gets staged is
+         decided by RUNTIME_JS in server/agentInstaller.ts — the same authoritative
+         manifest the script installers download from, pinned by
+         tests/agent-runtime-closure.test.ts — so this package cannot ship a stale
+         subset of the agent's modules. That matters more than it sounds: the agent
+         requires its collectors at TOP LEVEL, so a missing module is not a degraded
+         agent, it is one that exits with MODULE_NOT_FOUND and never registers.
+
+         StagingDir is passed by the workflow as an absolute path (-d StagingDir=…)
+         rather than assumed relative to this file, because <Files Include> resolves
+         against the current directory and the build is invoked from the repo root. -->
+    <ComponentGroup Id="AgentRuntimeFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(StagingDir)\*.js" />
+    </ComponentGroup>
+    <ComponentGroup Id="NodeRuntimeFiles" Directory="NodeDir">
+      <Files Include="$(StagingDir)\node\*" />
+    </ComponentGroup>
+    <ComponentGroup Id="ScaPolicyFiles" Directory="ScaPoliciesDir">
+      <Files Include="$(StagingDir)\sca-policies\*" />
+    </ComponentGroup>
+
     <Feature Id="Main" Title="ExSIEM Endpoint Agent" Level="1">
       <ComponentGroupRef Id="AgentRuntimeFiles" />
       <ComponentGroupRef Id="NodeRuntimeFiles" />
