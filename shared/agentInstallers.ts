@@ -9,6 +9,7 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { normalizeCapabilityOs, type AgentOs } from "./agentCapabilities";
 
 export type AgentInstallerOs = "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
 
@@ -76,9 +77,12 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
  * PowerShell script and the MSI install the SAME agent on the same OS; only the
  * packaging differs, so "windows-ps1" reports Windows capabilities rather than
  * falling through as an unknown platform with zero features.
+ *
+ * Delegates rather than repeating the map: a second copy beside the capability
+ * table is how the two would come to disagree the next time a variant is added.
  */
-export function capabilityOsFor(os: AgentInstallerOs): "windows" | "linux" | "debian" | "macos" | "docker" {
-  return os === "windows-ps1" ? "windows" : os;
+export function capabilityOsFor(os: AgentInstallerOs): AgentOs {
+  return normalizeCapabilityOs(os);
 }
 
 /**

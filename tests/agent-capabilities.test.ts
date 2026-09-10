@@ -48,11 +48,13 @@ const CAPABILITY_GROUPS: readonly string[] = _caps.CAPABILITY_GROUPS ?? [];
 const capabilitiesForOs: (os: string) => any[] = _caps.capabilitiesForOs ?? (() => []);
 const capabilitiesUnavailableOn: (os: string) => any[] = _caps.capabilitiesUnavailableOn ?? (() => []);
 const defaultOnCountForOs: (os: string) => number = _caps.defaultOnCountForOs ?? (() => 0);
+const normalizeCapabilityOs: (os: string) => string = _caps.normalizeCapabilityOs ?? ((os: string) => os);
 
 const _inst: any = await import("../shared/agentInstallers");
 const AGENT_INSTALLER_OPTIONS: any[] = _inst.AGENT_INSTALLER_OPTIONS;
 const detectAgentOs: (ua: string | null | undefined) => string | null =
   _inst.detectAgentOs ?? (() => "windows");   // the old blind default
+const capabilityOsFor: (os: string) => string = _inst.capabilityOsFor ?? ((os: string) => os);
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -138,10 +140,36 @@ console.log("\n=== SIDEWAYS: OS claims match the installers we actually build ==
     "container runtime visibility is claimed on the Docker deployment");
 
   // Every OS we ship an installer for must have a usable agent, not a stub.
+  //
+  // This is a LOOP over the shipped options for a reason: it is what caught the
+  // MSI split. Adding "windows-ps1" to the dropdown gave the lookups a key that
+  // was an installer variant rather than an agent OS, and `c.os.includes()`
+  // answered false for every capability — so the page would have offered a
+  // Windows package described as having no features at all. A check written
+  // against a fixed list of five would have stayed green through that.
   for (const os of INSTALLER_OSES) {
     const n = capabilitiesForOs(os).length;
     const on = defaultOnCountForOs(os);
     ok(n >= 20 && on >= 10, `${os}: ${n} capabilities available, ${on} on by default`);
+  }
+
+  // Packaging is not platform: the two Windows packages install the same agent
+  // on the same OS, so they must describe the same thing.
+  {
+    const msi = capabilitiesForOs("windows").map((c) => c.id).join(",");
+    const ps1 = capabilitiesForOs("windows-ps1").map((c) => c.id).join(",");
+    ok(msi === ps1 && msi.length > 0,
+      "the MSI and the PowerShell script advertise the SAME capabilities — they are two packages for one agent on one OS");
+    ok(defaultOnCountForOs("windows") === defaultOnCountForOs("windows-ps1"),
+      "…and the same default-on count, which is the number the install dialog prints");
+  }
+
+  // One definition of the variant→OS map. The page calls capabilityOsFor();
+  // the table normalises internally. Two copies of the same rule beside each
+  // other is how they come to disagree when the next variant is added.
+  for (const os of INSTALLER_OSES) {
+    ok(capabilityOsFor(os) === normalizeCapabilityOs(os),
+      `${os}: capabilityOsFor and normalizeCapabilityOs agree (${capabilityOsFor(os)})`);
   }
 }
 

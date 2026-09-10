@@ -385,8 +385,12 @@ jobs:
         run: npx tsx tests/ingest-bounds-and-auth-order.test.ts
       - name: Master keys are held to the SESSION_SECRET strength rule at boot
         run: npx tsx tests/startup-key-strength.test.ts
-      - name: MFA backup-code consume is atomic (source half; the DB lane proves the race)
-        run: npx tsx tests/mfa-backup-code-atomic.test.ts
+      # tests/mfa-backup-code-atomic.test.ts is NOT run here. It routes its
+      # database branch through requireLiveDb, which by design exits NON-ZERO
+      # when CI provides no database — so a "source half" step in a job without
+      # PostgreSQL could only ever fail. It runs in db-simulation, against a
+      # real server, where both halves execute ("MFA backup code — 8 concurrent
+      # claims, exactly one wins").
       # EX-SC-003: production dependencies carry no unaccepted advisory. Blocking on
       # moderate: the last three were qs (DoS, array-limit bypass) and xmldom
       # (XML fragment injection) reachable from a shipped Express/SAML stack.

@@ -21,6 +21,26 @@
 
 export type AgentOs = "windows" | "linux" | "debian" | "macos" | "docker";
 
+/**
+ * What the capability lookups accept. An INSTALLER variant name is not always
+ * an agent OS: Windows ships two packages — the MSI ("windows") and the
+ * PowerShell script ("windows-ps1") — which install the same agent on the same
+ * operating system. Capabilities are a property of the HOST, never of the
+ * packaging, so the lookups take either and normalise.
+ *
+ * They used to take AgentOs only, and an installer name that was not one fell
+ * through `c.os.includes(os)` as simply false — reporting zero capabilities and
+ * zero on by default, which reads as "this agent does nothing on Windows"
+ * rather than as an unknown key. Accepting the variant here means no caller can
+ * produce that.
+ */
+export type CapabilityOsInput = AgentOs | "windows-ps1";
+
+/** The agent OS an installer variant lands on. The one definition of that map. */
+export function normalizeCapabilityOs(os: CapabilityOsInput): AgentOs {
+  return os === "windows-ps1" ? "windows" : os;
+}
+
 /** The families the matrix groups by, in display order. */
 export const CAPABILITY_GROUPS = [
   "Detection",
@@ -254,7 +274,8 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
 ];
 
 /** Capabilities available on a given OS, in group order then declaration order. */
-export function capabilitiesForOs(os: AgentOs): AgentCapability[] {
+export function capabilitiesForOs(osInput: CapabilityOsInput): AgentCapability[] {
+  const os = normalizeCapabilityOs(osInput);
   const byGroup = new Map<CapabilityGroup, AgentCapability[]>();
   for (const g of CAPABILITY_GROUPS) byGroup.set(g, []);
   for (const c of AGENT_CAPABILITIES) {
@@ -264,11 +285,12 @@ export function capabilitiesForOs(os: AgentOs): AgentCapability[] {
 }
 
 /** Capabilities that exist somewhere but NOT on this OS — shown as unavailable. */
-export function capabilitiesUnavailableOn(os: AgentOs): AgentCapability[] {
+export function capabilitiesUnavailableOn(osInput: CapabilityOsInput): AgentCapability[] {
+  const os = normalizeCapabilityOs(osInput);
   return AGENT_CAPABILITIES.filter((c) => !c.os.includes(os));
 }
 
 /** Count of what ships on by default for an OS — the headline number. */
-export function defaultOnCountForOs(os: AgentOs): number {
+export function defaultOnCountForOs(os: CapabilityOsInput): number {
   return capabilitiesForOs(os).filter((c) => c.defaultOn).length;
 }
