@@ -64,13 +64,17 @@ export const RUNTIME_POLICY_WINDOWS = "sca-policies/windows-baseline.json";
 export const RUNTIME_POLICIES = [RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS];
 
 /**
- * The policy an installer for `os` should provision. Windows gets the Windows
- * baseline; every other target is a POSIX host and gets the Linux one.
+ * The policy an installer for `os` should provision. Both Windows variants —
+ * the MSI and the PowerShell script — get the Windows baseline; every other
+ * target is a POSIX host and gets the Linux one. Keyed on the HOST the
+ * installer lands on, not the packaging format: when "windows-ps1" was split
+ * out of "windows" this compared the format name and quietly handed the
+ * script the Linux policy again, the exact defect the per-OS split fixed.
  * Also the default the agent itself falls back to — see scaPolicies in
  * agent/exsiem-agent.js, which makes the same choice from process.platform.
  */
 export function runtimePolicyFor(os: InstallerOs): string {
-  return os === "windows" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
+  return os === "windows" || os === "windows-ps1" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
 }
 
 // Node.js runtime the script installers auto-download when the host has no

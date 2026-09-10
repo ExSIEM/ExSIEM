@@ -81,7 +81,12 @@ jobs:
             if (-not (Test-Path "agent/$f")) { throw "RUNTIME_JS lists $f but agent/$f does not exist" }
             Copy-Item "agent/$f" "staging/$f"
           }
-          Copy-Item "agent/sca-policies/windows-baseline.json" "staging/sca-policies/" -ErrorAction SilentlyContinue
+          # Hard-fail, not SilentlyContinue: an MSI that creates sca-policies\
+          # and ships it empty installs an agent whose configuration assessment
+          # logs "Policy file not found" and evaluates nothing — the Docker
+          # defect tests/agent-installer-artifacts.test.ts was written for.
+          if (-not (Test-Path "agent/sca-policies/windows-baseline.json")) { throw "agent/sca-policies/windows-baseline.json is missing — the MSI must ship the Windows SCA baseline" }
+          Copy-Item "agent/sca-policies/windows-baseline.json" "staging/sca-policies/"
           Copy-Item "packaging/msi/msi-configure.js" "staging/"
           Write-Host "Staged $($files.Count) runtime modules"
 
