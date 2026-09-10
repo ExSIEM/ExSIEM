@@ -451,6 +451,25 @@ so ordinary pushes never re-release. It can also be run manually (Actions tab
 → Release → Run workflow), optionally with an explicit tag. Nothing can get
 tagged that didn't pass all CI jobs.
 
+### Release assets are attached by workflows the Release job CALLS
+
+The Windows agent MSI and the signed kernel-telemetry add-ons are attached by
+`agent-msi.yml` and `agent-addons.yml`, which the Release workflow invokes as
+reusable workflows with the tag it just created — not by their `release:`
+triggers. **GitHub does not start a workflow run from an event created with the
+default `GITHUB_TOKEN`**, and the Release job cuts releases with
+`gh release create` under exactly that token, so `release: published` never
+fires for one. It looked like it did for weeks: every release published with an
+empty asset list while both workflows sat idle, and the only symptom was a
+server reporting that no release carried the MSI.
+`tests/release-assets-reach-the-release.test.ts` holds the call in place.
+
+To attach assets to a release that predates this — or to re-attach after a
+failed run — dispatch the workflow directly: **Actions → Agent MSI → Run
+workflow**, with `release_tag` set to the tag (for example `v2.1238.0`). The
+same input exists on **Agent add-ons**. The build runs and uploads with
+`--clobber`, then reads the release back to prove the asset is there.
+
 ## Branch protection
 
 `.github/rulesets/main-ci-gate.json` is an importable ruleset requiring all

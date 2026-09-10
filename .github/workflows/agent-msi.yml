@@ -32,12 +32,33 @@ on:
       - 'agent/**'
       - 'server/agentInstaller.ts'
       - '.github/workflows/agent-msi.yml'
-  # A published release gets the MSI attached as an asset. That is how a server
-  # obtains it: tools/fetch-agent-msi.sh downloads
+  # A release gets the MSI attached as an asset. That is how a server obtains
+  # it: tools/fetch-agent-msi.sh downloads
   # releases/download/v<VERSION>/ExSIEMAgent-<AGENT_VERSION>.msi (+ .sha256).
+  #
+  # THE `release:` TRIGGER ALONE IS NOT ENOUGH, and this is the whole reason
+  # workflow_call exists below. GitHub does not start a workflow run from an
+  # event created with the default GITHUB_TOKEN — release.yml cuts releases
+  # with `gh release create` under `GH_TOKEN: ${{ github.token }}`, so
+  # `release: published` NEVER fires for them. Measured on this repository:
+  # zero workflow runs with event=release across 2,000+ runs, and v2.1238.0
+  # (author github-actions[bot]) carries an empty asset list. The trigger is
+  # kept for a release published by a human or a PAT; release.yml CALLS this
+  # workflow for the ones it cuts itself.
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the built MSI to"
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Attach the built MSI to this existing release tag (e.g. v2.1238.0). Leave empty to build only."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -46,7 +67,8 @@ jobs:
   build-msi:
     runs-on: windows-latest
     permissions:
-      # Only the release event uploads; a push/PR run has nothing to attach.
+      # Only a run that has a release to attach to uploads; a push/PR run has
+      # nothing to attach.
       contents: write
     steps:
       - uses: actions/checkout@v4
@@ -159,15 +181,37 @@ jobs:
             ExSIEMAgent-*.msi.sha256
           if-no-files-found: error
 
+      # The tag comes from whichever path reached here: the release event, or
+      # the `release_tag` input when release.yml calls this workflow (or a human
+      # dispatches it against an existing tag). `inputs` is null for push/PR, so
+      # the expression is empty there and the step does not run.
       - name: Attach to the GitHub Release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
         run: |
           $ver = "${{ steps.manifest.outputs.version }}"
+          if (-not $env:RELEASE_TAG) { throw "No release tag to attach to" }
           # --clobber: a re-run of the release job must replace, not fail on,
           # an asset it already uploaded.
-          gh release upload "${{ github.event.release.tag_name }}" `
+          gh release upload "$env:RELEASE_TAG" `
             "ExSIEMAgent-$ver.msi" "ExSIEMAgent-$ver.msi.sha256" --clobber
-          Write-Host "Attached ExSIEMAgent-$ver.msi to ${{ github.event.release.tag_name }}"
+          Write-Host "Attached ExSIEMAgent-$ver.msi to $env:RELEASE_TAG"
+
+      # Prove the asset is actually on the release rather than trusting the
+      # upload's exit code. A release whose assets are empty is exactly the
+      # failure this workflow existed to prevent and did not.
+      - name: Verify the asset is on the release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          $ver = "${{ steps.manifest.outputs.version }}"
+          $names = gh release view "$env:RELEASE_TAG" --json assets --jq '.assets[].name'
+          Write-Host "Assets on $($env:RELEASE_TAG): $names"
+          if ($names -notcontains "ExSIEMAgent-$ver.msi") { throw "ExSIEMAgent-$ver.msi is NOT on $env:RELEASE_TAG after upload" }
+          if ($names -notcontains "ExSIEMAgent-$ver.msi.sha256") { throw "the .sha256 sidecar is NOT on $env:RELEASE_TAG — fetch-agent-msi.sh verifies fail-closed and would refuse the package" }

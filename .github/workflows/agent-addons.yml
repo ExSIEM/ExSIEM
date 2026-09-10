@@ -21,9 +21,26 @@ on:
     paths:
       - "agent-addons/**"
       - ".github/workflows/agent-addons.yml"
+  # CALLED by release.yml, not triggered by it. GitHub refuses to start a
+  # workflow run from an event created with the default GITHUB_TOKEN, and
+  # release.yml cuts releases with `gh release create` under that token — so
+  # `release: published` never fired for a single one. Measured: zero runs with
+  # event=release across 2,000+ workflow runs, and v2.1238.0 carries no assets.
+  # The trigger stays for a release published by a human or a PAT.
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the signed add-on bundle to"
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Attach the signed bundle to this existing release tag (e.g. v2.1238.0). Leave empty to build only."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -129,7 +146,7 @@ jobs:
   # ── Package + checksum + keyless-sign, then attach to the release ───────────
   package-and-sign:
     needs: [ebpf-linux, etw-windows]
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -187,16 +204,26 @@ jobs:
           cosign sign-blob --yes addons-manifest.json \
             --output-signature addons-manifest.json.sig --output-certificate addons-manifest.json.pem
           echo "signed:"; ls -la *.sig *.pem
+      # The tag comes from whichever path reached here: the release event, or
+      # the `release_tag` input when release.yml calls this workflow (or a human
+      # dispatches it against an existing tag).
       - name: Attach assets to the release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
         run: |
+          test -n "$RELEASE_TAG" || { echo "::error::No release tag to attach to"; exit 1; }
           cd dist
-          gh release upload "${{ github.event.release.tag_name }}" \
+          gh release upload "$RELEASE_TAG" \
             exsiem-ktel-* SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem \
             addons-manifest.json addons-manifest.json.sig addons-manifest.json.pem \
             --repo "$GITHUB_REPOSITORY" --clobber
+          # Prove they are on the release rather than trusting the exit code —
+          # an empty asset list is the failure this workflow existed to prevent.
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > /tmp/assets.txt
+          echo "Assets on $RELEASE_TAG:"; cat /tmp/assets.txt
+          grep -qx "SHA256SUMS" /tmp/assets.txt || { echo "::error::SHA256SUMS is not on $RELEASE_TAG after upload"; exit 1; }
       - name: Upload bundle as workflow artifact (dispatch / audit)
         uses: actions/upload-artifact@v4
         with:

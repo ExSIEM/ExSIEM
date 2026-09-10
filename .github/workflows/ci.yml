@@ -322,6 +322,8 @@ jobs:
         run: npx tsx tests/audit-log-header-redaction.test.ts
       - name: Deploy surface (release.yml fork guard, Dockerfile ownership, compose master key, ART healthcheck)
         run: npx tsx tests/deploy-surface-hardening.test.ts
+      - name: Release assets reach the release (the attach workflows are CALLED — a release trigger never fires for a release cut with the default token)
+        run: npx tsx tests/release-assets-reach-the-release.test.ts
       - name: Boot-time DDL runs without statement_timeout
         run: npx tsx tests/ddl-executor-no-statement-timeout.test.ts
       - name: AI model test is a probe, not a loopback proxy
