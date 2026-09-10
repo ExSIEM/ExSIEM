@@ -886,9 +886,17 @@ reach. A checksum file that cannot be fetched, or that carries no line for the
 archive, aborts the build — it never falls through to using the bytes unverified,
 and a mismatch leaves nothing in the cache.
 
+**It refuses to install against a server it cannot reach.** Before writing
+anything, the installer calls `/api/health` and then makes an authenticated call
+with the agent's own key. DNS failure, connection refused, timeout, an untrusted
+certificate and a rejected key are reported as five different sentences, and the
+endpoint is left untouched. `--force` overrides this for a machine being imaged
+before it can see the server; it then says plainly that the server was not
+reached and does not claim the endpoint is talking to ExSIEM.
+
 **Command line.** `ExSIEMAgent.exe` with no arguments installs. `--status` reports
 what is installed and reads the scheduled task's state back from Windows;
-`--uninstall` removes the task; `--version` prints the agent version; `--silent`
+`--uninstall` removes the task; `--version` prints the agent version; `--force` installs despite an unreachable server; `--silent`
 (also `/S`, `/quiet`, `/qn`) suppresses the held-open window for unattended
 deployment; `--run` is what the scheduled task invokes and is not meant to be run
 by hand. Every run appends to `install.log` beside the agent, falling back to

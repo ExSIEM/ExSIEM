@@ -449,8 +449,24 @@ the installer and the thing the scheduled task runs:
 | `ExSIEMAgent.exe --status` | what is installed, and the scheduled task's state read back from Windows |
 | `ExSIEMAgent.exe --uninstall` | remove the task |
 | `ExSIEMAgent.exe --version` | the agent version baked in |
+| `ExSIEMAgent.exe --force` | install even though the server could not be reached (a machine imaged before it can see ExSIEM) |
 | `ExSIEMAgent.exe --silent` | no window held open (`/S`, `/quiet`, `/qn` too) — for GPO / Intune / SCCM |
 | `ExSIEMAgent.exe --run` | the agent itself; what the task invokes, not for hand use |
+
+**It verifies the endpoint can reach ExSIEM before it changes anything.** The
+install calls `GET /api/health` and then `GET /api/agents/config` with this
+agent's own key — a real authenticated round trip from that machine, over that
+network. A failure is classified rather than passed through raw (DNS, connection
+refused, timeout/firewall, an untrusted certificate, a rejected key) and
+**nothing is installed**, so a refusal leaves the endpoint untouched. An
+enrolment token cannot be checked this way — redeeming it is what proves it, and
+redeeming it here would consume a use and register a duplicate agent — so that
+is stated rather than glossed over. After registering the task it waits for the
+task to reach `Running`, because a started task is not a surviving process.
+
+`--status` asks the same questions of an existing install, reading the config
+that is on disk rather than what was baked in — so it reports on an agent that
+enrolled its own key after install.
 
 Because it is a console-subsystem binary, launching it from Explorer opens a
 console window that closes when the process exits — which made a successful

@@ -29,7 +29,7 @@
  *   npx tsx tests/agent-exe-build.test.ts
  */
 import { createServer } from "http";
-import { execFileSync } from "child_process";
+import { execFileSync, spawn } from "child_process";
 import { createHash } from "crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -266,7 +266,29 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // This machine's own node as BOTH base and builder: same version by
     // construction, which is the invariant buildWindowsExe pins with
     // NODE_DIST_VERSION. No download, no network, and the result runs here.
-    const baked = bakedConfigFor({ baseUrl: "http://127.0.0.1:9/", apiKey: "exs_gate_notasecret" });
+    // A stand-in ExSIEM. The installer now REFUSES to install against a server
+    // it cannot reach, which is the whole point of this section: "files are on
+    // disk" was never the same as "this endpoint can talk to ExSIEM", and the
+    // person running the .exe had no way to tell the two apart.
+    const seen: string[] = [];
+    let authStatus = 200;
+    const srv = createServer((r, res) => {
+      seen.push(`${r.method} ${(r.url ?? "").split("?")[0]} auth=${r.headers.authorization ? "yes" : "no"}`);
+      if ((r.url ?? "").startsWith("/api/health")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ status: "healthy", version: "2.9999.0" }));
+      }
+      if ((r.url ?? "").startsWith("/api/agents/config")) {
+        res.writeHead(authStatus, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify(authStatus === 200 ? { config: {} } : { message: "Invalid API key" }));
+      }
+      res.writeHead(404); res.end("{}");
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const siemPort = (srv.address() as any).port;
+    const siem = `http://127.0.0.1:${siemPort}`;
+
+    const baked = bakedConfigFor({ baseUrl: `${siem}/`, apiKey: "exs_gate_notasecret" });
     const bin = join(work, "exsiem-agent-sea-probe");
     const t0 = Date.now();
     writeFileSync(bin, buildSeaExecutable({
@@ -279,31 +301,58 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // A launch failure must be reported as a named assertion, not as an
     // uncaught exception: the next person to break this pipeline should read
     // WHICH step failed, not a stack trace from a temporary directory.
-    const runExe = (args: string[], env: NodeJS.ProcessEnv = {}) => {
-      try {
-        return execFileSync(bin, args, { encoding: "utf8", timeout: 120_000, env: { ...process.env, ...env } });
-      } catch (e: any) {
-        const detail = [e?.status !== undefined ? `exit ${e.status}` : "", e?.signal ? `signal ${e.signal}` : "",
-          String(e?.stderr ?? "").trim().split("\n").slice(-3).join(" | ")].filter(Boolean).join(", ");
-        ok(false, `the built executable failed to run \`${args.join(" ") || "(install)"}\` — ${detail}`);
-        return "";
+    // spawn + await, NOT execFileSync. The installer now makes a real HTTP call
+    // to the stand-in server above, and that server lives in THIS process —
+    // execFileSync blocks this event loop, so it could never answer, and every
+    // install would fail its reachability check for a reason that exists only in
+    // the harness. A test that cannot serve the request it is testing is worse
+    // than no test: it fails on correct code.
+    const runExeRaw = (args: string[], env: NodeJS.ProcessEnv = {}) =>
+      new Promise<{ out: string; code: number | null }>((resolve) => {
+        const child = spawn(bin, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+        let out = "";
+        child.stdout.on("data", (d) => { out += d.toString(); });
+        child.stderr.on("data", (d) => { out += d.toString(); });
+        const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 120_000);
+        child.on("close", (code) => { clearTimeout(t); resolve({ out, code }); });
+      });
+    const runExe = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
+      const { out, code } = await runExeRaw(args, env);
+      if (code !== 0) {
+        ok(false, `the built executable failed to run \`${args.join(" ") || "(install)"}\` — exit ${code}: ` +
+          out.trim().split("\n").filter(Boolean).slice(-2).join(" | "));
       }
+      return out;
     };
 
     // It RUNS. This is what a bytes-only gate cannot tell you.
-    const version = runExe(["--version"]).trim();
+    const version = (await runExe(["--version"])).trim();
     ok(version === AGENT_VERSION,
       `the built executable runs and reports the baked agent version (${version || "<no output>"} vs ${AGENT_VERSION})`);
 
     // And it INSTALLS itself: copies itself in, writes the config, locks it down.
     const installDir = join(work, "installed");
-    const out = runExe([], { EXSIEM_INSTALL_DIR: installDir });
+    const out = await runExe([], { EXSIEM_INSTALL_DIR: installDir });
     ok(/installed to/.test(out), `install mode reports where it landed — got: ${out.trim().split("\n")[0] || "<no output>"}`);
+
+    // ── the confirmation the person running it actually needs ──────────────
+    // "Files are on disk and a task exists" says nothing about the thing an
+    // endpoint is for. The installer makes a real authenticated round trip to
+    // the server BEFORE touching the machine, and reports it.
+    ok(/server\s+REACHED/.test(out), `the install reports it reached the server — got: ${out}`);
+    ok(/ExSIEM 2\.9999\.0/.test(out), "…naming the version that answered, so a wrong URL is obvious");
+    ok(/credential\s+ACCEPTED by the server/.test(out),
+      "…and that the server ACCEPTED this agent's key — not merely that a key was written to disk");
+    ok(/DONE — this endpoint is installed and talking to ExSIEM/.test(out),
+      "…ending in a plain verdict, not a promise about what should happen later");
+    ok(seen.some((h) => h.startsWith("GET /api/health")), `it really called /api/health (${seen.join(", ")})`);
+    ok(seen.some((h) => h.startsWith("GET /api/agents/config") && h.endsWith("auth=yes")),
+      "and made an AUTHENTICATED call — a reachability check that skipped auth would pass with a revoked key");
 
     const cfgPath = join(installDir, "agent-config.json");
     ok(existsSync(cfgPath), "the install wrote agent-config.json");
     const cfg = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-    ok(cfg.url === "http://127.0.0.1:9", "the config carries the baked server URL, trailing slash removed");
+    ok(cfg.url === siem, "the config carries the baked server URL, trailing slash removed");
     ok(cfg.apiKey === "exs_gate_notasecret", "and the baked credential — the user types nothing");
     ok(cfg.tlsVerify === false, "with tlsVerify from the URL scheme");
     ok(existsSync(cfgPath) && (statSync(cfgPath).mode & 0o777) === 0o600,
@@ -318,11 +367,11 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // failed one both look like a flash of white. That is not hypothetical —
     // it is what the first person to run this reported. Two answers: --status,
     // and a log written every time.
-    const st = runExe(["--status"], { EXSIEM_INSTALL_DIR: installDir });
+    const st = await runExe(["--status"], { EXSIEM_INSTALL_DIR: installDir });
     ok(/install dir/.test(st) && st.includes(installDir),
       `--status names the install directory — got: ${st.trim().split("\n")[0] || "<no output>"}`);
     ok(/executable\s+present/.test(st), "…reports the executable is present");
-    ok(/config\s+present/.test(st) && st.includes("http://127.0.0.1:9"),
+    ok(/config\s+present/.test(st) && st.includes(siem),
       "…reports the config and which server it points at");
     ok(/Installed\./.test(st), "…and ends with a plain verdict a non-expert can act on");
 
@@ -340,18 +389,40 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // block the directory with a FILE and let mkdir fail the way it would there.
     const blocker = join(work, "blocked");
     writeFileSync(blocker, "not a directory");
-    let failOut = "", failCode: number | null = 0;
-    try {
-      execFileSync(bin, [], {
-        encoding: "utf8", timeout: 120_000,
-        env: { ...process.env, EXSIEM_INSTALL_DIR: join(blocker, "ExSIEM Agent") },
-      });
-    } catch (e: any) { failOut = String(e?.stdout ?? "") + String(e?.stderr ?? ""); failCode = e?.status ?? null; }
+    const failedRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: join(blocker, "ExSIEM Agent") });
+    const failOut = failedRun.out, failCode = failedRun.code;
     ok(failCode === 1, `a failed install exits non-zero (got ${failCode})`);
     ok(/install FAILED/i.test(failOut),
       `…and says so in words, not a stack trace — got: ${failOut.trim().split("\n").filter(Boolean).slice(-2).join(" / ") || "<no output>"}`);
     ok(/Nothing was left running/.test(failOut),
       "…and says what state the machine is in afterwards");
+
+    // ── an unreachable server must STOP the install ────────────────────────
+    // An agent that cannot reach ExSIEM is worse than no agent: it looks
+    // installed, reports nothing, and nobody finds out until someone needs the
+    // logs. Checking before any change also means a refusal leaves the endpoint
+    // exactly as it was.
+    // Kill the stand-in: the baked URL now points at nothing, which is the same
+    // shape as a wrong URL, a firewall, or a server that is down.
+    await new Promise<void>((r) => srv.close(() => r()));
+    {
+      const dead = join(work, "dead-install");
+      const deadRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: dead });
+      ok(deadRun.code === 1, `an unreachable server fails the install (exit ${deadRun.code})`);
+      ok(/install FAILED/i.test(deadRun.out), "…in words");
+      ok(/Nothing was installed/.test(deadRun.out),
+        `…and says the machine was left alone — got: ${deadRun.out.trim().split("\n").filter(Boolean).slice(-3).join(" / ")}`);
+      ok(!existsSync(join(dead, "agent-config.json")),
+        "…and really did leave it alone: no config was written");
+      ok(/--force/.test(deadRun.out), "…naming the escape hatch for a machine imaged before it can see the server");
+
+      const forced = await runExeRaw(["--force"], { EXSIEM_INSTALL_DIR: join(work, "forced") });
+      ok(forced.code === 0, `--force installs anyway (exit ${forced.code})`);
+      ok(/NOT REACHED/.test(forced.out), "…and says plainly that the server was NOT reached");
+      ok(existsSync(join(work, "forced", "agent-config.json")), "…having actually installed");
+      ok(!/DONE — this endpoint is installed and talking to ExSIEM/.test(forced.out),
+        "…and does NOT claim the endpoint is talking to ExSIEM");
+    }
 
     // The bundle must carry the agent, not a stub that downloads it: the whole
     // point is that the endpoint needs nothing else.
@@ -360,7 +431,10 @@ console.log("\n5. the executable this server builds actually runs, installs, and
       "the agent runtime itself is inside the executable");
     ok(bytes.includes(Buffer.from("exs_gate_notasecret")),
       "and so is the credential, compiled in at build time");
-  } finally { rmSync(work, { recursive: true, force: true }); }
+  } finally {
+    try { srv.close(); } catch {}
+    rmSync(work, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} agent-exe-build: ${passed} passed, ${failed} failed`);

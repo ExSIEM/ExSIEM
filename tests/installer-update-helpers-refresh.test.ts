@@ -105,6 +105,30 @@ try {
   ok(/will not run until you re-run install\.sh/.test(update),
     "…and saying so plainly when the refresh fails, instead of leaving a silently stale updater");
 
+  console.log("\n5b. the version it prints is the one the server actually served");
+  // The server reads VERSION at module load, so /api/health reports the version
+  // the RUNNING process booted with — and during a systemd restart the OLD
+  // process is still draining and still answering. Reading it once after a fixed
+  // `sleep 3` therefore printed the version the operator had just upgraded AWAY
+  // from, in a box headed "updated successfully", which reads as "the update did
+  // nothing". Reported from a real upgrade.
+  ok(/TARGET_VERSION="\$\(tr -d '\[:space:\]' < "\$INSTALL_DIR\/VERSION"/.test(update),
+    "the updater reads the version it just installed from disk");
+  ok(/while :; do/.test(update) && /_health_deadline/.test(update),
+    "…and POLLS for the new process instead of sleeping a fixed time");
+  ok(/"\$VERSION" == "\$TARGET_VERSION"/.test(update),
+    "…waiting until the SERVED version matches the installed one");
+  ok(/still serving \$\{VERSION\}/.test(update),
+    "…and saying so plainly if it never does, rather than printing a number that is wrong");
+  ok(!/^sleep 3\nHEALTH=/m.test(update),
+    "the single fixed-sleep health read is gone");
+  {
+    // Order matters: the target must be read BEFORE the poll compares against it.
+    const target = update.indexOf("TARGET_VERSION=");
+    const loop = update.indexOf("_health_deadline");
+    ok(target >= 0 && loop > target, "the installed version is read before the poll that waits for it");
+  }
+
   // Replacing a script a shell is CURRENTLY READING corrupts it: bash reads
   // incrementally by byte offset. A rename leaves the running process on the old
   // inode; `cat >` onto the live path does not.

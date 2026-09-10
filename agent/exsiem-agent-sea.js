@@ -79,6 +79,118 @@ function ps(script) {
   }
 }
 
+/**
+ * One HTTP(S) request, with the failure classified.
+ *
+ * The installer's job here is not to be a general HTTP client — it is to turn
+ * "it didn't work" into a sentence naming the thing to fix. A user who is told
+ * `ENOTFOUND` learns nothing; one told "the hostname does not resolve from this
+ * machine" knows to check DNS or the URL they were given.
+ */
+function probe(target, opts) {
+  const o = opts || {};
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(target); } catch { resolve({ ok: false, kind: "url", detail: `not a valid URL: ${target}` }); return; }
+    const mod = u.protocol === "https:" ? require("https") : require("http");
+    const req = mod.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === "https:" ? 443 : 80),
+      path: u.pathname + u.search,
+      method: "GET",
+      timeout: o.timeoutMs || 15000,
+      // Exactly the agent's own rule: verification follows the scheme unless the
+      // operator turned it off for this deployment. The installer must not be
+      // more trusting than the agent it is installing.
+      rejectUnauthorized: o.tlsVerify !== false,
+      headers: {
+        "User-Agent": `exsiem-agent-installer/${(BAKED && BAKED.agentVersion) || "unknown"}`,
+        ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
+      },
+    }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => { if (body.length < 8192) body += c; });
+      res.on("end", () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, body }));
+    });
+    req.on("timeout", () => { req.destroy(); resolve({ ok: false, kind: "timeout", detail: `no response within ${(o.timeoutMs || 15000) / 1000}s` }); });
+    req.on("error", (e) => {
+      const code = e && e.code ? e.code : "";
+      const kind =
+        code === "ENOTFOUND" || code === "EAI_AGAIN" ? "dns" :
+        code === "ECONNREFUSED" ? "refused" :
+        code === "ETIMEDOUT" || code === "ECONNRESET" ? "timeout" :
+        /CERT|SELF_SIGNED|ALT_NAME|UNABLE_TO_VERIFY|DEPTH_ZERO/.test(code) ? "tls" : "other";
+      resolve({ ok: false, kind, detail: `${code || (e && e.message) || "unknown error"}` });
+    });
+    req.end();
+  });
+}
+
+/**
+ * Can this machine actually talk to the ExSIEM server, with this credential?
+ *
+ * The whole reason this exists: an installer that writes files and registers a
+ * task has proved nothing about the thing the endpoint is for. The person
+ * running it learns whether it worked days later, from the Agents page, or never
+ * — and a fleet that cannot reach the server looks exactly like a fleet that
+ * can, right up until someone needs the logs.
+ *
+ * Two questions, asked in the order that makes the answer useful:
+ *   1. is an ExSIEM server reachable at this URL?  (GET /api/health, no auth)
+ *   2. does it accept this agent's credential?     (GET /api/agents/config)
+ *
+ * An enrolment token cannot be checked here: redeeming it is what proves it, and
+ * redeeming it would consume a use and register a duplicate agent. That is
+ * stated rather than glossed over.
+ */
+async function preflight(config) {
+  const base = config.url.replace(/\/+$/, "");
+  const tlsVerify = config.tlsVerify;
+
+  const health = await probe(`${base}/api/health`, { tlsVerify });
+  if (!health.ok) {
+    const why = {
+      dns: `the hostname in ${base} does not resolve from this machine — check the URL, this machine's DNS, or use an IP address`,
+      refused: `nothing is listening at ${base} — check the port, and that ExSIEM is running`,
+      timeout: `${base} did not answer — a firewall or proxy between this machine and the server is the usual cause`,
+      tls: `the server's TLS certificate was rejected (${health.detail}) — install the CA on this machine, or use a certificate this machine trusts`,
+      url: health.detail,
+    }[health.kind] || (health.status
+      ? `${base}/api/health answered HTTP ${health.status} — is that URL really an ExSIEM server?`
+      : `could not reach ${base} (${health.detail})`);
+    return { ok: false, stage: "reach", message: why };
+  }
+
+  let serverVersion = "";
+  try { serverVersion = String(JSON.parse(health.body || "{}").version || ""); } catch { /* not fatal */ }
+
+  if (!config.apiKey) {
+    return {
+      ok: true, reached: true, serverVersion, credentialChecked: false,
+      note: "the enrolment token is redeemed when the agent starts — it cannot be checked here without consuming one of its uses",
+    };
+  }
+
+  const auth = await probe(`${base}/api/agents/config`, { tlsVerify, token: config.apiKey });
+  if (auth.status === 401 || auth.status === 403) {
+    return {
+      ok: false, stage: "credential",
+      message: `${base} is reachable, but it REJECTED this agent's key (HTTP ${auth.status}). ` +
+        "The key may have been revoked, or this executable was downloaded for an agent that no longer exists. " +
+        "Download a fresh installer from the Agents page.",
+    };
+  }
+  if (!auth.ok) {
+    return {
+      ok: false, stage: "credential",
+      message: `${base} is reachable, but the authenticated check failed ` +
+        (auth.status ? `(HTTP ${auth.status})` : `(${auth.detail})`) + ".",
+    };
+  }
+  return { ok: true, reached: true, serverVersion, credentialChecked: true };
+}
+
 function defaultInstallDir() {
   if (process.platform === "win32") {
     const pf = process.env["ProgramFiles"] || "C:\\Program Files";
@@ -244,7 +356,7 @@ function isElevated() {
  * "did that work?" had no answer at all. This is the answer — and it is useful
  * whether or not the install that ran was this build.
  */
-function status() {
+async function status() {
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
   const exe = path.join(dir, EXE_NAME);
   const cfgPath = path.join(dir, "agent-config.json");
@@ -284,6 +396,22 @@ function status() {
   }
 
   say(`  agent version ${BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"}`);
+
+  // The question --status exists to answer is "is this endpoint actually talking
+  // to ExSIEM", and files on disk cannot answer it. Read the config that was
+  // installed rather than what was baked in, so this reports on the agent as it
+  // stands — including a key it enrolled for itself after install.
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      const pre = await preflight({ url: String(cfg.url || ""), apiKey: cfg.apiKey, tlsVerify: cfg.tlsVerify });
+      if (pre.ok) {
+        say(`  server       REACHED${pre.serverVersion ? ` — ExSIEM ${pre.serverVersion}` : ""}` +
+          (pre.credentialChecked ? ", credential ACCEPTED" : ` (${pre.note})`));
+      } else { healthy = false; warn(`  server       ${pre.message}`); }
+    } catch (e) { healthy = false; warn(`  server       could not be checked: ${e.message}`); }
+  }
+
   say("");
   say(healthy
     ? `Installed. The endpoint should appear on the ExSIEM Agents page within a minute or two of the task running.`
@@ -291,7 +419,35 @@ function status() {
   return healthy;
 }
 
-function install() {
+/**
+ * After Start-ScheduledTask, did the agent STAY up?
+ *
+ * Starting a task proves the scheduler accepted it, not that the process
+ * survived. An agent that exits immediately — a rejected enrolment token, a
+ * config it cannot read — leaves the task Ready with a non-zero result, which
+ * looks identical to "registered fine" if nobody asks. Give it a few seconds and
+ * ask.
+ */
+function confirmRunning(waitMs) {
+  const deadline = Date.now() + (waitMs || 20000);
+  let last = "";
+  while (Date.now() < deadline) {
+    const r = ps(`$t = Get-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction Stop; ` +
+      `$i = Get-ScheduledTaskInfo -TaskName '${TASK_NAME}'; "$($t.State)|$($i.LastTaskResult)"`);
+    last = r.ok ? r.out : (r.err || "unknown");
+    const [state, result] = String(last).split("|");
+    if (state === "Running") return { ok: true, state, result };
+    // 267009 is "task is currently running"; 0 after a Ready state means it ran
+    // and exited cleanly, which for a long-lived agent is a failure.
+    if (state === "Ready" && result && result !== "267009") return { ok: false, state, result };
+    try { execFileSync("powershell.exe", ["-NonInteractive", "-NoProfile", "-Command", "Start-Sleep -Seconds 2"], { stdio: "ignore" }); }
+    catch { break; }
+  }
+  return { ok: false, state: String(last).split("|")[0] || "unknown", result: String(last).split("|")[1] || "" };
+}
+
+async function install(opts) {
+  const o = opts || {};
   const config = buildAgentConfig(BAKED, process.env);
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
   if (process.platform === "win32" && !isElevated()) {
@@ -300,6 +456,29 @@ function install() {
       "SYSTEM.\nRight-click " + EXE_NAME + " and choose \"Run as administrator\".",
     );
   }
+  // BEFORE touching the machine. An agent that cannot reach its server is worse
+  // than no agent: it looks installed, reports nothing, and nobody finds out
+  // until someone needs the logs. Checking first also means a failure leaves the
+  // endpoint exactly as it was.
+  say(`Checking this machine can reach ${config.url} ...`);
+  const pre = await preflight(config);
+  if (!pre.ok) {
+    if (!o.force) {
+      throw new Error(
+        `${pre.message}\n\nNothing was installed. Fix the above and run this again, ` +
+        "or pass --force to install anyway and let the agent keep retrying " +
+        "(for a machine being imaged before it can see the server).",
+      );
+    }
+    warn(`  server     NOT REACHED — ${pre.message}`);
+    warn(`  (--force given: installing anyway; the agent will retry until it connects)`);
+  } else {
+    say(`  server     REACHED${pre.serverVersion ? ` — ExSIEM ${pre.serverVersion}` : ""}`);
+    say(pre.credentialChecked
+      ? `  credential ACCEPTED by the server`
+      : `  credential ${pre.note}`);
+  }
+
   fs.mkdirSync(dir, { recursive: true });
 
   // Copy THIS executable in. process.execPath is the running .exe, so the
@@ -322,8 +501,25 @@ function install() {
     // used to be printed unconditionally, including when it had not.
     say(`  task       "${TASK_NAME}" (SYSTEM, at startup) — verified present, state ${taskState}`);
   }
+  // And finally: did it stay up? This is the difference between "the scheduler
+  // accepted the task" and "the agent is running".
+  let live = null;
+  if (process.platform === "win32") {
+    say("");
+    say(`Waiting for the agent to start ...`);
+    live = confirmRunning(20000);
+    if (live.ok) say(`  agent      RUNNING`);
+    else warn(`  agent      NOT RUNNING (task state ${live.state}, last result ${live.result || "?"}) — ` +
+      `see the agent's own output: Get-ScheduledTaskInfo -TaskName '${TASK_NAME}'`);
+  }
+
   say("");
-  say(`This endpoint should appear on the ExSIEM Agents page within a minute or two.`);
+  if (pre.ok && (!live || live.ok)) {
+    say(`DONE — this endpoint is installed and talking to ExSIEM.`);
+    say(`It appears on the Agents page within a minute or two.`);
+  } else {
+    say(`INSTALLED, but NOT confirmed talking to ExSIEM. See the lines marked above.`);
+  }
   say(`To check at any time, run:  "${path.join(dir, EXE_NAME)}" --status`);
   return dir;
 }
@@ -364,6 +560,7 @@ const HELP = `ExSIEM Agent installer
   ${EXE_NAME} --uninstall    remove the scheduled task
   ${EXE_NAME} --version      print the agent version
   ${EXE_NAME} --silent       install with no window held open (GPO / Intune / SCCM)
+  ${EXE_NAME} --force        install even if the server cannot be reached yet
 
 Environment (only needed for the credential-free build downloaded from
 /downloads/agent/${EXE_NAME}; a per-agent download from the Agents page already
@@ -398,7 +595,7 @@ function finish(code, silent) {
   } catch { done(); }
 }
 
-function main() {
+async function main() {
   const argv = process.argv.slice(1);
   const has = (...names) => names.some((n) => argv.some((a) => String(a).toLowerCase() === n));
   // /S and /quiet are what deployment tools already pass to Windows installers.
@@ -408,11 +605,12 @@ function main() {
   if (has("--help", "-h", "/?")) { console.log(HELP); return finish(0, silent); }
   if (has("--version")) { console.log(BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"); return finish(0, silent); }
 
+  const force = has("--force");
   let code = 0;
   try {
     if (has("--uninstall")) uninstall();
-    else if (has("--status")) code = status() ? 0 : 1;
-    else install();
+    else if (has("--status")) code = (await status()) ? 0 : 1;
+    else await install({ force });
   } catch (e) {
     code = 1;
     warn("");
@@ -428,7 +626,16 @@ function main() {
   return finish(code, silent);
 }
 
-if (require.main === module || typeof __EXSIEM_SEA_CONFIG__ !== "undefined") main();
+if (require.main === module || typeof __EXSIEM_SEA_CONFIG__ !== "undefined") {
+  // A rejected promise here would be an unhandled rejection printed as a stack
+  // trace into a window that is about to close — the exact failure this file
+  // spends its length preventing.
+  main().catch((e) => {
+    warn(`ExSIEM agent installer error: ${e && e.message ? e.message : e}`);
+    writeInstallLog(process.env.EXSIEM_INSTALL_DIR || defaultInstallDir());
+    process.exit(1);
+  });
+}
 
 module.exports = {
   buildAgentConfig, defaultInstallDir, install, uninstall, status,

@@ -7038,6 +7038,20 @@ seconds** while the base runtime is fetched; later ones take about 12. The file
 is ~80 MB because the Node runtime travels inside it, and it ships **unsigned** —
 Authenticode-sign it with your own certificate if your fleet requires that.
 
+**It proves it can reach ExSIEM before it changes anything.** The installer calls
+`/api/health` on your server and then makes an **authenticated** call with this
+agent's own key, from that machine, over that network. If the server is
+unreachable — wrong URL, DNS, a firewall, an untrusted certificate — or the key
+is rejected, it says which of those happened and **installs nothing**, leaving
+the endpoint exactly as it was. An agent that cannot reach ExSIEM is worse than
+no agent: it looks installed, reports nothing, and nobody finds out until someone
+needs the logs. For a machine being imaged before it can see the server, `--force`
+installs anyway and says plainly that the server was not reached.
+
+It then starts the task and waits to confirm the agent is **actually running**,
+because starting a task proves the scheduler accepted it, not that the process
+survived.
+
 **How to tell it worked.** A console-subsystem executable launched from Explorer
 gets a window that closes the instant it exits — so on the first build a
 successful install and a failed one looked identical: a flash of white. Now the

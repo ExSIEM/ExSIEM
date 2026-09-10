@@ -3951,17 +3951,45 @@ else
 fi
 
 # ── Step 7: Health check ──────────────────────────────────────────────────────
+# WAIT FOR THE NEW PROCESS, not for a fixed number of seconds.
+#
+# This used to `sleep 3` and read /api/health once. The server reads VERSION at
+# module load, so the number it reports is the version the RUNNING process
+# booted with — and during a systemd restart the OLD process can still be
+# draining and answering. The summary below therefore printed the version the
+# operator had just upgraded AWAY from, which reads as "the update did nothing".
+#
+# So poll until the served version matches the VERSION now on disk, and if it
+# never does, say that instead of printing a number that is wrong.
 log "Verifying health..."
-sleep 3
-HEALTH=$(curl -sf --max-time 10 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
-STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
-VERSION=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null || echo "?")
+TARGET_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo "")"
+STATUS="unknown"; VERSION="?"
+_health_deadline=$(( $(date +%s) + 120 ))
+while :; do
+    HEALTH=$(curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
+    STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
+    VERSION=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null || echo "?")
+    # Healthy AND serving the version we just installed = the new process is up.
+    if [[ "$STATUS" == "healthy" ]] && { [[ -z "$TARGET_VERSION" ]] || [[ "$VERSION" == "$TARGET_VERSION" ]]; }; then
+        break
+    fi
+    [[ $(date +%s) -ge $_health_deadline ]] && break
+    sleep 3
+done
+if [[ "$STATUS" == "healthy" && -n "$TARGET_VERSION" && "$VERSION" != "$TARGET_VERSION" ]]; then
+    warn "The service is healthy but still serving ${VERSION}; ${TARGET_VERSION} is what was installed."
+    warn "It may still be restarting — check: systemctl status $SERVICE  and  curl -s http://127.0.0.1:${APP_PORT}/api/health"
+fi
 
 if [[ "$STATUS" == "healthy" ]]; then
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}${BOLD}║   ExSIEM updated successfully!                   ║${NC}"
-    echo -e "${GREEN}${BOLD}║   Version: ${VERSION}$(printf '%*s' $((38 - ${#VERSION})) '')║${NC}"
+    # The version the server ACTUALLY SERVED, with the installed one beside it
+    # when they differ — never a number this script assumed.
+    _ver_line="${VERSION}"
+    [[ -n "$TARGET_VERSION" && "$VERSION" != "$TARGET_VERSION" ]] && _ver_line="${VERSION} (installed ${TARGET_VERSION})"
+    echo -e "${GREEN}${BOLD}║   Version: ${_ver_line}$(printf '%*s' $(( 38 - ${#_ver_line} < 0 ? 0 : 38 - ${#_ver_line} )) '')║${NC}"
     echo -e "${GREEN}${BOLD}║   All configurations preserved.                  ║${NC}"
     echo -e "${GREEN}${BOLD}║   Rollback point: ${TIMESTAMP}     ║${NC}"
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
