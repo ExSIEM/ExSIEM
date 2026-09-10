@@ -844,8 +844,10 @@ Two things can be missing on a server and the Agents page reports which:
   (`exsiem-agent-install-windows.ps1`) under its own name, with the reason in an
   `X-ExSIEM-Installer-Fallback` response header. Fix: run the fetch script, restart.
 - **No `msitools`** — the generic MSI is still served for `msiexec`/GPO use, but
-  per-agent downloads fall back to the script. Fix: `apt install msitools` (it is in
-  `install.sh`'s base tools and the Docker image), restart.
+  per-agent downloads fall back to the script. It is in `install.sh`'s base tools,
+  in the Docker image, and `exsiem-update` installs it on an upgrade if the host
+  predates that — so this should self-heal. If it did not (no network at update
+  time, apt held back): `apt install msitools`, restart.
 
 A baked MSI is unsigned by construction: baking modifies the file. Sign the
 **generic** package (`/downloads/agent/ExSIEMAgent.msi`) for fleet rollouts, and

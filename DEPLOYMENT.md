@@ -78,10 +78,15 @@ a production tenant shows only real ingested data.
 each GitHub Release; the server cannot build it. `install.sh` and `exsiem-update`
 fetch it for you on an internet-connected host. Otherwise, once:
 
+`install.sh` installs `msitools` with the other base tools and `exsiem-update`
+installs it too if the host predates that, so an ordinary install or upgrade
+needs none of the commands below. They are the fallback for an air-gapped host,
+or for repairing one by hand:
+
 ```bash
 bash tools/fetch-agent-msi.sh                        # from the release for this VERSION
 bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.6.msi   # air-gapped: a file you carried in
-sudo apt install msitools                            # lets the Agents page bake per-agent copies
+sudo apt install msitools                            # only if the updater could not
 systemctl restart exsiem
 ```
 

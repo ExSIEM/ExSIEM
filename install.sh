@@ -3849,6 +3849,23 @@ unset _nm _nm_bak
 log "Building application..."
 sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed. The running process keeps serving until the next restart, but the NEW source tree and node_modules are already on disk — run: sudo exsiem-rollback $TS  (or fix the build error and re-run the update)"
 
+# msitools is what lets the server bake each agent's URL and key into its own
+# copy of the MSI. install.sh puts it in the base tools, but an install created
+# BEFORE it was added there does not have it — and an upgrade is exactly when
+# that should be repaired. Without it the update below caches the package and
+# the Agents page still hands out the PowerShell script, which reads as "the MSI
+# does not work" rather than "one 200 KB package is missing".
+# Best-effort: an update must never fail over it.
+if ! command -v msibuild >/dev/null 2>&1; then
+    log "Installing msitools (lets the Agents page bake per-agent Windows MSIs)..."
+    if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1 \
+       || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1; }; then
+        log "msitools installed"
+    else
+        warn "msitools could not be installed — Windows downloads use the PowerShell installer until: apt-get install msitools"
+    fi
+fi
+
 # Refresh the cached Windows agent MSI: the update may have moved AGENT_VERSION,
 # and the Agents page serves the package for the version in the running source.
 # Best-effort — never fails an update; the page reports the state either way.
