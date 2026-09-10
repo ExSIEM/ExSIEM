@@ -73,3 +73,7 @@ _rot*.mts
 _dbg*.mts
 _purge*.mts
 agent-dist/
+# The Node base binaries the server caches to build the Windows agent .exe
+# (server/agentExe.ts) and to serve air-gapped endpoint installs
+# (tools/fetch-node-dist.sh). Tens of megabytes of upstream artifacts.
+node-dist/

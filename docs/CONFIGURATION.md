@@ -825,13 +825,61 @@ Give a token a `defaultGroupId` so enrolled agents inherit that group's config
 template. Without it they enroll with every capability off, which is valid but
 means a fleet arrives silent.
 
+## Windows Agent Executable
+
+The Windows option the Agents page leads with is `ExSIEMAgent.exe`: one
+self-contained file carrying the agent, its Node runtime, and that agent's server
+URL and credential. Double-click, approve UAC, and it copies itself into
+`%ProgramFiles%\\ExSIEM Agent`, writes `agent-config.json` (SYSTEM +
+Administrators only), and registers the SYSTEM scheduled task.
+
+**This server builds it** (`server/agentExe.ts`), from the official Windows
+`node.exe` — public, unauthenticated, and verified against the release's
+published `SHASUMS256.txt` before use. Nothing else is involved: no Windows
+runner, no `msitools`, no GitHub Release asset, no credential. The base binary is
+cached after the first build, so the first download takes about 15 seconds and
+later ones about 12.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_NODE_DIST_DIR` | `./node-dist` | Where the Node base binaries are cached. Shared with `tools/fetch-node-dist.sh`, which serves `/downloads/node/` for air-gapped **endpoints** — so seeding that cache also lets an air-gapped **server** build the `.exe` with no internet at all. A `SHASUMS256.txt` in this directory is used in preference to fetching one. |
+| `EXSIEM_NODE_DIST_URL` | `https://nodejs.org/dist` | Where those binaries are fetched from. Point it at an internal mirror that serves the same layout (`<version>/SHASUMS256.txt` and `<version>/node-<version>-win-x64.zip`). |
+
+Verification **fails closed**, for the same reason the agent installers do: these
+bytes become an executable that runs as SYSTEM on every Windows endpoint they
+reach. A checksum file that cannot be fetched, or that carries no line for the
+archive, aborts the build — it never falls through to using the bytes unverified,
+and a mismatch leaves nothing in the cache.
+
+Two notes on the artifact itself:
+
+- **It is ~80 MB**, because the Node runtime is inside it. That is the trade for
+  an endpoint that needs nothing pre-installed.
+- **It is unsigned.** The official `node.exe` ships Authenticode-signed, and
+  injecting the agent invalidates that signature, so the certificate table is
+  removed and the result is cleanly unsigned rather than corruptly signed. Sign
+  it with your own certificate if your fleet requires that — the same step the
+  MSI needs.
+
+If the build cannot run, the Agents page says so before you download (an amber
+notice naming the missing piece) and the download itself answers `503` with the
+reason rather than a generic failure.
+
+**x64 only.** Windows on ARM endpoints use the PowerShell installer, which
+detects the architecture and fetches a matching runtime.
+
 ## Windows Agent MSI
 
-The Agents page hands a Windows user `ExSIEMAgent.msi` with that agent's server
-URL and key already inside — double-click, approve UAC, done. The package is built
-by CI on a Windows runner (nothing on a Linux server can build it) and attached to
-each GitHub Release; the server **customises** a cached copy per download by
-writing the values into the MSI's Property table with `msitools`.
+The **Windows (MSI, for GPO)** option hands a Windows user `ExSIEMAgent.msi` with that agent's server
+with that agent's server URL and key already inside. Use it where a rollout
+requires a Windows Installer package — GPO, SCCM, some Intune configurations.
+Everywhere else the `.exe` above is the simpler path, because the MSI depends on
+two things a server can be missing.
+
+The package is built by CI on a Windows runner (nothing on a Linux server can
+build it) and attached to each GitHub Release; the server **customises** a cached
+copy per download by writing the values into the MSI's Property table with
+`msitools`.
 
 | Variable | Default | Description |
 |---|---|---|

@@ -6999,20 +6999,34 @@ the endpoint**:
 1. **Download Agent** (one click) — creates the agent record + API key and opens
    the installer dialog. (Or **Register Agent** first if you want to name it or
    assign it to a group.)
-2. **Pick your OS** from the dropdown — Windows, Linux, Debian/Ubuntu, macOS, or
-   Docker. Each generates a ready-to-run installer with this agent's server URL
-   and API key already baked in.
+2. **Pick your OS** from the dropdown — Windows (`.exe`, `.msi` or PowerShell),
+   Linux, Debian/Ubuntu, macOS, or Docker. Each generates a ready-to-run
+   installer with this agent's server URL and API key already baked in.
 3. **Download and run** it on the endpoint (the dialog shows the exact command).
    The agent registers, applies its config, and starts reporting.
 
-**On Windows that is an MSI.** `ExSIEMAgent.msi` arrives with the agent's URL and
-key already in its Property table: double-click, approve the UAC prompt, and the
-agent is installed as a SYSTEM scheduled task with nothing to type. The package is
-built by CI and cached on your server by `bash tools/fetch-agent-msi.sh` (which
-`install.sh` and `exsiem-update` run for you); the server customises a copy per
-download using `msitools`. If either is missing the page **says so** and hands you
-the PowerShell script instead, under its own name — never a script disguised as an
-MSI. The script remains available as "Windows (PowerShell)".
+**On Windows that is an executable.** `ExSIEMAgent.exe` is one self-contained
+file with the agent's server URL and key already inside: double-click, approve
+the UAC prompt, and the agent installs itself as a SYSTEM scheduled task with
+nothing to type and **no Node.js on the endpoint** — the runtime is in the file.
+
+Your ExSIEM server builds it, on demand, from the official Windows `node.exe`
+(public, checksum-verified against `SHASUMS256.txt`, cached after the first
+build). That is the whole supply chain: no Windows machine, no `msitools`, no
+GitHub Release, nothing to pre-cache. **The first download takes about 15
+seconds** while the base runtime is fetched; later ones take about 12. The file
+is ~80 MB because the Node runtime travels inside it, and it ships **unsigned** —
+Authenticode-sign it with your own certificate if your fleet requires that.
+
+Two other Windows options remain in the dropdown:
+
+- **Windows (MSI, for GPO)** — `ExSIEMAgent.msi`, for GPO/SCCM/Intune rollouts
+  that require an `.msi`. It is built by CI and cached on your server by
+  `bash tools/fetch-agent-msi.sh` (which `install.sh` and `exsiem-update` run
+  for you), then customised per download with `msitools`. If either piece is
+  missing the page **says so** and hands you the PowerShell script under its own
+  name — never a script disguised as an MSI.
+- **Windows (PowerShell)** — the same install as a readable script.
 
 **No Node.js required on the endpoint.** The Windows/Linux/macOS installers check
 for Node 18+; if it's absent they download the official prebuilt Node runtime
@@ -7048,8 +7062,20 @@ Create a token on the Agents page (or `POST /api/agent-enrollment-tokens`), poin
 every endpoint at it, and each machine exchanges the token for **its own unique
 key** on first boot and then deletes the shared token from its config.
 
+On Windows, download the **`.exe`** from the token: one file, the shared token
+inside, and every machine it runs on enrolls its own key. Double-click it, or push
+it silently — it needs no installer framework and no arguments:
+
+```powershell
+# Silent, identical on every machine — Intune / SCCM / a login script
+\\fileshare\ExSIEMAgent.exe
+```
+
+For a rollout that requires a Windows Installer package, the MSI takes the same
+token on the `msiexec` line:
+
 ```bash
-# Silent install, identical on every machine — GPO / Intune / SCCM
+# GPO / Intune / SCCM, where an .msi is mandatory
 msiexec /i ExSIEMAgent.msi /qn \
   EXSIEM_URL=https://siem.example.com \
   EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…

@@ -261,11 +261,21 @@ Supported sources include Palo Alto, Cisco, Fortinet, pfSense, CrowdStrike, Micr
 
 **To put an agent on an endpoint**, use the Agents page: one click creates the
 agent and produces an installer with its server URL and key already baked in.
-On Windows that is an MSI you double-click. If the page offers you a PowerShell
-script instead, it tells you why: the server has not cached the MSI yet (run
-`bash tools/fetch-agent-msi.sh`) or lacks `msitools` (`apt install msitools`).
-Both are handled for you by `install.sh` and by `exsiem-update` on an upgrade;
-the manual commands are for an air-gapped host or a repair.
+On Windows that is `ExSIEMAgent.exe` — one self-contained file you double-click,
+with no Node.js and no Windows Installer needed on the endpoint. Your ExSIEM
+server builds it itself from the official Windows `node.exe` (checksum-verified,
+cached after the first build), so there is **nothing to install on the server
+first**; the first download takes about 15 seconds while that runtime is fetched.
+It is ~80 MB and unsigned — Authenticode-sign it yourself if your fleet requires
+that.
+
+Two more Windows choices sit in the same dropdown. **Windows (MSI, for GPO)** is
+for rollouts that require an `.msi`; it needs the package cached on the server
+(`bash tools/fetch-agent-msi.sh`) and `msitools` (`apt install msitools`), both
+of which `install.sh` and `exsiem-update` handle for you — and when either is
+missing the page says so and hands you the script under its own name rather than
+a script disguised as an MSI. **Windows (PowerShell)** is that script on purpose,
+when you want to read what runs.
 
 **On Linux, one line installs an agent** once you have an enrollment token
 (below), with no prior download:
