@@ -2130,6 +2130,19 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // distinction had to be caught; writing it down again because writing it down
   // has not yet been enough.
 
+  // ── 2.1273.0 — backups reporting their own health ─────────────────────
+  // The new branch reads a retention window being reduced to ZERO. These are the
+  // three ways a healthy backup estate says the opposite, and each was checked
+  // against the rule before being written down.
+  { id: "veeam-job-completed-with-retention", bucket: "clean", why: "A completed job reporting its retention and an error count of zero. `retention` is followed by a policy noun here, and the zero belongs to the errors — which is why the branch requires the noun and not a bare `retention`.",
+    line: `<13>Aug 14 08:0{i}:21 srv0{i} veeam: Backup job "Daily-Prod-{i}" completed, retention policy 30 days, 0 errors` },
+  { id: "veeam-immutability-reported", bucket: "clean", why: "A repository reporting the immutability window it has. Stating the period is not changing it, and 30 is not 0.",
+    line: `<13>Aug 14 08:0{i}:22 srv0{i} veeam: Repository "Immutable-S3-{i}" immutability period is 30 days` },
+  { id: "veeam-summary-retention-colon-zero", bucket: "clean", why: "A job summary whose colon-zero is an error count. This is the line the noun requirement exists for: bare `retention` would reach the colon and the zero, `retention polic/period/days` does not, because a colon is not in the separator class.",
+    line: `<13>Aug 14 08:0{i}:24 srv0{i} veeam: Backup job "Daily-Prod-{i}" finished, retention: 0 errors, 0 warnings` },
+  { id: "nas-retention-set-to-ninety", bucket: "clean", why: "A retention policy being LENGTHENED. The verb and the noun both match; the number is what makes it an attack, and 90 days is hardening.",
+    line: `<13>Aug 14 08:0{i}:23 nas0{i} synology: Snapshot retention policy for share finance set to 90 days by admin` },
+
   { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
     line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
 

@@ -238,7 +238,14 @@ export const RULES_PACK11: SeedRule[] = [
       // Was `ADCS.*ESC.*exploit` — no CA writes the word "exploit". Now reads the
       // tooling (certipy, Certify.exe, ForgeCert, PassTheCert), the misconfigured
       // template flags themselves (ENROLLEE_SUPPLIES_SUBJECT,
-      // EDITF_ATTRIBUTESUBJECTALTNAME2), the ESC8 relay endpoint certfnsh.asp, and
+      // EDITF_ATTRIBUTESUBJECTALTNAME2) — in BOTH spellings, because the
+      // underscored form is the msPKI constant while certutil, the Certification
+      // Authority console and event 4899 ("a Certificate Services template was
+      // updated") all write it CamelCase as `EnrolleeSuppliesSubject`. Requiring
+      // the underscores meant the rule read the flag's name in documentation and
+      // not in the event that turns the flag on, which is the ESC1 SETUP —
+      // replayed a 4899 enabling it: MISS. The separators are optional now.
+      // the ESC8 relay endpoint certfnsh.asp, and
       // a 4886/4887 request whose SAN names an account the requester is not.
       // Survivor of THREE ADCS rules. "ESC1 - ADCS Template Privilege Escalation"
       // and "ESC8 - ADCS Web Enrollment NTLM Relay" each covered one technique
@@ -250,7 +257,7 @@ export const RULES_PACK11: SeedRule[] = [
       // `SubjectAltName ... upn=` looked equivalent and was not: a 4886 event
       // writes the lowercase attribute spelling, and the efficacy gate caught the
       // scenario going dark the moment the ESC1 rule was retired.
-      { field: "message", operator: "regex", value: "(?i)(\\bcertipy\\b|Certify\\.exe|\\bForgeCert\\b|\\bPassTheCert\\b|\\bPetitPotam\\b|ntlmrelayx[^\\n]{0,30}(adcs|certsrv|http)|EDITF_ATTRIBUTESUBJECTALTNAME2|ENROLLEE_SUPPLIES_SUBJECT|msPKI-Certificate-Name-Flag|certfnsh\\.asp|\\bESC[1-8]\\b[^\\n]{0,40}(template|certificat|AD[\\s_-]?CS|relay|enroll)|certificate[\\s_-]?request[^\\n]{0,80}\\bSAN\\b[^\\n]{0,60}(administrator|domain[\\s_-]?admin|krbtgt)|\\bsan:(upn|dns)=|SubjectAltName[^\\n]{0,40}(upn|userPrincipalName)=)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bcertipy\\b|Certify\\.exe|\\bForgeCert\\b|\\bPassTheCert\\b|\\bPetitPotam\\b|ntlmrelayx[^\\n]{0,30}(adcs|certsrv|http)|EDITF[_\\s-]?ATTRIBUTESUBJECTALTNAME2|ENROLLEE[_\\s-]?SUPPLIES[_\\s-]?SUBJECT|msPKI-Certificate-Name-Flag|certfnsh\\.asp|\\bESC[1-8]\\b[^\\n]{0,40}(template|certificat|AD[\\s_-]?CS|relay|enroll)|certificate[\\s_-]?request[^\\n]{0,80}\\bSAN\\b[^\\n]{0,60}(administrator|domain[\\s_-]?admin|krbtgt)|\\bsan:(upn|dns)=|SubjectAltName[^\\n]{0,40}(upn|userPrincipalName)=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

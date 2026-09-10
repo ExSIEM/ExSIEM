@@ -1704,7 +1704,22 @@ export const RULES_PACK12: SeedRule[] = [
       // Destroying backups is the step before encryption, and it is loud: the
       // shadow-copy and catalog deletions, the vendor CLIs that unregister a job
       // (Veeam, Commvault, NetBackup, Rubrik, Cohesity), an expiry forced to
-      // zero, and immutability being switched off on a hardened repository. A
+      // zero, and immutability being switched off on a hardened repository.
+      //
+      // SWITCHED OFF WAS THE ONLY WAY IT COULD BE WEAKENED, AND IT IS NOT THE
+      // ONE AN OPERATOR USES. The existing branch wanted `disabl|remov|turned
+      // off` beside `immutab`, but nobody deletes an immutability policy — they
+      // shorten it. `Repository "Immutable-S3" immutability period changed from
+      // 30 days to 0` and `Snapshot retention policy for share finance set to 0`
+      // both replayed as a MISS, and both are the same move: the last defence
+      // against ransomware is a retention window, and a window of zero is a
+      // deleted backup that has not been deleted yet. It is quieter than
+      // destruction precisely because nothing is destroyed.
+      //
+      // The noun is required (`retention polic/period/days`, not bare
+      // `retention`) so that a line reporting "retention: 0 errors" is not this,
+      // and S3's BypassGovernanceRetention is named because that is how Object
+      // Lock is stepped around rather than reduced. A
       // backup completing, or retention ageing points out, stays quiet.
       // Was `backup.*system.*destroy` and five more phrasings of the same
       // verdict. Now reads the backup PRODUCT being attacked: a Veeam/Commvault/
@@ -1713,7 +1728,7 @@ export const RULES_PACK12: SeedRule[] = [
       // repository. vssadmin and wbadmin are deliberately NOT here — "Shadow
       // Copy Deletion" owns Windows local recovery, and carrying both meant one
       // ransomware precursor raised two criticals.
-      { field: "message", operator: "regex", value: "(?i)(Remove-VBR\\w{0,12}|bpexpdate[^\\n]{0,30}-d\\s{0,2}0\\b|(veeam|commvault|networker|netbackup|rubrik|cohesity|acronis|datto)[^\\n]{0,60}(backup|repositor|job)[^\\n]{0,40}(delet|destroy|purg|wipe|unregister)|immutab\\w{0,6}[^\\n]{0,30}(disabl|remov|turned?[\\s_-]?off)|backup[^\\n]{0,30}(repositor|catalog)[^\\n]{0,30}(delet|format|wipe))" },
+      { field: "message", operator: "regex", value: "(?i)(Remove-VBR\\w{0,12}|bpexpdate[^\\n]{0,30}-d\\s{0,2}0\\b|(veeam|commvault|networker|netbackup|rubrik|cohesity|acronis|datto)[^\\n]{0,60}(backup|repositor|job)[^\\n]{0,40}(delet|destroy|purg|wipe|unregister)|immutab\\w{0,6}[^\\n]{0,30}(disabl|remov|turned?[\\s_-]?off)|backup[^\\n]{0,30}(repositor|catalog)[^\\n]{0,30}(delet|format|wipe)|(immutab\\w{0,8}|retention[\\s_-]?(polic\\w{0,3}|period|days?))[^\\n]{0,44}(\\bto\\b|[=:])\\s{0,2}0\\b|BypassGovernanceRetention[\\s:=\"']{1,4}true)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

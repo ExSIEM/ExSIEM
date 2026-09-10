@@ -1801,4 +1801,15 @@ export const SCENARIOS: Scenario[] = [
   // The other side of the open-redirect narrowing: a routable destination is
   // still the attack the rule is named for.
   { technique: "T1566.002", desc: "Open redirect sending a user to an attacker-controlled host", line: "<86>Sep 13 10:00:20 web01 nginx: 45.9.148.99 - - \"GET /login?next=https://evil.tld/harvest HTTP/1.1\" 302 0" },
+
+  // ── 2.1273.0 — the backup window, and the flag that sets up ESC1 ───────
+  // Nobody deletes an immutability policy; they shorten it. A window of zero is
+  // a deleted backup that has not been deleted yet, and it is quieter than
+  // destruction precisely because nothing is destroyed.
+  { technique: "T1490", desc: "Veeam immutability period cut from 30 days to zero", line: "<13>Sep 14 08:00:10 srv01 veeam: Repository \"Immutable-S3\" immutability period changed from 30 days to 0 by CORP\\mallory" },
+  { technique: "T1490", desc: "NAS snapshot retention policy set to zero", line: "<13>Sep 14 08:00:11 nas01 synology: Snapshot retention policy for share finance set to 0 by admin" },
+  // The ADCS template flag as the console and event 4899 spell it — CamelCase,
+  // not the underscored msPKI constant the rule had.
+  { technique: "T1649", desc: "Certificate template updated to let the enrollee supply the subject (ESC1 setup)", line: "<13>Sep 14 08:00:03 CA01 Microsoft-Windows-Security-Auditing: 4899 A Certificate Services template was updated. Template: User EnrolleeSuppliesSubject enabled" },
+  { technique: "T1649", desc: "certutil setting EDITF_ATTRIBUTESUBJECTALTNAME2 on the CA (ESC6)", line: "<13>Sep 14 08:00:20 CA01 certutil: -setreg policy\\EditFlags +EDITF_ATTRIBUTESUBJECTALTNAME2" },
 ];

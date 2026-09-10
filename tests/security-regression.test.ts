@@ -20180,6 +20180,80 @@ function goCaseWords(src: string, probe: string): string[] {
     "876: …and the SSRF rule does fire on the line the open-redirect rule now declines");
 }
 
+// ── 877. Nobody deletes an immutability policy; they shorten it ────────────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+  const fires = (name: string, line: string): boolean => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `877: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `877: "${name}" has a positive regex condition`);
+      return pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+    }
+    ok(false, `877: could not find the rule "${name}"`);
+    return false;
+  };
+
+  // The immutability branch wanted `disabl|remov|turned off`, and that is not the
+  // move. An operator does not delete the policy protecting the backups — they
+  // shorten its window, which destroys nothing and leaves everything deletable.
+  // It is quieter than destruction precisely because nothing is destroyed.
+  for (const [line, want, why] of [
+    ['veeam: Repository "Immutable-S3" immutability period changed from 30 days to 0 by CORP\\mallory', true,
+      "an immutability window cut to zero"],
+    ["synology: Snapshot retention policy for share finance set to 0 by admin", true,
+      "a NAS retention policy set to zero"],
+    ['{"eventName":"DeleteObject","requestParameters":{"BypassGovernanceRetention":true}}', true,
+      "S3 Object Lock being stepped around rather than reduced"],
+    ['veeam: Backup job "Daily-Prod" completed, retention policy 30 days, 0 errors', false,
+      "a healthy job whose zero belongs to the error count"],
+    // THE CASE THAT ACTUALLY DISCRIMINATES. A first version of this gate asserted
+    // the noun requirement using the line above, and dropping the noun left the
+    // gate green — because that line is protected by the `to|=|:` requirement,
+    // not by the noun. `retention: 0 errors` is the line where the two differ:
+    // bare `retention` reaches the colon and the zero, while
+    // `retention[\s_-]?(polic|period|days?)` does not, since a colon is not in
+    // the separator class. A mutation that stays green means the property is
+    // untested, not that it holds.
+    ['veeam: Backup job "Daily-Prod" finished, retention: 0 errors, 0 warnings', false,
+      "a summary line whose colon-zero is an error count — the case the noun requirement exists for"],
+    ['veeam: Repository "Immutable-S3" immutability period is 30 days', false,
+      "a repository stating the window it has, which is not changing it"],
+    ["synology: Snapshot retention policy for share finance set to 90 days by admin", false,
+      "a retention policy being LENGTHENED — the verb and noun both match, the number is what makes it an attack"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Backup System Destruction", line) === want,
+      `877: backup destruction ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The rule carried the msPKI CONSTANT name for the ESC1 template flag, and the
+  // Certification Authority console, certutil and event 4899 all write it
+  // CamelCase. So it read the flag's name in documentation and not in the event
+  // that turns the flag on — which is the ESC1 setup, the step before every
+  // certificate request this rule already catches.
+  for (const [line, why] of [
+    ["4899 A Certificate Services template was updated. Template: User EnrolleeSuppliesSubject enabled",
+      "event 4899 enabling the flag, spelled as Windows spells it"],
+    ["certutil: -setreg policy\\EditFlags +EDITF_ATTRIBUTESUBJECTALTNAME2",
+      "the underscored constant, which must keep working"],
+    ["certipy req -u mallory@corp.local -ca CORP-CA -template ESC1 -upn administrator@corp.local",
+      "the tooling, which was never the problem"],
+  ] as Array<[string, string]>) {
+    ok(fires("Active Directory Certificate Services (ADCS) ESC1-8 Abuse", line),
+      `877: ADCS abuse is detected from ${why}`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
