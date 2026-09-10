@@ -269,6 +269,12 @@ first**; the first download takes about 15 seconds while that runtime is fetched
 It is ~80 MB and unsigned — Authenticode-sign it yourself if your fleet requires
 that.
 
+The window stays open until you press Enter, so you can read what happened; every
+run also appends to `install.log` beside the agent. To check later — or to check
+an install someone else ran — use `ExSIEMAgent.exe --status`, which reads the
+scheduled task's real state back from Windows. Add `--silent` for unattended
+deployment.
+
 Two more Windows choices sit in the same dropdown. **Windows (MSI, for GPO)** is
 for rollouts that require an `.msi`; it needs the package cached on the server
 (`bash tools/fetch-agent-msi.sh`) and `msitools` (`apt install msitools`), both

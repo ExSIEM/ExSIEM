@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.29.6) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
+Lightweight Node.js agent (v1.29.7) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
 
 ## Features
 
@@ -437,6 +437,31 @@ re-pulls whenever that value is newer than what it last applied — so editing a
 group's template (which bumps the group's `configUpdatedAt`) makes **every
 member** re-pull and re-apply on its next heartbeat. Deleting a group unassigns
 its members (sets their group to none); it never deletes agents.
+
+### The Windows single executable
+
+`ExSIEMAgent.exe` is the whole agent — runtime included — in one file. It is both
+the installer and the thing the scheduled task runs:
+
+| | |
+|---|---|
+| `ExSIEMAgent.exe` | install: copy into `%ProgramFiles%\\ExSIEM Agent`, write a SYSTEM+Administrators-only `agent-config.json`, register and start the SYSTEM task |
+| `ExSIEMAgent.exe --status` | what is installed, and the scheduled task's state read back from Windows |
+| `ExSIEMAgent.exe --uninstall` | remove the task |
+| `ExSIEMAgent.exe --version` | the agent version baked in |
+| `ExSIEMAgent.exe --silent` | no window held open (`/S`, `/quiet`, `/qn` too) — for GPO / Intune / SCCM |
+| `ExSIEMAgent.exe --run` | the agent itself; what the task invokes, not for hand use |
+
+Because it is a console-subsystem binary, launching it from Explorer opens a
+console window that closes when the process exits — which made a successful
+install and a failed one look the same. So an interactive run **holds the window
+open** (five-minute cap, so a deployment tool that allocates a console can never
+be left waiting), every run **appends to `install.log`**, task registration is
+**verified** with `Get-ScheduledTask` rather than assumed, and a failure exits
+non-zero with the reason Windows gave.
+
+`--run` also sets `EXSIEM_SERVICE_MANAGED=1`, which is what tells the agent to
+exit 75 rather than 0 after an upgrade so the task restarts it.
 
 ### Updating an agent from the console
 

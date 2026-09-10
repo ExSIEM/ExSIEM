@@ -127,7 +127,7 @@ commands below. They are the fallback for an air-gapped host, or a repair:
 
 ```bash
 bash tools/fetch-agent-msi.sh                        # from the release for this VERSION
-bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.6.msi   # air-gapped: a file you carried in
+bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.7.msi   # air-gapped: a file you carried in
 sudo apt install msitools                            # only if the updater could not
 systemctl restart exsiem
 ```

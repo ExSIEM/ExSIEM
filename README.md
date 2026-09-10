@@ -6973,7 +6973,7 @@ single worker** with `--max-rate`. Full guide:
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
-Response), not just EDR. A single zero-dependency Node.js agent (v1.29.6, 28
+Response), not just EDR. A single zero-dependency Node.js agent (v1.29.7, 28
 capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
@@ -7037,6 +7037,24 @@ GitHub Release, nothing to pre-cache. **The first download takes about 15
 seconds** while the base runtime is fetched; later ones take about 12. The file
 is ~80 MB because the Node runtime travels inside it, and it ships **unsigned** —
 Authenticode-sign it with your own certificate if your fleet requires that.
+
+**How to tell it worked.** A console-subsystem executable launched from Explorer
+gets a window that closes the instant it exits — so on the first build a
+successful install and a failed one looked identical: a flash of white. Now the
+window **stays open** until you press Enter, every run **appends to
+`install.log`** beside the agent (or in `%TEMP%` if the install directory could
+not be created), and you can ask at any time:
+
+```
+"C:\Program Files\ExSIEM Agent\ExSIEMAgent.exe" --status
+```
+
+which reports the executable, the config and the **actual state of the scheduled
+task read back from Windows** — not an assumption that registering it worked. A
+failed install says so in words, leaves nothing running, and exits non-zero.
+
+For unattended deployment add `--silent` (`/S`, `/quiet` and `/qn` also work), so
+no window is held open.
 
 Two other Windows options remain in the dropdown:
 

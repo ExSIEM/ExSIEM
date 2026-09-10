@@ -46,6 +46,39 @@ const BAKED = typeof __EXSIEM_SEA_CONFIG__ !== "undefined" ? __EXSIEM_SEA_CONFIG
 const TASK_NAME = "ExSIEM Agent";
 const EXE_NAME = "ExSIEMAgent.exe";
 
+// Everything printed is also kept, because on Windows almost nobody sees it.
+// A console-subsystem .exe launched from Explorer gets a console window that
+// closes the instant the process exits — so a successful install and a failed
+// one look identical: a flash. The buffer is written to install.log, and the
+// window is held open on an interactive run (see finish()).
+const LOG = [];
+function say(line) { LOG.push(String(line)); console.log(line); }
+function warn(line) { LOG.push(`! ${line}`); console.error(line); }
+
+/**
+ * Run a PowerShell snippet and KEEP its output.
+ *
+ * The previous version used stdio:"ignore", which threw away the only
+ * explanation Windows was going to give. Registering a scheduled task fails for
+ * mundane, fixable reasons — Group Policy forbids it, the Task Scheduler service
+ * is stopped, the process is not elevated — and every one of them arrived as a
+ * silent non-zero exit.
+ */
+function ps(script) {
+  try {
+    const out = execFileSync("powershell.exe",
+      ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return { ok: true, out: String(out || "").trim(), err: "" };
+  } catch (e) {
+    return {
+      ok: false,
+      out: String((e && e.stdout) || "").trim(),
+      err: String((e && e.stderr) || (e && e.message) || "").trim(),
+    };
+  }
+}
+
 function defaultInstallDir() {
   if (process.platform === "win32") {
     const pf = process.env["ProgramFiles"] || "C:\\Program Files";
@@ -137,7 +170,7 @@ function writeConfig(dir, config) {
  */
 function registerTask(dir) {
   const exe = path.join(dir, EXE_NAME);
-  const ps = [
+  const script = [
     `$action = New-ScheduledTaskAction -Execute '${exe}' -Argument '--run' -WorkingDirectory '${dir}'`,
     `$trigger = New-ScheduledTaskTrigger -AtStartup`,
     `$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest`,
@@ -147,12 +180,126 @@ function registerTask(dir) {
       `-Principal $principal -Settings $settings -Force | Out-Null`,
     `Start-ScheduledTask -TaskName '${TASK_NAME}'`,
   ].join("; ");
-  execFileSync("powershell.exe", ["-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps], { stdio: "ignore" });
+  const reg = ps(script);
+  if (!reg.ok) {
+    throw new Error(
+      `could not register the scheduled task "${TASK_NAME}". Windows said: ` +
+      (reg.err || reg.out || "(no output)") +
+      "\nCommon causes: the executable was not run as Administrator, Group Policy forbids task creation, " +
+      "or the Task Scheduler service is stopped.",
+    );
+  }
+
+  // TRUST NOTHING: confirm the task is actually there. Register-ScheduledTask
+  // can return success and leave nothing behind under some policy
+  // configurations, and "installed" printed over an absent task is the whole
+  // problem this file is trying to stop repeating.
+  const check = ps(`(Get-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction Stop).State`);
+  if (!check.ok || !check.out) {
+    throw new Error(
+      `the scheduled task "${TASK_NAME}" is not present after registering it. Windows said: ` +
+      (check.err || "(no output)"),
+    );
+  }
+  return check.out;
+}
+
+/**
+ * Where the install log goes. The install directory when it exists, because
+ * that is where an admin looks; the temp directory otherwise, because the most
+ * important log to keep is the one from an install that could not create its
+ * own directory.
+ */
+function writeInstallLog(dir) {
+  const body = LOG.join("\n") + "\n";
+  for (const target of [dir && path.join(dir, "install.log"), path.join(os.tmpdir(), "ExSIEMAgent-install.log")]) {
+    if (!target) continue;
+    try {
+      fs.appendFileSync(target, `\n===== ${new Date().toISOString()} =====\n${body}`, "utf8");
+      return target;
+    } catch { /* try the next one */ }
+  }
+  return null;
+}
+
+/**
+ * Is this executable running with the privileges the install needs?
+ *
+ * Writing to %ProgramFiles% and registering a SYSTEM task both require
+ * elevation. Failing on the first of those produces an EPERM with no hint about
+ * why, so ask first and say the actual remedy.
+ */
+function isElevated() {
+  if (process.platform !== "win32") return true;
+  const r = ps("([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())" +
+    ".IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)");
+  return r.ok ? /true/i.test(r.out) : true;   // unknown → let the real error speak
+}
+
+/**
+ * What is actually installed on this machine, read from the machine.
+ *
+ * The reason this exists: a console-subsystem executable launched by
+ * double-click prints into a window that closes before anyone can read it, so
+ * "did that work?" had no answer at all. This is the answer — and it is useful
+ * whether or not the install that ran was this build.
+ */
+function status() {
+  const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
+  const exe = path.join(dir, EXE_NAME);
+  const cfgPath = path.join(dir, "agent-config.json");
+  let healthy = true;
+
+  say(`ExSIEM Agent — status`);
+  say(`  install dir  ${dir}`);
+
+  if (fs.existsSync(exe)) {
+    const st = fs.statSync(exe);
+    say(`  executable   present (${(st.size / 1048576).toFixed(1)} MB, modified ${st.mtime.toISOString()})`);
+  } else { healthy = false; warn(`  executable   MISSING — ${EXE_NAME} is not in the install directory`); }
+
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      say(`  config       present — server ${cfg.url}, ${cfg.enrollToken ? "enrolment token" : "agent key"}, tlsVerify ${cfg.tlsVerify}`);
+    } catch (e) { healthy = false; warn(`  config       present but UNREADABLE: ${e.message}`); }
+  } else { healthy = false; warn(`  config       MISSING — agent-config.json is not in the install directory`); }
+
+  if (process.platform === "win32") {
+    const t = ps(`$t = Get-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction Stop; ` +
+      `$i = Get-ScheduledTaskInfo -TaskName '${TASK_NAME}'; ` +
+      `"state=$($t.State) lastRun=$($i.LastRunTime) lastResult=$($i.LastTaskResult)"`);
+    if (t.ok && t.out) {
+      say(`  task         "${TASK_NAME}" ${t.out}`);
+      if (/state=Ready/i.test(t.out)) {
+        say(`               (Ready means registered but not running right now — it starts at boot; ` +
+            `start it now with: schtasks /run /tn "${TASK_NAME}")`);
+      }
+      // lastResult 0 is success; 267009 is "task is currently running".
+      if (/lastResult=(?!0\b|267009\b)/.test(t.out)) {
+        healthy = false;
+        warn(`               the task's last run reported a NON-ZERO result — the agent is not staying up`);
+      }
+    } else { healthy = false; warn(`  task         NOT REGISTERED — Windows said: ${t.err || "(not found)"}`); }
+  }
+
+  say(`  agent version ${BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"}`);
+  say("");
+  say(healthy
+    ? `Installed. The endpoint should appear on the ExSIEM Agents page within a minute or two of the task running.`
+    : `NOT fully installed — see the lines marked above. Re-run this executable as Administrator to repair it.`);
+  return healthy;
 }
 
 function install() {
   const config = buildAgentConfig(BAKED, process.env);
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
+  if (process.platform === "win32" && !isElevated()) {
+    throw new Error(
+      "this installer needs Administrator rights: it writes to Program Files and registers a task that runs as " +
+      "SYSTEM.\nRight-click " + EXE_NAME + " and choose \"Run as administrator\".",
+    );
+  }
   fs.mkdirSync(dir, { recursive: true });
 
   // Copy THIS executable in. process.execPath is the running .exe, so the
@@ -163,12 +310,21 @@ function install() {
     fs.copyFileSync(process.execPath, target);
   }
   writeConfig(dir, config);
-  if (process.platform === "win32") registerTask(dir);
+  let taskState = null;
+  if (process.platform === "win32") taskState = registerTask(dir);
 
-  console.log(`ExSIEM agent installed to ${dir}`);
-  console.log(`  server   ${config.url}`);
-  console.log(`  credential ${config.enrollToken ? "enrolment token (this machine will request its own key)" : "agent key"}`);
-  if (process.platform === "win32") console.log(`  service  scheduled task "${TASK_NAME}" (SYSTEM, at startup) — started`);
+  say(`ExSIEM agent installed to ${dir}`);
+  say(`  server     ${config.url}`);
+  say(`  credential ${config.enrollToken ? "enrolment token (this machine will request its own key)" : "agent key"}`);
+  say(`  version    ${BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"}`);
+  if (process.platform === "win32") {
+    // The state comes from Get-ScheduledTask, not from an assumption. "started"
+    // used to be printed unconditionally, including when it had not.
+    say(`  task       "${TASK_NAME}" (SYSTEM, at startup) — verified present, state ${taskState}`);
+  }
+  say("");
+  say(`This endpoint should appear on the ExSIEM Agents page within a minute or two.`);
+  say(`To check at any time, run:  "${path.join(dir, EXE_NAME)}" --status`);
   return dir;
 }
 
@@ -201,14 +357,80 @@ function run() {
   require("./exsiem-agent.js");
 }
 
+const HELP = `ExSIEM Agent installer
+
+  ${EXE_NAME}                install (double-click, or run as Administrator)
+  ${EXE_NAME} --status       is it installed, and is the task running?
+  ${EXE_NAME} --uninstall    remove the scheduled task
+  ${EXE_NAME} --version      print the agent version
+  ${EXE_NAME} --silent       install with no window held open (GPO / Intune / SCCM)
+
+Environment (only needed for the credential-free build downloaded from
+/downloads/agent/${EXE_NAME}; a per-agent download from the Agents page already
+has these inside it):
+  EXSIEM_URL, and one of EXSIEM_API_KEY or EXSIEM_ENROLL_TOKEN
+  EXSIEM_INSTALL_DIR    override the install directory
+`;
+
+/**
+ * Hold the console open on an interactive run, then exit with `code`.
+ *
+ * A Node SEA is a console-subsystem binary, so launching it from Explorer
+ * allocates a console window that closes the moment the process exits. An
+ * install that worked and an install that failed both looked like a flash of
+ * white — which is exactly what happened to the first person who tried it. So
+ * an interactive run waits for a keypress and an unattended one does not, and
+ * the difference is decided by whether there is a terminal attached, not by
+ * guessing.
+ *
+ * The five-minute cap is for the case that guess still gets wrong: a deployment
+ * tool that allocates a console must never leave the installer waiting forever.
+ */
+function finish(code, silent) {
+  if (silent || !process.stdin.isTTY || !process.stdout.isTTY) { process.exit(code); return; }
+  process.stdout.write("\nPress Enter to close this window... ");
+  const done = () => process.exit(code);
+  setTimeout(done, 300000);
+  try {
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", done);
+    process.stdin.resume();
+  } catch { done(); }
+}
+
 function main() {
   const argv = process.argv.slice(1);
-  if (argv.includes("--run")) return run();
-  if (argv.includes("--uninstall")) return uninstall();
-  if (argv.includes("--version")) { console.log(BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"); return; }
-  install();
+  const has = (...names) => names.some((n) => argv.some((a) => String(a).toLowerCase() === n));
+  // /S and /quiet are what deployment tools already pass to Windows installers.
+  const silent = has("--silent", "/s", "--quiet", "/quiet", "/qn");
+
+  if (argv.includes("--run")) return run();   // the task's entry point: never exits here
+  if (has("--help", "-h", "/?")) { console.log(HELP); return finish(0, silent); }
+  if (has("--version")) { console.log(BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"); return finish(0, silent); }
+
+  let code = 0;
+  try {
+    if (has("--uninstall")) uninstall();
+    else if (has("--status")) code = status() ? 0 : 1;
+    else install();
+  } catch (e) {
+    code = 1;
+    warn("");
+    warn(`ExSIEM agent install FAILED: ${e && e.message ? e.message : e}`);
+    warn("");
+    warn("Nothing was left running. Fix the cause above and run this executable again.");
+  }
+  // Always leave evidence, in both directions. The log is the only record when
+  // the window closes before anyone reads it, and a failed install needs one
+  // more than a successful one does.
+  const logged = writeInstallLog(process.env.EXSIEM_INSTALL_DIR || defaultInstallDir());
+  if (logged && !silent) console.log(`\nLog: ${logged}`);
+  return finish(code, silent);
 }
 
 if (require.main === module || typeof __EXSIEM_SEA_CONFIG__ !== "undefined") main();
 
-module.exports = { buildAgentConfig, defaultInstallDir, install, uninstall, TASK_NAME, EXE_NAME };
+module.exports = {
+  buildAgentConfig, defaultInstallDir, install, uninstall, status,
+  writeInstallLog, TASK_NAME, EXE_NAME,
+};

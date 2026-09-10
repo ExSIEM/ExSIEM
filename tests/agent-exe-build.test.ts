@@ -37,8 +37,9 @@ import { dirname, join } from "path";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import {
-  EXE_CONTENT_TYPE, EXE_DOWNLOAD_FILENAME, agentSourceDir, bakedConfigFor, buildSeaExecutable,
-  ensureWindowsNodeBase, exeCacheDir, exeToolingAvailable, stripAuthenticode,
+  EXE_CONTENT_TYPE, EXE_DOWNLOAD_FILENAME, agentSourceDir, agentSourceFingerprint, bakedConfigFor,
+  buildSeaExecutable, ensureWindowsNodeBase, exeCacheDir, exeToolingAvailable, genericExeFilename,
+  stripAuthenticode,
 } from "../server/agentExe";
 import { AGENT_VERSION, NODE_DIST_VERSION, installerFilename } from "../server/agentInstaller";
 import { AGENT_INSTALLER_OPTIONS, WINDOWS_INSTALLER_VARIANTS, capabilityOsFor } from "../shared/agentInstallers";
@@ -53,6 +54,7 @@ function throws(fn: () => any, re: RegExp, msg: string) {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(here, "..");
 const req = createRequire(import.meta.url);
 
 // ───────────────────────── 1. the option is offered and agrees with the server
@@ -81,6 +83,55 @@ console.log("\n1. the Agents page offers it, and the server produces what it pro
   const n = capabilitiesForOs("windows-exe").length;
   ok(n > 0 && n === capabilitiesForOs("windows").length,
     `windows-exe reports the Windows capability set (${n} vs ${capabilitiesForOs("windows").length})`);
+}
+
+// ───────────────────────── 1b. one agent version, declared in three places
+console.log("\n1b. the agent version the server advertises is the one the agent reports");
+{
+  // Three copies of one number, and each is load-bearing in a different
+  // direction. The SERVER advertises server/agentInstaller.ts's AGENT_VERSION in
+  // the upgrade manifest; the AGENT reports agent/exsiem-agent.js's on every
+  // heartbeat; agent/package.json's is what agent/README.md is checked against.
+  // Let them drift and the fleet view is wrong in one of two ways with nothing
+  // on screen to say so: every agent permanently "outdated" and re-upgrading
+  // forever, or an upgrade that lands and is never recognised as newer.
+  const agentJs = readFileSync(join(ROOT, "agent", "exsiem-agent.js"), "utf8");
+  const inAgent = /^const AGENT_VERSION = "([^"]+)";/m.exec(agentJs)?.[1];
+  const inPkg = JSON.parse(readFileSync(join(ROOT, "agent", "package.json"), "utf8")).version;
+  ok(inAgent === AGENT_VERSION,
+    `agent/exsiem-agent.js reports the version the server advertises (${inAgent} vs ${AGENT_VERSION})`);
+  ok(inPkg === AGENT_VERSION,
+    `agent/package.json declares it too (${inPkg} vs ${AGENT_VERSION})`);
+}
+
+// ───────────────────────── 1c. a rebuilt agent can never be served from cache
+console.log("\n1c. the cached executable is named after its CONTENT, not a promise");
+{
+  const first = agentSourceFingerprint();
+  ok(/^[0-9a-f]{12}$/.test(first), `the agent source has a fingerprint (${first})`);
+  ok(first === agentSourceFingerprint(), "…which is stable for unchanged source");
+  ok(genericExeFilename().includes(first),
+    `…and the cached executable is named by it (${genericExeFilename()})`);
+  ok(genericExeFilename().includes(AGENT_VERSION),
+    "…alongside the agent version, so the name is legible to an admin");
+
+  // The defect this replaces: a version-only key. An update that changes the
+  // agent without moving AGENT_VERSION would keep serving the OLD executable to
+  // every download and every self-upgrade, while the page reported the new
+  // version — invisible from the outside, which is how the previous three
+  // Windows packaging attempts failed.
+  const dir = agentSourceDir()!;
+  const probe = join(dir, "exsiem-agent-sea.js");
+  const original = readFileSync(probe);
+  try {
+    writeFileSync(probe, Buffer.concat([original, Buffer.from("\n// fingerprint probe\n")]));
+    const after = agentSourceFingerprint();
+    ok(after !== first,
+      `a one-line change to the agent source changes the fingerprint (${first} -> ${after})`);
+    ok(!genericExeFilename().includes(first),
+      "…so the stale executable can no longer answer to the new name");
+  } finally { writeFileSync(probe, original); }
+  ok(agentSourceFingerprint() === first, "and restoring the source restores the fingerprint");
 }
 
 // ───────────────────────── 2. what gets baked in
@@ -260,6 +311,47 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     const copied = join(installDir, "ExSIEMAgent.exe");
     ok(existsSync(copied) && statSync(copied).size === statSync(bin).size,
       "the executable copies ITSELF in — one file on the endpoint, no separate Node runtime to fetch");
+
+    // ── the install must be VERIFIABLE, because nobody sees the console ──
+    // A Node SEA is a console-subsystem binary: launched from Explorer it gets
+    // a window that closes the instant it exits, so a successful install and a
+    // failed one both look like a flash of white. That is not hypothetical —
+    // it is what the first person to run this reported. Two answers: --status,
+    // and a log written every time.
+    const st = runExe(["--status"], { EXSIEM_INSTALL_DIR: installDir });
+    ok(/install dir/.test(st) && st.includes(installDir),
+      `--status names the install directory — got: ${st.trim().split("\n")[0] || "<no output>"}`);
+    ok(/executable\s+present/.test(st), "…reports the executable is present");
+    ok(/config\s+present/.test(st) && st.includes("http://127.0.0.1:9"),
+      "…reports the config and which server it points at");
+    ok(/Installed\./.test(st), "…and ends with a plain verdict a non-expert can act on");
+
+    const logPath = join(installDir, "install.log");
+    ok(existsSync(logPath), "the install wrote install.log beside the agent");
+    const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+    ok(/installed to/.test(log),
+      "…carrying what the console said, so the evidence survives the window closing");
+    ok(!log.includes("exs_gate_notasecret"),
+      "…and NOT the credential: a log an admin may attach to a ticket must not carry the agent's key");
+
+    // A FAILING install must be as visible as a working one, and must never be
+    // reported as success. The realistic Windows failure is "the install
+    // directory could not be created" — no elevation, a policy-locked path — so
+    // block the directory with a FILE and let mkdir fail the way it would there.
+    const blocker = join(work, "blocked");
+    writeFileSync(blocker, "not a directory");
+    let failOut = "", failCode: number | null = 0;
+    try {
+      execFileSync(bin, [], {
+        encoding: "utf8", timeout: 120_000,
+        env: { ...process.env, EXSIEM_INSTALL_DIR: join(blocker, "ExSIEM Agent") },
+      });
+    } catch (e: any) { failOut = String(e?.stdout ?? "") + String(e?.stderr ?? ""); failCode = e?.status ?? null; }
+    ok(failCode === 1, `a failed install exits non-zero (got ${failCode})`);
+    ok(/install FAILED/i.test(failOut),
+      `…and says so in words, not a stack trace — got: ${failOut.trim().split("\n").filter(Boolean).slice(-2).join(" / ") || "<no output>"}`);
+    ok(/Nothing was left running/.test(failOut),
+      "…and says what state the machine is in afterwards");
 
     // The bundle must carry the agent, not a stub that downloads it: the whole
     // point is that the endpoint needs nothing else.

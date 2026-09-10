@@ -22,7 +22,7 @@ import { bakeMsiProperties, windowsMsiCapability, MSI_CONTENT_TYPE } from "./age
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
 // (GET /api/agents/version) advertises this and agents semver-compare it.
-export const AGENT_VERSION = "1.29.6";
+export const AGENT_VERSION = "1.29.7";
 // Every local module the agent entry point can reach, transitively.
 //
 // THIS LIST IS NOT DOCUMENTATION — it is the shipping manifest. Every generated

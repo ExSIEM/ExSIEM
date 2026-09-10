@@ -886,6 +886,16 @@ reach. A checksum file that cannot be fetched, or that carries no line for the
 archive, aborts the build — it never falls through to using the bytes unverified,
 and a mismatch leaves nothing in the cache.
 
+**Command line.** `ExSIEMAgent.exe` with no arguments installs. `--status` reports
+what is installed and reads the scheduled task's state back from Windows;
+`--uninstall` removes the task; `--version` prints the agent version; `--silent`
+(also `/S`, `/quiet`, `/qn`) suppresses the held-open window for unattended
+deployment; `--run` is what the scheduled task invokes and is not meant to be run
+by hand. Every run appends to `install.log` beside the agent, falling back to
+`%TEMP%\\ExSIEMAgent-install.log` when the install directory could not be created.
+A failure exits non-zero and says what went wrong; the registration is **verified**
+with `Get-ScheduledTask` afterwards rather than assumed from the register call.
+
 Two notes on the artifact itself:
 
 - **It is ~80 MB**, because the Node runtime is inside it. That is the trade for

@@ -1,6 +1,6 @@
 {
   "name": "exsiem-agent",
-  "version": "1.29.6",
+  "version": "1.29.7",
   "description": "ExSIEM endpoint agent — ships logs, metrics and security events to an ExSIEM manager. Zero runtime dependencies; Node.js 18+ on Windows, Linux, macOS and AIX.",
   "type": "commonjs",
   "private": true,
