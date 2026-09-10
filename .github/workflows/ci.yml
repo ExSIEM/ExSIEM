@@ -289,6 +289,12 @@ jobs:
         run: npx tsx tests/custom-parser-redos.test.ts
       # ── Full-codebase review round (auth / ingest / SOAR / deploy) ─────────
       - name: Syslog TCP reassembly is linear in bytes received (no O(n²) re-split on the main loop)
+        # Import-only dummy (see the security-regression step note): the test
+        # imports server modules that require server/db.ts to load, and never
+        # opens a pool. This step sat behind an earlier failing step for weeks,
+        # so the missing env was only seen once that step went green.
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
         run: npx tsx tests/syslog-tcp-line-split.test.ts
       - name: HEC enforces the per-request event cap BEFORE mapping (no 10 s pre-413 burn)
         run: npx tsx tests/hec-event-cap-before-map.test.ts
