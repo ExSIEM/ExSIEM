@@ -23782,14 +23782,18 @@ Be specific, actionable, and concise. Use security terminology.`;
   // drift flags — the "is my firewall still being parsed as a firewall" view.
   // Tenant-scoped for regular admins; superadmin sees all tenants. Also wires
   // the per-source EPS ranking (getSourceRateStats) that previously had no route.
-  app.get("/api/system/parser-health", isAuthenticated, apiLimiter, (req: any, res) => {
+  // enforceTenantIsolation, not a role comparison in the body: this handler
+  // FILTERS BY TENANT, and the `req.tenantId` it read was never set by anything
+  // — only the `req.user.tenantId` fallback ever had a value. A tenant filter
+  // whose input no middleware populates is the shape of a cross-tenant leak
+  // waiting for someone to reorder the fallback, and route-scope-ratchet was
+  // red on exactly this. requireAdmin expresses the same role rule the body
+  // was duplicating.
+  app.get("/api/system/parser-health", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => {
     const callerRole = req.user?.role;
-    if (!["admin", "superadmin"].includes(callerRole)) {
-      return res.status(403).json({ error: "Admin access required" });
-    }
     const health = getParserHealthStats(100);
     if (callerRole !== "superadmin") {
-      const tenantId = req.user?.tenantId ?? (req as any).tenantId;
+      const tenantId = (req as any).tenantId ?? req.user?.tenantId;
       health.top = health.top.filter(s => s.tenantId === tenantId);
     }
     res.json({ parserHealth: health, sourceRates: getSourceRateStats() });

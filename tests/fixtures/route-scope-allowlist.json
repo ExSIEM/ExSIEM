@@ -276,6 +276,12 @@
     "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
   },
   {
+    "route": "GET /api/ai-analyst/actions",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "static reference data (no tenant rows)"
+  },
+  {
     "route": "GET /api/auth/me",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
@@ -430,6 +436,30 @@
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
     "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/system/gate-stats",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/system/hardware",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/system/public-address",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/system/reachability",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
   {
     "route": "GET /api/system/tls-certificate",
