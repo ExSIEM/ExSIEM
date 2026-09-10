@@ -3744,7 +3744,17 @@ export function parseInfobloxNIOS(line: string): NormalizedLog | null {
   const clientIp = line.match(/client\s+([\d.]+)#\d+/)?.[1] || line.match(/\bto\s+([\d.]+)\b/)?.[1];
   const mac = line.match(/\b([0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2})\b/i)?.[1];
   const query = line.match(/query:\s+(\S+)\s+IN/)?.[1] || line.match(/\(([^)]+)\):\s+query:/)?.[1];
-  const isError = /SERVFAIL|NXDOMAIN|REFUSED|FORMERR|RPZ QNAME/i.test(line);
+  // Those five are DNS RESPONSE CODES, and BIND does not use one when access
+  // control is what stopped the query — it writes the plain English word:
+  // `client 203.0.113.222#41002: query (cache) 'isc.org/A/IN' denied`. So the
+  // one shape here that is a security control firing, rather than a lookup that
+  // merely failed, was the shape this test could not see, and the record
+  // reached the verdict column as `allow`. A denied query reported as allowed
+  // is the wrong direction to be wrong in: it is invisible to "what was
+  // blocked", and an analyst reading the event concludes the lookup succeeded.
+  // The same wording covers the other refusals BIND spells out — `zone transfer
+  // … denied`, `update … denied` on dynamic DNS.
+  const isError = /SERVFAIL|NXDOMAIN|REFUSED|FORMERR|RPZ QNAME|\bdenied\b/i.test(line);
   return {
     timestamp: new Date(),
     source: "infoblox",

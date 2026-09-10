@@ -48,7 +48,7 @@ import { parseBarracuda, parseSophos } from "../server/parsers/pack02-sonicwall"
 import { parseVPCFlowLog, parseIptables, parseAuditd } from "../server/parsers/pack01-cef";
 import { parseMikrotik } from "../server/parsers/pack03-apache-tomcat";
 import { parseCiscoAnyConnectB228Syslog } from "../server/parsers/pack20-batch-228-extended-vpn-remote-access-cisco-a";
-import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel, _iocUrl, _extractIOCsFromMessage, inferLevelFromText, _restorePrimitiveCoercion } from "../server/parsers/common";
+import { normalizeOutcomeFields, _extractDetectionFields, _kvq, _kvqLoose, decodeXmlEntities, unescapeCefValue, normalizeLevel, _iocUrl, _extractIOCsFromMessage, inferLevelFromText, _restorePrimitiveCoercion, normalizeAction } from "../server/parsers/common";
 import { parseMetasploit } from "../server/parsers/pack17-batch-15-json-parsers";
 import { parseNikto } from "../server/parsers/pack03-apache-tomcat";
 import { parseNmapText } from "../server/parsers/pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
@@ -4718,7 +4718,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 470;    // may only grow
+  const FIXED_FLOOR = 472;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -11717,6 +11717,66 @@ const covered = new Set<string>();
     `3ei: the name server is the host, not the zone it serves (got ${JSON.stringify(bind?.hostname)})`);
   ok(String(bind?.fields?.targetObject) === "example.com",
     `3ei: …and the zone is the object the event is about (got ${JSON.stringify(bind?.fields?.targetObject)})`);
+}
+
+// ── 3ej. The verdict column saying what the record does not ─────────────────
+// `action` is the verdict. Two records were making it say the opposite of what
+// they state, one in each direction.
+{
+  // ── A teardown is how a session ENDS ──────────────────────────────────────
+  // No vendor uses the word for a denial, and `%ASA-6-302014: Teardown TCP
+  // connection …` is typically the highest-volume message an ASA emits — so
+  // mapping it to `block` left the verdict column, and every "show me what was
+  // blocked" query over it, dominated by ordinary end-of-flow.
+  ok(normalizeAction("teardown") === "teardown", `3ej: a teardown is not a block`);
+  ok(normalizeAction("Teardown") === "teardown",
+    `3ej: …and is lower-cased, so one outcome is not split across two buckets by a capital letter`);
+  // parseCiscoASASyslog already drew this line — deny/drop/reject first, then
+  // teardown — and the shared normaliser was erasing it. Both ASA parsers.
+  const td: any = parseLogLine("Jul  2 15:11:22 asa-fw01 %ASA-6-302014: Teardown TCP connection 5521998 "
+    + "for outside:203.0.113.30/443 to inside:10.1.5.66/51882 duration 0:05:12 bytes 8452");
+  ok(String(td?.action) === "teardown",
+    `3ej: an ASA connection teardown is not filed as blocked (got ${JSON.stringify(td?.action)})`);
+  const vpnEnd: any = parseLogLine("Jul  2 14:10:01 asa-fw01 %ASA-6-716002: Group <SSL-VPN-Users> "
+    + "User <jsmith> IP <198.51.100.201> WebVPN session terminated: User Requested.");
+  ok(String(vpnEnd?.action) === "teardown",
+    `3ej: nor is a user-requested VPN logout (got ${JSON.stringify(vpnEnd?.action)})`);
+  // The words that ARE enforcement stay enforcement — this moved one word, not
+  // a category. An EDR reporting a process terminated killed it; a proxy that
+  // closes a connection on policy stopped it.
+  for (const w of ["block", "blocked", "deny", "denied", "drop", "dropped", "reject", "rejected",
+                   "close", "closed", "terminate", "terminated", "kill", "killed", "abort", "aborted",
+                   "reset", "discard", "prevent", "refused", "sinkhole"])
+    ok(normalizeAction(w) === "block", `3ej: ${w} is still a block`);
+  // A real ASA denial is still a denial.
+  const denyAsa: any = parseLogLine("Jul  2 10:28:42 asa-fw01 %ASA-4-106023: Deny tcp src "
+    + "outside:203.0.113.240/51234 dst inside:10.0.5.10/22 by access-group \"outside_access_in\"");
+  ok(String(denyAsa?.action) === "block",
+    `3ej: …and an ASA access-group deny still reads as blocked (got ${JSON.stringify(denyAsa?.action)})`);
+
+  // ── A denied DNS query reported as allowed ────────────────────────────────
+  // The parser tested for DNS RESPONSE CODES (SERVFAIL/NXDOMAIN/REFUSED/
+  // FORMERR), and BIND does not use one when ACCESS CONTROL is what stopped the
+  // query — it writes the word. So the one shape that is a security control
+  // firing was the shape the test could not see, and it reached the verdict
+  // column as `allow`: invisible to "what was blocked", and an analyst reading
+  // it concludes the lookup succeeded.
+  const dnsDenied: any = parseLogLine("Jul  2 14:55:40 dns01 named[2210]: client 203.0.113.222#41002: "
+    + "query (cache) 'isc.org/A/IN' denied");
+  ok(String(dnsDenied?.action) === "block",
+    `3ej: a denied DNS query is not an allow (got ${JSON.stringify(dnsDenied?.action)})`);
+  ok(dnsDenied?.level === "warn",
+    `3ej: …and a control firing does not sit at info (got ${JSON.stringify(dnsDenied?.level)})`);
+  // An ordinary answered query is still an allow — this widened one test, it did
+  // not turn the parser pessimistic.
+  const dnsOk: any = parseLogLine("Jul  2 14:55:41 dns01 named[2210]: client 10.0.0.15#51002: "
+    + "query: www.example.com IN A + (10.0.0.53)");
+  ok(String(dnsOk?.action) === "allow",
+    `3ej: …while an answered query is still allowed (got ${JSON.stringify(dnsOk?.action)})`);
+  // The response codes it already caught still resolve the same way.
+  const dnsServfail: any = parseLogLine("Jul  2 14:55:42 dns01 named[2210]: client 10.0.0.15#51003: "
+    + "query: broken.example IN A + (10.0.0.53): SERVFAIL");
+  ok(String(dnsServfail?.action) === "block", `3ej: …and SERVFAIL still is not`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
