@@ -14,6 +14,16 @@
 #   bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.6.msi   # a file you already have
 #   EXSIEM_AGENT_DIST_DIR=/srv/exsiem/agent-dist bash tools/fetch-agent-msi.sh
 #
+# A PRIVATE repository needs a credential. Release assets on a private repo are
+# NOT downloadable from the public /releases/download/ URL — GitHub answers 404,
+# body "Not Found", which is indistinguishable from "no release carries it yet"
+# (measured against this repository's own v2.1269.0, whose asset exists and is
+# 26.8 MB). So a token is used when one is available, and the failure message
+# says which of the two happened. In order:
+#   EXSIEM_RELEASE_TOKEN, then GITHUB_TOKEN, then the git credential helper
+#   this host already uses to clone the repo — so a server that can `git clone`
+#   a private ExSIEM needs no new configuration.
+#
 # Then restart ExSIEM. install.sh and exsiem-update run this best-effort on
 # internet-connected hosts; air-gapped hosts use --from.
 #
@@ -49,6 +59,50 @@ done
 command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum is required (coreutils)" >&2; exit 1; }
 DL() { curl -fsSL "$1" -o "$2" 2>/dev/null || wget -qO "$2" "$1"; }
 
+# The credential, if this host has one. Never printed, never written to disk.
+# `git credential fill` is the same store git itself reads to clone the repo, so
+# an install that can pull a private ExSIEM can also fetch its release assets.
+gh_token() {
+  if [ -n "${EXSIEM_RELEASE_TOKEN:-}" ]; then printf '%s' "$EXSIEM_RELEASE_TOKEN"; return; fi
+  if [ -n "${GITHUB_TOKEN:-}" ]; then printf '%s' "$GITHUB_TOKEN"; return; fi
+  command -v git >/dev/null 2>&1 || return 0
+  printf 'protocol=https\nhost=github.com\n\n' \
+    | git credential fill 2>/dev/null \
+    | sed -n 's/^password=//p' | head -1
+}
+
+# Download a release asset BY NAME through the API, authenticated. The public
+# /releases/download/ URL cannot serve a private repo's asset at all, so this is
+# the only path that works there. Two calls: resolve the asset id from the
+# release, then request the asset with Accept: application/octet-stream, which
+# is what makes GitHub return the bytes rather than the JSON description.
+#
+# The id is parsed with python3 — the same interpreter install.sh already relies
+# on — because a release body is prose written by humans and can contain any
+# punctuation, including text that a grep/sed parse would mistake for an asset
+# entry. If python3 is absent this returns non-zero and the caller falls back to
+# the public URL, which is correct for a public repository.
+API_DL() {   # $1 = tag ("latest" for the newest), $2 = asset name, $3 = output
+  local tag="$1" name="$2" out="$3" tok url id
+  tok="$(gh_token)"; [ -n "$tok" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  if [ "$tag" = "latest" ]; then url="https://api.github.com/repos/${RELEASE_REPO}/releases/latest"
+  else url="https://api.github.com/repos/${RELEASE_REPO}/releases/tags/${tag}"; fi
+  id="$(curl -fsSL -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" "$url" 2>/dev/null \
+        | ASSET_NAME="$name" python3 -c 'import json,os,sys
+try:
+    rel = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+want = os.environ["ASSET_NAME"]
+for a in rel.get("assets") or []:
+    if a.get("name") == want and a.get("state") == "uploaded":
+        print(a.get("id", "")); break')"
+  [ -n "$id" ] || return 1
+  curl -fsSL -H "Authorization: Bearer $tok" -H "Accept: application/octet-stream" \
+       "https://api.github.com/repos/${RELEASE_REPO}/releases/assets/${id}" -o "$out" 2>/dev/null
+}
+
 mkdir -p "$OUT_DIR"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
@@ -63,25 +117,57 @@ if [ -n "$FROM" ]; then
        cp "$FROM" "$tmp/$ASSET"; [ -f "$FROM.sha256" ] && cp "$FROM.sha256" "$tmp/$ASSET.sha256" || true ;;
   esac
 else
-  base="https://github.com/${RELEASE_REPO}/releases/download/v${PLATFORM_VERSION}"
   echo "Fetching $ASSET for ExSIEM v${PLATFORM_VERSION} from ${RELEASE_REPO}"
-  echo "  -> $base/$ASSET"
-  if ! DL "$base/$ASSET" "$tmp/$ASSET"; then
-    # The exact tag may predate MSI publishing. The newest release that carries
-    # this agent version is equally correct — the asset is named by AGENT
-    # version, and that changes rarely.
-    base="https://github.com/${RELEASE_REPO}/releases/latest/download"
-    echo "  (not on v${PLATFORM_VERSION}; trying the latest release)"
-    echo "  -> $base/$ASSET"
-    DL "$base/$ASSET" "$tmp/$ASSET" || {
-      echo "" >&2
-      echo "Could not download $ASSET from GitHub Releases." >&2
-      echo "Either no release has published the MSI for agent ${AGENT_VERSION} yet, or this host has no" >&2
-      echo "internet access. Download it from the 'Agent MSI' workflow artifact and run:" >&2
-      echo "  bash tools/fetch-agent-msi.sh --from /path/to/$ASSET" >&2
-      exit 1; }
+  got_it=""
+  # AUTHENTICATED FIRST when a credential exists. On a private repository the
+  # public URL below returns 404 with the body "Not Found" for an asset that is
+  # present and complete, so trying it first would report "no release carries
+  # the MSI" about a release that does.
+  if [ -z "$got_it" ] && API_DL "v${PLATFORM_VERSION}" "$ASSET" "$tmp/$ASSET"; then
+    echo "  -> release v${PLATFORM_VERSION} (authenticated)"
+    API_DL "v${PLATFORM_VERSION}" "$ASSET.sha256" "$tmp/$ASSET.sha256" || true
+    got_it=1
   fi
-  DL "$base/$ASSET.sha256" "$tmp/$ASSET.sha256" || {
+  if [ -z "$got_it" ] && API_DL "latest" "$ASSET" "$tmp/$ASSET"; then
+    echo "  -> the latest release (authenticated; not on v${PLATFORM_VERSION})"
+    API_DL "latest" "$ASSET.sha256" "$tmp/$ASSET.sha256" || true
+    got_it=1
+  fi
+  if [ -z "$got_it" ]; then
+    base="https://github.com/${RELEASE_REPO}/releases/download/v${PLATFORM_VERSION}"
+    echo "  -> $base/$ASSET"
+    if DL "$base/$ASSET" "$tmp/$ASSET"; then got_it=1; else
+      # The exact tag may predate MSI publishing. The newest release that carries
+      # this agent version is equally correct — the asset is named by AGENT
+      # version, and that changes rarely.
+      base="https://github.com/${RELEASE_REPO}/releases/latest/download"
+      echo "  (not on v${PLATFORM_VERSION}; trying the latest release)"
+      echo "  -> $base/$ASSET"
+      DL "$base/$ASSET" "$tmp/$ASSET" && got_it=1
+    fi
+    [ -n "$got_it" ] && { DL "$base/$ASSET.sha256" "$tmp/$ASSET.sha256" || {
+      echo "Could not fetch $ASSET.sha256 — refusing to cache an unverified package." >&2; exit 1; }; }
+  fi
+  if [ -z "$got_it" ]; then
+    echo "" >&2
+    echo "Could not download $ASSET from GitHub Releases." >&2
+    if [ -z "$(gh_token)" ]; then
+      echo "" >&2
+      echo "NO CREDENTIAL WAS AVAILABLE, and ${RELEASE_REPO} may be PRIVATE — a private repo's" >&2
+      echo "release assets are not served from the public /releases/download/ URL, which answers" >&2
+      echo "404 whether the asset exists or not. If it is private, give this host a token:" >&2
+      echo "  EXSIEM_RELEASE_TOKEN=<github token> bash tools/fetch-agent-msi.sh" >&2
+      echo "(a token with read access to the repository; the git credential this host clones with" >&2
+      echo " is used automatically when one is stored)." >&2
+    fi
+    echo "" >&2
+    echo "Otherwise no release has published the MSI for agent ${AGENT_VERSION} yet, or this host" >&2
+    echo "has no internet access. Download it from the release page or the 'Agent MSI' workflow" >&2
+    echo "artifact and run:" >&2
+    echo "  bash tools/fetch-agent-msi.sh --from /path/to/$ASSET" >&2
+    exit 1
+  fi
+  [ -s "$tmp/$ASSET.sha256" ] || {
     echo "Could not fetch $ASSET.sha256 — refusing to cache an unverified package." >&2; exit 1; }
 fi
 
