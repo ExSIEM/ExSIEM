@@ -1438,7 +1438,7 @@ GET    /api/agent-version                — current runtime version the server 
 **Response actions & live queries (admin):** every dispatch requires a `reason` (≥3 chars, audited) and is HMAC-signed; results are verified against the signature (`409` on mismatch).
 
 ```
-POST /api/agents/:id/actions             — enqueue: { "actionType": "block_ip|unblock_ip|kill_process|disable_user|isolate_host|unisolate_host|upgrade_agent|uninstall_agent|collect_file|quarantine_file|restore_file|collect_diagnostics", "params", "reason" (required), "ttlSecs"? }
+POST /api/agents/:id/actions             — enqueue: { "actionType": "block_ip|unblock_ip|kill_process|disable_user|isolate_host|unisolate_host|upgrade_agent|uninstall_agent|restart_agent|restart_host|collect_file|quarantine_file|restore_file|collect_diagnostics|remove_persistence", "params", "reason" (required), "ttlSecs"? }
 GET  /api/agents/:id/actions             — audit list (?status=)
 POST /api/agents/:id/queries             — enqueue a read-only live query: { "queryType": "processes|connections|listening_ports|users|installed_package|file|find_file|service_status|kernel_modules", "params", "reason", "ttlSecs"? }
 GET  /api/agents/:id/queries             — audit list + answers
@@ -1448,6 +1448,14 @@ GET  /api/agents/queries/batches/:id     — batch detail + per-agent rows (row-
 ```
 
 Destructive actions are capped by a blast-radius breaker (`EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW` per window; reversals never capped) — `429` when tripped.
+
+`restart_host` takes `{ "delaySecs": 0-3600 }` (default 60) and nothing else —
+there is no command and no shutdown mode. `remove_persistence` takes
+`{ "surface", "id" }`: the exact identifier the agent minted for an autorun it
+reported, never a path. The agent re-enumerates and acts only on an entry it can
+still see with both fields matching exactly, and refuses `winlogon`, Windows
+`service`, `shell-profile` and `rc-local` outright — see
+[README → Removing what an attacker left behind](../README.md#removing-what-an-attacker-left-behind).
 
 **Staged rollouts (admin):** update a fleet in waves, releasing the next only
 once the previous one has checked back in *at the new version* — see

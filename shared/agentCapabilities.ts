@@ -243,6 +243,17 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ALL, module: "exsiem-files.js", configKey: "enableActiveResponse", defaultOn: false,
   },
   {
+    id: "persistresponse", label: "Autorun removal & host restart", group: "Response",
+    what: "Removes an autorun this agent itself reported — a cron line, a Run key, a scheduled task — and can restart the machine.",
+    sends: "What was removed and where the previous state was backed up, or why it refused.",
+    // The console names WHAT, never WHERE: the command carries the exact
+    // identifier this agent minted for an autorun it saw, and the agent removes
+    // only an entry it can still see with that identifier. Boot-critical
+    // surfaces (Winlogon, Windows services) are refused outright — see
+    // agent/exsiem-persist-remove.js.
+    os: ALL, module: "exsiem-persist-remove.js", configKey: "enableActiveResponse", defaultOn: false,
+  },
+  {
     id: "livequery", label: "Live query", group: "Response",
     what: "Answers on-demand questions about processes, files and directories during an investigation.",
     sends: "Only the answer to the specific question asked, with the reason it was asked recorded.",

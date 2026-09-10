@@ -646,6 +646,10 @@ jobs:
         env:
           SESSION_SECRET: ci-rollout-gate-0123456789abcdef
         run: npx tsx tests/agent-staged-rollout.test.ts
+      - name: Agent host actions (the console names WHAT, never WHERE — remove_persistence takes the identifier the agent minted, refuses Winlogon and Windows services outright, and restart_host can never become a shutdown)
+        env:
+          SESSION_SECRET: ci-host-actions-gate-0123456789abcdef
+        run: npx tsx tests/agent-host-actions.test.ts
       - name: Agent tamper resistance (deleting the scheduled task or disabling the unit was a one-liner that left the agent running until the next reboot — the watchdog restores it, and an unknown probe result never triggers a "repair")
         run: npx tsx tests/agent-tamper-resistance.test.ts
       - name: Installed agent starts (agent built from the shipping manifest registers with a mock manager — the gate that proves a customer's agent runs)

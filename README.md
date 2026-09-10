@@ -34,7 +34,7 @@ ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
 **In the box:** 3,885 log parsers · 1,344 detection rules mapped to MITRE ATT&CK
-(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,329 are enabled on a fresh
+(1,271 out-of-box · 42 cloud · 31 AI/MCP), of which **1,329 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -7131,6 +7131,53 @@ confirm its own removal.
 
 **Logs are kept.** Security events carry the agent's id as a plain value with no
 foreign key, so removing an endpoint never erases what it reported.
+
+### Removing what an attacker left behind
+
+The persistence monitor has always reported a new autorun the moment it
+appeared — a cron line, a Run key, a scheduled task, a LaunchAgent. Until now
+there was nothing to press. You could kill the process and quarantine the
+binary, and the machine would start it again at the next boot, because the
+autorun outlives both.
+
+**Remove Autorun** takes the exact identifier from the persistence event — its
+*surface* and *id*, pasted, not typed from memory. There is deliberately **no
+path box**: a console that could name a file here could delete `/etc/crontab`,
+or Windows' `Userinit` value, on every host it manages. The agent re-enumerates
+its own autoruns and acts only on an entry it can still see with that exact
+identifier; anything else is reported as not present rather than guessed at.
+
+What it does depends on what the autorun is, and it prefers the reversible
+option every time:
+
+| Autorun | What happens |
+|---|---|
+| systemd service / timer, scheduled task | **Disabled, not deleted** — the definition stays for whoever investigates, and re-enabling is one command |
+| Run key, IFEO Debugger | The value is written to the agent's quarantine directory, **then** deleted |
+| A cron line | The whole file is backed up, then that one line is removed — and only if exactly one line still carries it |
+| Startup folder item, LaunchAgent, cron.daily script | **Quarantined** like any other file, so *Restore File* is the undo |
+
+Four surfaces are **refused** on purpose. Windows' Winlogon `Shell`/`Userinit`,
+because deleting one does not remove malware — it makes the host impossible to
+log in to. Windows services, because a service name is one typo away from a
+boot-critical one and this command arrives in bulk. And shell profiles and
+`rc.local`, because the record covers a whole file with legitimate content in it
+and there is no single entry to take out; quarantine the file instead.
+
+### Restarting an agent, or its host
+
+**Restart Agent** bounces the agent's own service or scheduled task and touches
+nothing else — the cheapest fix in the product for an agent that has got wedged,
+and the one thing that previously meant opening a remote session. It reports the
+outcome *before* it goes, so the console can tell "restarted as asked" from
+"went offline". It rides the same switch as remote updates, not the containment
+one: nobody should have to arm the most dangerous capability in ExSIEM to
+un-wedge an agent.
+
+**Restart Host** reboots the machine, with a minute's warning by default because
+somebody is often sitting at it. It is a **reboot and never a shutdown** — a
+console that could power hosts off could leave a site dark with nobody near the
+power buttons — and it is rate-capped alongside the containment actions.
 
 ### Updating agents from the console
 

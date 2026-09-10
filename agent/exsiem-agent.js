@@ -39,6 +39,7 @@ const { createSelfUpdate, isSupervised } = require("./exsiem-selfupdate");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
 const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
+const { removePersistence, restartHost } = require("./exsiem-persist-remove");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -3981,6 +3982,42 @@ async function runFileAction(action) {
   }
 }
 
+/**
+ * restart_host and remove_persistence.
+ *
+ * Both are privileged CHANGES to the machine rather than reads, and both are
+ * held to the same rule the rest of this channel follows: the console names
+ * WHAT, never WHERE. restart_host takes a bounded delay and nothing else;
+ * remove_persistence takes the exact {surface, id} this agent itself minted
+ * through the persistence monitor, and the agent re-enumerates and acts only on
+ * an entry it can still see with both fields matching. See
+ * agent/exsiem-persist-remove.js for the surfaces it refuses and why.
+ */
+function runHostAction(action) {
+  const p = (action && action.params) || {};
+  if (action.actionType === "restart_host") {
+    return restartHost({ delaySecs: p.delaySecs }, { platform: PLATFORM });
+  }
+  // remove_persistence. The monitor's enumerate() is the ONLY source of records
+  // here: if the persistence monitor has never looked at this host, there is no
+  // identifier to match against and the honest answer is to say so rather than
+  // to start deleting things by name.
+  return removePersistence(
+    { surface: p.surface, id: p.id },
+    {
+      installDir: INSTALL_DIR,
+      platform: PLATFORM,
+      enumerate: () => persist.enumerate(),
+      // Shares exsiem-files.js's quarantine directory and, with it, restore_file
+      // as the undo for any autorun that IS a whole file.
+      quarantine: (filePath) => {
+        const r = quarantineFile({ path: filePath, platform: PLATFORM, installDir: INSTALL_DIR });
+        return r.ok ? { ok: true, quarantinePath: r.quarantinePath, sha256: r.sha256 } : { ok: false, error: r.reason };
+      },
+    },
+  );
+}
+
 async function actionsTick() {
   // TWO capabilities feed this one queue, and they are not the same permission.
   // enableActiveResponse (default OFF) is "this agent may be commanded to block,
@@ -3997,11 +4034,14 @@ async function actionsTick() {
 
     const runner = makeActionRunner();
     let uninstallRequested = false;
+    let restartRequested = false;
     for (const action of actions) {
       const isUpgrade = action && action.actionType === "upgrade_agent";
       const isUninstall = action && action.actionType === "uninstall_agent";
       const isFileAction = action && ["collect_file", "quarantine_file", "restore_file", "collect_diagnostics"]
         .includes(action.actionType);
+      const isRestartSelf = action && action.actionType === "restart_agent";
+      const isHostAction = action && ["restart_host", "remove_persistence"].includes(action.actionType);
       let outcome;
       // A command this agent is not permitted to run is REPORTED, not dropped.
       // Silence here looks identical to an offline agent in the console, and an
@@ -4014,13 +4054,20 @@ async function actionsTick() {
       // collect/quarantine/restore/diagnostics ride the containment capability:
       // they read or move files on the endpoint, which is what enableActiveResponse
       // is the switch for. An update and an uninstall are their own questions.
+      // restart_agent rides enableRemoteUpgrade, NOT the containment switch:
+      // "bounce yourself" is the same class of permission as "replace yourself"
+      // and nothing like "isolate this host". An operator whose agent is wedged
+      // should not have to arm the most dangerous capability in the product to
+      // restart it. restart_host and remove_persistence are containment: one
+      // takes the machine off the network the hard way, the other changes how it
+      // boots.
       const permitted = isUninstall ? true
-        : isUpgrade ? config.enableRemoteUpgrade
+        : (isUpgrade || isRestartSelf) ? config.enableRemoteUpgrade
         : config.enableActiveResponse;
       void isFileAction;
       if (!permitted) {
         outcome = { status: "failed", result: {
-          message: isUpgrade
+          message: (isUpgrade || isRestartSelf)
             ? "remote upgrade is disabled on this agent (enableRemoteUpgrade=false)"
             : "active response is disabled on this agent (enableActiveResponse=false)",
           stdout: "", stderr: "", exitCode: null, commands: [] } };
@@ -4028,6 +4075,22 @@ async function actionsTick() {
         outcome = await runRemoteUpgrade();
       } else if (isFileAction) {
         outcome = await runFileAction(action);
+      } else if (isHostAction) {
+        try {
+          outcome = runHostAction(action);
+        } catch (e) {
+          outcome = { status: "failed", result: { message: `${action.actionType} threw: ${e.message}`, stdout: "", stderr: "", exitCode: null, commands: [] } };
+        }
+      } else if (isRestartSelf) {
+        // Say it BEFORE doing it, for the same reason uninstall does: a process
+        // that restarts first has no way to report, and the console cannot tell
+        // "restarted as asked" from "went offline" — which is the one thing the
+        // operator pressed the button to learn.
+        outcome = { status: "completed", result: {
+          message: `restarting this agent (${IS_SEA ? "executable" : "script"} install at ${INSTALL_DIR})`,
+          stdout: "", stderr: "", exitCode: null, commands: [],
+        } };
+        restartRequested = true;
       } else if (isUninstall) {
         // Describe what WILL happen, report it, and only then do it. See
         // removeSelfFromEndpoint(): reporting after the fact is impossible.
@@ -4084,6 +4147,21 @@ async function actionsTick() {
       // NOW remove ourselves — after the report is on the wire and after the
       // event queue is flushed below. Everything this agent will ever say has
       // been said by this point.
+      if (restartRequested) {
+        // The report is on the wire and the queue is flushed; everything this
+        // process still had to say has been said.
+        await flushQueue().catch(() => {});
+        console.log("[restart] restarting on request from the console");
+        shuttingDown = true;
+        clearManagedIntervals();
+        // restartAgent() exits 75 (EX_TEMPFAIL) under a supervisor, which is
+        // what actually makes systemd and the Windows scheduled task start us
+        // again — a clean exit 0 leaves both of them stopped. Unsupervised, it
+        // says so rather than exiting into nothing.
+        restartAgent();
+        return;
+      }
+
       if (uninstallRequested) {
         await flushQueue().catch(() => {});
         const removal = removeSelfFromEndpoint();

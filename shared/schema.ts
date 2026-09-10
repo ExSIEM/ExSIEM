@@ -2295,6 +2295,23 @@ export const AGENT_ACTION_TYPES = [
   // back, so a support conversation does not start with "please email me the
   // logs" to someone who cannot reach the machine either.
   "collect_diagnostics",
+  // Bounce the agent's own service/task. The smallest possible response to "it
+  // is wedged", and the one thing an operator previously had to open a remote
+  // session to do. The agent reports BEFORE it goes, like uninstall_agent.
+  "restart_agent",
+  // Reboot the machine. Availability-destructive, so it is rate-capped with the
+  // containment actions and takes only a bounded delay — never a command, never
+  // a "shutdown" that would leave the host off with nobody there to press the
+  // power button.
+  "restart_host",
+  // Remove an autorun an attacker planted. Takes the EXACT {surface, id} the
+  // agent itself reported through the persistence monitor and nothing else: a
+  // console that could name a free path here could delete /etc/crontab, or
+  // Winlogon\Userinit, on every host it manages. The agent re-enumerates and
+  // acts only on an entry it can still see with that exact identifier. See
+  // agent/exsiem-persist-remove.js for which surfaces it will and will not act
+  // on, and why.
+  "remove_persistence",
 ] as const;
 export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
 

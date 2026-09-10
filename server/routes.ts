@@ -6496,7 +6496,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // endpoint monitored, a removal does not. A compromised console mass-
       // uninstalling a tenant's fleet is the blind-the-SIEM move, and it is
       // exactly what this cap exists to slow down.
-      const DESTRUCTIVE_ACTIONS = ["isolate_host", "kill_process", "disable_user", "block_ip", "uninstall_agent"];
+      //
+      // restart_host is here for the same reason in a different currency: it
+      // does not blind the SIEM, it takes the BUSINESS down — a console that can
+      // reboot a thousand hosts in a loop is a denial-of-service tool with an
+      // audit trail. restart_agent is NOT here: an agent that comes back in ten
+      // seconds is the cheapest fix in the product, and capping it would make
+      // "it is wedged" hard to fix during exactly the incident where a lot of
+      // agents are wedged at once. remove_persistence is capped too: it is a
+      // privileged change to how a host boots, in bulk, from a console.
+      const DESTRUCTIVE_ACTIONS = ["isolate_host", "kill_process", "disable_user", "block_ip", "uninstall_agent", "restart_host", "remove_persistence"];
       if (arMax > 0 && DESTRUCTIVE_ACTIONS.includes(validated.actionType!)) {
         const arWindowMin = Math.max(1, Number(process.env.EXSIEM_ACTIVE_RESPONSE_WINDOW_MIN) || 10);
         const recent = await storage.countRecentAgentActions((agent as any).tenantId, DESTRUCTIVE_ACTIONS, arWindowMin);

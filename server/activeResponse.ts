@@ -212,6 +212,27 @@ const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
     .strict()
     .refine((v) => Boolean(v.artifactId) !== Boolean(v.path), "exactly one of artifactId or path is required"),
   collect_diagnostics: z.object({}).strict().optional().transform((v) => v ?? {}),
+  // No parameters. "Restart yourself" has nothing to choose.
+  restart_agent: z.object({}).strict().optional().transform((v) => v ?? {}),
+  // A bounded delay and nothing else. Not a command, not a shutdown: a console
+  // that could power a host OFF could leave a fleet dark with nobody near the
+  // power buttons, and that is not a thing the response channel should be able
+  // to do. 0 means now; the agent defaults to 60s so somebody sitting at the
+  // machine gets a warning.
+  restart_host: z.object({ delaySecs: z.number().int().min(0).max(3600).optional() })
+    .strict().optional().transform((v) => v ?? {}),
+  // The EXACT identifier the agent minted for an autorun it saw, and nothing
+  // resembling a path. `surface` is one of the persistence monitor's own surface
+  // names; `id` is the opaque identifier from that same record. The agent
+  // re-enumerates and removes only an entry it can still see with both fields
+  // matching exactly — see agent/exsiem-persist-remove.js. This is the first of
+  // two gates, and deliberately the weaker one: the agent's allowlist of
+  // removable surfaces (which refuses winlogon, Windows services and whole-file
+  // records) is what actually keeps a console from bricking a host.
+  remove_persistence: z.object({
+    surface: z.string().min(2).max(64).regex(/^[a-z][a-z0-9-]*$/, "must be a persistence surface name"),
+    id: z.string().min(2).max(1024).refine((v) => !v.includes("\0"), "must not contain a NUL byte"),
+  }).strict(),
 };
 
 export function isValidActionType(t: any): t is AgentActionType {

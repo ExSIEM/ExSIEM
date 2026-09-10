@@ -306,7 +306,9 @@ export default function AgentsPage() {
   const [responseForm, setResponseForm] = useState<{
     actionType: string; ip: string; pid: string; processName: string;
     username: string; filePath: string; reason: string; ttlSecs: string;
-  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900" });
+    persistSurface: string; persistId: string; restartDelaySecs: string;
+  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900",
+       persistSurface: "", persistId: "", restartDelaySecs: "60" });
   const [configForm, setConfigForm] = useState<{
     fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
     intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
@@ -853,13 +855,15 @@ export default function AgentsPage() {
   };
 
   const openResponseDialog = useCallback((agent: Agent) => {
-    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900" });
+    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900",
+                      persistSurface: "", persistId: "", restartDelaySecs: "60" });
     setResponseAgent(agent);
   }, []);
 
   const submitAction = () => {
     if (!responseAgent) return;
-    const { actionType, ip, pid, processName, username, filePath, reason, ttlSecs } = responseForm;
+    const { actionType, ip, pid, processName, username, filePath, reason, ttlSecs,
+            persistSurface, persistId, restartDelaySecs } = responseForm;
     if (!reason.trim() || reason.trim().length < 3) {
       toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" });
       return;
@@ -873,6 +877,13 @@ export default function AgentsPage() {
     } else if (actionType === "disable_user") params = { username: username.trim() };
     else if (actionType === "collect_file" || actionType === "quarantine_file") params = { path: filePath.trim() };
     else if (actionType === "restore_file") params = { path: filePath.trim() };
+    else if (actionType === "restart_host") params = { delaySecs: parseInt(restartDelaySecs, 10) || 0 };
+    else if (actionType === "remove_persistence") {
+      // Both fields come from a persistence event the agent itself raised. They
+      // are pasted, not typed from memory — an id the agent did not mint will
+      // not match anything on the endpoint and the removal will refuse.
+      params = { surface: persistSurface.trim(), id: persistId.trim() };
+    }
     createActionMutation.mutate({
       agentId: responseAgent.id,
       body: { actionType, params, reason: reason.trim(), ttlSecs: parseInt(ttlSecs, 10) || 900 },
@@ -1899,6 +1910,9 @@ export default function AgentsPage() {
                     <SelectItem value="quarantine_file">Quarantine File (move it out of harm's way)</SelectItem>
                     <SelectItem value="restore_file">Restore File (undo a quarantine)</SelectItem>
                     <SelectItem value="collect_diagnostics">Collect Diagnostics Bundle</SelectItem>
+                    <SelectItem value="restart_agent">Restart Agent (bounce the service)</SelectItem>
+                    <SelectItem value="remove_persistence">Remove Autorun (an entry this agent reported)</SelectItem>
+                    <SelectItem value="restart_host">Restart Host (reboot the machine)</SelectItem>
                     <SelectItem value="uninstall_agent">Uninstall Agent (remove from endpoint)</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1989,6 +2003,73 @@ export default function AgentsPage() {
                   outcome first, then removes itself — so the console can tell "uninstalled" from "went offline". Once it
                   confirms, this agent's record is deleted here too. Its <strong>logs are kept</strong>. The endpoint stops
                   being monitored immediately; reinstalling means downloading a new installer.
+                </p>
+              )}
+
+              {responseForm.actionType === "remove_persistence" && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label className="text-xs text-muted-foreground">Surface</Label>
+                      <Input
+                        value={responseForm.persistSurface}
+                        onChange={(e) => setResponseForm({ ...responseForm, persistSurface: e.target.value })}
+                        placeholder="run-key"
+                        data-testid="input-persist-surface"
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs text-muted-foreground">Autorun id (from the persistence event)</Label>
+                      <Input
+                        value={responseForm.persistId}
+                        onChange={(e) => setResponseForm({ ...responseForm, persistId: e.target.value })}
+                        placeholder="run-key|HKLM\\…\\Run|Updater"
+                        data-testid="input-persist-id"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs rounded border border-amber-500/40 bg-amber-500/10 p-3" data-testid="text-persist-explainer">
+                    <span className="font-medium text-amber-700 dark:text-amber-400">Paste both fields from the
+                    persistence event</span> the agent raised — they are the identifier it minted for that autorun.
+                    There is deliberately <strong>no path box here</strong>: a console that could name a file would be a
+                    console that can delete <code>/etc/crontab</code>, or Winlogon's <code>Userinit</code>, on every host
+                    it manages. The agent re-enumerates its own autoruns and acts only on an entry it can still see with
+                    that exact identifier; anything else is reported as not present.
+                    <br /><br />
+                    Systemd units and scheduled tasks are <strong>disabled, not deleted</strong> — the definition stays
+                    for whoever investigates. Registry values and crontab lines are backed up into the agent's quarantine
+                    directory first. Winlogon entries, Windows services and whole-file autoruns (shell profiles,
+                    rc.local) are <strong>refused</strong>; quarantine the file instead.
+                  </p>
+                </div>
+              )}
+
+              {responseForm.actionType === "restart_host" && (
+                <div className="space-y-3">
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Delay before the reboot (seconds)</Label>
+                    <Input
+                      type="number" min={0} max={3600}
+                      value={responseForm.restartDelaySecs}
+                      onChange={(e) => setResponseForm({ ...responseForm, restartDelaySecs: e.target.value })}
+                      data-testid="input-restart-delay"
+                    />
+                  </div>
+                  <p className="text-xs rounded border border-red-500/40 bg-red-500/10 p-3" data-testid="text-restart-host-explainer">
+                    <span className="font-medium text-red-600 dark:text-red-400">This reboots the machine.</span>{" "}
+                    Anyone working on it loses unsaved work, so the default gives them a minute's warning. There is no
+                    "shut down" here on purpose — a console that could power hosts off could leave a site dark with
+                    nobody near the power buttons. This is rate-capped with the containment actions.
+                  </p>
+                </div>
+              )}
+
+              {responseForm.actionType === "restart_agent" && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50" data-testid="text-restart-agent-explainer">
+                  Bounces the agent's own service or scheduled task. The machine is untouched and nothing stops being
+                  monitored for more than a few seconds. The agent reports the outcome <strong>before</strong> it goes,
+                  so the console can tell "restarted as asked" from "went offline". If it does not come back, its next
+                  missed heartbeat raises the usual fleet-health alert.
                 </p>
               )}
 
