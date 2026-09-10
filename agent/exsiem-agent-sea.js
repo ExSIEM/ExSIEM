@@ -93,7 +93,7 @@ function probe(target, opts) {
     let u;
     try { u = new URL(target); } catch { resolve({ ok: false, kind: "url", detail: `not a valid URL: ${target}` }); return; }
     const mod = u.protocol === "https:" ? require("https") : require("http");
-    const req = mod.request({
+    const reqOpts = {
       hostname: u.hostname,
       port: u.port || (u.protocol === "https:" ? 443 : 80),
       path: u.pathname + u.search,
@@ -107,7 +107,12 @@ function probe(target, opts) {
         "User-Agent": `exsiem-agent-installer/${(BAKED && BAKED.agentVersion) || "unknown"}`,
         ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
       },
-    }, (res) => {
+    };
+    // THROUGH THE PROXY, if this network has one. Without this the reachability
+    // check added above would refuse to install on any proxied network — it
+    // would be the install blocker, not the thing that catches one.
+    try { require("./exsiem-proxy").applyProxy(reqOpts, target, process.env, o.proxyUrl); } catch { /* bundled copy absent */ }
+    const req = mod.request(reqOpts, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (c) => { if (body.length < 8192) body += c; });
@@ -169,7 +174,7 @@ async function preflight(config) {
   const base = config.url.replace(/\/+$/, "");
   const tlsVerify = config.tlsVerify;
 
-  const health = await probe(`${base}/api/health`, { tlsVerify });
+  const health = await probe(`${base}/api/health`, { tlsVerify, proxyUrl: config.proxyUrl });
 
   // A loopback address that ANSWERS is a real deployment: an agent watching the
   // ExSIEM host itself. A loopback address that does not answer is almost never
@@ -218,7 +223,7 @@ async function preflight(config) {
     };
   }
 
-  const auth = await probe(`${base}/api/agents/config`, { tlsVerify, token: config.apiKey });
+  const auth = await probe(`${base}/api/agents/config`, { tlsVerify, token: config.apiKey, proxyUrl: config.proxyUrl });
   if (auth.status === 401 || auth.status === 403) {
     return {
       ok: false, stage: "credential",
@@ -349,10 +354,17 @@ function buildAgentConfig(baked, env, override) {
       "from the Agents page, which has one inside it already.",
     );
   }
+  // Carry the installing shell's proxy into the config. A scheduled task or a
+  // systemd unit starts with essentially no environment, so an agent that only
+  // read HTTPS_PROXY at run time would work during the install and never again.
+  const proxy = String(e.EXSIEM_PROXY || e.HTTPS_PROXY || e.https_proxy || "").trim();
+  const noProxy = String(e.NO_PROXY || e.no_proxy || "").trim();
   return {
     url,
     ...(tok ? { enrollToken: tok } : { apiKey: key }),
     tlsVerify: url.toLowerCase().startsWith("https://"),
+    ...(proxy ? { proxyUrl: proxy } : {}),
+    ...(noProxy ? { noProxy } : {}),
   };
 }
 
@@ -506,7 +518,7 @@ async function status() {
   if (fs.existsSync(cfgPath)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-      const pre = await preflight({ url: String(cfg.url || ""), apiKey: cfg.apiKey, tlsVerify: cfg.tlsVerify });
+      const pre = await preflight({ url: String(cfg.url || ""), apiKey: cfg.apiKey, tlsVerify: cfg.tlsVerify, proxyUrl: cfg.proxyUrl });
       if (pre.ok) {
         say(`  server       REACHED${pre.serverVersion ? ` — ExSIEM ${pre.serverVersion}` : ""}` +
           (pre.credentialChecked ? ", credential ACCEPTED" : ` (${pre.note})`));
@@ -578,6 +590,7 @@ async function install(opts) {
     warn(`  (--force given: installing anyway; the agent will retry until it connects)`);
   } else {
     say(`  server     REACHED${pre.serverVersion ? ` — ExSIEM ${pre.serverVersion}` : ""}`);
+    if (config.proxyUrl) say(`  via proxy  ${String(config.proxyUrl).replace(/\/\/[^@]*@/, "//***@")}`);
     say(pre.credentialChecked
       ? `  credential ACCEPTED by the server`
       : `  credential ${pre.note}`);

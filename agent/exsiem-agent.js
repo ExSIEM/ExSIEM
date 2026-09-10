@@ -36,6 +36,7 @@ const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate, isSupervised } = require("./exsiem-selfupdate");
+const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -460,6 +461,12 @@ function loadConfig() {
     enableRemoteUpgrade: getBool("ENABLE_REMOTE_UPGRADE", "enableRemoteUpgrade", true),
     upgradeCheckSecs: Math.max(300, parseInt(get("UPGRADE_CHECK_SECS", "upgradeCheckSecs", "3600"), 10) || 3600),
     updateVerifyToken: get("UPDATE_VERIFY_TOKEN", "updateVerifyToken", null),
+    // Outbound proxy. Left unset the agent uses HTTPS_PROXY/HTTP_PROXY/NO_PROXY
+    // like everything else on the box; set here it wins, because a service
+    // started by systemd or a scheduled task often has no environment at all and
+    // the config file has to be able to say it on its own.
+    proxyUrl: get("EXSIEM_PROXY", "proxyUrl", null),
+    noProxy: get("NO_PROXY", "noProxy", null),
     // Explicit, informed waiver of the upgrade-manifest signature requirement.
     // Default false = self-upgrade REFUSES an unsigned manifest (the files it
     // names replace this runtime and run as root). Local-only by design, like
@@ -627,6 +634,9 @@ const REMOTE_CONFIG_KEYS = [
   // signed — the fleet-wide toggle keeps working for an operator who has
   // provisioned the token, and is inert for a server that has not.
   "enableAutoUpgrade", "upgradeCheckSecs", "enableRemoteUpgrade",
+  // proxyUrl and noProxy are deliberately NOT here. It decides where this agent's traffic
+  // goes, so a server able to push it could point the agent at a host of its
+  // choosing — the same reason url/apiKey/updateVerifyToken are local-only.
   // enableSelfProtection is local-only like updateVerifyToken: the anti-tamper
   // loop must not be switchable off over the channel it distrusts. The
   // interval stays pushable.
@@ -748,6 +758,18 @@ function safeStringList(value) {
 const MAX_RETRY = 3;
 const RETRY_BASE_MS = 1000;
 
+/**
+ * The environment proxy resolution sees.
+ *
+ * config.noProxy is folded in so an operator can write the exception list in
+ * agent-config.json — the same reason proxyUrl lives there: a scheduled task or
+ * a systemd unit has essentially no environment, and a rule that only exists in
+ * a shell is a rule the running agent never sees.
+ */
+function proxyEnv() {
+  return config.noProxy ? { ...process.env, NO_PROXY: config.noProxy } : process.env;
+}
+
 function pickModule(url) {
   return url.startsWith("https://") ? https : http;
 }
@@ -808,15 +830,24 @@ function applyServerTls(options) {
 // Enforce a leaf-cert fingerprint pin on a request's TLS socket. No-op if pin is null.
 function enforceFingerprintPin(req, pin) {
   if (!pin) return;
+  const check = (socket) => {
+    const cert = socket.getPeerCertificate();
+    const got = normalizeFingerprint(cert && cert.fingerprint256);
+    if (got !== pin) {
+      req.destroy(new Error(`server certificate fingerprint mismatch (pin failed): got ${got || "none"}`));
+    }
+  };
   req.on("socket", (socket) => {
     if (typeof socket.getPeerCertificate !== "function") return; // plain http
-    socket.on("secureConnect", () => {
-      const cert = socket.getPeerCertificate();
-      const got = normalizeFingerprint(cert && cert.fingerprint256);
-      if (got !== pin) {
-        req.destroy(new Error(`server certificate fingerprint mismatch (pin failed): got ${got || "none"}`));
-      }
-    });
+    // THROUGH A PROXY TUNNEL the socket handed to the request is already a
+    // TLSSocket, and its handshake may have completed before this listener was
+    // attached — in which case waiting for "secureConnect" would mean the pin is
+    // never checked at all. Silently unpinning a pinned agent is the worst
+    // possible outcome of adding proxy support, so check now if the certificate
+    // is already there and fall back to the event if it is not.
+    const early = socket.getPeerCertificate();
+    if (early && early.fingerprint256) { check(socket); return; }
+    socket.on("secureConnect", () => check(socket));
   });
 }
 
@@ -861,6 +892,11 @@ function doRequest(url, method, body, timeoutMs = 10000, extraHeaders = null) {
       const fp = mtls.getFingerprint();
       if (fp) options.headers["X-SSL-Client-Fingerprint"] = fp;
     }
+
+    // AFTER applyServerTls and the mTLS block: the tunnel agent carries those
+    // options through to the real server, so verification and client certs are
+    // unchanged by the proxy. A direct connection leaves options untouched.
+    applyProxy(options, url, proxyEnv(), config.proxyUrl);
 
     const mod = pickModule(url);
     const MAX_RES_BYTES = 16 * 1024 * 1024; // cap the response body — a compromised/MITM
@@ -3007,6 +3043,7 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
       timeout: timeoutMs,
     };
     const _serverPin = parsed.protocol === "https:" ? applyServerTls(options) : null;
+    applyProxy(options, url, proxyEnv(), config.proxyUrl);
     const mod = pickModule(url);
     const req = mod.request(options, (res) => {
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -4751,6 +4788,7 @@ async function main() {
   console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
+  console.log(`  Egress   : ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}`);
   console.log(`  RemoteUpg: ${config.enableRemoteUpgrade ? `ENABLED (an admin can update this ${IS_SEA ? "executable" : "agent"} from the console)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
   console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection / ${preDetect.summary().containerRuleCount} container)` : "disabled"}`);

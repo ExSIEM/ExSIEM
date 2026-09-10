@@ -1,0 +1,239 @@
+/**
+ * ExSIEM Endpoint Agent — outbound HTTP(S) proxy support.
+ *
+ * WHY THIS EXISTS. The agent connected straight to `{hostname, port}` and had no
+ * proxy path at all. On any network that forces egress through a proxy — which
+ * is most corporate networks — every request simply fails, and the symptom the
+ * operator sees is "the agent never checks in": indistinguishable from a wrong
+ * URL, a dead service, or a firewall. It is the single most likely reason a real
+ * deployment cannot get off the ground.
+ *
+ * TWO SHAPES, because HTTP and HTTPS go through a proxy differently:
+ *
+ *   http   the request is sent TO the proxy with an absolute request-target
+ *          ("GET http://siem/api/... HTTP/1.1"). No tunnel, nothing to upgrade.
+ *   https  the proxy is asked to open a raw tunnel with CONNECT, and TLS is
+ *          negotiated with the REAL server through it. The proxy sees a host and
+ *          a port and nothing else — it cannot read or alter the traffic, and
+ *          the agent's certificate pinning still applies end to end.
+ *
+ * Precedence follows the convention every other tool on the box already uses, so
+ * an operator does not learn a new one: an explicit `proxyUrl` in agent-config
+ * beats the environment; NO_PROXY beats both.
+ *
+ * Zero dependencies (http/https/net/url are built in) — the same constraint the
+ * rest of the agent lives under.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+"use strict";
+
+const http = require("http");
+const https = require("https");
+const net = require("net");
+
+/**
+ * Does `host` match a NO_PROXY entry?
+ *
+ * Honours the forms that appear in the wild: an exact host, a leading-dot or
+ * bare suffix (".corp.local" and "corp.local" both match "siem.corp.local"), a
+ * host:port pair, and "*" for everything. Deliberately does NOT treat a bare
+ * suffix as a substring — "notcorp.local" must not match "corp.local".
+ */
+function noProxyMatches(noProxy, host, port) {
+  const list = String(noProxy || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const h = String(host || "").toLowerCase();
+  for (const raw of list) {
+    if (raw === "*") return true;
+    let entry = raw.toLowerCase();
+    // host:port — the port must match too when one is given.
+    const m = /^(.*):(\d+)$/.exec(entry);
+    if (m) {
+      if (String(port) !== m[2]) continue;
+      entry = m[1];
+    }
+    if (entry.startsWith(".")) {
+      if (h === entry.slice(1) || h.endsWith(entry)) return true;
+      continue;
+    }
+    if (h === entry || h.endsWith(`.${entry}`)) return true;
+  }
+  return false;
+}
+
+/**
+ * The proxy to use for `targetUrl`, or null for a direct connection.
+ *
+ * `cfgProxy` is the agent's own setting and wins over the environment: a service
+ * started by systemd or a scheduled task often has no environment to speak of,
+ * so the config file has to be able to say it on its own.
+ */
+function resolveProxy(targetUrl, env, cfgProxy) {
+  let u;
+  try { u = new URL(targetUrl); } catch { return null; }
+  const e = env || {};
+  const port = u.port || (u.protocol === "https:" ? "443" : "80");
+
+  const noProxy = e.NO_PROXY || e.no_proxy || "";
+  if (noProxyMatches(noProxy, u.hostname, port)) return null;
+
+  const explicit = String(cfgProxy || "").trim();
+  const fromEnv = u.protocol === "https:"
+    ? (e.HTTPS_PROXY || e.https_proxy || e.ALL_PROXY || e.all_proxy || "")
+    : (e.HTTP_PROXY || e.http_proxy || e.ALL_PROXY || e.all_proxy || "");
+  const chosen = explicit || String(fromEnv || "").trim();
+  if (!chosen) return null;
+
+  try {
+    // A bare "host:port" is what people actually type; normalise it rather than
+    // failing on a form the rest of their tooling accepts.
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(chosen) ? chosen : `http://${chosen}`;
+    const p = new URL(withScheme);
+    if (!p.hostname) return null;
+    return p;
+  } catch { return null; }
+}
+
+/** Proxy-Authorization for a proxy URL carrying credentials, or null. */
+function proxyAuthHeader(proxyUrl) {
+  if (!proxyUrl || !proxyUrl.username) return null;
+  const user = decodeURIComponent(proxyUrl.username);
+  const pass = decodeURIComponent(proxyUrl.password || "");
+  return `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+}
+
+/**
+ * An https.Agent that reaches the target through a CONNECT tunnel.
+ *
+ * The TLS handshake happens over the tunnelled socket against the REAL target,
+ * so server verification, a pinned CA, a pinned fingerprint and client
+ * certificates all behave exactly as they do on a direct connection. The proxy
+ * is a pipe, not a party.
+ */
+function createTunnelAgent(proxyUrl, tlsOptions) {
+  const tls = require("tls");
+  const auth = proxyAuthHeader(proxyUrl);
+  const proxyPort = Number(proxyUrl.port) || (proxyUrl.protocol === "https:" ? 443 : 80);
+
+  const agent = new https.Agent({ keepAlive: false });
+  agent.createConnection = function (options, callback) {
+    const targetHost = options.host || options.hostname;
+    const targetPort = Number(options.port) || 443;
+    const connectHost = `${targetHost}:${targetPort}`;
+
+    // The hop to the proxy itself. An https:// proxy means that hop is also TLS.
+    const hop = proxyUrl.protocol === "https:"
+      ? tls.connect({ host: proxyUrl.hostname, port: proxyPort, servername: proxyUrl.hostname })
+      : net.connect({ host: proxyUrl.hostname, port: proxyPort });
+
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { hop.destroy(); } catch {}
+      callback(err);
+    };
+
+    hop.once("error", (e) => fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} unreachable: ${e.message}`)));
+    hop.once("connect", onHopReady);
+    hop.once("secureConnect", onHopReady);
+
+    let sentConnect = false;
+    function onHopReady() {
+      if (sentConnect) return;
+      sentConnect = true;
+      hop.write(
+        `CONNECT ${connectHost} HTTP/1.1\r\nHost: ${connectHost}\r\n` +
+        (auth ? `Proxy-Authorization: ${auth}\r\n` : "") +
+        "Connection: keep-alive\r\n\r\n",
+      );
+    }
+
+    let head = "";
+    const onData = (chunk) => {
+      head += chunk.toString("latin1");
+      const end = head.indexOf("\r\n\r\n");
+      if (end === -1) {
+        // A proxy that answers with an unbounded body instead of a status line
+        // must not be able to grow this buffer without limit.
+        if (head.length > 64 * 1024) fail(new Error("proxy sent an oversized CONNECT response"));
+        return;
+      }
+      hop.removeListener("data", onData);
+      const status = /^HTTP\/1\.[01] (\d{3})/.exec(head);
+      const code = status ? Number(status[1]) : 0;
+      if (code !== 200) {
+        // 407 is the one an operator can actually fix, so name it.
+        fail(new Error(code === 407
+          ? `proxy ${proxyUrl.hostname}:${proxyPort} requires authentication (407) — put credentials in the proxy URL`
+          : `proxy ${proxyUrl.hostname}:${proxyPort} refused CONNECT to ${connectHost} (HTTP ${code || "?"})`));
+        return;
+      }
+      if (settled) return;
+      settled = true;
+      // TLS to the REAL server, over the tunnel. Every verification option the
+      // caller set is passed straight through.
+      const secure = tls.connect({
+        ...tlsOptions,
+        socket: hop,
+        servername: options.servername || targetHost,
+      });
+      secure.once("error", (e) => { try { hop.destroy(); } catch {} callback(e); });
+      callback(null, secure);
+    };
+    hop.on("data", onData);
+    return undefined;
+  };
+  return agent;
+}
+
+/**
+ * Rewrite request options to go through a proxy. Returns the options unchanged
+ * when there is no proxy for this target, so callers need no branch of their own.
+ *
+ * `options` is what would have been passed to http(s).request for a DIRECT
+ * connection; `targetUrl` is the absolute URL being requested.
+ */
+function applyProxy(options, targetUrl, env, cfgProxy) {
+  const proxy = resolveProxy(targetUrl, env, cfgProxy);
+  if (!proxy) return { options, proxied: false, proxy: null };
+
+  const isHttps = String(targetUrl).startsWith("https://");
+  if (isHttps) {
+    // Tunnelled: the request still addresses the real host, and the agent
+    // carries the TLS options so pinning and client certs survive.
+    const { hostname, port, path, ...rest } = options;
+    void rest;
+    options.agent = createTunnelAgent(proxy, {
+      ca: options.ca,
+      cert: options.cert,
+      key: options.key,
+      rejectUnauthorized: options.rejectUnauthorized,
+    });
+    void hostname; void port; void path;
+    return { options, proxied: true, proxy };
+  }
+
+  // Plain HTTP: address the proxy, and ask for the absolute URL.
+  const u = new URL(targetUrl);
+  options.hostname = proxy.hostname;
+  options.port = Number(proxy.port) || 80;
+  options.path = targetUrl;
+  options.headers = { ...(options.headers || {}), Host: u.host };
+  const auth = proxyAuthHeader(proxy);
+  if (auth) options.headers["Proxy-Authorization"] = auth;
+  return { options, proxied: true, proxy };
+}
+
+/** One line for the startup banner. Credentials are never printed. */
+function describeProxy(targetUrl, env, cfgProxy) {
+  const p = resolveProxy(targetUrl, env, cfgProxy);
+  if (!p) return "direct (no proxy)";
+  const port = p.port || (p.protocol === "https:" ? 443 : 80);
+  return `${p.protocol}//${p.hostname}:${port}${p.username ? " (authenticated)" : ""}`;
+}
+
+module.exports = {
+  resolveProxy, applyProxy, describeProxy, noProxyMatches, proxyAuthHeader, createTunnelAgent,
+};

@@ -844,6 +844,37 @@ Give a token a `defaultGroupId` so enrolled agents inherit that group's config
 template. Without it they enroll with every capability off, which is valid but
 means a fleet arrives silent.
 
+## Agents behind a corporate proxy
+
+The agent had no proxy path at all: it connected straight to host and port. On a
+network that forces egress through a proxy every request failed, and the symptom
+was "the agent never checks in" — indistinguishable from a wrong URL, a dead
+service, or a firewall.
+
+It now follows the conventions everything else on the box already uses:
+
+| Agent setting | What it does |
+|---|---|
+| `EXSIEM_PROXY` / `proxyUrl` | The proxy to use. Beats the environment. A bare `host:port` is accepted. |
+| `HTTPS_PROXY`, `HTTP_PROXY` | Per-scheme, as usual — they are separate settings, and https and http reach a proxy in genuinely different ways. |
+| `NO_PROXY` / `noProxy` | Hosts to reach directly. Beats both. |
+
+Two details worth knowing:
+
+- **https goes through a `CONNECT` tunnel**, so TLS is negotiated with your
+  server, not with the proxy. Server verification, a pinned CA, a pinned
+  fingerprint and client certificates all behave exactly as on a direct
+  connection — the proxy is a pipe, not a party.
+- **The setting is written into `agent-config.json` when the agent is
+  installed.** A systemd unit or a Windows scheduled task starts with almost no
+  environment, so an agent that only read `HTTPS_PROXY` at run time would work
+  during the install and never again.
+
+The startup banner prints where egress is going (`Egress : http://proxy:8080` or
+`direct (no proxy)`), and the Windows installer's reachability check goes through
+the same proxy — otherwise the check added to catch a broken install would have
+become the thing that blocked a proxied one.
+
 ## Updating agents from the console
 
 An admin can press **Update agent** on the Agents page — one endpoint, a
