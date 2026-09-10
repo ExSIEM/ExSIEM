@@ -548,6 +548,22 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // GET /api/agents/:id/installer keeps its stricter manage:config-only rule and
   // is not widened by read:agents. That ordering is load-bearing — it mints a
   // credential.
+  // Fleet ENROLLMENT TOKENS, held to the installer's standard rather than the
+  // fleet's. Deliberately NOT widened by read:agents, and deliberately its own
+  // rule rather than riding the prefix above — "/api/agents" does not
+  // prefix-match "/api/agent-enrollment-tokens" (the boundary is `pre` or
+  // `pre + "/"`), which is exactly why this route arrived unclassified and the
+  // inventory gate caught it.
+  //
+  // The listing withholds token_hash and returns only an 8-char prefix, so it
+  // does not hand over a usable credential. It does hand over the shape of the
+  // fleet's credential posture: which tokens exist, when they expire, how many
+  // enrolments each has left, and which are already revoked. A key scoped
+  // read:agents is granted fleet DISCOVERY; choosing which shared token to
+  // target, or noticing that one with unlimited uses is about to be created, is
+  // credential management. Same reasoning as AGENT_INSTALLER_RE above, and the
+  // POST beside it mints the real thing.
+  { prefixes: ["/api/agent-enrollment-tokens"], scopes: ["manage:config"] },
   { prefixes: ["/api/agents", "/api/agent-groups", "/api/agent-detection-rules", "/api/agent-version", "/api/fleet"], scopes: ["read:agents", "manage:config"] },
   // Executive security brief. Aggregates tenant alert/offense/log-volume/category
   // telemetry AND invokes a model. "/api/security" does not prefix-match it (the
