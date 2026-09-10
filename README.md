@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1269.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1270.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,341 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,16 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1269.0)** — **A column trusted by index, and indicators suppressed.**
+> **Latest (2.1270.0)** — **The device that sent the record.** `hostname` groups every
+> asset view and host correlation, and 2791 corpus records reached storage
+> without one — for 858 of them, across 783 different parsers, the emitting
+> device was stated in the syslog header the parser never read. Filled at the
+> choke point, only where the parser left it empty. PAN-OS was filing its
+> twelve-digit device serial there, so one firewall appeared under two names,
+> and BIND was filing the DNS zone, so `example.com` looked like a machine in
+> the estate while the name server itself never appeared.
+
+> **2.1269.0** — **A column trusted by index, and indicators suppressed.**
 > PAN-OS column 31 is the URL on a THREAT record and a byte count on a TRAFFIC
 > one, and it was read without the validation its two neighbours already had —
 > so `8452` arrived as `fields.requestUrl`. A SharePoint anonymous-link event
