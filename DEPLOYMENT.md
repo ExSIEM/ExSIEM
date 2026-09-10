@@ -74,14 +74,27 @@ a production tenant shows only real ingested data.
 
 ### Rolling agents out to a fleet
 
-**Step 0 — cache the Windows MSI on the server.** It is built by CI and attached to
-each GitHub Release; the server cannot build it. `install.sh` and `exsiem-update`
-fetch it for you on an internet-connected host. Otherwise, once:
+**Step 0 — nothing, for the Windows `.exe`.** `ExSIEMAgent.exe` is built by your
+own server on demand: it fetches the official Windows `node.exe` from
+`nodejs.org`, verifies it against the published `SHASUMS256.txt`, caches it under
+`node-dist/`, and injects the agent into it. No Windows machine, no `msitools`,
+no GitHub Release asset. The first download takes about 15 seconds; later ones
+about 12.
 
-`install.sh` installs `msitools` with the other base tools and `exsiem-update`
-installs it too if the host predates that, so an ordinary install or upgrade
-needs none of the commands below. They are the fallback for an air-gapped host,
-or for repairing one by hand:
+For an **air-gapped** server, pre-seed that cache once from a host with internet —
+the same command that seeds the endpoint Node runtime already fetches what the
+`.exe` build needs:
+
+```bash
+bash tools/fetch-node-dist.sh    # caches node-<version>-win-x64.zip + SHASUMS256.txt under node-dist/
+```
+
+**Step 0b — only if you need the MSI** (GPO/SCCM rollouts that require an
+`.msi`). That package *is* built by CI and attached to each GitHub Release, and
+the server cannot build it. `install.sh` installs `msitools` with the other base
+tools and both `install.sh` and `exsiem-update` fetch the package for you on an
+internet-connected host, so an ordinary install or upgrade needs none of the
+commands below. They are the fallback for an air-gapped host, or a repair:
 
 ```bash
 bash tools/fetch-agent-msi.sh                        # from the release for this VERSION
@@ -105,9 +118,15 @@ curl -X POST https://siem.example.com/api/agent-enrollment-tokens \
   -d '{"name":"Corp laptops","expiresInDays":14,"maxUses":2000,
        "defaultGroupId":"<group-uuid>"}'
 
-# 2. Deploy the same command to every machine (GPO / Intune / SCCM).
-#    ExSIEMAgent.msi comes from https://<your-server>/downloads/agent/ExSIEMAgent.msi
-#    once the server has cached it (step 0 below). Sign it with your certificate first.
+# 2. Windows: download the .exe FROM THE TOKEN on the Agents page. One file,
+#    the shared token inside, no arguments and no installer framework — push it
+#    from a share, a login script, Intune or SCCM. Sign it with your certificate
+#    first if your fleet requires that.
+\\fileshare\ExSIEMAgent.exe
+
+# 2a. Where an .msi is mandatory (GPO), the same token goes on the msiexec line.
+#     ExSIEMAgent.msi comes from https://<your-server>/downloads/agent/ExSIEMAgent.msi
+#     once the server has cached it (step 0b above).
 msiexec /i ExSIEMAgent.msi /qn \
   EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
 

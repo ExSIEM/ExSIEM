@@ -57,7 +57,8 @@ import { formatDateTime } from "@/lib/safeDate";
 // still comes from AGENT_INSTALLER_OPTIONS, so adding an OS there shows up here
 // (with a generic icon) rather than being silently omitted.
 const OS_ICON: Record<string, LucideIcon> = {
-  windows: Monitor,
+  "windows-exe": Monitor,
+  windows: Package,
   "windows-ps1": FileCode,
   linux: Terminal,
   debian: Package,
@@ -213,7 +214,7 @@ export default function AgentsPage() {
   // Whether THIS server can hand out the Windows MSI (cached + customisable).
   // Asked only while the dialog is open; the answer changes only when an
   // operator runs the fetch script or installs msitools, so no polling.
-  const installerCaps = useQuery<{ windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string } }>({
+  const installerCaps = useQuery<{ windowsExe?: { available: boolean; reason?: string }; windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string } }>({
     queryKey: ["/api/agents/installer-capabilities"],
     queryFn: () => apiJson("/api/agents/installer-capabilities"),
     enabled: !!installAgent,
@@ -1361,7 +1362,7 @@ export default function AgentsPage() {
                   {/* Step 1 — pick the OS. Big, first, and impossible to miss. */}
                   <div className="space-y-2">
                     <Label className="block text-sm font-medium">1. Operating system</Label>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
                       {INSTALLER_OPTIONS.map((o) => {
                         const Icon = OS_ICON[o.os] ?? Terminal;
                         const active = installOs === o.os;
@@ -1423,6 +1424,23 @@ export default function AgentsPage() {
                           <div className="rounded-lg border p-3 bg-muted/50">
                             <code className="text-xs break-all">{opt.filename}</code>
                           </div>
+                          {opt.os === "windows-exe" && installerCaps.data?.windowsExe?.available !== false && (
+                            <p className="text-xs text-muted-foreground" data-testid="text-exe-build-time">
+                              This server builds the executable on demand — the first one takes about 15 seconds
+                              while it fetches and verifies the official Windows Node runtime, later ones about 12.
+                              The file is ~80 MB because that runtime travels inside it, and it is unsigned:
+                              Authenticode-sign it with your own certificate if your fleet requires that.
+                            </p>
+                          )}
+                          {opt.os === "windows-exe" && installerCaps.data?.windowsExe && !installerCaps.data.windowsExe.available && (
+                            <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs" data-testid="notice-exe-unavailable">
+                              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                              <div className="space-y-1">
+                                <p className="font-medium">This server cannot build the .exe yet.</p>
+                                <p className="text-muted-foreground">{installerCaps.data.windowsExe.reason}</p>
+                              </div>
+                            </div>
+                          )}
                           {opt.os === "windows" && installerCaps.data && !installerCaps.data.windowsMsi.bakeable && (
                             <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs" data-testid="notice-msi-unavailable">
                               <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />

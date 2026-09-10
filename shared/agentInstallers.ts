@@ -11,7 +11,7 @@
  */
 import { normalizeCapabilityOs, type AgentOs } from "./agentCapabilities";
 
-export type AgentInstallerOs = "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
+export type AgentInstallerOs = "windows-exe" | "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
 
 export interface AgentInstallerOption {
   os: AgentInstallerOs;
@@ -27,10 +27,21 @@ export interface AgentInstallerOption {
 
 export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
   {
-    os: "windows",
+    // FIRST because it is the one that always works. The MSI needs a package
+    // built by CI, carried through a GitHub Release and customised with
+    // msitools; each of those failed on a real server. This one the ExSIEM
+    // server builds itself (server/agentExe.ts).
+    os: "windows-exe",
     label: "Windows",
+    filename: "ExSIEMAgent.exe",
+    blurb: "One self-contained executable with this agent's server URL and key already inside. Double-click it and the agent installs itself as a SYSTEM scheduled task — no Windows Installer, no separate Node runtime, nothing to type.",
+    installCmd: "ExSIEMAgent.exe",
+  },
+  {
+    os: "windows",
+    label: "Windows (MSI, for GPO)",
     filename: "ExSIEMAgent.msi",
-    blurb: "Windows Installer package with this agent's server URL and key already inside. Double-click it, approve the UAC prompt, and the agent installs as a SYSTEM scheduled task — nothing to type.",
+    blurb: "The same install as a Windows Installer package, for GPO/SCCM deployment where an .msi is required. Needs the package cached on this server and msitools installed; the page says so when it is not.",
     // Double-clicking runs exactly this. Spelled out so a locked-down desktop
     // that blocks Explorer-launched installs still has a command to paste.
     installCmd: "msiexec /i ExSIEMAgent.msi",
@@ -84,6 +95,9 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
 export function capabilityOsFor(os: AgentInstallerOs): AgentOs {
   return normalizeCapabilityOs(os);
 }
+
+/** Every Windows packaging variant, in the order the page offers them. */
+export const WINDOWS_INSTALLER_VARIANTS: AgentInstallerOs[] = ["windows-exe", "windows", "windows-ps1"];
 
 /**
  * Best guess at which installer the operator wants, from the browser's

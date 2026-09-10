@@ -34,11 +34,11 @@ export type AgentOs = "windows" | "linux" | "debian" | "macos" | "docker";
  * rather than as an unknown key. Accepting the variant here means no caller can
  * produce that.
  */
-export type CapabilityOsInput = AgentOs | "windows-ps1";
+export type CapabilityOsInput = AgentOs | "windows-ps1" | "windows-exe";
 
 /** The agent OS an installer variant lands on. The one definition of that map. */
 export function normalizeCapabilityOs(os: CapabilityOsInput): AgentOs {
-  return os === "windows-ps1" ? "windows" : os;
+  return os === "windows-ps1" || os === "windows-exe" ? "windows" : os;
 }
 
 /** The families the matrix groups by, in display order. */

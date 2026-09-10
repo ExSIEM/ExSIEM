@@ -133,6 +133,21 @@ async function main() {
     // for "windows", whose builder needs a cached MSI that a unit test does
     // not have.
     assert(installerFilename(o.os) === o.filename, `${o.os}: UI filename matches installerFilename() (${o.filename})`);
+    if (o.os === "windows-exe") {
+      // The .exe is built by server/agentExe.ts from the route, because the
+      // build is ASYNCHRONOUS (it may fetch the base node.exe first) and
+      // generateInstaller is synchronous. What matters here is that it refuses
+      // LOUDLY rather than substituting a script under an .exe filename — the
+      // failure mode every earlier Windows package eventually reached.
+      assert(typeof o.installCmd === "string" && o.installCmd.includes(o.filename),
+        "windows-exe: the install command is the file itself");
+      let threw: unknown = null;
+      try { generateInstaller("windows-exe", opts as any, runtimeFiles as any); } catch (e) { threw = e; }
+      assert(threw instanceof MsiUnavailableError, "windows-exe: generateInstaller refuses rather than substituting");
+      assert(/buildWindowsExe/.test(String((threw as any)?.reason ?? "")),
+        `windows-exe: the refusal names the builder to call — got: ${(threw as any)?.reason}`);
+      continue;
+    }
     if (o.os === "windows") {
       // Without a cached package the generator must REFUSE with the typed
       // error the route turns into a visible fallback — never hand back a

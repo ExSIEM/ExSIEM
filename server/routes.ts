@@ -6379,9 +6379,18 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // it can say "you will get the PowerShell script, here is why" up front,
   // instead of the operator discovering it from the downloaded filename.
   // Literal path, registered before /api/agents/:id like /config and /enroll.
-  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, (_req, res) => {
+  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    res.json({ windowsMsi: windowsMsiCapability() });
+    // windowsExe is the one the page leads with, so report it first. It needs
+    // only what ships with ExSIEM plus the official node.exe (public,
+    // checksum-verified, cached after the first build) — no release asset, no
+    // msitools, no Windows machine.
+    const { exeToolingAvailable } = await import("./agentExe");
+    const exe = exeToolingAvailable();
+    res.json({
+      windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
+      windowsMsi: windowsMsiCapability(),
+    });
   });
 
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
@@ -7016,19 +7025,42 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // silent version of the same failure.
       let targetOs = os as InstallerOs;
       let installer;
-      try {
-        installer = generateInstaller(targetOs, {
-          agentName: agent.name,
-          apiKey,
-          baseUrl,
-          msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
-        }, runtimeFiles);
-      } catch (e: any) {
-        if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
-        targetOs = "windows-ps1";
-        installer = generateInstaller(targetOs, { agentName: agent.name, apiKey, baseUrl }, runtimeFiles);
-        res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
-        routeLog.warn(`Windows MSI unavailable for agent ${id}; served the PowerShell installer instead: ${e.reason}`);
+
+      // "windows-exe" is built HERE rather than by generateInstaller, because
+      // building it is asynchronous: the server may have to fetch the official
+      // node.exe (public, checksum-verified) before injecting the agent into it.
+      // Nothing else is needed — no cached package, no msitools, no release.
+      if (targetOs === "windows-exe") {
+        const { buildWindowsExe, EXE_DOWNLOAD_FILENAME, EXE_CONTENT_TYPE } = await import("./agentExe");
+        let body: Buffer;
+        try {
+          body = await buildWindowsExe({ baseUrl, apiKey });
+        } catch (e: any) {
+          // SAY WHAT FAILED. Three separate attempts at a Windows package were
+          // reported to the operator as a bare "Failed to generate installer",
+          // which is indistinguishable from every other 500 this route can
+          // throw and left nothing to act on. The build's own message names the
+          // missing piece (tooling, the agent source, a checksum, the network).
+          const reason = String(e?.message ?? e).replace(/[\r\n]/g, " ").slice(0, 500);
+          routeLog.error(`windows-exe build failed for agent ${id}: ${reason}`, { stack: e?.stack });
+          return res.status(503).json({ message: `Could not build ExSIEMAgent.exe on this server: ${reason}` });
+        }
+        installer = { filename: EXE_DOWNLOAD_FILENAME, contentType: EXE_CONTENT_TYPE, body };
+      } else {
+        try {
+          installer = generateInstaller(targetOs, {
+            agentName: agent.name,
+            apiKey,
+            baseUrl,
+            msiSourcePath: targetOs === "windows" ? (findGenericMsi() ?? undefined) : undefined,
+          }, runtimeFiles);
+        } catch (e: any) {
+          if (!(e instanceof MsiUnavailableError) || targetOs !== "windows") throw e;
+          targetOs = "windows-ps1";
+          installer = generateInstaller(targetOs, { agentName: agent.name, apiKey, baseUrl }, runtimeFiles);
+          res.setHeader("X-ExSIEM-Installer-Fallback", String(e.reason).replace(/[\r\n]/g, " ").slice(0, 500));
+          routeLog.warn(`Windows MSI unavailable for agent ${id}; served the PowerShell installer instead: ${e.reason}`);
+        }
       }
 
       res.setHeader("Content-Type", installer.contentType);
@@ -15391,6 +15423,28 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       let targetOs = os as InstallerOs;
       let installer;
+
+      // The fleet .exe carries the SHARED enrolment token, so ONE file installs
+      // on every machine and each one requests its own key on first boot. Built
+      // here for the same reason as the per-agent one: the build is async.
+      if (targetOs === "windows-exe") {
+        const { buildWindowsExe, EXE_DOWNLOAD_FILENAME, EXE_CONTENT_TYPE } = await import("./agentExe");
+        let body: Buffer;
+        try {
+          body = await buildWindowsExe({ baseUrl, enrollToken: rawToken });
+        } catch (e: any) {
+          const reason = String(e?.message ?? e).replace(/[\r\n]/g, " ").slice(0, 500);
+          routeLog.error(`windows-exe fleet build failed: ${reason}`, { stack: e?.stack });
+          return res.status(503).json({ message: `Could not build ExSIEMAgent.exe on this server: ${reason}` });
+        }
+        installer = { filename: EXE_DOWNLOAD_FILENAME, contentType: EXE_CONTENT_TYPE, body };
+        res.setHeader("Content-Type", installer.contentType);
+        res.setHeader("Content-Disposition", `attachment; filename="${installer.filename}"`);
+        res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+        res.setHeader("Cache-Control", "no-store");
+        return res.send(installer.body);
+      }
+
       try {
         installer = generateInstaller(targetOs, {
           agentName: `fleet:${match.name}`,

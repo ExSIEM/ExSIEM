@@ -42,11 +42,17 @@ export const AGENT_VERSION = "1.29.6";
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"];
-// "windows" is the MSI — what the Agents page hands a Windows user by default.
-// "windows-ps1" is the PowerShell script it used to hand out, kept as the
-// advanced/fallback path and as what the route serves when the MSI cannot be
-// produced (not cached on the server, or msitools absent).
-export type InstallerOs = "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
+// Three Windows variants, in the order the Agents page offers them:
+//
+//   "windows-exe"  ExSIEMAgent.exe — the default. One self-contained file this
+//                  server builds itself (server/agentExe.ts), depending on
+//                  nothing that can be missing on a customer's box.
+//   "windows"      ExSIEMAgent.msi — for GPO/SCCM rollouts that require a
+//                  Windows Installer package. Needs a CI-built package cached
+//                  here and msitools to customise it.
+//   "windows-ps1"  the PowerShell script: the readable version, and what the
+//                  route serves when the MSI cannot be produced.
+export type InstallerOs = "windows-exe" | "windows" | "windows-ps1" | "linux" | "debian" | "macos" | "docker";
 
 // Exported so tests assert against the real constant. A test carrying its own
 // copy of this string would keep passing if the policy were renamed here and
@@ -74,7 +80,7 @@ export const RUNTIME_POLICIES = [RUNTIME_POLICY, RUNTIME_POLICY_WINDOWS];
  * agent/exsiem-agent.js, which makes the same choice from process.platform.
  */
 export function runtimePolicyFor(os: InstallerOs): string {
-  return os === "windows" || os === "windows-ps1" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
+  return os === "windows" || os === "windows-ps1" || os === "windows-exe" ? RUNTIME_POLICY_WINDOWS : RUNTIME_POLICY;
 }
 
 // Node.js runtime the script installers auto-download when the host has no
@@ -140,6 +146,7 @@ export class MsiUnavailableError extends Error {
 export function installerFilename(os: InstallerOs): string {
   switch (os) {
     case "windows":     return "ExSIEMAgent.msi";
+    case "windows-exe": return "ExSIEMAgent.exe";
     case "windows-ps1": return "exsiem-agent-install-windows.ps1";
     case "linux":       return "exsiem-agent-install-linux.sh";
     case "debian":      return "exsiem-agent.deb";
@@ -1003,6 +1010,10 @@ export function generateInstaller(
   switch (os) {
     case "linux":       return buildLinuxSh(opts);
     case "macos":       return buildMacCommand(opts);
+    case "windows-exe":
+      // Built by server/agentExe.ts, which is ASYNC (it may fetch the base
+      // binary) — the route awaits it. Reaching here is a caller that forgot.
+      throw new MsiUnavailableError("The Windows .exe is built asynchronously — call buildWindowsExe() from the route, not generateInstaller()");
     case "windows":     return buildWindowsMsi(opts);
     case "windows-ps1": return buildWindowsPs1(opts);
     case "docker":      return buildDockerCompose(opts);
@@ -1011,4 +1022,4 @@ export function generateInstaller(
   }
 }
 
-export const INSTALLER_OS_LIST: InstallerOs[] = ["windows", "windows-ps1", "linux", "debian", "macos", "docker"];
+export const INSTALLER_OS_LIST: InstallerOs[] = ["windows-exe", "windows", "windows-ps1", "linux", "debian", "macos", "docker"];
