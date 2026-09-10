@@ -699,6 +699,49 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
   },
+
+  {
+    name: "Ransomware Mass Encryption Reported",
+    description: "One log line reports a bulk rename or encryption of files to a ransomware extension",
+    ruleType: "pattern_match",
+    conditions: [
+      // THE AGGREGATE ALREADY IN THE LINE. A file server, EDR or backup agent
+      // that notices the encryption does not emit one event per file — it emits
+      // ONE line carrying the count:
+      //   "Mass file rename detected: 1500 files renamed in 3 seconds, pattern *.locked"
+      // "Ransomware File Extension Mass Rename" matches that text and cannot
+      // alert on it: it needs 20 EVENTS grouped by host, and this is one event
+      // that already did the counting. So the loudest ransomware line an estate
+      // can produce raised nothing. tests/purple-team-coverage.test.ts caught it
+      // on scenario impact-001 — a shipped scenario with no detection behind it
+      // — and tests/detection-efficacy.scenarios.ts has carried two such lines
+      // for releases while the efficacy measure counted them as covered, because
+      // that measure asks whether conditions MATCH, not whether a rule FIRES.
+      //
+      // Its own rule rather than a branch on "Ransomware Indicator": that
+      // pattern is 431 of the 500 characters isSafeRegexShape allows, and every
+      // branch worth writing here overran it. A regex the shape gate refuses
+      // does not fail loudly — the seeder drops the condition and the rule ships
+      // enabled and inert, which is the DEAD class the verification ledger
+      // exists to keep at zero.
+      //
+      // High-confidence by construction: a two-or-more-digit file count next to
+      // renam/encrypt AND a known ransomware extension, in the same line, in
+      // either order. "1500 files renamed" alone is a migration; ".locked" alone
+      // is one file. Every span is bounded, so the shape stays linear.
+      { field: "message", operator: "regex", value: "(?i)(\\d{2,}\\s{0,3}(files?|objects?)[^\\n]{0,40}(renam|encrypt)|(renam|encrypt)\\w{0,4}[^\\n]{0,40}\\d{2,}\\s{0,3}(files?|objects?))[^\\n]{0,80}\\.(locked|encrypted|crypted|crypt|vault|ransom|onion|lockbit)\\b" },
+      // Same exclusion the sibling rule carries, for the same reason: a feed or
+      // ruleset being imported lists these strings, and a drill says so.
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|signature|ruleset|sample|test)[^\\n]{0,40}(updat|load|import|sync|refresh)|\\btest(ing|ed)?\\b[^\\n]{0,30}(scenario|simulation|drill))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 1,
+    outputSeverity: "critical",
+    outputCategory: "Ransomware",
+    alertTitle: "Ransomware Mass Encryption Reported",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1486"],
+  },
   {
     name: "Shadow Copy Deletion",
     description: "Volume shadow copies deleted — common ransomware precursor",
