@@ -2338,8 +2338,24 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
     // search for the firewall by the name it is known by (`pa-fw1`, right there
     // in the syslog header) returned nothing, and the hostname column held a
     // twelve-digit number. The header name wins; the serial keeps its own field.
-    hostname: line.match(/^<\d{1,3}>\s*(?:\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.]{8,18}\S*)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s/)?.[1]
-      || fields[2],
+    // The `<PRI>` was REQUIRED here, and PAN-OS syslog very often arrives
+    // without one — a file-based collection, or a relay that strips it. On such
+    // a line the header name could not be read and this fell through to
+    // fields[2], the twelve-digit DEVICE SERIAL, which is what nine corpus
+    // records carry as their hostname: `013201001234` where the header says
+    // `PA-3220`. The note above already states the intent — "The header name
+    // wins; the serial keeps its own field" — and it only held when a PRI
+    // happened to be present. Make the PRI optional so the intent is the
+    // behaviour.
+    // …and the serial is not accepted as a stand-in when the header cannot be
+    // read at all. A syslog sub-dispatch hands this parser the message BODY for
+    // three of the corpus records, so there is no header here to match — and the
+    // fallback then supplied `013201001234` anyway, which is the one value the
+    // note above says must NOT end up in this column. A bare run of digits is
+    // never a host name; leaving it empty lets parseLogLine fill it from the
+    // header it still has, and `deviceSerial` keeps the number either way.
+    hostname: line.match(/^(?:<\d{1,3}>)?\s*(?:\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.]{8,18}\S*)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s/)?.[1]
+      || (fields[2] && !/^\d{6,}$/.test(fields[2].trim()) ? fields[2] : undefined),
     fields: {
       ...(fields[2]?.trim() ? { deviceSerial: fields[2].trim().slice(0, 64) } : {}),
       ...(panThreat ? { threatName: panThreat.slice(0, 200) } : {}),
