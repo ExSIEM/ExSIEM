@@ -2383,6 +2383,7 @@ create_env_config() {
     print_step "Configuration"
 
     local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
+    local public_base_url _public_base_url_block _detected_host
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
     # EXSIEM_INSTALL_ID, and EXSIEM_COLD_MASTER_KEY from the existing .env so
@@ -2393,10 +2394,19 @@ create_env_config() {
         field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         install_id=$(    grep '^EXSIEM_INSTALL_ID='     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # PUBLIC_BASE_URL is the address endpoints and phones dial. Losing it on
+        # every upgrade is not cosmetic: unset, each surface works the address
+        # out per request, so a fleet installed against a pinned hostname starts
+        # being handed whatever this host looks like from the inside instead.
+        # It was named in the warning below as a thing the operator must
+        # re-add by hand — which is the same as saying nobody did.
+        public_base_url=$(grep '^PUBLIC_BASE_URL='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         # The file is regenerated from the template below, so anything the operator
-        # added by hand (PUBLIC_BASE_URL, SMTP/Slack keys, AI endpoints, proxy hops,
-        # a custom BACKUP_DIR …) is about to disappear. Keep a copy and say so.
+        # added by hand (SMTP/Slack keys, AI endpoints, proxy hops, a custom
+        # BACKUP_DIR …) is about to disappear. Keep a copy and say so.
+        # PUBLIC_BASE_URL is carried over explicitly above rather than left to
+        # that warning.
         _env_bak="$INSTALL_DIR/.env.bak.$(date +%Y%m%d%H%M%S)"
         cp -P "$INSTALL_DIR/.env" "$_env_bak" && chmod 600 "$_env_bak" && chown "$SERVICE_USER" "$_env_bak" 2>/dev/null || true
         print_warning "Existing .env backed up to $_env_bak — settings the installer does not manage must be re-added by hand."
@@ -2433,6 +2443,37 @@ create_env_config() {
         _cookie_secure="true"
     fi
 
+    # ── The address other machines dial ───────────────────────────────────────
+    #
+    # An operator's own value is carried through. When there is none, the line
+    # is written COMMENTED with the address this host was detected at, and not
+    # applied: ExSIEM resolves one per request now (server/lib/installerBaseUrl.ts,
+    # which prefers a forward-confirmed DNS name over an interface address and
+    # refuses loopback), and a wrong static value here would override that
+    # correct runtime answer with a guess made at install time on a host whose
+    # networking may not be finished. So: detect it, show it, let the operator
+    # confirm it — never assert it.
+    _detected_host=$(hostname -f 2>/dev/null || true)
+    # Only a name that resolves is worth suggesting; a bare label or an
+    # unresolvable FQDN sends the operator's fleet somewhere that does not exist.
+    if [[ -z "$_detected_host" || "$_detected_host" != *.* ]] || ! getent hosts "$_detected_host" >/dev/null 2>&1; then
+        _detected_host=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
+        [[ -z "$_detected_host" ]] && _detected_host=$(hostname -I 2>/dev/null | awk '{print $1}')
+    fi
+    [[ -z "$_detected_host" ]] && _detected_host="<this-host>"
+
+    if [[ -n "$public_base_url" ]]; then
+        _public_base_url_block="# The address endpoints and phones dial. Carried over from your previous .env.
+PUBLIC_BASE_URL=${public_base_url}"
+        print_status "PUBLIC_BASE_URL preserved: ${public_base_url}"
+    else
+        _public_base_url_block="# The address endpoints, agents and phones reach this instance at. Unset, ExSIEM
+# works one out per request and will never hand out a loopback address — but it
+# can only pick what looks best from inside this host. Uncomment to pin it, and
+# use https once you have a certificate:
+# PUBLIC_BASE_URL=http://${_detected_host}"
+    fi
+
     case "$DEPLOY_MODE" in
 
         # ── Standalone ──────────────────────────────────────────────────────
@@ -2445,6 +2486,8 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
+
+${_public_base_url_block}
 # Set COOKIE_SECURE=true after enabling HTTPS/TLS (certbot) and restart the service
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
@@ -2579,6 +2622,8 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
+
+${_public_base_url_block}
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
@@ -2671,6 +2716,8 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
+
+${_public_base_url_block}
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
@@ -4350,6 +4397,14 @@ display_summary() {
     fi
     echo ""
     echo "  5. Point your devices to ExSIEM:"
+    echo "     Endpoints, forwarders and phones reach this instance at ${app_url}"
+    echo "     — that is the address baked into agent installers and shown in the UI."
+    if ! grep -q '^PUBLIC_BASE_URL=' "$INSTALL_DIR/.env" 2>/dev/null; then
+        echo "     ExSIEM works this out per request and will never hand out a loopback"
+        echo "     address, but it can only pick what looks best from inside this host."
+        echo "     To pin it (recommended once you have a hostname or a certificate):"
+        echo "       set PUBLIC_BASE_URL in ${INSTALL_DIR}/.env and restart."
+    fi
     echo "     Syslog → ${ip}:5514 (UDP or TCP)"
     echo "     HTTP   → ${app_url}"
     echo ""

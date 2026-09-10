@@ -435,6 +435,10 @@ Without it, each surface resolves an address per request. That used to mean the 
 
 If none of those yields an address — a host with nothing but loopback — the download is **refused** with the reason rather than producing a file no endpoint can use.
 
+The same resolution serves every surface that shows an address for something else to call — the agent installers, the mobile QR code, and the endpoint URLs on **Log Sources**, **API Keys** and the forwarder panels (`GET /api/system/public-address`). Those pages used to print `window.location.origin`, which is where *your browser* is pointed, so an address meaning "this machine" got copied into firewalls and forwarder configs on other machines. They now show the resolved address and say when it differs from the one in your address bar.
+
+`install.sh` carries an existing `PUBLIC_BASE_URL` across a reinstall or `exsiem-update` — it regenerates `.env` from a template, and this variable used to be lost with everything else the operator had added by hand. A fresh install writes the detected address as a **commented** suggestion rather than setting it, because a static value guessed at install time would override the correct per-request answer on a host whose networking was not finished.
+
 Two consequences worth knowing:
 
 - The choice is visible before it is baked in. The Agents page shows the address in the install dialog, names where it came from, and offers this host's other addresses to pick from. The download responses carry it in `X-ExSIEM-Installer-Base-Url`.

@@ -23286,6 +23286,30 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ── Hardware Info ──────────────────────────────────────────────────────────
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
   // Result is cached after first call (hardware doesn't change at runtime).
+  /**
+   * The address to hand to a machine that is not this browser.
+   *
+   * Every page that shows a URL for something ELSE to call — a syslog forwarder,
+   * a Fluent Bit config, a webhook sender, a curl line on another host — built it
+   * from `window.location.origin`. That is the administrator's own browser
+   * address, which on the ordinary first-run setup is `http://127.0.0.1:5000`:
+   * copied into a firewall's log-forwarding config, it points that firewall at
+   * itself. Same defect as the agent installer, same fix, one resolver.
+   *
+   * Authenticated but not role-gated: it reveals only how this host describes
+   * itself, which every page below already displays, and log-source and API-key
+   * pages are reachable by analysts.
+   */
+  app.get("/api/system/public-address", isAuthenticated, apiLimiter, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      res.json(await resolveInstallerBaseUrl(req));
+    } catch (e: any) {
+      if (!(e instanceof InstallerBaseUrlError)) throw e;
+      res.status(200).json({ error: e.message, guidance: e.guidance, candidates: e.candidates });
+    }
+  });
+
   app.get("/api/system/hardware", isAuthenticated, apiLimiter, async (req: any, res) => {
     // Authorization role comes ONLY from the DB-backed session field, never the
     // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could

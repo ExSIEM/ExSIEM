@@ -10,6 +10,8 @@ import { useRole } from "@/hooks/useRole";
 import { Copy, RefreshCw, Radio, Building2, Info } from "lucide-react";
 import BindPlaneStatus from "@/components/BindPlaneStatus";
 import type { Tenant } from "@shared/schema";
+import { useExternalAddress } from "@/hooks/useExternalAddress";
+import { ExternalAddressNotice } from "@/components/ExternalAddressNotice";
 
 // Forwarder / agent ingest configuration. This lived on the Tenant Management
 // page as free-text "agent ID" fields; it belongs here with the rest of the
@@ -46,10 +48,16 @@ export default function ForwardersPanel() {
     toast(ok ? { title: `${label} copied` } : { title: "Copy failed", variant: "destructive" });
   };
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://your-exsiem-host";
+  // NOT window.location.origin: these snippets are pasted into forwarders,
+  // firewalls and Beats configs running on OTHER machines, where the
+  // administrator's own browser address means that machine. See
+  // client/src/hooks/useExternalAddress.ts.
+  const address = useExternalAddress();
+  const origin = address.origin || "https://your-exsiem-host";
 
   return (
     <div className="space-y-6">
+      <ExternalAddressNotice address={address} />
       {/* ── OpenTelemetry — the recommended ingest path ── */}
       <Card className="border-cyan-500/40">
         <CardHeader>
@@ -164,7 +172,7 @@ export default function ForwardersPanel() {
 {`[OUTPUT]
     Name   http
     Match  *
-    Host   ${typeof window !== "undefined" ? window.location.hostname : "your-exsiem-host"}
+    Host   ${(() => { try { return new URL(origin).hostname; } catch { return "your-exsiem-host"; } })()}
     Port   443
     URI    ${pathPrefix}${id}
     Format json

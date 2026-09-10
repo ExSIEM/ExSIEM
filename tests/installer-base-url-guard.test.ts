@@ -287,6 +287,63 @@ console.log("\n=== the operator can see the address before running the file ==="
   ok(/baseUrl=\$\{encodeURIComponent\(baseUrl\)\}/.test(page), "…which is sent with the download");
 }
 
+console.log("\n=== every address handed to another machine comes from the same resolver ===");
+{
+  // The installer was not the only surface answering "where do I reach ExSIEM?"
+  // with the administrator's own browser address. Each page below prints a URL
+  // for something ELSE to call — a syslog forwarder, a Fluent Bit config, a
+  // webhook sender, a curl line on another host — and each built it from
+  // window.location.origin, so an administrator on the ExSIEM box handed out
+  // http://127.0.0.1:5000 to be pasted into a firewall.
+  const surfaces: Array<[string, string]> = [
+    ["log-sources", join("client", "src", "pages", "log-sources.tsx")],
+    ["api-keys", join("client", "src", "pages", "api-keys.tsx")],
+    ["ForwardersPanel", join("client", "src", "components", "ForwardersPanel.tsx")],
+  ];
+  // Comment lines are excluded on purpose: each of these files now EXPLAINS why
+  // it does not use window.location.origin, and a check that could not tell an
+  // explanation from a use would have to choose between failing on the comment
+  // and being deleted — which is how a gate becomes decoration.
+  const codeOnly = (text: string) =>
+    text.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  for (const [label, rel] of surfaces) {
+    const text = readFileSync(join(ROOT, rel), "utf8");
+    ok(!/window\.location\.(origin|hostname)/.test(codeOnly(text)),
+      `${label} no longer builds an endpoint URL from this browser's own address`);
+    ok(text.includes("useExternalAddress"),
+      `${label} asks what OTHER devices reach this instance at`);
+    ok(text.includes("ExternalAddressNotice"),
+      `${label} says so on screen, so the substitution is not silent`);
+  }
+
+  const hook = readFileSync(join(ROOT, "client", "src", "hooks", "useExternalAddress.ts"), "utf8");
+  ok(hook.includes("/api/system/public-address"), "the hook reads the server's resolved address");
+  ok(hook.includes("assessMobileUrl"),
+    "…and decides locally whether the browser origin is usable, so nothing renders a loopback address and then corrects itself");
+
+  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const addrAt = routes.indexOf('app.get("/api/system/public-address"');
+  ok(addrAt > 0, "the server publishes that address");
+  ok(routes.slice(addrAt, addrAt + 1200).includes("resolveInstallerBaseUrl("),
+    "…through the same resolver the installers use, not a second implementation");
+}
+
+console.log("\n=== the durable setting survives an upgrade ===");
+{
+  // Setting PUBLIC_BASE_URL fixed nothing if the next `exsiem-update` threw it
+  // away: install.sh regenerates .env from a template, and the variable was
+  // named only in a warning telling the operator to re-add it by hand.
+  const installer = readFileSync(join(ROOT, "install.sh"), "utf8");
+  ok(/public_base_url=\$\(grep '\^PUBLIC_BASE_URL='/.test(installer),
+    "install.sh reads an existing PUBLIC_BASE_URL before regenerating .env");
+  ok(installer.includes("PUBLIC_BASE_URL=${public_base_url}"),
+    "…and writes it back, rather than leaving the operator to remember");
+  ok(installer.split("${_public_base_url_block}").length - 1 >= 3,
+    "…in every deployment mode's .env, not just standalone");
+  ok(installer.includes("# PUBLIC_BASE_URL=http://${_detected_host}"),
+    "a fresh install writes the detected address COMMENTED — a wrong static value would override the correct runtime answer");
+}
+
 console.log("\n=== the setting that makes it permanent is documented where installs happen ===");
 {
   for (const doc of ["README.md", "GETTING_STARTED.md", "DEPLOYMENT.md", "docs/CONFIGURATION.md"]) {
