@@ -3020,6 +3020,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  // ── One-line Linux install ──────────────────────────────────────────────────
+  //
+  //   curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_…
+  //
+  // Unauthenticated on purpose, and safe to be: this variant carries NO
+  // credential. It reads its token from --token (or EXSIEM_ENROLL_TOKEN) at run
+  // time, which is exactly what lets ONE cached URL serve one laptop, a
+  // cloud-init block, an Ansible play and a golden image alike.
+  //
+  // The per-agent installer at GET /api/agents/:id/installer cannot be served
+  // this way and never should be — it bakes a live key into the file and
+  // rotates it on every download, so it must stay behind an admin session.
+  // Requiring that for every endpoint is the problem fleet enrollment exists to
+  // remove; this route is the other half of the answer.
+  app.get('/install-agent.sh', apiLimiter, (req, res) => {
+    try {
+      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+      const baseUrl = (process.env.PUBLIC_BASE_URL
+        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      const installer = generateInstaller("linux", {
+        agentName: "fleet",
+        bootstrap: true,
+        baseUrl,
+      }, []);
+      res.setHeader("Content-Type", "text/x-shellscript; charset=utf-8");
+      // no-store: the baked default URL follows the host this was fetched
+      // through, so a cached copy could hand later callers the wrong server.
+      res.setHeader("Cache-Control", "no-store");
+      res.send(installer.body);
+    } catch (error: any) {
+      routeLog.error(`GET /install-agent.sh failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).type("text/plain").send("# Failed to generate the installer\n");
+    }
+  });
+
   // Serve the agent runtime files so generated installers (and the README's
   // download commands) can fetch them. These are public GPLv2 source with NO
   // secrets — and the endpoints running the installer have no browser session —
@@ -15233,7 +15269,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       // tenant cannot be revoked (a denial-of-service on someone else's rollout).
       const target = tokens.find((t) => t.id === req.params.id);
       if (!target) return res.status(404).json({ message: "Enrollment token not found" });
-      const revoked = await storage.revokeAgentEnrollmentToken(target.id, (req as any).user?.id ?? "unknown");
+      // revoked_by REFERENCES users(id), so a placeholder string is a foreign-key
+      // violation, not a harmless default: "unknown" made this route 500 and left
+      // the token live. Revocation is the emergency control for a leaked fleet
+      // credential — it must not be the thing that breaks when the session shape
+      // is not what one call site assumed. Null is a real, permitted value.
+      const revoker = (req as any).user?.claims?.sub ?? (req as any).user?.id ?? null;
+      const revoked = await storage.revokeAgentEnrollmentToken(target.id, revoker);
       if (!revoked) return res.status(404).json({ message: "Enrollment token not found" });
       const { tokenHash, ...safe } = revoked;
       res.json(safe);

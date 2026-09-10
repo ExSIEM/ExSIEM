@@ -90,6 +90,22 @@ export interface InstallerOpts {
    * download is needed. Mutually exclusive with `apiKey`.
    */
   enrollToken?: string;
+  /**
+   * Emit a CREDENTIAL-FREE script that reads its token from `--token` (or the
+   * EXSIEM_ENROLL_TOKEN environment variable) at run time, instead of baking one
+   * in at download time.
+   *
+   * This is what makes a Linux one-liner possible:
+   *
+   *   curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_…
+   *
+   * A baked-credential script cannot be served that way — it would have to be
+   * generated per machine behind an admin session, which is the whole problem
+   * fleet enrollment exists to remove. Because this variant carries no secret,
+   * it can be served unauthenticated and cached, and the same URL works for one
+   * laptop, a cloud-init block, an Ansible play, or a golden image.
+   */
+  bootstrap?: boolean;
   baseUrl: string; // no trailing slash
 }
 
@@ -106,6 +122,10 @@ export function resolveInstallerCredential(opts: InstallerOpts): { kind: "apiKey
   if (hasKey && hasTok) throw new Error("Installer cannot carry both an apiKey and an enrollToken");
   if (hasKey) return { kind: "apiKey", value: opts.apiKey as string };
   if (hasTok) return { kind: "enrollToken", value: opts.enrollToken as string };
+  // A bootstrap script legitimately has no credential at generation time — it
+  // collects one from --token at run time. The empty value is never emitted;
+  // buildLinuxSh branches on opts.bootstrap before using it.
+  if (opts.bootstrap) return { kind: "enrollToken", value: "" };
   throw new Error("Installer requires either an apiKey or an enrollToken");
 }
 
@@ -162,12 +182,82 @@ function buildLinuxSh(opts: InstallerOpts): GeneratedInstaller {
 # ExSIEM endpoint agent installer (Linux / systemd) for "${shDq(opts.agentName)}"
 set -euo pipefail
 
-EXSIEM_URL="${shDq(url)}"
+${opts.bootstrap ? `# Credential-free by design: this script is served unauthenticated, so it must
+# never contain a secret. It takes one at run time.
+#
+#   curl -fsSL ${shDq(url)}/install-agent.sh | sudo bash -s -- --token exse_…
+#
+# The token is a FLEET enrollment token: this machine exchanges it for its own
+# unique agent key on first boot and then deletes it from its config.
+EXSIEM_URL="\${EXSIEM_URL:-${shDq(url)}}"
+EXSIEM_CREDENTIAL=""
+CRED_KIND="enrollToken"
+
+usage() {
+  cat >&2 <<'USAGE'
+ExSIEM endpoint agent installer (Linux / systemd)
+
+  --token <exse_...>    Fleet enrollment token (recommended). This host enrolls
+                        for its own unique key on first start.
+  --api-key <exs_...>   A single agent's own key, instead of a fleet token.
+  --url <https://...>   ExSIEM server URL. Defaults to the server this script
+                        was downloaded from.
+  -h, --help            Show this message.
+
+Environment variables EXSIEM_ENROLL_TOKEN, EXSIEM_API_KEY and EXSIEM_URL are
+honoured too, for cloud-init / Ansible / golden images where passing flags
+through a pipe is awkward. Use \`sudo -E\` so they survive the sudo boundary.
+USAGE
+}
+
+# Env first, flags override — flags are the more specific statement of intent.
+if [ -n "\${EXSIEM_ENROLL_TOKEN:-}" ]; then EXSIEM_CREDENTIAL="$EXSIEM_ENROLL_TOKEN"; CRED_KIND="enrollToken"; fi
+if [ -n "\${EXSIEM_API_KEY:-}" ]; then EXSIEM_CREDENTIAL="$EXSIEM_API_KEY"; CRED_KIND="apiKey"; fi
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --token|--enroll-token)
+      [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 1; }
+      EXSIEM_CREDENTIAL="$2"; CRED_KIND="enrollToken"; shift 2 ;;
+    --api-key)
+      [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 1; }
+      EXSIEM_CREDENTIAL="$2"; CRED_KIND="apiKey"; shift 2 ;;
+    --url)
+      [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 1; }
+      EXSIEM_URL="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
+  esac
+done
+
+if [ -z "$EXSIEM_CREDENTIAL" ]; then
+  echo "No credential supplied." >&2
+  echo "" >&2
+  usage
+  exit 1
+fi
+
+case "$EXSIEM_URL" in
+  http://*|https://*) ;;
+  *) echo "--url must start with http:// or https:// (got: $EXSIEM_URL)" >&2; exit 1 ;;
+esac
+
+# Derived from the URL actually in force, NOT baked at generation time. The
+# baked form was wrong in the dangerous direction: a bootstrap script generated
+# while the server was reached over http bakes tlsVerify=false, and an operator
+# who then points it at the real https endpoint with --url gets an agent that
+# skips certificate verification on every request — while carrying a fleet
+# enrollment token.
+case "$EXSIEM_URL" in
+  https://*) TLS_VERIFY=true ;;
+  *)         TLS_VERIFY=false ;;
+esac
+` : `EXSIEM_URL="${shDq(url)}"
 EXSIEM_CREDENTIAL="${shDq(cred.value)}"
-INSTALL_DIR="/opt/exsiem-agent"
+`}INSTALL_DIR="/opt/exsiem-agent"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Please run as root (e.g. sudo bash $0)." >&2
+  echo "Please run as root (e.g. curl -fsSL ${shDq(url)}/install-agent.sh | sudo bash -s -- --token exse_...)." >&2
   exit 1
 fi
 
@@ -204,7 +294,7 @@ ensure_node() {
     fi
   fi
   if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
-  echo "Node.js not found — downloading a private copy for the agent (nodejs.org)..." >&2
+  echo "Node.js not found — downloading a private copy for the agent (ExSIEM server, then nodejs.org)..." >&2
   local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
   arch=$(uname -m)
   case "$arch" in
@@ -227,12 +317,29 @@ ensure_node() {
   }
   fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
   # Verify only when sha256sum exists — guard it so a missing tool doesn't abort
-  # the install under 'set -e' (matches macOS shasum / Windows Get-FileHash which
-  # are always present).
-  if command -v sha256sum >/dev/null 2>&1 && fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
+  # the install under 'set -e'.
+  #
+  # Every branch below FAILS CLOSED. It used to fail open in two places, and this
+  # binary is unpacked and then run as root by the systemd unit, so "unverified"
+  # is the same as "attacker-supplied" for anyone able to influence the download
+  # (a plain-http install, a proxy, or the ExSIEM server's own node-dist path):
+  #   * a SHASUMS256.txt that could not be fetched skipped verification entirely;
+  #   * a SHASUMS256.txt with NO LINE for this tarball left $want empty, and
+  #     the old test "-n want AND want != got" is FALSE when want is empty —
+  #     so a tampered checksum file needed only to DELETE one line to disable the
+  #     check, which is strictly easier than forging a matching hash.
+  if command -v sha256sum >/dev/null 2>&1; then
+    fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
+      echo "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org." >&2
+      echo "Refusing to install an unverified Node runtime that would run as root." >&2
+      exit 1; }
     want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
     got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
-    if [ -n "$want" ] && [ "$want" != "$got" ]; then
+    if [ -z "$want" ]; then
+      echo "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node." >&2
+      exit 1
+    fi
+    if [ "$want" != "$got" ]; then
       echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
     fi
   fi
@@ -253,8 +360,8 @@ DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLIC
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
-  "${cred.kind}": "$EXSIEM_CREDENTIAL",
-  "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
+  "${opts.bootstrap ? "$CRED_KIND" : cred.kind}": "$EXSIEM_CREDENTIAL",
+  "tlsVerify": ${opts.bootstrap ? "$TLS_VERIFY" : (url.startsWith("https://") ? "true" : "false")}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -351,12 +458,21 @@ ensure_node() {
     curl -fsSL "$base/$1" -o "$2"
   }
   fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
-  if fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
-    want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
-    got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
-    if [ -n "$want" ] && [ "$want" != "$got" ]; then
-      echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
-    fi
+  # Fails closed on all three of: no checksum file, no entry for this tarball,
+  # and a mismatch. See the Linux builder for why an empty $want was the easier
+  # attack than forging a hash.
+  fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt" || {
+    echo "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org." >&2
+    echo "Refusing to install an unverified Node runtime that would run as root." >&2
+    exit 1; }
+  want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
+  got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
+  if [ -z "$want" ]; then
+    echo "SHASUMS256.txt carries no entry for $tarball — refusing to install an unverified Node." >&2
+    exit 1
+  fi
+  if [ "$want" != "$got" ]; then
+    echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
   fi
   mkdir -p "$INSTALL_DIR/node"
   tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
@@ -523,18 +639,29 @@ function Ensure-Node {
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $out
   }
   Get-NodeFile $zip "$tmp\\$zip"
+  # FAILS CLOSED on every branch. This previously failed open twice over: the
+  # outer catch swallowed a FAILED SHASUMS256.txt download, and the "if line"
+  # test skipped verification when the file carried no entry for this zip. Node is
+  # unpacked and then run as SYSTEM by the scheduled task, so an unverified
+  # download is an attacker-supplied SYSTEM binary for anyone who can influence
+  # it — and deleting one line from a checksum file is far easier than forging a
+  # SHA-256.
   try {
     Get-NodeFile "SHASUMS256.txt" "$tmp\\SHASUMS256.txt"
-    $line = (Select-String -Path "$tmp\\SHASUMS256.txt" -Pattern ([regex]::Escape($zip)) | Select-Object -First 1).Line
-    if ($line) {
-      $wantHash = ($line -split '\\s+')[0]
-      $gotHash = (Get-FileHash -Algorithm SHA256 "$tmp\\$zip").Hash
-      if ($wantHash -and ($wantHash.ToLower() -ne $gotHash.ToLower())) {
-        throw "Node download checksum mismatch — aborting for safety."
-      }
-    }
   } catch {
-    if ("$_" -like "*checksum mismatch*") { throw }
+    throw "Could not fetch SHASUMS256.txt from the ExSIEM server or nodejs.org. Refusing to install an unverified Node runtime that would run as SYSTEM."
+  }
+  $line = (Select-String -Path "$tmp\\SHASUMS256.txt" -Pattern ([regex]::Escape($zip)) | Select-Object -First 1).Line
+  if (-not $line) {
+    throw "SHASUMS256.txt carries no entry for $zip — refusing to install an unverified Node."
+  }
+  $wantHash = ($line -split '\\s+')[0]
+  $gotHash = (Get-FileHash -Algorithm SHA256 "$tmp\\$zip").Hash
+  if (-not $wantHash) {
+    throw "SHASUMS256.txt entry for $zip has no hash — refusing to install an unverified Node."
+  }
+  if ($wantHash.ToLower() -ne $gotHash.ToLower()) {
+    throw "Node download checksum mismatch — aborting for safety."
   }
   $unzip = Join-Path $InstallDir "node-tmp"
   if (Test-Path $unzip) { Remove-Item -Recurse -Force $unzip }

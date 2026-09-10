@@ -558,7 +558,7 @@ export interface IStorage {
     createdBy?: string | null;
   }): Promise<{ token: AgentEnrollmentToken; plaintext: string }>;
   getAgentEnrollmentTokens(tenantId: string): Promise<AgentEnrollmentToken[]>;
-  revokeAgentEnrollmentToken(id: string, revokedBy: string): Promise<AgentEnrollmentToken | undefined>;
+  revokeAgentEnrollmentToken(id: string, revokedBy: string | null): Promise<AgentEnrollmentToken | undefined>;
   /**
    * Validate and atomically consume one use of an enrollment token.
    *
@@ -3649,9 +3649,9 @@ export class DatabaseStorage implements IStorage {
       .limit(1000);
   }
 
-  async revokeAgentEnrollmentToken(id: string, revokedBy: string): Promise<AgentEnrollmentToken | undefined> {
+  async revokeAgentEnrollmentToken(id: string, revokedBy: string | null): Promise<AgentEnrollmentToken | undefined> {
     const [result] = await db.update(agentEnrollmentTokens)
-      .set({ revokedAt: new Date(), revokedBy, updatedAt: new Date() })
+      .set({ revokedAt: new Date(), revokedBy: revokedBy ?? null, updatedAt: new Date() })
       .where(eq(agentEnrollmentTokens.id, id))
       .returning();
     return result;
@@ -6370,11 +6370,11 @@ export class MemStorage implements IStorage {
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
-  async revokeAgentEnrollmentToken(id: string, revokedBy: string): Promise<AgentEnrollmentToken | undefined> {
+  async revokeAgentEnrollmentToken(id: string, revokedBy: string | null): Promise<AgentEnrollmentToken | undefined> {
     const token = this.agentEnrollmentTokens.get(id);
     if (!token) return undefined;
     token.revokedAt = new Date();
-    token.revokedBy = revokedBy;
+    token.revokedBy = revokedBy ?? null;
     token.updatedAt = new Date();
     return token as AgentEnrollmentToken;
   }

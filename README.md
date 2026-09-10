@@ -7033,7 +7033,20 @@ msiexec /i ExSIEMAgent.msi /qn \
   EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
 ```
 
-The same token works with the script installers and the `.deb`; download a fleet
+**Linux is a single line — nothing to download first:**
+
+```bash
+curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_xxxxxxxx…
+```
+
+`/install-agent.sh` is served unauthenticated because it carries **no
+credential** — it reads the token from `--token` (or `EXSIEM_ENROLL_TOKEN`, for
+cloud-init and Ansible where flags through a pipe are awkward) at run time. That
+is what lets one cached URL serve a laptop, a golden image and a config-management
+push alike. It installs a private checksum-verified Node if the host has none,
+writes a `0600` config, and registers the systemd unit.
+
+The same token works with the `.deb` and the macOS installer; download a fleet
 build of any of them from the token, or set `EXSIEM_ENROLL_TOKEN` in the agent's
 environment.
 

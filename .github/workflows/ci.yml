@@ -788,6 +788,8 @@ jobs:
         run: npx tsx tests/agent-enrollment.test.ts
       - name: MSI fleet-install config (exactly one credential, unset msiexec properties arrive empty, credential file is not world-readable)
         run: npx tsx tests/msi-configure.test.ts
+      - name: Installer hardening (Node download verifies or aborts on all three OSes; bootstrap tlsVerify follows the runtime URL)
+        run: npx tsx tests/agent-installer-linux-hardening.test.ts
       - name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)
@@ -1359,6 +1361,8 @@ jobs:
         run: npx tsx tests/b84-audit-findings.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
+      - name: Fleet enrollment against a real database (expiry correct under every server timezone, cap holds under a concurrent herd)
+        run: npx tsx tests/agent-enrollment-live.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)
         run: npx tsx tests/soc-gamification-metrics-race.test.ts
       - name: Offense stitch/pipeline dedup race (both engines share the advisory lock — no duplicate offense for one incident)

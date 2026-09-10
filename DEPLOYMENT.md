@@ -93,6 +93,13 @@ curl -X POST https://siem.example.com/api/agent-enrollment-tokens \
 msiexec /i ExSIEMAgent.msi /qn \
   EXSIEM_URL=https://siem.example.com EXSIEM_ENROLL_TOKEN=exse_xxxxxxxx…
 
+# 2b. Linux endpoints — one line, same token, nothing to download first.
+curl -fsSL https://siem.example.com/install-agent.sh | sudo bash -s -- --token exse_xxxxxxxx…
+
+#     Or via environment, for cloud-init / Ansible / a golden image (note sudo -E):
+#     EXSIEM_ENROLL_TOKEN=exse_... EXSIEM_URL=https://siem.example.com \
+#       bash -c 'curl -fsSL "$EXSIEM_URL/install-agent.sh" | sudo -E bash'
+
 # 3. Revoke when the rollout is done — do not wait for the expiry.
 curl -X DELETE https://siem.example.com/api/agent-enrollment-tokens/<id> \
   -H 'Authorization: Bearer <admin-key>'

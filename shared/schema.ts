@@ -2110,7 +2110,26 @@ export const agentEnrollmentTokens = pgTable("agent_enrollment_tokens", {
   maxUses: integer("max_uses"),
   useCount: integer("use_count").notNull().default(0),
   // NOT NULL on purpose — a shared credential with no expiry is a permanent one.
-  expiresAt: timestamp("expires_at").notNull(),
+  //
+  // withTimezone is REQUIRED here and is a deliberate deviation from the plain
+  // `timestamp()` most of this schema uses. This column is compared against
+  // NOW() inside consumeAgentEnrollmentToken's WHERE clause, and `timestamp
+  // without time zone` makes PostgreSQL cast NOW() to the SESSION's local time
+  // before comparing. Measured on a live PostgreSQL 16 with a value one hour in
+  // the future:
+  //
+  //   SET TimeZone='UTC'              → still_valid = t   (correct)
+  //   SET TimeZone='America/New_York' → still_valid = t   (but stays valid ~5h too long)
+  //   SET TimeZone='Asia/Tokyo'       → still_valid = f   (expired 8h EARLY)
+  //
+  // So a database east of UTC kills tokens before their stated expiry — a short
+  // rollout token could be dead on arrival — and one west of UTC keeps them
+  // alive past it, which is the security-relevant direction for a credential
+  // whose expiry is one of only three things bounding it. timestamptz stores an
+  // unambiguous instant, so `expires_at > NOW()` is correct under every session
+  // timezone, and node-postgres hands JS a correct Date instead of one
+  // reinterpreted in the app server's local zone.
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   lastUsedAt: timestamp("last_used_at"),
   revokedAt: timestamp("revoked_at"),
   revokedBy: varchar("revoked_by").references(() => users.id),

@@ -262,6 +262,13 @@ Supported sources include Palo Alto, Cisco, Fortinet, pfSense, CrowdStrike, Micr
 **To put an agent on an endpoint**, use the Agents page: one click creates the
 agent and produces an installer with its server URL and key already baked in.
 
+**On Linux, one line installs an agent** once you have an enrollment token
+(below), with no prior download:
+
+```bash
+curl -fsSL http://YOUR-SERVER:5000/install-agent.sh | sudo bash -s -- --token exse_...
+```
+
 **To put agents on a lot of endpoints**, do not repeat that per machine — each
 download carries a different key and rotates the last one. Mint an **enrollment
 token** instead and deploy one artifact everywhere with
