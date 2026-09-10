@@ -2264,6 +2264,8 @@ jobs:
       - run: npm ci
       - name: Installer nginx templates pass nginx -t
         run: npx tsx tests/nginx-proxy-hardening.test.ts
+      - name: A fresh install AND an upgrade both end up able to serve the Windows MSI (msitools + cached package)
+        run: npx tsx tests/installer-provides-msi-toolchain.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the

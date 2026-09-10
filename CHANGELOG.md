@@ -3,6 +3,47 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1270.0] - 2026-09-10
+
+### Fixed — parsers: the device that sent the record
+
+- **`hostname` was empty on 2791 corpus records.** For 858 of them, across 783
+  different parsers, the emitting device was stated in the syslog header the
+  parser never read — mail-relay-01, lb-edge-01, kdc-01, ldap-01, vpn-gw-01,
+  fw-edge-01. It is filled at the choke point now, and only where the parser left
+  the field empty, so the endpoint-agent convention (an EDR record relayed through
+  a collector reports the endpoint, not the relay) is untouched. Header matches
+  went from 58 to 922.
+
+  The pattern is the conservative one the dispatcher already trusts for
+  `syslog3164-bsd` — host followed by a program tag that ends in a colon —
+  because without the colon a tag-only line hands back `dhcpd` as a hostname.
+  An existing invariant caught the remaining ambiguity: a relay writing
+  `… suricata Classification: …` puts the *program* in the host slot, which made
+  `source == hostname` for three parsers, so the fill now declines when the
+  candidate is the product the record is already attributed to.
+- **A device serial is not a host name.** PAN-OS field 2 is the serial, and the
+  parser's own note says the header name wins — but the header read required a
+  `<PRI>`, which PAN-OS syslog often lacks, and a syslog sub-dispatch hands this
+  parser the message body for some records. Both paths put `013201001234` in the
+  hostname column, so one firewall appeared under two names. The `<PRI>` is
+  optional now and a bare run of digits is refused outright; `deviceSerial` keeps
+  the number.
+- **A DNS zone is not a host.** `bind-named` set `hostname: zone`, filing a zone
+  transfer failure under `example.com` while `ns1` — in the header of that same
+  line — never appeared. The zone now goes to `fields.targetObject`.
+
+Each change was reverted individually and shown to fail. One existing assertion
+was reworked rather than patched: it checked `!hostname` as a proxy for "an
+address under `Host=` must not land in the hostname column", and emptiness stopped
+standing for that once the column is filled from the header. It now asserts what
+it means, verified by reintroducing the original defect.
+
+Clean negatives recorded so they are not re-run blind: explicit UTC offsets are
+honoured (43 of 44 exact, the 44th a different timestamp field rather than an
+offset error), and 2026 of 2038 records stating a parseable instant parse to one
+their own text states — the twelve that do not are probe artefacts.
+
 ## [2.1269.0] - 2026-09-09
 
 ### Fixed — parsers: a column trusted by index, and indicators suppressed

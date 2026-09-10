@@ -3799,7 +3799,14 @@ export function parseBINDNamed(line: string): NormalizedLog | null {
     category: "dns",
     message: `[BIND named] ${line.substring(0, 300)}`,
     sourceIp: safeIp(clientIp),
-    hostname: zone,
+    // A DNS ZONE is not the host that emitted the record. `zone example.com/IN:
+    // transfer … failed` was filed under hostname `example.com`, so the name
+    // server itself — `ns1`, in the syslog header of that very line — never
+    // appeared in the column that groups by asset, and `example.com` appeared
+    // there as though it were a machine in the estate. The zone is the OBJECT
+    // the event is about, which has its own canonical home; leaving hostname
+    // unset lets parseLogLine read the header.
+    ...(zone ? { fields: { targetObject: zone.slice(0, 253) } } : {}),
     action: isDenied ? "deny" : "allow",
     rawLine: line,
     parserUsed: "bind-named",

@@ -4718,7 +4718,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 467;    // may only grow
+  const FIXED_FLOOR = 470;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6935,8 +6935,15 @@ const covered = new Set<string>();
   // space inside its own quotes, and the RULE — why the policy matched — was
   // dropped entirely.
   const fs: any = parseLogLine('<134>Aug 20 16:02:00 fs1 CounterACT: Policy="Corporate Compliance" Rule="Antivirus Not Running" Action="Assign to VLAN" Host=10.4.9.44 MAC=00:50:56:9f:2b:11 User=jrivera Segment="Corp-Wired" Status=Match');
-  ok(fs?.sourceIp === "10.4.9.44" && !fs?.hostname,
+  // This asserted `!hostname`, which was a PROXY for the property it names: the
+  // address must not be in the hostname column. Emptiness stopped standing for
+  // that once parseLogLine began filling the column from the syslog header —
+  // `fs1`, the appliance that sent the record, is the right answer and the one
+  // this line states. Assert the address is not there, and that the device is.
+  ok(fs?.sourceIp === "10.4.9.44" && fs?.hostname !== "10.4.9.44",
     `3ci: an address under Host= is an address (got ip=${fs?.sourceIp} host=${fs?.hostname})`);
+  ok(fs?.hostname === "fs1",
+    `3ci: …and the appliance that sent it is the host (got ${JSON.stringify(fs?.hostname)})`);
   ok(fs?.action === "assign to vlan" && fs?.level === "warn",
     `3ci: the whole quoted action, and quarantining is enforcement (got ${fs?.action}/${fs?.level})`);
   ok(fs?.fields?.ruleName === "Antivirus Not Running" && fs?.user === "jrivera",
@@ -11637,6 +11644,79 @@ const covered = new Set<string>();
   const psIocs = (ps?.iocs ?? []).map(String);
   ok(!psIocs.some((s: string) => /^url:https?:\/\/[\d.]+$/.test(s) || s === "url:http://203.0"),
     `3eh: a URL cut by a message length cap is not published as an indicator (${JSON.stringify(psIocs)})`);
+}
+
+// ── 3ei. The device that sent the record ────────────────────────────────────
+// `hostname` is a grouping entity — asset views, "which machine", every
+// correlation that keys on host. 2791 corpus records reached storage without
+// one, and for 858 of them, across 783 different parsers, the emitting device
+// was stated in the syslog header the parser never read.
+{
+  // Filled at the choke point, from the header, for parsers that set nothing.
+  for (const [expectHost, l] of [
+    ["mail-relay-01", "Aug  8 14:22:31 mail-relay-01 postfix/smtpd[48221]: NOQUEUE: reject: RCPT from "
+      + "unknown[203.0.113.9]: 554 5.7.1 Service unavailable"],
+    ["lb-edge-01", "Aug  8 14:22:31 lb-edge-01 haproxy[1847]: 203.0.113.72:51844 "
+      + "[08/Aug/2026:14:22:31.762] https~ be_app/srv2 0/0/1/2/3 403 271 - - ---- 12/12/0/0/0 0/0"],
+    ["kdc-01", "Aug 08 14:22:31 kdc-01 krb5kdc[812](info): AS_REQ (4 etypes {18 17 20 19}) "
+      + "10.44.2.117: PREAUTH_FAILED: amcguire@CORP.EXAMPLE for krbtgt/CORP.EXAMPLE@CORP.EXAMPLE"],
+    ["fw-edge-01", "<134>Aug  8 14:22:31 fw-edge-01 filterlog[48221]: "
+      + "5,,,1000000103,igb0,match,block,in,4,0x0,,63,0,0,DF,6,tcp,60,203.0.113.9,10.0.0.8,51234,22,0,S"],
+    ["vpn-gw-01", "Aug  8 14:22:31 vpn-gw-01 charon: 05[IKE] EAP authentication of 'amcguire' "
+      + "with EAP-MSCHAPV2 failed"],
+    ["ldap-01", "Aug  8 14:22:31 ldap-01 slapd[901]: conn=48213 op=1 RESULT tag=97 err=49 "
+      + "text=Invalid credentials"],
+  ] as Array<[string, string]>) {
+    const r: any = parseLogLine(l);
+    ok(String(r?.hostname) === expectHost,
+      `3ei: ${String(r?.parserUsed)} takes the emitting device from the header (want ${expectHost}, got ${JSON.stringify(r?.hostname)})`);
+  }
+
+  // Additive only: a parser that names a host itself keeps it. Endpoint agents
+  // relayed through a collector report the ENDPOINT, which is the convention
+  // across this tree and must not be overwritten by the relay's name.
+  const edr: any = parseLogLine("Jul 22 10:02:10 cynet-col cynet: alert_type=Ransomware "
+    + "threat_name=Conti.Variant endpoint_name=FIN-DB-01 severity=critical");
+  ok(String(edr?.hostname) === "FIN-DB-01",
+    `3ei: an endpoint agent's own host survives the fill (got ${JSON.stringify(edr?.hostname)})`);
+
+  // The conservative pattern: a program TAG must end in a colon, or a bare tag
+  // is read as though it were the host.
+  const tagOnly: any = parseLogLine("Aug  8 14:22:31 dhcpd DHCPACK on 10.0.0.55 to 00:11:22:33:44:55 via eth0");
+  ok(String(tagOnly?.hostname ?? "") !== "dhcpd",
+    `3ei: a program tag with no colon is not read as a host (got ${JSON.stringify(tagOnly?.hostname)})`);
+
+  // ── A serial number is not a host name ────────────────────────────────────
+  // PAN-OS field 2 is the device SERIAL. The parser's note says the header name
+  // wins and the serial keeps its own field — but the header read required a
+  // <PRI>, and on three corpus records a syslog sub-dispatch hands this parser
+  // the message BODY, where there is no header at all. Both paths ended at
+  // `013201001234`, which is the one value that note says must not land here.
+  const panNoPri = "Jul  2 10:15:42 PA-3220 1,2026/07/02 10:15:42,013201001234,TRAFFIC,end,2561,"
+    + "2026/07/02 10:15:42,192.168.10.55,203.0.113.20,10.0.0.1,203.0.113.20,Allow-Web,,,ssl,vsys1,"
+    + "Trust,Untrust,ae1.10,ae2,Log-Forwarding,2026/07/02 10:15:42,105432,1,52344,443,45231,443,"
+    + "0x400000,tcp,allow,8452,4123,4329,42,2026/07/02 10:14:20,15,computer-and-internet-info,0,"
+    + "7233992456,0x0,192.168.0.0-192.168.255.255,United States,0,21,21,tcp-fin,0,0,0,0,,PA-3220,from-policy";
+  const pan: any = parseLogLine(panNoPri);
+  ok(String(pan?.hostname) === "PA-3220",
+    `3ei: a PRI-less PAN-OS line is grouped by its header name (got ${JSON.stringify(pan?.hostname)})`);
+  ok(String(pan?.fields?.deviceSerial ?? "") === "013201001234",
+    `3ei: …with the serial kept in the field that means it`);
+  // And with no header to read at all, the column is left EMPTY rather than
+  // filled with the serial: an absent grouping key is honest, one firewall
+  // appearing under both `PA-3220` and `013201001234` is not.
+  const panBody: any = parseLogLine(panNoPri.slice(panNoPri.indexOf("1,2026")));
+  ok(!/^\d{6,}$/.test(String(panBody?.hostname ?? "")),
+    `3ei: …and a bodies-only line is not grouped by the serial (got ${JSON.stringify(panBody?.hostname)})`);
+
+  // ── A DNS zone is not a host ──────────────────────────────────────────────
+  const bind: any = parseLogLine("Aug  8 14:22:05 ns1 named[8842]: zone example.com/IN: "
+    + "transfer of 'example.com/IN' from 10.10.0.60#53 failed while receiving responses: REFUSED");
+  ok(String(bind?.parserUsed) === "bind-named", `3ei: the BIND record still parses (got ${bind?.parserUsed})`);
+  ok(String(bind?.hostname) === "ns1",
+    `3ei: the name server is the host, not the zone it serves (got ${JSON.stringify(bind?.hostname)})`);
+  ok(String(bind?.fields?.targetObject) === "example.com",
+    `3ei: …and the zone is the object the event is about (got ${JSON.stringify(bind?.fields?.targetObject)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

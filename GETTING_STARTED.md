@@ -264,6 +264,8 @@ agent and produces an installer with its server URL and key already baked in.
 On Windows that is an MSI you double-click. If the page offers you a PowerShell
 script instead, it tells you why: the server has not cached the MSI yet (run
 `bash tools/fetch-agent-msi.sh`) or lacks `msitools` (`apt install msitools`).
+Both are handled for you by `install.sh` and by `exsiem-update` on an upgrade;
+the manual commands are for an air-gapped host or a repair.
 
 **On Linux, one line installs an agent** once you have an enrollment token
 (below), with no prior download:

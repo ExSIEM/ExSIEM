@@ -13964,8 +13964,42 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // finding and the column could not be grouped.
     result.fields = normalizeOutcomeFields(result.fields);
   }
+  // `hostname` is a GROUPING ENTITY — asset views, "which machine", every
+  // correlation that keys on host — and 2791 corpus records reach here without
+  // one. For 858 of them, across 783 different parsers, the emitting device is
+  // stated in the syslog header the parser simply did not read: mail-relay-01,
+  // lb-edge-01, kdc-01, ldap-01, vpn-gw-01, fw-edge-01. Filling it here rather
+  // than in 783 parsers is the same choice made for the framing retry and the
+  // outcome routing: one place, and only where the parser left the field empty.
+  //
+  // The pattern is deliberately the conservative one the dispatcher already
+  // trusts for syslog3164-bsd — HOST followed by a program TAG THAT ENDS IN A
+  // COLON — rather than "the token after the timestamp". Without the colon a
+  // tag-only line (`Aug  8 14:22:31 dhcpd DHCPACK on …`) hands back `dhcpd` as
+  // a hostname. The shared extractHostname() is not used for the same reason:
+  // on a WatchGuard line it returns `invoice-payments-secure.example`, a domain
+  // out of the message body, not the device.
+  if (result && (result.hostname == null || result.hostname === "")) {
+    const h = (_SYSLOG_HOST_BSD.exec(line) ?? _SYSLOG_HOST_5424.exec(line) ?? _SYSLOG_HOST_ISO.exec(line))?.[1];
+    // A relay that writes `2026-08-01T10:00:00 suricata Classification: …` puts
+    // the PROGRAM in the host slot, and the token after it still ends in a colon
+    // so the shape alone cannot tell. When the candidate is the product this
+    // record is already attributed to, it is that case — invariant 3dt exists to
+    // forbid exactly `source == hostname`, so decline rather than manufacture a
+    // machine named after the vendor.
+    if (h && String(h).toLowerCase() !== String(result.source ?? "").toLowerCase()) result.hostname = h;
+  }
   return result;
 }
+
+// Host slot of the three syslog framings, each requiring enough of the rest of
+// the header to be sure the token really is the host. See the note above.
+const _SYSLOG_HOST_BSD =
+  /^(?:<\d{1,3}>)?\s*\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
+const _SYSLOG_HOST_5424 =
+  /^<\d{1,3}>1\s+\S+\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+\s+\S+\s+\S+/;
+const _SYSLOG_HOST_ISO =
+  /^(?:<\d{1,3}>)?\s*\d{4}-\d{2}-\d{2}[T ][\d:.]{8,26}(?:Z|[+-]\d{2}:?\d{2})?\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+\S+?(?:\[\d+\])?:\s/;
 
 // ── Bulk parser for file uploads ─────────────────────────────────────────────
 
