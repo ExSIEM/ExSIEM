@@ -78,8 +78,20 @@ async function main() {
     const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
     try {
       await c.connect();
+      // The unescaped term is put to a ONE-ROW INLINE RELATION, not to `alerts`.
+      // PostgreSQL only evaluates a LIKE pattern when it has a row to compare,
+      // so `... from alerts where title ilike '%\\'` raises nothing at all on an
+      // empty table — it just returns 0. This assertion therefore passed only on
+      // a database that happened to hold an alert, and FAILED in CI the first
+      // time it ever ran (db-simulation, fresh schema, no alerts):
+      //   "the unescaped term reproduces the PostgreSQL error (no error?)"
+      // Measured both ways here: empty table → 0 rows, no error; one row → the
+      // error, every time. The semantic being pinned is PostgreSQL's, not the
+      // alerts table's, so it is pinned where it cannot be skipped.
       let rawErr = "";
-      try { await c.query("select count(*) from alerts where title ilike $1", ["%\\"]); } catch (e: any) { rawErr = e.message; }
+      try {
+        await c.query("select count(*) from (values ('x'::text)) as t(title) where t.title ilike $1", ["%\\"]);
+      } catch (e: any) { rawErr = e.message; }
       ok(/must not end with escape character/.test(rawErr), `the unescaped term reproduces the PostgreSQL error (${rawErr || "no error?"})`);
       const r = await c.query("select count(*)::int as n from alerts where title ilike $1", ["%" + st.escapeLike("\\") + "%"]);
       ok(Number.isInteger(r.rows[0].n), "…and the escaped term runs (matches only titles containing a literal backslash)");

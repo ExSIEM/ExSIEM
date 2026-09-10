@@ -729,7 +729,19 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // renam/encrypt AND a known ransomware extension, in the same line, in
       // either order. "1500 files renamed" alone is a migration; ".locked" alone
       // is one file. Every span is bounded, so the shape stays linear.
-      { field: "message", operator: "regex", value: "(?i)(\\d{2,}\\s{0,3}(files?|objects?)[^\\n]{0,40}(renam|encrypt)|(renam|encrypt)\\w{0,4}[^\\n]{0,40}\\d{2,}\\s{0,3}(files?|objects?))[^\\n]{0,80}\\.(locked|encrypted|crypted|crypt|vault|ransom|onion|lockbit)\\b" },
+      //
+      // \\b BEFORE THE DIGITS, AND AN UPPER BOUND ON THEM, ARE NOT COSMETIC.
+      // The first version was `\\d{2,}` unanchored, and the compile-time execution
+      // budget measured it at 4.47ms — 18% of the 25ms budget, over the 16%
+      // headroom the corpus is held to. On the probe's 2048-character run of
+      // digits, an unanchored `\\d{2,}` restarts at EVERY position and backtracks
+      // the whole run at each: quadratic, ~40x the cost of the same pattern with
+      // a word boundary, which can only start where a non-word character precedes
+      // the count (once, in "…, 1500 files renamed…"). Re-measured: 4.48ms →
+      // 0.11ms, 0.4% of budget. That headroom is the difference between a rule
+      // that compiles on a loaded production node and one condemned at boot —
+      // this file's own history has five rules that went silently dead that way.
+      { field: "message", operator: "regex", value: "(?i)(\\b\\d{2,9} ?(files?|objects?)[^\\n]{0,40}(renam|encrypt)|(renam|encrypt)\\w{0,4}[^\\n]{0,40}\\b\\d{2,9} ?(files?|objects?))[^\\n]{0,80}\\.(locked|encrypted|crypted|crypt|vault|ransom|onion|lockbit)\\b" },
       // Same exclusion the sibling rule carries, for the same reason: a feed or
       // ruleset being imported lists these strings, and a drill says so.
       { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|signature|ruleset|sample|test)[^\\n]{0,40}(updat|load|import|sync|refresh)|\\btest(ing|ed)?\\b[^\\n]{0,30}(scenario|simulation|drill))" },
