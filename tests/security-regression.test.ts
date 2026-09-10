@@ -15137,8 +15137,26 @@ function goCaseWords(src: string, probe: string): string[] {
   // Raw FILE text here, not an unescaped condition value: the source spells the
   // anchor `\\b`, so the strip needs both backslashes.
   const rulesV = rules.replace(/\\\\b/g, "");
+  // This pinned the alternation VERBATIM, which made it an assertion about
+  // spelling rather than about vocabulary — the thing the note above says it is
+  // for. Once parseLogLine folds category separators, the rule has to accept
+  // `endpoint_security`, and writing it as a character class broke the literal
+  // while keeping every token. Check the tokens by RUNNING the rule's own
+  // regex against them, which is what "the categories the parsers actually
+  // emit" means and cannot be broken by a rewrite that preserves behaviour.
+  const epCatCond: any = (OUT_OF_BOX_RULES.find((r: any) =>
+    r?.name === "Endpoint Security Product Blocked Malware")?.conditions ?? [])
+    .find((c: any) => c?.field === "category");
+  const epCatRe = (() => {
+    const v = String(epCatCond?.value ?? "");
+    if (!v) return null;
+    try { return new RegExp(v.startsWith("(?i)") ? v.slice(4) : v, v.startsWith("(?i)") ? "i" : ""); }
+    catch { return null; }
+  })();
   ok(/that assumption was never checked/.test(rules)
-     && /\^\(malware\|ransomware\|edr\|endpoint\|endpoint-security\|endpoint_protection\|antivirus\)\$/.test(rulesV),
+     && epCatRe !== null
+     && ["malware", "ransomware", "edr", "endpoint", "endpoint_security",
+         "endpoint_protection", "antivirus"].every((t) => epCatRe!.test(t)),
     "outOfBoxRules: the endpoint-malware rule lists the categories the parsers actually emit");
   // The widening is broader than the rule's title; that trade-off is stated in
   // the rule rather than left for a reader to discover.

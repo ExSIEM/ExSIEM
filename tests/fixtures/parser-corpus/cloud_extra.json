@@ -53,7 +53,7 @@
     "label": "aws-security-hub-finding",
     "line": "{\"SchemaVersion\":\"2018-10-08\",\"Id\":\"arn:aws:securityhub:us-east-1:123456789012:subscription/cis-aws-foundations-benchmark/v/1.2.0/1.1/finding/abc\",\"Severity\":{\"Label\":\"HIGH\",\"Normalized\":70},\"ProductArn\":\"arn:aws:securityhub:us-east-1::product/aws/securityhub\",\"CreatedAt\":\"2026-07-18T08:00:00.000Z\",\"Resources\":[{\"Id\":\"AWS::::Account:123456789012\"}]}",
     "wantFields": {
-      "category": "cloud-security",
+      "category": "cloud_security",
       "action": "block"
     }
   },
@@ -84,14 +84,14 @@
     "label": "aws-bedrock-json",
     "line": "{\"timestamp\":\"2026-07-20T15:00:00Z\",\"account_id\":\"BDR-9981\",\"user\":\"analyst@corp.com\",\"model_id\":\"anthropic.claude-3-sonnet\",\"input_tokens\":1200,\"output_tokens\":340,\"latency_ms\":880,\"region\":\"us-east-1\",\"status\":200,\"bedrock_version\":\"2023-09-30\"}",
     "wantFields": {
-      "category": "ai-platform"
+      "category": "ai_platform"
     }
   },
   {
     "label": "aws-bedrock-syslog",
     "line": "2026-07-20T15:00:00Z aws-bedrock-gateway account_id=BDR-9981 user=analyst@corp.com model_id=anthropic.claude-3-sonnet input_tokens=1200 output_tokens=340 latency_ms=880 status=429 bedrock_version=2023-09-30",
     "wantFields": {
-      "category": "ai-platform"
+      "category": "ai_platform"
     }
   },
   {
@@ -143,14 +143,14 @@
     "label": "azure-openai-json",
     "line": "{\"timestamp\":\"2026-07-20T16:00:00Z\",\"resource_id\":\"AOA-res001\",\"user\":\"engineer@corp.com\",\"deployment\":\"gpt-4o-prod\",\"model\":\"gpt-4o\",\"tokens_used\":1500,\"region\":\"eastus\",\"status\":200,\"aoai_version\":\"2024-02\"}",
     "wantFields": {
-      "category": "ai-platform"
+      "category": "ai_platform"
     }
   },
   {
     "label": "azure-openai-syslog",
     "line": "2026-07-20T16:00:00Z azure-openai-gateway resource_id=AOA-res001 user=engineer@corp.com deployment=gpt-4o-prod model=gpt-4o tokens_used=1500 region=eastus status=429 aoai_version=2024-02",
     "wantFields": {
-      "category": "ai-platform"
+      "category": "ai_platform"
     }
   },
   {
@@ -274,7 +274,7 @@
     "label": "vertex-ai-json",
     "line": "{\"timestamp\":\"2026-07-20T17:00:00Z\",\"project_id\":\"VAI-proj001\",\"user\":\"ml@corp.com\",\"model\":\"gemini-1.5-pro\",\"input_tokens\":600,\"output_tokens\":200,\"latency_ms\":900,\"region\":\"us-central1\",\"status\":200,\"vertex_version\":\"v1\"}",
     "wantFields": {
-      "category": "ai-platform"
+      "category": "ai_platform"
     }
   },
   {

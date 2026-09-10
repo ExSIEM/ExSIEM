@@ -13989,6 +13989,26 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // machine named after the vendor.
     if (h && String(h).toLowerCase() !== String(result.source ?? "").toLowerCase()) result.hostname = h;
   }
+  // `category` is a FILTER and GROUPING dimension, and the house convention for
+  // it is already declared and already implemented — _houseCategory folds case
+  // and separators (`.toLowerCase().replace(/[\s-]+/g, "_")`) so that "Account
+  // Management" and "account-management" cannot become two more buckets, and
+  // _HOUSE_CATEGORIES is written in underscores throughout. Most parsers set
+  // `category` directly and never reach that helper, so the corpus carries 15
+  // concepts split across two spellings apiece — cloud_security beside
+  // cloud-security, ot_security beside ot-security, email_security beside
+  // email-security, malware beside Malware. Each spelling is its own bucket to
+  // filter and group by, and a query for one silently misses the other.
+  //
+  // Only the FOLDING half of _houseCategory is applied here, not its pass-list:
+  // that function deliberately drops values outside the house vocabulary back to
+  // the caller's default, which is right when a parser is choosing a bucket but
+  // wrong here — it would erase ~150 legitimate vendor-specific categories that
+  // are already in use. Normalising the spelling is the part that was missing.
+  if (result && typeof result.category === "string") {
+    const folded = result.category.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (folded && folded !== result.category) result.category = folded;
+  }
   return result;
 }
 

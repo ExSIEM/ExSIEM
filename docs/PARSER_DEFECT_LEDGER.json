@@ -2974,6 +2974,18 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "category-carried-two-spellings-of-fifteen-concepts",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "a-rule-enumerated-both-spellings-of-one-category",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
