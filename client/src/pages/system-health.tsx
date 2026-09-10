@@ -13,8 +13,31 @@ import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Activity, RefreshCw, CheckCircle2, AlertTriangle, AlertOctagon, ShieldCheck, Bell, Lock, Upload,
-  HelpCircle, MinusCircle,
+  HelpCircle, MinusCircle, Globe,
 } from "lucide-react";
+
+/**
+ * What GET /api/system/reachability reports.
+ *
+ * Two kinds of claim, kept apart deliberately: what this host could prove by
+ * dialling its own address, and what only an arriving request can prove. See
+ * server/lib/reachabilityCheck.ts — the panel below renders the distinction
+ * rather than collapsing it into one green tick.
+ */
+interface ReachabilityFinding {
+  id: "address" | "bound" | "agents";
+  state: "ok" | "warn" | "fail" | "unknown";
+  summary: string;
+  evidence: string;
+  remedy?: string;
+}
+interface ReachabilityReport {
+  address: string | null;
+  addressSource: string | null;
+  findings: ReachabilityFinding[];
+  worst: "ok" | "warn" | "fail" | "unknown";
+  checkedAt: string;
+}
 
 interface MaintenanceAlert {
   id: string;
@@ -69,6 +92,10 @@ export default function SystemHealthPage() {
   const { data: tlsCert } = useQuery<{ configured: boolean; path: string; info?: { subject: string; validTo: string; daysLeft: number; sans: string[] }; error?: string }>({
     queryKey: ["/api/system/tls-certificate"],
   });
+  // Dials this host's own advertised address, so it is a real request rather
+  // than a cached opinion — but not one worth repeating on a timer.
+  const { data: reach, isFetching: reachFetching, refetch: refetchReach } =
+    useQuery<ReachabilityReport>({ queryKey: ["/api/system/reachability"], staleTime: 60_000 });
 
   const [certOpen, setCertOpen] = useState(false);
   const [certText, setCertText] = useState("");
@@ -234,6 +261,61 @@ export default function SystemHealthPage() {
                   governance are proven elsewhere.
                 </p>
               </div>
+            </CardContent>
+          </Card>
+
+          {/* Can anything outside this machine get here? */}
+          <Card data-testid="card-reachability">
+            <CardHeader>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <CardTitle className="text-lg flex items-center gap-2">
+                    <Globe className="h-5 w-5" />
+                    Reachability
+                  </CardTitle>
+                  <CardDescription>
+                    The address endpoints are given, whether this host answers on it, and whether anything
+                    has actually arrived.
+                  </CardDescription>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => refetchReach()} disabled={reachFetching} data-testid="button-recheck-reachability">
+                  <RefreshCw className={`h-4 w-4 mr-2 ${reachFetching ? "animate-spin" : ""}`} />
+                  Re-check
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {!reach && <p className="text-sm text-muted-foreground">Checking…</p>}
+              {reach?.address && (
+                <div className="rounded-lg border p-3 bg-muted/50">
+                  <code className="text-xs break-all" data-testid="text-reachability-address">{reach.address}</code>
+                  {reach.addressSource && (
+                    <p className="text-xs text-muted-foreground mt-1">source: {reach.addressSource}</p>
+                  )}
+                </div>
+              )}
+              {reach?.findings.map((f) => (
+                <div key={f.id} className="flex gap-3 p-3 rounded-lg border border-gray-200 dark:border-gray-700" data-testid={`reachability-${f.id}`}>
+                  {f.state === "ok" && <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-green-500" />}
+                  {f.state === "warn" && <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />}
+                  {f.state === "fail" && <AlertOctagon className="h-4 w-4 shrink-0 mt-0.5 text-red-500" />}
+                  {f.state === "unknown" && <HelpCircle className="h-4 w-4 shrink-0 mt-0.5 text-muted-foreground" />}
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-medium">{f.summary}</p>
+                    {/* The evidence is shown, not summarised away: it is what
+                        separates "we proved this" from "we assume this". */}
+                    <p className="text-xs text-muted-foreground">{f.evidence}</p>
+                    {f.remedy && <p className="text-xs text-cyan-600 dark:text-cyan-400">{f.remedy}</p>}
+                  </div>
+                </div>
+              ))}
+              {reach && (
+                <p className="text-xs text-muted-foreground">
+                  A green result here means this host answers on that address and that endpoints have been
+                  arriving. It cannot prove a network between them stays open — a switch, VLAN, security
+                  group or client firewall is not visible from this machine.
+                </p>
+              )}
             </CardContent>
           </Card>
 

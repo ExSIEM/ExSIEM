@@ -1,8 +1,98 @@
 [
   {
-    "route": "DELETE /api/cluster/nodes/:id",
-    "file": "server/nodeRegistry.ts",
+    "route": "GET /api/cluster/ai-pool",
+    "file": "server/aiEndpointPool.ts",
     "scope": "no-tenant-isolation",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /api/api-keys/scopes",
+    "file": "server/apiKeyRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "GET /api/callback",
+    "file": "server/auth.ts",
+    "scope": "unauthenticated",
+    "reason": "session bootstrap (OIDC login / callback / logout): unauthenticated by definition"
+  },
+  {
+    "route": "GET /api/login",
+    "file": "server/auth.ts",
+    "scope": "unauthenticated",
+    "reason": "session bootstrap (OIDC login / callback / logout): unauthenticated by definition"
+  },
+  {
+    "route": "GET /api/logout",
+    "file": "server/auth.ts",
+    "scope": "unauthenticated",
+    "reason": "session bootstrap (OIDC login / callback / logout): unauthenticated by definition"
+  },
+  {
+    "route": "GET /api/fleet/alerts",
+    "file": "server/fleetRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/fleet/eps-trend",
+    "file": "server/fleetRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/fleet/nodes/:nodeId/history",
+    "file": "server/fleetRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/fleet/overview",
+    "file": "server/fleetRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/fleet/storage",
+    "file": "server/fleetRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "POST /api/fleet/nodes/:nodeId/ping",
+    "file": "server/fleetRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET ${base}/health",
+    "file": "server/hecReceiver.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET ${base}/health/1.0",
+    "file": "server/hecReceiver.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST ${base}/event",
+    "file": "server/hecReceiver.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST ${base}/health",
+    "file": "server/hecReceiver.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST ${base}/raw",
+    "file": "server/hecReceiver.ts",
+    "scope": "unauthenticated",
     "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
   },
   {
@@ -12,9 +102,111 @@
     "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
   {
+    "route": "GET /api/license/status",
+    "file": "server/licenseRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "POST /api/license/activate",
+    "file": "server/licenseRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "POST /api/auth/change-password",
+    "file": "server/localAuth.ts",
+    "scope": "unauthenticated",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/login",
+    "file": "server/localAuth.ts",
+    "scope": "unauthenticated",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/logout",
+    "file": "server/localAuth.ts",
+    "scope": "unauthenticated",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/mfa-login-verify",
+    "file": "server/localAuth.ts",
+    "scope": "unauthenticated",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/register",
+    "file": "server/localAuth.ts",
+    "scope": "unauthenticated",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "DELETE /api/cluster/nodes/:id",
+    "file": "server/nodeRegistry.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /api/cluster/alerts",
+    "file": "server/nodeRegistry.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /api/cluster/node-stats",
+    "file": "server/nodeRegistry.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /api/cluster/nodes",
+    "file": "server/nodeRegistry.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/cluster/enrollment-tokens",
+    "file": "server/nodeRegistry.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/cluster/logs/forward",
+    "file": "server/nodeRegistry.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/cluster/nodes/heartbeat",
+    "file": "server/nodeRegistry.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/cluster/nodes/register",
+    "file": "server/nodeRegistry.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
     "route": "DELETE /api/push/unsubscribe",
     "file": "server/pushRoutes.ts",
     "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "GET /api/push/status",
+    "file": "server/pushRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "GET /api/push/vapid-public-key",
+    "file": "server/pushRoutes.ts",
+    "scope": "unauthenticated",
     "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
   },
   {
@@ -84,26 +276,8 @@
     "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
   },
   {
-    "route": "GET /api/ais/pubkey",
-    "file": "server/routes/agentIdentity.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "GET /api/api-keys/scopes",
-    "file": "server/apiKeyRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
     "route": "GET /api/auth/me",
     "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "GET /api/auth/mfa-config",
-    "file": "server/routes/missingRoutes.ts",
     "scope": "no-tenant-isolation",
     "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
   },
@@ -144,24 +318,6 @@
     "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
   },
   {
-    "route": "GET /api/backup/status",
-    "file": "server/routes/missingRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "GET /api/blade/detectors",
-    "file": "server/routes/featureRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "static reference data (no tenant rows)"
-  },
-  {
-    "route": "GET /api/callback",
-    "file": "server/auth.ts",
-    "scope": "unauthenticated",
-    "reason": "session bootstrap (OIDC login / callback / logout): unauthenticated by definition"
-  },
-  {
     "route": "GET /api/clickhouse/status",
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
@@ -172,66 +328,6 @@
     "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
     "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "GET /api/cluster/ai-pool",
-    "file": "server/aiEndpointPool.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "GET /api/cluster/alerts",
-    "file": "server/nodeRegistry.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "GET /api/cluster/node-stats",
-    "file": "server/nodeRegistry.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "GET /api/cluster/nodes",
-    "file": "server/nodeRegistry.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "GET /api/exql/syntax",
-    "file": "server/routes/featureRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "static reference data (no tenant rows)"
-  },
-  {
-    "route": "GET /api/fleet/alerts",
-    "file": "server/fleetRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "GET /api/fleet/eps-trend",
-    "file": "server/fleetRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "GET /api/fleet/nodes/:nodeId/history",
-    "file": "server/fleetRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "GET /api/fleet/overview",
-    "file": "server/fleetRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "GET /api/fleet/storage",
-    "file": "server/fleetRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
   {
     "route": "GET /api/geoip/maxmind",
@@ -264,28 +360,10 @@
     "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
-    "route": "GET /api/license/status",
-    "file": "server/licenseRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
     "route": "GET /api/liveness",
     "file": "server/routes.ts",
     "scope": "unauthenticated",
     "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
-  },
-  {
-    "route": "GET /api/login",
-    "file": "server/auth.ts",
-    "scope": "unauthenticated",
-    "reason": "session bootstrap (OIDC login / callback / logout): unauthenticated by definition"
-  },
-  {
-    "route": "GET /api/logout",
-    "file": "server/auth.ts",
-    "scope": "unauthenticated",
-    "reason": "session bootstrap (OIDC login / callback / logout): unauthenticated by definition"
   },
   {
     "route": "GET /api/logs/live/stats",
@@ -324,22 +402,10 @@
     "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
   },
   {
-    "route": "GET /api/metrics/eps",
-    "file": "server/routes/missingRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
-  },
-  {
     "route": "GET /api/metrics/prometheus",
     "file": "server/routes.ts",
     "scope": "unauthenticated",
     "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
-  },
-  {
-    "route": "GET /api/parsers",
-    "file": "server/routes/featureRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "static reference data (no tenant rows)"
   },
   {
     "route": "GET /api/performance/system",
@@ -348,22 +414,364 @@
     "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
-    "route": "GET /api/push/status",
-    "file": "server/pushRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "GET /api/push/vapid-public-key",
-    "file": "server/pushRoutes.ts",
-    "scope": "unauthenticated",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
     "route": "GET /api/readiness",
     "file": "server/routes.ts",
     "scope": "unauthenticated",
     "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
+  },
+  {
+    "route": "GET /api/soar/templates",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/storage/disk-tiers",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/system/tls-certificate",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "GET /api/threat-actors",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/threat-actors/:id",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/threat-intel/catalogue",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/timescaledb/status",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/user",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /health",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
+  },
+  {
+    "route": "GET /metrics",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
+  },
+  {
+    "route": "GET /ready",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
+  },
+  {
+    "route": "POST /api/admin/audit/seal",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/agents/actions/:actionId/result",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/agents/artifacts",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/agents/enroll",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "Fleet self-enrollment: the caller has NO agent identity yet, which is the point. The shared enrollment token (X-Enrollment-Token header) is the credential, checked atomically in storage.consumeAgentEnrollmentToken with expiry/revocation/max-uses; tenant comes from the TOKEN row, never the request; enrollLimiter counts failed attempts only so a NAT'd fleet is not throttled while guessing is. See shared/schema.ts agentEnrollmentTokens."
+  },
+  {
+    "route": "POST /api/agents/enroll-cert",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/agents/heartbeat",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/agents/inventory",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/agents/logs",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/agents/queries/:queryId/result",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/agents/register",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/assets/bulk-import",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/auth/accept-eula",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/eula/accept",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/mfa-backup-codes",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/mfa-disable",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/mfa-enable",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/mfa-enterprise-setup",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/mfa-generate",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/saml/callback",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/auth/saml/config",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "POST /api/bindplane/logs/:agentId",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/clickhouse/move-cold",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/fluentbit/logs/:agentId",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/geoip/maxmind/sync",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/geoip/maxmind/test",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/logs/ingest",
+    "file": "server/routes.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/maintenance-alerts/:id/ack",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/maintenance-alerts/run",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/objects/upload",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/storage/disk-tiers/designate",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/storage/disk-tiers/measure",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "POST /api/system/tls-certificate/install",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "POST /api/system/tls-certificate/validate",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
+  },
+  {
+    "route": "POST /api/threat-actors/attribute",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "PUT /api/geoip/maxmind",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "PUT /api/ldap/config",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "PUT /api/maintenance-alerts/config/:key",
+    "file": "server/routes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/ais/pubkey",
+    "file": "server/routes/agentIdentity.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/ais/attest",
+    "file": "server/routes/agentIdentity.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/ais/verify",
+    "file": "server/routes/agentIdentity.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "POST /api/ais/verify-peer",
+    "file": "server/routes/agentIdentity.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
+  },
+  {
+    "route": "GET /api/blade/detectors",
+    "file": "server/routes/featureRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "static reference data (no tenant rows)"
+  },
+  {
+    "route": "GET /api/exql/syntax",
+    "file": "server/routes/featureRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "static reference data (no tenant rows)"
+  },
+  {
+    "route": "GET /api/parsers",
+    "file": "server/routes/featureRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "static reference data (no tenant rows)"
+  },
+  {
+    "route": "GET /api/auth/mfa-config",
+    "file": "server/routes/missingRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
+  },
+  {
+    "route": "GET /api/backup/status",
+    "file": "server/routes/missingRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+  },
+  {
+    "route": "GET /api/metrics/eps",
+    "file": "server/routes/missingRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
+  },
+  {
+    "route": "GET /api/system/performance",
+    "file": "server/routes/missingRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
   {
     "route": "GET /api/siem/ai-task-types",
@@ -432,16 +840,16 @@
     "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
   {
-    "route": "GET /api/soar/templates",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "route": "POST /api/siem/log-sources/:id/ingest",
+    "file": "server/routes/productionSiem.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
   },
   {
-    "route": "GET /api/storage/disk-tiers",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "route": "POST /api/siem/log-sources/:id/webhook",
+    "file": "server/routes/productionSiem.ts",
+    "scope": "unauthenticated",
+    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
   },
   {
     "route": "GET /api/support/status",
@@ -450,14 +858,8 @@
     "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
   {
-    "route": "GET /api/system/performance",
-    "file": "server/routes/missingRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "GET /api/system/tls-certificate",
-    "file": "server/routes.ts",
+    "route": "POST /api/support/register",
+    "file": "server/supportRoutes.ts",
     "scope": "no-tenant-isolation",
     "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
@@ -486,356 +888,8 @@
     "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
   {
-    "route": "GET /api/threat-actors",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "GET /api/threat-actors/:id",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "GET /api/threat-intel/catalogue",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "GET /api/timescaledb/status",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "GET /api/user",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "GET /health",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
-  },
-  {
-    "route": "GET /metrics",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
-  },
-  {
-    "route": "GET /ready",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "probe endpoint: unauthenticated by design (liveness/readiness/metrics scraping)"
-  },
-  {
-    "route": "GET ${base}/health",
-    "file": "server/hecReceiver.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "GET ${base}/health/1.0",
-    "file": "server/hecReceiver.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/admin/audit/seal",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/agents/actions/:actionId/result",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/agents/enroll-cert",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/agents/heartbeat",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/agents/inventory",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/agents/logs",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/agents/queries/:queryId/result",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/agents/register",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/ais/attest",
-    "file": "server/routes/agentIdentity.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/ais/verify",
-    "file": "server/routes/agentIdentity.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/ais/verify-peer",
-    "file": "server/routes/agentIdentity.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/assets/bulk-import",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/auth/accept-eula",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/change-password",
-    "file": "server/localAuth.ts",
-    "scope": "unauthenticated",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/eula/accept",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/login",
-    "file": "server/localAuth.ts",
-    "scope": "unauthenticated",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/logout",
-    "file": "server/localAuth.ts",
-    "scope": "unauthenticated",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/mfa-backup-codes",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/mfa-disable",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/mfa-enable",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/mfa-enterprise-setup",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/mfa-generate",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/mfa-login-verify",
-    "file": "server/localAuth.ts",
-    "scope": "unauthenticated",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/register",
-    "file": "server/localAuth.ts",
-    "scope": "unauthenticated",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/saml/callback",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/auth/saml/config",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "user- or session-scoped: acts on the caller's own record, no tenant query"
-  },
-  {
-    "route": "POST /api/bindplane/logs/:agentId",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/clickhouse/move-cold",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/cluster/enrollment-tokens",
-    "file": "server/nodeRegistry.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/cluster/logs/forward",
-    "file": "server/nodeRegistry.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/cluster/nodes/heartbeat",
-    "file": "server/nodeRegistry.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/cluster/nodes/register",
-    "file": "server/nodeRegistry.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/fleet/nodes/:nodeId/ping",
-    "file": "server/fleetRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "POST /api/fluentbit/logs/:agentId",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/geoip/maxmind/sync",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/geoip/maxmind/test",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/license/activate",
-    "file": "server/licenseRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "POST /api/logs/ingest",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/maintenance-alerts/:id/ack",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/maintenance-alerts/run",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/objects/upload",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/siem/log-sources/:id/ingest",
-    "file": "server/routes/productionSiem.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/siem/log-sources/:id/webhook",
-    "file": "server/routes/productionSiem.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST /api/storage/disk-tiers/designate",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/storage/disk-tiers/measure",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/support/register",
-    "file": "server/supportRoutes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
     "route": "POST /api/system/cluster-update",
     "file": "server/updateService.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "POST /api/system/tls-certificate/install",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
-  },
-  {
-    "route": "POST /api/system/tls-certificate/validate",
-    "file": "server/routes.ts",
     "scope": "no-tenant-isolation",
     "reason": "platform-wide operator surface: reads process/fleet state, not tenant rows (role checked on the home tenant)"
   },
@@ -844,53 +898,5 @@
     "file": "server/updateService.ts",
     "scope": "unauthenticated",
     "reason": "machine-authenticated inline on ingest nodes (cluster key + mTLS) or session superadmin on the manager; the handler runs isAuthenticated itself"
-  },
-  {
-    "route": "POST /api/threat-actors/attribute",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST ${base}/event",
-    "file": "server/hecReceiver.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST ${base}/health",
-    "file": "server/hecReceiver.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "POST ${base}/raw",
-    "file": "server/hecReceiver.ts",
-    "scope": "unauthenticated",
-    "reason": "machine-authenticated inline (agent token / ingest token / cluster key / node secret / signed attestation): no session, tenant bound to the credential"
-  },
-  {
-    "route": "PUT /api/geoip/maxmind",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "PUT /api/ldap/config",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "PUT /api/maintenance-alerts/config/:key",
-    "file": "server/routes.ts",
-    "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1\u20133 audited this file); remove this entry when the route gains enforceTenantIsolation"
-  },
-  {
-    "route": "POST /api/agents/enroll",
-    "file": "server/routes.ts",
-    "scope": "unauthenticated",
-    "reason": "Fleet self-enrollment: the caller has NO agent identity yet, which is the point. The shared enrollment token (X-Enrollment-Token header) is the credential, checked atomically in storage.consumeAgentEnrollmentToken with expiry/revocation/max-uses; tenant comes from the TOKEN row, never the request; enrollLimiter counts failed attempts only so a NAT'd fleet is not throttled while guessing is. See shared/schema.ts agentEnrollmentTokens."
   }
 ]

@@ -37,13 +37,19 @@ const ok = (c: boolean, msg: string) => {
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const install = readFileSync(join(ROOT, "install.sh"), "utf8");
 
-// The updater is written by install.sh into /usr/local/bin/exsiem-update through
-// a QUOTED heredoc, so what the file contains is what the host runs. Extract it
-// and assert against that, not against install.sh as a whole — an assertion that
-// reads the whole file cannot tell the installer's behaviour from the updater's,
-// which is the exact confusion that let this gap exist.
+// The updater is written by install.sh through a QUOTED heredoc, so what the
+// file contains is what the host runs. Extract it and assert against that, not
+// against install.sh as a whole — an assertion that reads the whole file cannot
+// tell the installer's behaviour from the updater's, which is the exact
+// confusion that let this gap exist.
+//
+// Matched by the heredoc's own terminator rather than by the destination path.
+// This regex used to pin `cat >> /usr/local/bin/exsiem-update`, and it broke the
+// moment the destination became a variable — so the gate went red for a change
+// that did not touch anything it is about. The terminator is the part that
+// identifies this heredoc; the path is not.
 const updater = (() => {
-  const m = install.match(/cat >> \/usr\/local\/bin\/exsiem-update <<'UPDATEEOF'\n([\s\S]*?)\nUPDATEEOF\n/);
+  const m = install.match(/cat >> \S+ <<'UPDATEEOF'\n([\s\S]*?)\nUPDATEEOF\n/);
   return m ? m[1] : "";
 })();
 

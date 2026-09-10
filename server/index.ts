@@ -920,6 +920,36 @@ async function startServer(): Promise<void> {
     // House tag on the boot line, once per node. Log text only — never a wire field.
     if (wid <= 1) log(`${BRAND_PRODUCT} — ${BRAND_VENDOR} ${BRAND_HASHTAG}`);
 
+    // Say, at boot, what OTHER machines dial. The API binds 0.0.0.0 and always
+    // has, so "ExSIEM is only on 127.0.0.1" was never true of the socket — it
+    // was true of the address the product handed out, because an administrator
+    // browsing on the box got installers and QR codes built from their own
+    // Host header. Printing the reachable addresses here means the answer is
+    // in the log before the first agent is installed, not after one fails.
+    if (wid <= 1 && _role !== "ingest") {
+      void (async () => {
+        try {
+          const { installerAddressCandidates, refreshBestKnownPublicOrigin } = await import("./lib/installerBaseUrl");
+          // Warm the resolver's memory even when PUBLIC_BASE_URL is set, so a
+          // caller with no request in hand (the report schedulers, via
+          // publicUrlFor) always has an address to build a link from.
+          await refreshBestKnownPublicOrigin("http", String(port));
+          const configured = (process.env.PUBLIC_BASE_URL || "").trim();
+          if (configured) {
+            log(`Endpoints and phones should reach this instance at ${configured} (PUBLIC_BASE_URL)`);
+            return;
+          }
+          const found = await installerAddressCandidates("http", String(port));
+          if (found.length === 0) {
+            log("No routable network address found on this host — agents installed from here will have nothing to dial. Set PUBLIC_BASE_URL once this host has a network address.");
+            return;
+          }
+          log(`Reachable from other machines at: ${found.slice(0, 4).map((c) => c.url).join(", ")}`);
+          log("PUBLIC_BASE_URL is not set — set it to the address endpoints should use, so installers and mobile links stop depending on how you happen to be browsing.");
+        } catch { /* a boot banner must never take the server down */ }
+      })();
+    }
+
     initializePerformanceMonitoring(workerId());
 
     // NOTE: system-metrics/health persistence is a cluster-wide singleton and is

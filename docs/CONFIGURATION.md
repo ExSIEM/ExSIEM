@@ -423,7 +423,46 @@ only genuinely new titles ask the breaker.
 |---|---|---|
 | `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. |
 
-Without it, each surface guesses from the current request. On a first-run self-hosted setup that guess is the administrator's own browser origin — commonly `http://127.0.0.1:5000` — and a phone scanning a QR code built from it resolves `127.0.0.1` to itself. The Mobile App page refuses to publish a QR code for a loopback or unspecified address and asks for the real one instead; setting `PUBLIC_BASE_URL` makes the correct address the default.
+Without it, each surface resolves an address per request. That used to mean the administrator's own browser origin verbatim — commonly `http://127.0.0.1:5000` — which a phone scanning a QR code resolves to itself, and which an endpoint agent dials as *itself*. Both surfaces now refuse a loopback answer they were not explicitly given:
+
+| Order | Source | Notes |
+|---|---|---|
+| 1 | An address typed for one download | The **Change** control in the Agents page install dialog, or `baseUrl` in the body of `POST /api/agents/fleet-installer`. Honoured verbatim — including a loopback address, which is correct for an agent watching the ExSIEM host itself. The per-agent `GET` accepts `?baseUrl=` only from the UI's own request (it must carry `X-Requested-With`), and the unauthenticated `/install-agent.sh` accepts none at all: that address becomes a root-level download URL on every endpoint that runs the file, so it must not be settable by a link someone can be sent. |
+| 2 | `PUBLIC_BASE_URL` | The durable answer. Skips every guess below. |
+| 3 | The request's own host | Used only when another machine could dial it — a reverse proxy's `X-Forwarded-Host`, or an administrator already browsing by IP or hostname. |
+| 4 | This host's DNS name | `os.hostname()` and the PTR records of this host's own addresses, each **forward-confirmed** to resolve back to an address this machine holds. Preferred over a raw address because it survives a DHCP lease change. |
+| 5 | This host's LAN address | A routable IPv4 from a real interface; container and VM bridges (`docker0`, `virbr0`, `vEthernet`) and link-local `169.254.x` rank below one. |
+
+If none of those yields an address — a host with nothing but loopback — the download is **refused** with the reason rather than producing a file no endpoint can use.
+
+The same resolution serves every surface that shows an address for something else to call — the agent installers, the mobile QR code, and the endpoint URLs on **Log Sources**, **API Keys** and the forwarder panels (`GET /api/system/public-address`). Those pages used to print `window.location.origin`, which is where *your browser* is pointed, so an address meaning "this machine" got copied into firewalls and forwarder configs on other machines. They now show the resolved address and say when it differs from the one in your address bar.
+
+It also decides what goes in a link with **no browser behind it**. A scheduled report or compliance e-mail is composed by a timer, so there is no request to derive an address from: those links used to be root-relative paths, which a mail client resolves to nothing, and every "Download report" button was dead unless `PUBLIC_BASE_URL` was set. They now fall back to this host's own resolved address.
+
+> One consequence worth deciding about: with `PUBLIC_BASE_URL` unset, an outbound report e-mail now carries this host's LAN address or internal hostname. That is useful to a colleague on the same network and useless to anyone else — but if your report recipients are outside your network, set `PUBLIC_BASE_URL` to the address you want in those e-mails rather than letting the internal one travel.
+
+`install.sh` carries an existing `PUBLIC_BASE_URL` across a reinstall or `exsiem-update` — it regenerates `.env` from a template, and this variable used to be lost with everything else the operator had added by hand. A fresh install writes the detected address as a **commented** suggestion rather than setting it, because a static value guessed at install time would override the correct per-request answer on a host whose networking was not finished.
+
+Two consequences worth knowing:
+
+- The choice is visible before it is baked in. The Agents page shows the address in the install dialog, names where it came from, and offers this host's other addresses to pick from. The download responses carry it in `X-ExSIEM-Installer-Base-Url`.
+- The address is not a credential, so an already-downloaded installer can be re-pointed rather than regenerated: `--url https://siem.example.com` (Linux `.sh`, macOS `.command`, `ExSIEMAgent.exe`), `-Url https://siem.example.com` (Windows `.ps1`), or `EXSIEM_URL` in the environment. `tlsVerify` is derived from the address in force, so re-pointing an HTTP-generated installer at HTTPS verifies the certificate.
+
+On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
+
+### Checking it actually works
+
+**System Health → Reachability** (also `GET /api/system/reachability`, admin only) reports three things, kept separate because they are not equally provable:
+
+| Finding | What it means | How it is established |
+|---|---|---|
+| Address | The address endpoints are being told to use | The resolution above |
+| Bound | This host answers on that address | ExSIEM dials its own advertised address. Catches a server bound to loopback only, the wrong port, and this host's own firewall. |
+| Agents | Something on another machine actually got here | Agent check-ins. Not a probe — no amount of probing from this process can prove a different machine can route to it. |
+
+A green "Bound" with no agent that has ever checked in reports as **unknown**, not OK: the probe never left the machine. The gap between "Bound" and "Agents" is a network this code cannot see — a switch, a VLAN, a security group, a client-side firewall — and the panel says so rather than implying the check covered it.
+
+An agent that was already installed with a wrong address does not need reinstalling: edit `url` in `agent-config.json` (`/opt/exsiem-agent/` on Linux and macOS, `C:\Program Files\ExSIEM Agent\` or `C:\ExSIEM-Agent\` on Windows), set `tlsVerify` to match the scheme, and restart the service (`systemctl restart exsiem-agent`, or `Restart-ScheduledTask -TaskName "ExSIEM Agent"`).
 
 Prefer an HTTPS value: phone browsers withhold service workers, "Add to Home Screen" and push notifications outside a secure context, so **Enable Offense Alerts** cannot work from a plain-HTTP address no matter how reachable it is.
 
@@ -825,6 +864,66 @@ Give a token a `defaultGroupId` so enrolled agents inherit that group's config
 template. Without it they enroll with every capability off, which is valid but
 means a fleet arrives silent.
 
+## Collecting files from endpoints
+
+An analyst could kill a process and never obtain the binary that started it.
+Three actions on the Agents page close that, gated by the agent's
+`enableActiveResponse`: **Collect File** (copies it here, changes nothing),
+**Quarantine File** (moves it where it cannot execute, reversibly) and **Restore
+File**. **Collect Diagnostics Bundle** returns the agent's own support bundle,
+secrets redacted.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_ARTIFACT_DIR` | `./agent-artifacts` | Where collected bytes are stored, on disk rather than in the database — a 200 MB core dump in a column takes the SIEM down with it. Per-tenant subdirectories, server-chosen filenames. |
+| `EXSIEM_ARTIFACT_MAX_BYTES` | `67108864` (64 MB) | Hard ceiling on one upload. The body is cut off mid-flight when it exceeds this; buffering it and rejecting afterwards *is* the attack. |
+
+Four things worth knowing:
+
+- **A download is an opaque blob named by its sha256**, never the name it had on
+  the endpoint. A collected artifact is frequently the malware itself, and
+  `invoice.pdf.exe` is how a sample gets double-clicked by the person
+  investigating it. Every download is audited.
+- **The endpoint refuses to quarantine what the machine needs to boot**, and
+  anything belonging to the agent. The server can check a path is well-formed;
+  only the endpoint knows what is on it.
+- **Quarantine is reversible** — hash and original path are recorded, with a
+  sidecar on the endpoint so a restore works even if the server's record is lost.
+  Restore never overwrites a file that now occupies the original path.
+- **Deleting an agent deletes the artifacts it collected.** Download anything
+  worth keeping first.
+
+## Agents behind a corporate proxy
+
+The agent had no proxy path at all: it connected straight to host and port. On a
+network that forces egress through a proxy every request failed, and the symptom
+was "the agent never checks in" — indistinguishable from a wrong URL, a dead
+service, or a firewall.
+
+It now follows the conventions everything else on the box already uses:
+
+| Agent setting | What it does |
+|---|---|
+| `EXSIEM_PROXY` / `proxyUrl` | The proxy to use. Beats the environment. A bare `host:port` is accepted. |
+| `HTTPS_PROXY`, `HTTP_PROXY` | Per-scheme, as usual — they are separate settings, and https and http reach a proxy in genuinely different ways. |
+| `NO_PROXY` / `noProxy` | Hosts to reach directly. Beats both. |
+
+Two details worth knowing:
+
+- **https goes through a `CONNECT` tunnel**, so TLS is negotiated with your
+  server, not with the proxy. Server verification, a pinned CA, a pinned
+  fingerprint and client certificates all behave exactly as on a direct
+  connection — the proxy is a pipe, not a party.
+- **The setting is written into `agent-config.json` when the agent is
+  installed.** A systemd unit or a Windows scheduled task starts with almost no
+  environment, so an agent that only read `HTTPS_PROXY` at run time would work
+  during the install and never again.
+
+The startup banner prints where egress is going (`Egress : http://proxy:8080` or
+`direct (no proxy)`), and the Windows installer's reachability check goes through
+the same proxy — otherwise the check added to catch a broken install would have
+become the thing that blocked a proxied one.
+
 ## Updating agents from the console
 
 An admin can press **Update agent** on the Agents page — one endpoint, a
@@ -885,6 +984,24 @@ bytes become an executable that runs as SYSTEM on every Windows endpoint they
 reach. A checksum file that cannot be fetched, or that carries no line for the
 archive, aborts the build — it never falls through to using the bytes unverified,
 and a mismatch leaves nothing in the cache.
+
+**It refuses to install against a server it cannot reach.** Before writing
+anything, the installer calls `/api/health` and then makes an authenticated call
+with the agent's own key. DNS failure, connection refused, timeout, an untrusted
+certificate and a rejected key are reported as five different sentences, and the
+endpoint is left untouched. `--force` overrides this for a machine being imaged
+before it can see the server; it then says plainly that the server was not
+reached and does not claim the endpoint is talking to ExSIEM.
+
+**Command line.** `ExSIEMAgent.exe` with no arguments installs. `--status` reports
+what is installed and reads the scheduled task's state back from Windows;
+`--uninstall` removes the task; `--version` prints the agent version; `--force` installs despite an unreachable server; `--silent`
+(also `/S`, `/quiet`, `/qn`) suppresses the held-open window for unattended
+deployment; `--run` is what the scheduled task invokes and is not meant to be run
+by hand. Every run appends to `install.log` beside the agent, falling back to
+`%TEMP%\\ExSIEMAgent-install.log` when the install directory could not be created.
+A failure exits non-zero and says what went wrong; the registration is **verified**
+with `Get-ScheduledTask` afterwards rather than assumed from the register call.
 
 Two notes on the artifact itself:
 

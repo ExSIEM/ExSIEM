@@ -53,6 +53,8 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import ForwardersPanel from "@/components/ForwardersPanel";
 import { isIpOrCidr, IP_OR_CIDR_MESSAGE } from "@shared/netAddress";
+import { useExternalAddress } from "@/hooks/useExternalAddress";
+import { ExternalAddressNotice } from "@/components/ExternalAddressNotice";
 
 interface LogSource {
   id: string;
@@ -412,6 +414,13 @@ interface EdrCollectorRow {
 }
 
 export default function LogSources() {
+  // The address a FORWARDER will connect to. Not window.location.origin: these
+  // endpoint URLs are pasted into Fluent Bit, Filebeat, rsyslog, a firewall's
+  // log-export config and curl on other hosts, where an administrator's own
+  // http://127.0.0.1:5000 names that machine instead of ExSIEM. See
+  // client/src/hooks/useExternalAddress.ts.
+  const externalAddress = useExternalAddress();
+  const externalOrigin = externalAddress.origin;
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   // Set only when a rotation succeeded server-side but the clipboard copy did
@@ -978,6 +987,10 @@ export default function LogSources() {
             </div>
           </div>
 
+          {/* Every endpoint URL on this page is for something else to call, so
+              say up front when this browser's address is not one of those. */}
+          <div className="mb-6"><ExternalAddressNotice address={externalAddress} /></div>
+
           {/* Stored rows whose source is the literal 'unknown' are recoverable:
               a background sweeper re-runs them through the current identity
               chain a small batch at a time (deliberately slow — it must never
@@ -1172,13 +1185,13 @@ export default function LogSources() {
                               {source.sourceType === 'webhook' && (
                                 <div className="flex items-center gap-2 mt-1">
                                   <code className="text-xs bg-muted px-2 py-0.5 rounded font-mono">
-                                    POST {window.location.origin}/api/siem/log-sources/{source.id}/webhook
+                                    POST {externalOrigin}/api/siem/log-sources/{source.id}/webhook
                                   </code>
                                   <button
                                     className="text-muted-foreground hover:text-foreground"
                                     title="Copy webhook URL"
                                     onClick={async () => {
-                                      if (await copyText(`${window.location.origin}/api/siem/log-sources/${source.id}/webhook`)) {
+                                      if (await copyText(`${externalOrigin}/api/siem/log-sources/${source.id}/webhook`)) {
                                         toast({ title: "Copied", description: "Webhook URL copied to clipboard" });
                                       } else {
                                         toast({ title: "Copy failed", description: "Could not copy the webhook URL", variant: "destructive" });
@@ -2266,15 +2279,17 @@ export default function LogSources() {
               </div>
             </div>
 
+            <ExternalAddressNotice address={externalAddress} />
+
             <div>
               <Label className="text-xs text-muted-foreground">Ingest endpoint</Label>
               <div className="flex items-center gap-2 mt-1">
                 <code className="flex-1 text-xs bg-muted p-2 rounded break-all">
-                  POST {window.location.origin}/api/siem/log-sources/{newSourceToken?.id}/ingest
+                  POST {externalOrigin}/api/siem/log-sources/{newSourceToken?.id}/ingest
                 </code>
                 <Button size="icon" variant="outline" className="shrink-0"
                   aria-label="Copy ingest endpoint URL"
-                  onClick={async () => { if (await copyText(`${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest`)) { toast({ title: "Copied", description: "Endpoint URL copied." }); } else { toast({ title: "Copy failed", description: "Could not copy the endpoint URL.", variant: "destructive" }); } }}>
+                  onClick={async () => { if (await copyText(`${externalOrigin}/api/siem/log-sources/${newSourceToken?.id}/ingest`)) { toast({ title: "Copied", description: "Endpoint URL copied." }); } else { toast({ title: "Copy failed", description: "Could not copy the endpoint URL.", variant: "destructive" }); } }}>
                   <Copy className="h-4 w-4" />
                 </Button>
               </div>
@@ -2301,7 +2316,7 @@ export default function LogSources() {
                   <p className="text-xs text-muted-foreground">Add to your Filebeat/Metricbeat output config:</p>
                   <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`output.http:
   enabled: true
-  hosts: ["${window.location.origin}"]
+  hosts: ["${externalOrigin}"]
   path: "/api/siem/log-sources/${newSourceToken?.id}/ingest"
   headers:
     x-api-key: "${newSourceToken?.token}"`}</pre>
@@ -2310,7 +2325,7 @@ export default function LogSources() {
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">Configure Kafka Connect HTTP Sink:</p>
                   <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`connector.class=io.confluent.connect.http.HttpSinkConnector
-http.api.url=${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest
+http.api.url=${externalOrigin}/api/siem/log-sources/${newSourceToken?.id}/ingest
 request.method=POST
 headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
                 </div>
@@ -2318,7 +2333,7 @@ headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">Configure your cloud service to forward events to ExSIEM. Example using curl:</p>
                   <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`curl -X POST \\
-  ${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest \\
+  ${externalOrigin}/api/siem/log-sources/${newSourceToken?.id}/ingest \\
   -H "x-api-key: ${newSourceToken?.token}" \\
   -H "Content-Type: application/json" \\
   -d '[{"timestamp":"2024-01-01T00:00:00Z","level":"info","message":"...","source":"cloud"}]'`}</pre>
@@ -2328,7 +2343,7 @@ headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">Send JSON logs via HTTP POST:</p>
                   <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`curl -X POST \\
-  ${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest \\
+  ${externalOrigin}/api/siem/log-sources/${newSourceToken?.id}/ingest \\
   -H "x-api-key: ${newSourceToken?.token}" \\
   -H "Content-Type: application/json" \\
   -d '[{"timestamp":"2024-01-01T00:00:00Z","level":"warn","message":"Login failed","source":"app"}]'`}</pre>

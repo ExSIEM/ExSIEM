@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.29.6) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
+Lightweight Node.js agent (v1.29.7) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
 
 ## Features
 
@@ -115,6 +115,11 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `DECOY_PORTS` | No | `2323=telnet,8087=http` | Comma-separated `port=persona` decoy listeners. Personas: `telnet`, `ssh`, `http`, `redis`, `generic` (persona sets the banner a scanner sees). Ports 22/3389/5514 (the agent's own live services) are refused; up to 16 listeners |
 | `DECOY_FILES` | No | — | Comma-separated absolute paths of canary bait files. Each is planted with obviously-fake content (chosen by name: `.env`→fake creds, `id_rsa`/`.key`→fake key, `password`→fake list) if absent and then watched; a write/rename/delete fires an event and the bait is re-planted. Up to 32 files. **Note:** `fs.watch` surfaces writes/renames/deletes portably, not pure reads — pair with `ENABLE_WHODATA` where read auditing matters |
 | `DECOY_MAX_EVENTS_PER_MIN` | No | `30` | Per-source-IP cap on decoy events per minute (a port sweep can't flood the pipeline); suppressed hits are counted and the count rides the next surfaced event |
+| `ENABLE_WATCHDOG` | No | `true` | Restore the service or scheduled task if it is removed while the agent is running, and report it either way. |
+| `WATCHDOG_INTERVAL_SECS` | No | `300` | How often to check (min 60). |
+| `EXSIEM_UNINSTALL_TOKEN` | No | _(unset)_ | When set, a local `--uninstall` must present it. The console's Uninstall & remove does not need it. |
+| `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. |
+| `NO_PROXY` | No | _(unset)_ | Hosts to reach directly. Exact host, `.suffix` or bare suffix, `host:port`, or `*`. A suffix is a suffix, not a substring — `corp.local` does not match `notcorp.local`. |
 | `ENABLE_REMOTE_UPGRADE` | No | `true` | Whether an admin can press **Update agent** in the console and have this agent upgrade itself. Same signed manifest, sha256 and rollback as the timer below — it only skips `enableAutoUpgrade`. Set `false` for a host whose software must change only through your own change process. |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
@@ -437,6 +442,156 @@ re-pulls whenever that value is newer than what it last applied — so editing a
 group's template (which bumps the group's `configUpdatedAt`) makes **every
 member** re-pull and re-apply on its next heartbeat. Deleting a group unassigns
 its members (sets their group to none); it never deletes agents.
+
+### Collecting and quarantining a file
+
+Three actions on the same audited channel as containment, gated by
+`enableActiveResponse`:
+
+| | |
+|---|---|
+| **collect_file** | reads the file, hashes it, uploads it. Changes nothing on the endpoint. Symlinks refused, 64 MB cap. |
+| **quarantine_file** | MOVES it into `<install dir>/quarantine`, named by its sha256, mode `0600`, with a sidecar recording where it came from. |
+| **restore_file** | puts it back — from the server's record, or from the sidecar alone if that record is lost. |
+
+Three rules the endpoint enforces itself, because the server cannot:
+
+- **It refuses to quarantine what the machine needs to boot** (`/usr/bin`,
+  `/boot`, `System32`, …) and **anything belonging to the agent** — an agent that
+  can be told to quarantine itself is a remote uninstall with no audit trail. The
+  server can check a path is well-formed; only the endpoint knows what is on it.
+- **Symlinks are refused.** `collect /tmp/innocent` pointing at `/etc/shadow` is
+  the oldest trick there is, and the endpoint is the only place that can see it.
+- **Restore never overwrites.** If something now occupies the original path the
+  restore is refused: recovery must not become destruction.
+
+A collected artifact downloads as an **opaque blob named by its sha256**, never
+under the name it had on the endpoint — it is frequently the malware itself, and
+"invoice.pdf.exe" is how a sample gets double-clicked by the person investigating
+it. Every download is audited.
+
+**collect_diagnostics** runs the agent's own support-bundle collector in-process
+(secrets redacted) and uploads the result, so support does not start by asking
+someone to email logs from a machine they cannot reach.
+
+### Tamper resistance
+
+`enableSelfProtection` makes tampering tamper-**evident**. It cannot put anything
+back, so the cheapest way to blind an endpoint stayed open — one line
+(`schtasks /delete`, `systemctl disable --now`) and the agent keeps running until
+the next reboot, with nothing looking wrong until the endpoint simply never
+returns.
+
+**`enableWatchdog`** (env `ENABLE_WATCHDOG`, **on** by default, interval
+`WATCHDOG_INTERVAL_SECS`, min 60s) checks that the service or scheduled task
+which starts the agent still exists, and restores it. On Windows it re-runs the
+installer's own registration (`ExSIEMAgent.exe --register-task`) rather than a
+copy kept in the watchdog; under systemd/launchd it re-enables a unit that still
+exists. When the unit file itself is gone it says so and names the fix, because
+inventing one would be worse. It is **silent when healthy** and reports a
+high-severity `agent-tamper` event when it is not — including when it repaired
+the damage, because the removal still happened. It suspends itself during an
+upgrade and during an authorised uninstall.
+
+A probe that fails for a reason other than "absent" is treated as **unknown** and
+does nothing. A watchdog that "repairs" a healthy service on a bad probe is worse
+than no watchdog.
+
+**`EXSIEM_UNINSTALL_TOKEN`** makes local removal need authorisation: with it set,
+`ExSIEMAgent.exe --uninstall` requires `--token <value>`. Agents with no token
+set are unaffected. The console's **Uninstall & remove** never needs it — that
+path is already authenticated, and requiring a local secret there would mean an
+operator could not remove their own agent.
+
+**Honest scope.** Both raise the cost of a casual or scripted removal, which is
+the common case. Neither makes the agent unkillable: anything running as SYSTEM
+or root can stop the process and delete the files without going near this code,
+and nothing running as an ordinary process can prevent that. What they guarantee
+is that a removal which leaves the agent alive is undone, and reported.
+
+### The Windows single executable
+
+`ExSIEMAgent.exe` is the whole agent — runtime included — in one file. It is both
+the installer and the thing the scheduled task runs:
+
+| | |
+|---|---|
+| `ExSIEMAgent.exe` | install: copy into `%ProgramFiles%\\ExSIEM Agent`, write a SYSTEM+Administrators-only `agent-config.json`, register and start the SYSTEM task |
+| `ExSIEMAgent.exe --status` | what is installed, and the scheduled task's state read back from Windows |
+| `ExSIEMAgent.exe --uninstall` | remove the task |
+| `ExSIEMAgent.exe --version` | the agent version baked in |
+| `ExSIEMAgent.exe --force` | install even though the server could not be reached (a machine imaged before it can see ExSIEM) |
+| `ExSIEMAgent.exe --url <addr>` | dial ExSIEM at this address instead of the one baked in at download time |
+| `ExSIEMAgent.exe --silent` | no window held open (`/S`, `/quiet`, `/qn` too) — for GPO / Intune / SCCM |
+| `ExSIEMAgent.exe --run` | the agent itself; what the task invokes, not for hand use |
+
+**The address is correctable without a new download.** `--url` overrides what the
+server baked in, because the address is not a credential and the machine holding
+the file often knows the network better than the server did. Installers generated
+before ExSIEM resolved this properly can carry `http://127.0.0.1:<port>` — the
+address of whatever machine runs them — and the preflight now says exactly that
+rather than reporting a port that is not listening. `-Url` does the same for the
+PowerShell installer and `--url` for the Linux `.sh` and macOS `.command`;
+`tlsVerify` follows the scheme actually in force, so re-pointing an HTTP-generated
+installer at HTTPS verifies the certificate. On the server, `PUBLIC_BASE_URL` is
+the durable fix — see **docs/CONFIGURATION.md → Public Address**.
+
+**It finds a previous install that used a different directory.** All three
+Windows installers register the same scheduled task, so a later install replaces
+the earlier one's task and only one agent ever runs — but the PowerShell
+installer uses `C:\\ExSIEM-Agent` while the MSI and the executable use
+`%ProgramFiles%\\ExSIEM Agent`. Its files are therefore orphaned, and one of them
+is `agent-config.json` holding a **live agent key** that nothing rotates. Install
+and `--status` both report it, name the folder, and say to revoke that agent on
+the Agents page if it is still listed.
+
+**It verifies the endpoint can reach ExSIEM before it changes anything.** The
+install calls `GET /api/health` and then `GET /api/agents/config` with this
+agent's own key — a real authenticated round trip from that machine, over that
+network. A failure is classified rather than passed through raw (DNS, connection
+refused, timeout/firewall, an untrusted certificate, a rejected key) and
+**nothing is installed**, so a refusal leaves the endpoint untouched. An
+enrolment token cannot be checked this way — redeeming it is what proves it, and
+redeeming it here would consume a use and register a duplicate agent — so that
+is stated rather than glossed over. After registering the task it waits for the
+task to reach `Running`, because a started task is not a surviving process.
+
+`--status` asks the same questions of an existing install, reading the config
+that is on disk rather than what was baked in — so it reports on an agent that
+enrolled its own key after install.
+
+Because it is a console-subsystem binary, launching it from Explorer opens a
+console window that closes when the process exits — which made a successful
+install and a failed one look the same. So an interactive run **holds the window
+open** (five-minute cap, so a deployment tool that allocates a console can never
+be left waiting), every run **appends to `install.log`**, task registration is
+**verified** with `Get-ScheduledTask` rather than assumed, and a failure exits
+non-zero with the reason Windows gave.
+
+`--run` also sets `EXSIEM_SERVICE_MANAGED=1`, which is what tells the agent to
+exit 75 rather than 0 after an upgrade so the task restarts it.
+
+### Removing an agent from the console
+
+An admin can press **Uninstall & remove** on the Agents page. The agent
+unregisters its own systemd unit / launchd daemon / scheduled task, deletes its
+install directory, and stops.
+
+Two details are load-bearing:
+
+- **It reports the outcome first, then removes itself.** The other order is
+  impossible to report from — no service, no config, and on Windows no file —
+  and would leave the console unable to distinguish a clean uninstall from an
+  endpoint that simply went quiet.
+- **The deletion is detached.** A running Windows image cannot delete itself, and
+  under systemd the `stop` kills this process mid-`rm`. So the service is torn
+  down here and a short detached helper does the file deletion once this process
+  is gone. On Windows the agent exits `0` — never the `75` an upgrade uses to
+  *ask* for a restart, which is the one thing that would undo the request.
+
+The agent never refuses an uninstall: an agent that could decline to be removed
+is the harder problem. It is rate-capped on the server instead, alongside the
+containment actions.
 
 ### Updating an agent from the console
 

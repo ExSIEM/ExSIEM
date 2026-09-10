@@ -60,10 +60,23 @@ const route = routes.slice(routes.indexOf('app.post("/api/agents/:id/actions"'),
 ok(/const arMax = Number\(process\.env\.EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW\) \|\| 0/.test(route),
   "cap comes from EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW, default 0");
 ok(/if \(arMax > 0 &&/.test(route), "the breaker is a no-op unless the cap is configured (> 0) — default off");
-ok(/DESTRUCTIVE_ACTIONS = \["isolate_host", "kill_process", "disable_user", "block_ip"\]/.test(route),
-  "only destructive actions are subject to the cap");
-ok(!/unblock_ip|unisolate_host/.test(route.slice(route.indexOf("DESTRUCTIVE_ACTIONS"), route.indexOf("countRecentAgentActions"))),
-  "reversal actions (unblock/unisolate) are not in the destructive set");
+// Assert the MEMBERSHIP RULE, not a copy of the list. Pinning the literal array
+// meant every legitimate addition failed here and got "fixed" by pasting the new
+// text in — which is a gate that records what the code says rather than what it
+// should say. What matters is which actions are capped and which are not.
+const destructive = (/const DESTRUCTIVE_ACTIONS = \[([^\]]*)\]/.exec(route)?.[1] ?? "")
+  .split(",").map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+for (const a of ["isolate_host", "kill_process", "disable_user", "block_ip"]) {
+  ok(destructive.includes(a), `${a} is capped — it disrupts an endpoint`);
+}
+// Removing an agent from its machine stops the endpoint being monitored at all,
+// which is the blind-the-SIEM move a compromised console would make.
+ok(destructive.includes("uninstall_agent"), "uninstall_agent is capped — a mass removal blinds the fleet");
+// An update leaves the endpoint monitored, and a fleet-wide update is the point.
+ok(!destructive.includes("upgrade_agent"), "upgrade_agent is NOT capped — patching a fleet is the intended use");
+for (const a of ["unblock_ip", "unisolate_host"]) {
+  ok(!destructive.includes(a), `${a} is NOT capped — recovery must always be possible`);
+}
 ok(/res\.status\(429\)/.test(route), "over-cap enqueue returns 429");
 // The cap check must run BEFORE the action is created.
 ok(route.indexOf("countRecentAgentActions") < route.indexOf("storage.createAgentAction"),

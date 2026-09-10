@@ -79,8 +79,10 @@ cp .env.example .env
 #     signatures and the audit seal chain; falls back to SESSION_SECRET, which
 #     means rotating that one invalidates every existing signature and seal
 # PUBLIC_BASE_URL=https://siem.example.com  <- the address OTHER devices reach you
-#     at. Unset, the mobile QR code is built from your own browser origin, and a
-#     phone scanning http://127.0.0.1:5000 resolves it to itself
+#     at: endpoint agents and phones alike. Unset, ExSIEM falls back to this host's
+#     own DNS name or LAN address when you are browsing on the box itself, so it
+#     never hands an agent a 127.0.0.1 that resolves to the endpoint — but the
+#     answer then depends on which interface it picks. Set it and it does not.
 # BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
 nano .env
 
@@ -268,6 +270,12 @@ cached after the first build), so there is **nothing to install on the server
 first**; the first download takes about 15 seconds while that runtime is fetched.
 It is ~80 MB and unsigned — Authenticode-sign it yourself if your fleet requires
 that.
+
+The window stays open until you press Enter, so you can read what happened; every
+run also appends to `install.log` beside the agent. To check later — or to check
+an install someone else ran — use `ExSIEMAgent.exe --status`, which reads the
+scheduled task's real state back from Windows. Add `--silent` for unattended
+deployment.
 
 Two more Windows choices sit in the same dropdown. **Windows (MSI, for GPO)** is
 for rollouts that require an `.msi`; it needs the package cached on the server

@@ -37,18 +37,42 @@ async function main() {
     // scripts). The .deb body is a binary ar-archive (its agent-config.json lives
     // in a gzipped postinst), so it can't be substring-checked here — the .deb
     // tlsVerify embedding rides the same code path and is exercised via linux/macos.
+    // The value is no longer a literal chosen at GENERATION time — a per-agent
+    // installer now accepts --url, so the scheme it ends up using is not known
+    // when the file is written, and a baked `false` would survive being
+    // re-pointed at https. The audit's guarantee is unchanged and stronger:
+    // whatever URL is in force, https must verify. Proven by running the
+    // derivation the generated script actually contains, rather than by
+    // matching a string that says it does.
+    const { execFileSync } = await import("child_process");
     for (const os of ["linux", "macos"]) {
-      const httpsBody = generateInstaller(os as any, httpsOpts as any, runtimeFiles as any).body.toString("utf8");
-      const httpBody = generateInstaller(os as any, httpOpts as any, runtimeFiles as any).body.toString("utf8");
-      ok(/"tlsVerify"\s*:\s*true/.test(httpsBody), `${os}: https config embeds "tlsVerify": true`);
-      ok(/"tlsVerify"\s*:\s*false/.test(httpBody), `${os}: http config embeds "tlsVerify": false`);
+      const body = generateInstaller(os as any, httpsOpts as any, runtimeFiles as any).body.toString("utf8");
+      ok(/"tlsVerify":\s*\$TLS_VERIFY/.test(body), `${os}: config writes the derived value, not a baked literal`);
+      ok(!/"tlsVerify":\s*(true|false)\b/.test(body), `${os}: no baked boolean survives`);
+
+      const block = /case "\$EXSIEM_URL" in\s*\n\s*https:\/\/\*\)[\s\S]*?esac/.exec(body)?.[0];
+      ok(!!block, `${os}: the script carries a TLS_VERIFY derivation`);
+      if (block) {
+        for (const [url, want] of [["https://siem.example.com", "true"], ["http://siem.internal", "false"]]) {
+          const got = execFileSync("bash", ["-c", `EXSIEM_URL=${JSON.stringify(url)}\n${block}\necho "$TLS_VERIFY"`])
+            .toString().trim();
+          ok(got === want, `${os}: ${url} derives tlsVerify=${want} (got ${got})`);
+        }
+      }
     }
 
-    // Windows PowerShell hashtable → tlsVerify = $true|$false
+    // Windows PowerShell: same rule, asserted on the emitted expression — there
+    // is no PowerShell here to run it in.
     const winHttps = generateInstaller("windows-ps1", httpsOpts as any, runtimeFiles as any).body.toString("utf8");
     const winHttp = generateInstaller("windows-ps1", httpOpts as any, runtimeFiles as any).body.toString("utf8");
-    ok(/tlsVerify\s*=\s*\$true/.test(winHttps), "windows: https config sets tlsVerify = $true");
-    ok(/tlsVerify\s*=\s*\$false/.test(winHttp), "windows: http config sets tlsVerify = $false");
+    for (const [label, body] of [["https", winHttps], ["http", winHttp]] as const) {
+      ok(/\$ExsiemTlsVerify\s*=\s*\$ExsiemUrl\.ToLower\(\)\.StartsWith\("https:\/\/"\)/.test(body),
+        `windows (${label}): tlsVerify is derived from the URL in force`);
+      ok(/tlsVerify\s*=\s*\$ExsiemTlsVerify/.test(body),
+        `windows (${label}): the config writes that derived value`);
+      ok(!/tlsVerify\s*=\s*\$(true|false)\b/.test(body),
+        `windows (${label}): no baked boolean survives`);
+    }
 
     // Docker compose env → TLS_VERIFY: "true"|"false"
     const dockerHttps = generateInstaller("docker", httpsOpts as any, runtimeFiles as any).body.toString("utf8");

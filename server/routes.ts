@@ -2,6 +2,12 @@ import type { Express } from "express";
 import { customCssProblem } from "./brandingCss";
 import { maskModel, maskModelHeaders, unmaskModelHeadersInto } from "./lib/aiModelMask";
 import { localStoragePathProblem } from "./lib/localStoragePath";
+import {
+  resolveInstallerBaseUrl,
+  installerAddressCandidates,
+  InstallerBaseUrlError,
+  type ResolvedInstallerBaseUrl,
+} from "./lib/installerBaseUrl";
 import { backtestCorrelationRule, backtestDays } from "./ruleBacktest";
 
 /** Rendered report PDFs, per (tenant, report), kept for an hour — see GET /api/reports/:id/download.pdf. */
@@ -246,7 +252,7 @@ import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
-import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
+import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
 import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { findGenericMsi, windowsMsiCapability, genericMsiFilename, MSI_CONTENT_TYPE, MSI_DOWNLOAD_FILENAME } from './agentMsi';
 import { fileURLToPath } from 'url';
@@ -3036,12 +3042,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // rotates it on every download, so it must stay behind an admin session.
   // Requiring that for every endpoint is the problem fleet enrollment exists to
   // remove; this route is the other half of the answer.
-  app.get('/install-agent.sh', apiLimiter, (req, res) => {
+  app.get('/install-agent.sh', apiLimiter, async (req, res) => {
     try {
-      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-      const baseUrl = (process.env.PUBLIC_BASE_URL
-        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      // The baked URL is only the DEFAULT here — this script takes --url — but
+      // it is the value every copy-pasted one-liner actually uses, so it gets
+      // the same guarantee as the rest: never an address that resolves to the
+      // endpoint running the script. See server/lib/installerBaseUrl.ts.
+      // NO query override on this route, deliberately. It is unauthenticated and
+      // its output is piped straight into `sudo bash`, so an address carried in
+      // the URL would make
+      //   https://siem.example.com/install-agent.sh?baseUrl=http://evil.example
+      // a link that looks like this server and installs an agent that fetches
+      // its runtime, as root, from somewhere else. The script takes --url at run
+      // time instead, where the operator types it on their own command line.
+      let resolved: ResolvedInstallerBaseUrl;
+      try {
+        resolved = await resolveInstallerBaseUrl(req);
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        res.status(409).type("text/plain").setHeader("Cache-Control", "no-store");
+        return res.send(
+          `# ExSIEM could not determine an address for endpoints to dial.\n#\n` +
+          `# ${e.message}\n#\n` +
+          e.guidance.map((g) => `#   - ${g}\n`).join("") +
+          `#\n# This script also takes the address at run time:\n` +
+          `#   curl -fsSL <this-url> | sudo bash -s -- --token exse_... --url https://siem.example.com\n`,
+        );
+      }
+      const baseUrl = resolved.url;
+      if (resolved.source !== "PUBLIC_BASE_URL" && resolved.source !== "override") {
+        routeLog.warn(
+          `GET /install-agent.sh: PUBLIC_BASE_URL is unset, so the one-liner defaults to ${baseUrl} (${resolved.source}). ` +
+          `Set PUBLIC_BASE_URL to pin the address endpoints dial.`,
+        );
+      }
       const installer = generateInstaller("linux", {
         agentName: "fleet",
         bootstrap: true,
@@ -4633,6 +4667,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
  * forwarder, which a credential-format change would.
  */
 /**
+ * Where artefacts collected from endpoints are stored.
+ *
+ * On DISK, not in the database: a collected binary or a diagnostics tarball is
+ * the wrong shape for a column, and a database that fills because someone
+ * collected a 200 MB core dump takes the whole SIEM down with it.
+ */
+function artifactDir(): string {
+  return process.env.EXSIEM_ARTIFACT_DIR || pathResolve(process.cwd(), "agent-artifacts");
+}
+
+/** Hard ceiling on one upload. Beyond this, an operator needs a plan, not a button. */
+function artifactMaxBytes(): number {
+  const v = Number(process.env.EXSIEM_ARTIFACT_MAX_BYTES);
+  return Number.isFinite(v) && v > 0 ? v : 64 * 1024 * 1024;
+}
+
+/**
+ * Delete one agent record. Shared by the operator route and by the confirmation
+ * an endpoint sends after removing itself, so both take the same path — a second
+ * implementation is how one of them ends up forgetting the activity rows.
+ */
+async function deleteAgentRecord(agentId: string): Promise<void> {
+  await storage.deleteAgent(agentId);
+}
+
+/**
  * Kick off the credential-free .exe build without making anyone wait for it.
  *
  * Called from the agent version poll, which is on a timer across the whole
@@ -4985,6 +5045,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         rotated: (tenant as any).forwarderSecretHash ? true : false,
       }, req);
 
+      // The address a collector on another machine will POST to. Resolved, not
+      // read straight from PUBLIC_BASE_URL, so the usage lines below are usable
+      // on a default install where that variable is unset.
+      let forwarderBase = "";
+      try {
+        forwarderBase = (await resolveInstallerBaseUrl(req)).url;
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        // A host with no routable address of its own: say so in the string
+        // rather than emitting a path that silently is not a URL.
+        forwarderBase = "https://<this-exsiem-host>";
+      }
+
       res.json({
         // Shown ONCE. There is no route that can return it again.
         secret: rawSecret,
@@ -4993,8 +5066,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         usage: {
           header: "X-API-Key",
           alternative: "Authorization: Bearer <secret>",
-          fluentbit: `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/fluentbit/logs/${(tenant as any).fluentbitAgentId ?? "<agent-id>"}`,
-          bindplane: `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/bindplane/logs/${(tenant as any).bindplaneAgentId ?? "<agent-id>"}`,
+          // These two lines are pasted into a Fluent Bit / BindPlane config on
+          // ANOTHER machine. With PUBLIC_BASE_URL unset — the default — the
+          // interpolation collapsed to `POST /api/fluentbit/logs/<id>`, a
+          // root-relative path, which is not something a collector can send to.
+          // Resolve it the same way the installers do.
+          fluentbit: `POST ${forwarderBase}/api/fluentbit/logs/${(tenant as any).fluentbitAgentId ?? "<agent-id>"}`,
+          bindplane: `POST ${forwarderBase}/api/bindplane/logs/${(tenant as any).bindplaneAgentId ?? "<agent-id>"}`,
         },
         warning: "Store this now — it is not recoverable. Ingest for this tenant requires it from the next request.",
       });
@@ -5631,10 +5709,181 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const result = (req.body?.result && typeof req.body.result === "object") ? req.body.result : {};
       const updated = await storage.updateAgentActionStatus(actionId, status, result);
       await storage.updateAgentLastSeen(agent.id, req.ip);
+
+      // The endpoint says it removed itself. Finish the job here rather than
+      // leaving a row an operator has to notice and clean up: "Uninstall &
+      // remove" is one instruction, and a half-done one is how a fleet view
+      // fills with entries nobody can explain. The agent's SECURITY LOGS are
+      // untouched — they hold agentId as a plain column with no foreign key, so
+      // deleting the agent never erases what it reported.
+      if (action.actionType === "uninstall_agent" && status === "completed") {
+        try {
+          await deleteAgentRecord(agent.id);
+          auditLog(SecurityEvents.AGENT_REVOKED, {
+            action: "agent_uninstalled_and_deleted",
+            agentId: agent.id,
+            tenantId: (agent as any).tenantId,
+            resourceType: "agent",
+            resourceId: agent.id,
+            description: `Agent ${(agent as any).name ?? agent.id} confirmed removal from its endpoint; record deleted`,
+          }, req as any);
+          routeLog.info(`Agent ${agent.id} uninstalled itself and its record was deleted`);
+        } catch (e: any) {
+          // The endpoint IS clean; only the bookkeeping failed. Say so rather
+          // than reporting the uninstall as failed and having someone re-run it.
+          routeLog.error(`Agent ${agent.id} uninstalled but its record could not be deleted: ${e?.message ?? String(e)}`);
+        }
+      }
+
       res.json({ message: "recorded", status: updated.status });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/actions/:actionId/result failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to record action result" });
+    }
+  });
+
+  /**
+   * Machine endpoint: an agent uploads what an action asked it to collect.
+   *
+   * Raw body, not multipart: there is exactly one file, its metadata rides in
+   * headers, and a parser is a dependency and an attack surface this does not
+   * need. Streamed straight to disk under a cap, then hashed — a body that
+   * exceeds the cap is cut off mid-flight rather than buffered and rejected
+   * afterwards, because buffering it IS the attack.
+   */
+  app.post("/api/agents/artifacts", agentLimiter, async (req: any, res) => {
+    let tmpPath: string | null = null;
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const actionId = String(req.query?.actionId ?? "");
+      const action = actionId ? await storage.getAgentActionById(actionId) : null;
+      if (!action || action.agentId !== agent.id) {
+        return res.status(403).json({ message: "Unknown action, or it does not belong to this agent" });
+      }
+      // An agent may only upload for an action that ASKED for an upload. Without
+      // this, any agent could push arbitrary files at the server by naming any
+      // action it happened to receive.
+      if (!["collect_file", "collect_diagnostics"].includes(String(action.actionType))) {
+        return res.status(400).json({ message: `Action ${action.actionType} does not collect an artifact` });
+      }
+
+      const declared = String(req.headers["x-artifact-sha256"] ?? "").toLowerCase();
+      const filename = String(req.headers["x-artifact-filename"] ?? "artifact.bin")
+        .replace(/[\r\n]/g, "").slice(0, 255);
+      const sourcePath = String(req.headers["x-artifact-source-path"] ?? "").replace(/[\r\n]/g, "").slice(0, 4096);
+
+      const dir = pathResolve(artifactDir(), String((agent as any).tenantId));
+      mkdirSync(dir, { recursive: true });
+      // A server-chosen name. The endpoint does not get to pick where its bytes
+      // land, whatever it puts in the filename header.
+      const id = randomUUID();
+      tmpPath = pathResolve(dir, `${id}.part`);
+      const finalPath = pathResolve(dir, `${id}.bin`);
+
+      const cap = artifactMaxBytes();
+      const hash = createHash("sha256");
+      let total = 0;
+      let overflowed = false;
+      const out = createWriteStream(tmpPath, { mode: 0o600 });
+      await new Promise<void>((resolve, reject) => {
+        req.on("data", (c: Buffer) => {
+          total += c.length;
+          if (total > cap) { overflowed = true; req.destroy(); return; }
+          hash.update(c);
+          out.write(c);
+        });
+        req.on("end", () => out.end(() => resolve()));
+        req.on("error", (e: any) => { try { out.destroy(); } catch {} reject(e); });
+      });
+      if (overflowed) {
+        try { rmSync(tmpPath, { force: true }); } catch {}
+        return res.status(413).json({ message: `Artifact exceeds the ${cap} byte limit` });
+      }
+
+      const sha256 = hash.digest("hex");
+      if (declared && declared !== sha256) {
+        // The endpoint said one thing and sent another. Keep nothing.
+        try { rmSync(tmpPath, { force: true }); } catch {}
+        routeLog.warn(`Artifact from agent ${agent.id} failed its own checksum (declared ${declared}, got ${sha256})`);
+        return res.status(409).json({ message: "Artifact checksum does not match the one the agent declared" });
+      }
+      renameSync(tmpPath, finalPath);
+      tmpPath = null;
+
+      const row = await storage.createAgentArtifact({
+        tenantId: (agent as any).tenantId,
+        agentId: agent.id,
+        actionId: action.id,
+        kind: action.actionType === "collect_diagnostics" ? "diagnostics" : "file",
+        sourcePath: sourcePath || null,
+        filename,
+        sizeBytes: total,
+        sha256,
+        storagePath: finalPath,
+        status: "stored",
+        reason: action.reason ?? null,
+        requestedBy: (action as any).requestedBy ?? null,
+      } as any);
+      res.status(201).json({ id: row.id, sha256, size: total });
+    } catch (error: any) {
+      if (tmpPath) { try { rmSync(tmpPath, { force: true }); } catch {} }
+      routeLog.error(`POST /api/agents/artifacts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to store artifact" });
+    }
+  });
+
+  /** What has been collected from this agent. */
+  app.get("/api/agents/:id/artifacts", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const agent = await storage.getAgentById(req.params.id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+      const rows = await storage.getAgentArtifacts((agent as any).tenantId, { agentId: agent.id, limit: 200 });
+      // storagePath is a server filesystem path — never useful to a browser and
+      // exactly the kind of internal detail that ends up in a screenshot.
+      res.json(rows.map(({ storagePath, ...rest }: any) => rest));
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/:id/artifacts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list artifacts" });
+    }
+  });
+
+  /**
+   * Download a collected artefact.
+   *
+   * Served as an OPAQUE BLOB named by its hash, never under the name it had on
+   * the endpoint. A collected artefact is frequently the malware itself, and
+   * handing an analyst "invoice.pdf.exe" with its original name and extension is
+   * how a sample gets double-clicked on the machine of the person investigating
+   * it. The real name and path are in the listing, where they are information
+   * rather than an invitation.
+   */
+  app.get("/api/agents/artifacts/:artifactId/download", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const row = await storage.getAgentArtifactById(req.params.artifactId);
+      if (!row) return res.status(404).json({ message: "Artifact not found" });
+      if (!assertTenantAccess(req, res, (row as any).tenantId, "Artifact")) return;
+      const p = (row as any).storagePath;
+      if (!p || !existsSync(p)) return res.status(410).json({ message: "The stored bytes are no longer on this server" });
+
+      auditLog(SecurityEvents.DATA_EXPORT, {
+        action: "agent_artifact_downloaded",
+        agentId: (row as any).agentId, artifactId: (row as any).id,
+        sha256: (row as any).sha256, sourcePath: (row as any).sourcePath,
+        resourceType: "agent_artifact", resourceId: (row as any).id,
+        description: `Collected artifact downloaded: ${(row as any).filename}`,
+      }, req);
+
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `attachment; filename="${(row as any).sha256 || "artifact"}.bin"`);
+      res.setHeader("Cache-Control", "no-store");
+      res.sendFile(p);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/artifacts/:artifactId/download failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to download artifact" });
     }
   });
 
@@ -6242,7 +6491,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // destructive actions a tenant may enqueue per window; the reversal actions
       // (unblock/unisolate) are never capped so recovery is always possible.
       const arMax = Number(process.env.EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW) || 0;
-      const DESTRUCTIVE_ACTIONS = ["isolate_host", "kill_process", "disable_user", "block_ip"];
+      // uninstall_agent is here and upgrade_agent is not: an update leaves the
+      // endpoint monitored, a removal does not. A compromised console mass-
+      // uninstalling a tenant's fleet is the blind-the-SIEM move, and it is
+      // exactly what this cap exists to slow down.
+      const DESTRUCTIVE_ACTIONS = ["isolate_host", "kill_process", "disable_user", "block_ip", "uninstall_agent"];
       if (arMax > 0 && DESTRUCTIVE_ACTIONS.includes(validated.actionType!)) {
         const arWindowMin = Math.max(1, Number(process.env.EXSIEM_ACTIVE_RESPONSE_WINDOW_MIN) || 10);
         const recent = await storage.countRecentAgentActions((agent as any).tenantId, DESTRUCTIVE_ACTIONS, arWindowMin);
@@ -6280,7 +6533,23 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       } as any);
 
       // Bump configUpdatedAt so the agent polls promptly on its next heartbeat.
-      try { await storage.updateAgent(agent.id, { configUpdatedAt: new Date() } as any); } catch {}
+      // An uninstall ALSO moves the agent to "decommissioning" in the same
+      // breath: from here it may reach the action queue and nothing else, so it
+      // stops shipping logs immediately but can still receive — and confirm —
+      // its own removal. Doing this at enqueue time rather than leaving it to
+      // the operator is what makes "Remove" mean one thing.
+      const decommission = validated.actionType === "uninstall_agent";
+      try {
+        await storage.updateAgent(agent.id, {
+          configUpdatedAt: new Date(),
+          ...(decommission ? { status: "decommissioning" } : {}),
+        } as any);
+      } catch (e: any) {
+        if (decommission) {
+          routeLog.error(`Could not mark agent ${agent.id} decommissioning: ${e?.message ?? String(e)}`);
+          return res.status(500).json({ message: "Could not start the removal — the agent was not changed." });
+        }
+      }
 
       await storage.recordAgentActivity({
         agentId: agent.id,
@@ -6438,8 +6707,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // it can say "you will get the PowerShell script, here is why" up front,
   // instead of the operator discovering it from the downloaded filename.
   // Literal path, registered before /api/agents/:id like /config and /enroll.
-  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, async (_req, res) => {
+  app.get("/api/agents/installer-capabilities", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    // The address that will be baked in, resolved exactly as the download
+    // routes resolve it, so the dialog can SHOW it before anyone runs the file
+    // on an endpoint. Silence here is what let http://127.0.0.1:5000 reach a
+    // fleet: the operator had no way to see the value until an agent failed.
+    let serverAddress: (Omit<ResolvedInstallerBaseUrl, "candidates"> & { candidates: ResolvedInstallerBaseUrl["candidates"] }) | { error: string; guidance: string[]; candidates: ResolvedInstallerBaseUrl["candidates"] };
+    try {
+      serverAddress = await resolveInstallerBaseUrl(req);
+    } catch (e: any) {
+      if (!(e instanceof InstallerBaseUrlError)) throw e;
+      serverAddress = { error: e.message, guidance: e.guidance, candidates: e.candidates };
+    }
     // windowsExe is the one the page leads with, so report it first. It needs
     // only what ships with ExSIEM plus the official node.exe (public,
     // checksum-verified, cached after the first build) — no release asset, no
@@ -6449,6 +6729,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     res.json({
       windowsExe: { available: exe.ok, ...(exe.reason ? { reason: exe.reason } : {}) },
       windowsMsi: windowsMsiCapability(),
+      serverAddress,
     });
   });
 
@@ -6497,6 +6778,59 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     } catch (error: any) {
       routeLog.error(`POST /api/agents/:id/revoke failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to revoke agent" });
+    }
+  });
+
+  /**
+   * Delete an agent's RECORD. This does not touch the endpoint.
+   *
+   * Two different jobs, and conflating them is what leaves fleets full of rows
+   * nobody can explain:
+   *   • "Uninstall & remove" (POST /actions with uninstall_agent) removes the
+   *     agent FROM the machine and deletes this record when it confirms.
+   *   • This route is for a machine that is already gone — reimaged, scrapped,
+   *     a duplicate from a re-enrolment — where there is nothing left to
+   *     uninstall and the row is the only thing remaining.
+   *
+   * Refuses while the agent is still reachable UNLESS ?force=true, because
+   * deleting the record of a live agent leaves it installed, running, and
+   * invisible: it keeps its key, keeps reporting, and its logs arrive attached
+   * to an agentId the console can no longer resolve.
+   */
+  app.delete("/api/agents/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const force = String((req.query as any)?.force ?? "") === "true";
+      const lastSeen = (agent as any).lastSeen ? new Date((agent as any).lastSeen).getTime() : 0;
+      const quietMs = Date.now() - lastSeen;
+      const stillTalking = (agent as any).status === "active" && lastSeen > 0 && quietMs < 15 * 60_000;
+      if (stillTalking && !force) {
+        return res.status(409).json({
+          message: `${(agent as any).name ?? id} checked in ${Math.round(quietMs / 60_000)} minute(s) ago. ` +
+            "Deleting the record would leave it installed and reporting under an id this console can no longer resolve. " +
+            "Use Uninstall & remove to take it off the endpoint, or repeat with ?force=true to delete the record anyway.",
+        });
+      }
+
+      await deleteAgentRecord(id);
+      auditLog(SecurityEvents.AGENT_REVOKED, {
+        action: "agent_record_deleted",
+        agentId: id,
+        tenantId: (agent as any).tenantId,
+        userId: (req as any).user?.id,
+        resourceType: "agent",
+        resourceId: id,
+        forced: force,
+        description: `Agent record deleted: ${(agent as any).name ?? id}${force ? " (forced while still reachable)" : ""}`,
+      }, req);
+      res.json({ message: "deleted", id });
+    } catch (error: any) {
+      routeLog.error(`DELETE /api/agents/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete agent" });
     }
   });
 
@@ -6598,6 +6932,29 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     return Object.keys(out).length > 0 ? out : undefined;
   }
 
+  /**
+   * The only endpoints a DECOMMISSIONING agent may still reach.
+   *
+   * An agent on its way out must be able to receive its own removal and report
+   * that it happened — and nothing else. Not ingest, not config, not the upgrade
+   * manifest: it is being deleted, and a machine that keeps shipping logs after
+   * an operator pressed Remove has not been removed.
+   *
+   * Matched on the ROUTE PATH, not on a prefix of the URL, so
+   * "/api/agents/actions/pending/../../logs" cannot talk its way in.
+   */
+  const DECOMMISSIONING_ALLOWED_PATHS = new Set([
+    "/api/agents/actions/pending",
+    "/api/agents/actions/:actionId/result",
+  ]);
+
+  function decommissioningMayProceed(req: any): boolean {
+    // req.route is set by Express to the matched route; fall back to the
+    // registered path when a caller reaches this outside a route handler.
+    const routePath = req?.route?.path ?? req?.baseUrl ?? "";
+    return DECOMMISSIONING_ALLOWED_PATHS.has(String(routePath));
+  }
+
   async function authenticateAgent(req: any, res: any) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -6614,7 +6971,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
 
     if (agent.status !== 'active') {
-      res.status(401).json({ message: "Agent access revoked or suspended" });
+      // A decommissioning agent keeps exactly enough access to be removed. This
+      // is the whole reason that state exists: revoking first would 401 the
+      // agent on the action queue too, so the uninstall command could never be
+      // delivered and the endpoint would stay installed and running forever,
+      // retrying against a server that rejects it.
+      if (agent.status === 'decommissioning' && decommissioningMayProceed(req)) {
+        return agent;
+      }
+      res.status(401).json({
+        message: agent.status === 'decommissioning'
+          ? "Agent is being removed — only its removal command is served"
+          : "Agent access revoked or suspended",
+      });
       return null;
     }
 
@@ -7044,15 +7413,46 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // persist only its hash, and embed the plaintext in this installer — the
       // key exists only inside the downloaded file. Downloading a new installer
       // rotates the credential ("latest installer wins").
+      // The address endpoints will dial, resolved BEFORE the key is rotated.
+      // Order matters: rotating first and failing here would leave the deployed
+      // agent locked out ("latest installer wins") in exchange for a download
+      // that never happened. See server/lib/installerBaseUrl.ts for why this is
+      // no longer just the Host header.
+      // ?baseUrl= is honoured ONLY for a request the Agents page itself made.
+      //
+      // The value ends up inside a root/SYSTEM installer that downloads its
+      // runtime from that address, so a URL carrying one is a link which looks
+      // like this server and produces an agent pointed somewhere else — sent to
+      // an operator who is already logged in, the Sec-Fetch-Site guard above
+      // does not stop a top-level navigation they click themselves. The client
+      // sets X-Requested-With on every call (client/src/lib/queryClient.ts) for
+      // exactly this class of problem: a navigation, an <img>, and a
+      // cross-origin form post cannot set a custom header. Without it the
+      // override is dropped and the resolved address is used instead — a
+      // non-browser caller that needs a specific address sets PUBLIC_BASE_URL,
+      // which is not a per-request decision.
+      const fromOwnPage = String(req.get("x-requested-with") || "").toLowerCase() === "xmlhttprequest";
+      const requestedBase = typeof req.query.baseUrl === "string" ? req.query.baseUrl : undefined;
+      if (requestedBase && !fromOwnPage) {
+        res.setHeader("X-ExSIEM-Installer-Base-Url-Override", "ignored; not a request from the ExSIEM UI");
+        routeLog.warn(`GET /api/agents/:id/installer: ignored a baseUrl override on a request that did not come from the ExSIEM UI (no X-Requested-With)`);
+      }
+      let resolved: ResolvedInstallerBaseUrl;
+      try {
+        resolved = await resolveInstallerBaseUrl(req, { override: fromOwnPage ? requestedBase : undefined });
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        return res.status(409).json({ message: e.message, guidance: e.guidance, candidates: e.candidates });
+      }
+      const baseUrl = resolved.url;
+
       const apiKey = await storage.rotateAgentApiKey(id);
       if (!apiKey) return res.status(409).json({ message: "Could not issue an API key for this agent" });
 
-      // Server base URL: explicit override, else derive from the request
-      // (honoring the reverse-proxy forwarded proto/host).
-      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-      const baseUrl = (process.env.PUBLIC_BASE_URL
-        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      // The page shows this so the operator can see the address BEFORE running
+      // the file on an endpoint, and change it if their network disagrees.
+      res.setHeader("X-ExSIEM-Installer-Base-Url", baseUrl);
+      res.setHeader("X-ExSIEM-Installer-Base-Url-Source", resolved.source);
 
       // The .deb embeds the runtime files; read them from disk for that OS.
       let runtimeFiles: RuntimeFile[] = [];
@@ -7127,7 +7527,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // The client reads the two headers above to name the file and explain a
       // fallback; without this they are invisible to fetch() on a same-origin
       // request behind some proxies that strip non-listed headers.
-      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {
@@ -15460,10 +15860,22 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(409).json({ message: "That enrollment token has expired" });
       }
 
-      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
-      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-      const baseUrl = (process.env.PUBLIC_BASE_URL
-        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+      // One artifact, many machines — so an address only THIS machine can
+      // resolve is a whole fleet that never reports. See
+      // server/lib/installerBaseUrl.ts.
+      // Safe to take from the body: a crafted link cannot POST a JSON body
+      // cross-site, and this route is already authenticated and content-dev
+      // gated. The GET route above has to be stricter for exactly that reason.
+      let resolved: ResolvedInstallerBaseUrl;
+      try {
+        resolved = await resolveInstallerBaseUrl(req, { override: req.body?.baseUrl });
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        return res.status(409).json({ message: e.message, guidance: e.guidance, candidates: e.candidates });
+      }
+      const baseUrl = resolved.url;
+      res.setHeader("X-ExSIEM-Installer-Base-Url", baseUrl);
+      res.setHeader("X-ExSIEM-Installer-Base-Url-Source", resolved.source);
 
       let runtimeFiles: RuntimeFile[] = [];
       if (os === "debian") {
@@ -15499,7 +15911,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         installer = { filename: EXE_DOWNLOAD_FILENAME, contentType: EXE_CONTENT_TYPE, body };
         res.setHeader("Content-Type", installer.contentType);
         res.setHeader("Content-Disposition", `attachment; filename="${installer.filename}"`);
-        res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+        res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
         res.setHeader("Cache-Control", "no-store");
         return res.send(installer.body);
       }
@@ -15531,7 +15943,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
-      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback");
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-ExSIEM-Installer-Fallback, X-ExSIEM-Installer-Base-Url, X-ExSIEM-Installer-Base-Url-Source");
       res.setHeader("Cache-Control", "no-store");
       res.send(installer.body);
     } catch (error: any) {
@@ -23054,6 +23466,68 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ── Hardware Info ──────────────────────────────────────────────────────────
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
   // Result is cached after first call (hardware doesn't change at runtime).
+  /**
+   * The address to hand to a machine that is not this browser.
+   *
+   * Every page that shows a URL for something ELSE to call — a syslog forwarder,
+   * a Fluent Bit config, a webhook sender, a curl line on another host — built it
+   * from `window.location.origin`. That is the administrator's own browser
+   * address, which on the ordinary first-run setup is `http://127.0.0.1:5000`:
+   * copied into a firewall's log-forwarding config, it points that firewall at
+   * itself. Same defect as the agent installer, same fix, one resolver.
+   *
+   * Authenticated but not role-gated: it reveals only how this host describes
+   * itself, which every page below already displays, and log-source and API-key
+   * pages are reachable by analysts.
+   */
+  app.get("/api/system/public-address", isAuthenticated, apiLimiter, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      res.json(await resolveInstallerBaseUrl(req));
+    } catch (e: any) {
+      if (!(e instanceof InstallerBaseUrlError)) throw e;
+      res.status(200).json({ error: e.message, guidance: e.guidance, candidates: e.candidates });
+    }
+  });
+
+  /**
+   * Can anything actually get here?
+   *
+   * Everything else in this area decides what address to HAND OUT. This one
+   * asks whether it works, and is careful about the difference between the two
+   * things it can say: that the socket is open on the address endpoints are
+   * given (provable from here, by dialling it), and that something on another
+   * machine has actually arrived (provable only by a request that already did —
+   * so agent check-ins are the evidence, not a probe).
+   *
+   * Admin-only: it names this host's addresses and reports fleet-wide contact,
+   * which is operator information rather than analyst information.
+   */
+  app.get("/api/system/reachability", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const { checkReachability } = await import("./lib/reachabilityCheck");
+      // Fleet-wide, deliberately: reachability is a property of the HOST, not
+      // of a tenant, and a superadmin looking at a silent instance needs to
+      // know whether ANY endpoint has ever arrived.
+      const rows = await db.execute(sql`
+        SELECT COUNT(*)::int AS total,
+               MAX(GREATEST(COALESCE(last_heartbeat_at, 'epoch'::timestamp),
+                            COALESCE(last_seen, 'epoch'::timestamp))) AS last_contact
+        FROM agents
+      `);
+      const row: any = (rows as any).rows?.[0] ?? {};
+      const rawLast = row.last_contact ? new Date(row.last_contact) : null;
+      // 'epoch' is the COALESCE filler for "never", not a real contact.
+      const lastSeen = rawLast && rawLast.getTime() > 0 ? rawLast : null;
+
+      res.json(await checkReachability(req, { total: Number(row.total ?? 0), lastSeen }));
+    } catch (error: any) {
+      routeLog.error(`GET /api/system/reachability failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Could not check reachability" });
+    }
+  });
+
   app.get("/api/system/hardware", isAuthenticated, apiLimiter, async (req: any, res) => {
     // Authorization role comes ONLY from the DB-backed session field, never the
     // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could

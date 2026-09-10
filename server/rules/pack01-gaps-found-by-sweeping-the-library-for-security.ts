@@ -1549,7 +1549,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // preventions is worth more than one that fires on nothing at all — and
       // it is the reason the categories are listed explicitly here instead of
       // being widened to every value a parser might emit.
-      { field: "category", operator: "regex", value: "(?i)^(\\bmalware|\\bransomware|\\bedr|\\bendpoint|endpoint-security|endpoint_protection|\\bantivirus)$" },
+      // `endpoint-security` was listed beside `endpoint_protection` because the
+      // category column carried both spellings of the same bucket. parseLogLine
+      // now folds separators and case the way _houseCategory always has, so the
+      // hyphenated form no longer exists and matching it literally lost four of
+      // this rule's sixty firings. Written against the folded vocabulary — and
+      // tolerant of either separator, so a rule is never again the place where
+      // a spelling inconsistency has to be remembered.
+      { field: "category", operator: "regex", value: "(?i)^(\\bmalware|\\bransomware|\\bedr|\\bendpoint|endpoint[_-]security|endpoint[_-]protection|\\bantivirus)$" },
       { field: "action", operator: "regex", value: "(?i)^(\\bblock|\\bquarantine)" },
     ],
     ruleLogic: { threshold: 1 },

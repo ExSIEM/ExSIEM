@@ -628,12 +628,22 @@ jobs:
         run: npx tsx tests/agent-runtime-closure.test.ts
       - name: Installer apt refresh (a failed package-index refresh never reads as "System up to date")
         run: npx tsx tests/installer-apt-refresh.test.ts
+      - name: exsiem-update carries THIS version's update steps (it never replaced itself, so every improvement to the update path was dead code on existing installs)
+        run: npx tsx tests/installer-update-helpers-refresh.test.ts
       - name: Agent installer artifacts (all five formats generate; the .deb payload is unpacked and inspected for every manifest file)
         run: npx tsx tests/agent-installer-artifacts.test.ts
       - name: Windows agent executable (the SEA pipeline is built with this runner's own node AND RUN — installs itself, writes a 0600 config; a bytes-only check cannot see the version mismatch that segfaults on launch)
         run: npx tsx tests/agent-exe-build.test.ts
       - name: Remote agent upgrade (a real agent process is commanded to update with active response OFF and must actually do it — the failure mode is an upgrade that reports success and changes nothing)
         run: npx tsx tests/agent-remote-upgrade.test.ts
+      - name: Agent removal (revoking locks an agent out of the channel that would remove it, and deleting its row would 500 on the non-cascading activity FK — both are pinned here)
+        run: npx tsx tests/agent-removal.test.ts
+      - name: Agent proxy egress (a real agent reaches a real manager through a real proxy — "a proxy setting exists" would pass on code that reads it and ignores it)
+        run: npx tsx tests/agent-proxy.test.ts
+      - name: Agent file actions (collect, quarantine, restore — a quarantine that cannot be undone is one typo away from an unbootable fleet, and a collected artifact is frequently the malware)
+        run: npx tsx tests/agent-file-actions.test.ts
+      - name: Agent tamper resistance (deleting the scheduled task or disabling the unit was a one-liner that left the agent running until the next reboot — the watchdog restores it, and an unknown probe result never triggers a "repair")
+        run: npx tsx tests/agent-tamper-resistance.test.ts
       - name: Installed agent starts (agent built from the shipping manifest registers with a mock manager — the gate that proves a customer's agent runs)
         run: npx tsx tests/agent-installed-startup.test.ts
       - name: Agent never reported (an agent enrolled and never started is as visible as one that stopped)
@@ -1207,6 +1217,10 @@ jobs:
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
       - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)
         run: npx tsx tests/installer-csrf-guard.test.ts
+      - name: Reachability self-check does not overstate what it proved (a green own-address probe with nothing having arrived is UNKNOWN, not ok; the limit is stated in the evidence)
+        run: npx tsx tests/reachability-check.test.ts
+      - name: Installers never bake an address that resolves to the endpoint (the Host header of an admin browsing on the box shipped 127.0.0.1 to the fleet; the resolver prefers a forward-confirmed DNS name, then a routable LAN address, and refuses rather than guess loopback)
+        run: npx tsx tests/installer-base-url-guard.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)
         run: npx tsx tests/installer-build-stamp.test.ts
       - name: Installer names the version it installs and refuses a silent downgrade (a local source tree always wins, so re-running from an old download reinstalled old code with nothing on screen saying so)

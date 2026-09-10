@@ -29,7 +29,7 @@
  *   npx tsx tests/agent-exe-build.test.ts
  */
 import { createServer } from "http";
-import { execFileSync } from "child_process";
+import { execFileSync, spawn } from "child_process";
 import { createHash } from "crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -37,8 +37,9 @@ import { dirname, join } from "path";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import {
-  EXE_CONTENT_TYPE, EXE_DOWNLOAD_FILENAME, agentSourceDir, bakedConfigFor, buildSeaExecutable,
-  ensureWindowsNodeBase, exeCacheDir, exeToolingAvailable, stripAuthenticode,
+  EXE_CONTENT_TYPE, EXE_DOWNLOAD_FILENAME, agentSourceDir, agentSourceFingerprint, bakedConfigFor,
+  buildSeaExecutable, ensureWindowsNodeBase, exeCacheDir, exeToolingAvailable, genericExeFilename,
+  stripAuthenticode,
 } from "../server/agentExe";
 import { AGENT_VERSION, NODE_DIST_VERSION, installerFilename } from "../server/agentInstaller";
 import { AGENT_INSTALLER_OPTIONS, WINDOWS_INSTALLER_VARIANTS, capabilityOsFor } from "../shared/agentInstallers";
@@ -53,6 +54,7 @@ function throws(fn: () => any, re: RegExp, msg: string) {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(here, "..");
 const req = createRequire(import.meta.url);
 
 // ───────────────────────── 1. the option is offered and agrees with the server
@@ -81,6 +83,90 @@ console.log("\n1. the Agents page offers it, and the server produces what it pro
   const n = capabilitiesForOs("windows-exe").length;
   ok(n > 0 && n === capabilitiesForOs("windows").length,
     `windows-exe reports the Windows capability set (${n} vs ${capabilitiesForOs("windows").length})`);
+}
+
+// ───────────────────────── 1b. one agent version, declared in three places
+console.log("\n1b. the agent version the server advertises is the one the agent reports");
+{
+  // Three copies of one number, and each is load-bearing in a different
+  // direction. The SERVER advertises server/agentInstaller.ts's AGENT_VERSION in
+  // the upgrade manifest; the AGENT reports agent/exsiem-agent.js's on every
+  // heartbeat; agent/package.json's is what agent/README.md is checked against.
+  // Let them drift and the fleet view is wrong in one of two ways with nothing
+  // on screen to say so: every agent permanently "outdated" and re-upgrading
+  // forever, or an upgrade that lands and is never recognised as newer.
+  const agentJs = readFileSync(join(ROOT, "agent", "exsiem-agent.js"), "utf8");
+  const inAgent = /^const AGENT_VERSION = "([^"]+)";/m.exec(agentJs)?.[1];
+  const inPkg = JSON.parse(readFileSync(join(ROOT, "agent", "package.json"), "utf8")).version;
+  ok(inAgent === AGENT_VERSION,
+    `agent/exsiem-agent.js reports the version the server advertises (${inAgent} vs ${AGENT_VERSION})`);
+  ok(inPkg === AGENT_VERSION,
+    `agent/package.json declares it too (${inPkg} vs ${AGENT_VERSION})`);
+}
+
+// ───────────────────────── 1c. a rebuilt agent can never be served from cache
+console.log("\n1c. the cached executable is named after its CONTENT, not a promise");
+{
+  const first = agentSourceFingerprint();
+  ok(/^[0-9a-f]{12}$/.test(first), `the agent source has a fingerprint (${first})`);
+  ok(first === agentSourceFingerprint(), "…which is stable for unchanged source");
+  ok(genericExeFilename().includes(first),
+    `…and the cached executable is named by it (${genericExeFilename()})`);
+  ok(genericExeFilename().includes(AGENT_VERSION),
+    "…alongside the agent version, so the name is legible to an admin");
+
+  // The defect this replaces: a version-only key. An update that changes the
+  // agent without moving AGENT_VERSION would keep serving the OLD executable to
+  // every download and every self-upgrade, while the page reported the new
+  // version — invisible from the outside, which is how the previous three
+  // Windows packaging attempts failed.
+  const dir = agentSourceDir()!;
+  const probe = join(dir, "exsiem-agent-sea.js");
+  const original = readFileSync(probe);
+  try {
+    writeFileSync(probe, Buffer.concat([original, Buffer.from("\n// fingerprint probe\n")]));
+    const after = agentSourceFingerprint();
+    ok(after !== first,
+      `a one-line change to the agent source changes the fingerprint (${first} -> ${after})`);
+    ok(!genericExeFilename().includes(first),
+      "…so the stale executable can no longer answer to the new name");
+  } finally { writeFileSync(probe, original); }
+  ok(agentSourceFingerprint() === first, "and restoring the source restores the fingerprint");
+}
+
+// ───────────────────────── 1d. a previous install by another route
+console.log("\n1d. a PowerShell install left where this one does not look is FOUND, not ignored");
+{
+  // All three Windows installers register the same task name, so a later
+  // install replaces the earlier one's task and only one agent ever runs. But
+  // the PowerShell installer uses C:\ExSIEM-Agent while the MSI and the .exe use
+  // %ProgramFiles%\ExSIEM Agent, so its files are orphaned — and one of them
+  // holds a live agent key that nothing rotates and nobody is told about.
+  const sea = req(join(agentSourceDir()!, "exsiem-agent-sea.js"));
+  ok(typeof sea.findLegacyInstalls === "function", "the installer can look for a previous install");
+
+  const psInstaller = readFileSync(join(ROOT, "server", "agentInstaller.ts"), "utf8");
+  const psDir = /\$InstallDir = "([^"]+)"/.exec(psInstaller)?.[1]?.replace(/\\\\/g, "\\");
+  ok(psDir === "C:\\ExSIEM-Agent",
+    `the PowerShell installer's directory is read from the generator, not guessed (${psDir})`);
+  const seaSrc = readFileSync(join(agentSourceDir()!, "exsiem-agent-sea.js"), "utf8");
+  ok(seaSrc.includes(JSON.stringify(psDir!).slice(1, -1)) || seaSrc.includes("C:\\\\ExSIEM-Agent"),
+    "…and it is the directory the executable looks in — a second guess here would drift from it");
+
+  // The three installers must keep agreeing on the task NAME, because that is
+  // what makes a later install replace the earlier one instead of running two
+  // agents against the same endpoint.
+  const psTask = /Register-ScheduledTask -TaskName "([^"]+)"/.exec(psInstaller)?.[1];
+  ok(psTask === sea.TASK_NAME,
+    `the PowerShell installer and the executable register the SAME task (${psTask} vs ${sea.TASK_NAME})`);
+  const wxs = readFileSync(join(ROOT, "packaging", "msi", "ExSIEMAgent.wxs"), "utf8");
+  ok(wxs.includes(`&quot;${sea.TASK_NAME}&quot;`) || wxs.includes(sea.TASK_NAME),
+    "and so does the MSI — otherwise two installers leave two agents running on one host");
+
+  // On a non-Windows runner the lookup must answer "nothing", not throw: this
+  // path runs inside every install.
+  ok(Array.isArray(sea.findLegacyInstalls("/tmp/whatever")),
+    "the lookup returns a list rather than throwing on a platform with no such directory");
 }
 
 // ───────────────────────── 2. what gets baked in
@@ -215,7 +301,29 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // This machine's own node as BOTH base and builder: same version by
     // construction, which is the invariant buildWindowsExe pins with
     // NODE_DIST_VERSION. No download, no network, and the result runs here.
-    const baked = bakedConfigFor({ baseUrl: "http://127.0.0.1:9/", apiKey: "exs_gate_notasecret" });
+    // A stand-in ExSIEM. The installer now REFUSES to install against a server
+    // it cannot reach, which is the whole point of this section: "files are on
+    // disk" was never the same as "this endpoint can talk to ExSIEM", and the
+    // person running the .exe had no way to tell the two apart.
+    const seen: string[] = [];
+    let authStatus = 200;
+    const srv = createServer((r, res) => {
+      seen.push(`${r.method} ${(r.url ?? "").split("?")[0]} auth=${r.headers.authorization ? "yes" : "no"}`);
+      if ((r.url ?? "").startsWith("/api/health")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ status: "healthy", version: "2.9999.0" }));
+      }
+      if ((r.url ?? "").startsWith("/api/agents/config")) {
+        res.writeHead(authStatus, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify(authStatus === 200 ? { config: {} } : { message: "Invalid API key" }));
+      }
+      res.writeHead(404); res.end("{}");
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const siemPort = (srv.address() as any).port;
+    const siem = `http://127.0.0.1:${siemPort}`;
+
+    const baked = bakedConfigFor({ baseUrl: `${siem}/`, apiKey: "exs_gate_notasecret" });
     const bin = join(work, "exsiem-agent-sea-probe");
     const t0 = Date.now();
     writeFileSync(bin, buildSeaExecutable({
@@ -228,31 +336,58 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     // A launch failure must be reported as a named assertion, not as an
     // uncaught exception: the next person to break this pipeline should read
     // WHICH step failed, not a stack trace from a temporary directory.
-    const runExe = (args: string[], env: NodeJS.ProcessEnv = {}) => {
-      try {
-        return execFileSync(bin, args, { encoding: "utf8", timeout: 120_000, env: { ...process.env, ...env } });
-      } catch (e: any) {
-        const detail = [e?.status !== undefined ? `exit ${e.status}` : "", e?.signal ? `signal ${e.signal}` : "",
-          String(e?.stderr ?? "").trim().split("\n").slice(-3).join(" | ")].filter(Boolean).join(", ");
-        ok(false, `the built executable failed to run \`${args.join(" ") || "(install)"}\` — ${detail}`);
-        return "";
+    // spawn + await, NOT execFileSync. The installer now makes a real HTTP call
+    // to the stand-in server above, and that server lives in THIS process —
+    // execFileSync blocks this event loop, so it could never answer, and every
+    // install would fail its reachability check for a reason that exists only in
+    // the harness. A test that cannot serve the request it is testing is worse
+    // than no test: it fails on correct code.
+    const runExeRaw = (args: string[], env: NodeJS.ProcessEnv = {}) =>
+      new Promise<{ out: string; code: number | null }>((resolve) => {
+        const child = spawn(bin, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+        let out = "";
+        child.stdout.on("data", (d) => { out += d.toString(); });
+        child.stderr.on("data", (d) => { out += d.toString(); });
+        const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 120_000);
+        child.on("close", (code) => { clearTimeout(t); resolve({ out, code }); });
+      });
+    const runExe = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
+      const { out, code } = await runExeRaw(args, env);
+      if (code !== 0) {
+        ok(false, `the built executable failed to run \`${args.join(" ") || "(install)"}\` — exit ${code}: ` +
+          out.trim().split("\n").filter(Boolean).slice(-2).join(" | "));
       }
+      return out;
     };
 
     // It RUNS. This is what a bytes-only gate cannot tell you.
-    const version = runExe(["--version"]).trim();
+    const version = (await runExe(["--version"])).trim();
     ok(version === AGENT_VERSION,
       `the built executable runs and reports the baked agent version (${version || "<no output>"} vs ${AGENT_VERSION})`);
 
     // And it INSTALLS itself: copies itself in, writes the config, locks it down.
     const installDir = join(work, "installed");
-    const out = runExe([], { EXSIEM_INSTALL_DIR: installDir });
+    const out = await runExe([], { EXSIEM_INSTALL_DIR: installDir });
     ok(/installed to/.test(out), `install mode reports where it landed — got: ${out.trim().split("\n")[0] || "<no output>"}`);
+
+    // ── the confirmation the person running it actually needs ──────────────
+    // "Files are on disk and a task exists" says nothing about the thing an
+    // endpoint is for. The installer makes a real authenticated round trip to
+    // the server BEFORE touching the machine, and reports it.
+    ok(/server\s+REACHED/.test(out), `the install reports it reached the server — got: ${out}`);
+    ok(/ExSIEM 2\.9999\.0/.test(out), "…naming the version that answered, so a wrong URL is obvious");
+    ok(/credential\s+ACCEPTED by the server/.test(out),
+      "…and that the server ACCEPTED this agent's key — not merely that a key was written to disk");
+    ok(/DONE — this endpoint is installed and talking to ExSIEM/.test(out),
+      "…ending in a plain verdict, not a promise about what should happen later");
+    ok(seen.some((h) => h.startsWith("GET /api/health")), `it really called /api/health (${seen.join(", ")})`);
+    ok(seen.some((h) => h.startsWith("GET /api/agents/config") && h.endsWith("auth=yes")),
+      "and made an AUTHENTICATED call — a reachability check that skipped auth would pass with a revoked key");
 
     const cfgPath = join(installDir, "agent-config.json");
     ok(existsSync(cfgPath), "the install wrote agent-config.json");
     const cfg = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-    ok(cfg.url === "http://127.0.0.1:9", "the config carries the baked server URL, trailing slash removed");
+    ok(cfg.url === siem, "the config carries the baked server URL, trailing slash removed");
     ok(cfg.apiKey === "exs_gate_notasecret", "and the baked credential — the user types nothing");
     ok(cfg.tlsVerify === false, "with tlsVerify from the URL scheme");
     ok(existsSync(cfgPath) && (statSync(cfgPath).mode & 0o777) === 0o600,
@@ -261,6 +396,69 @@ console.log("\n5. the executable this server builds actually runs, installs, and
     ok(existsSync(copied) && statSync(copied).size === statSync(bin).size,
       "the executable copies ITSELF in — one file on the endpoint, no separate Node runtime to fetch");
 
+    // ── the install must be VERIFIABLE, because nobody sees the console ──
+    // A Node SEA is a console-subsystem binary: launched from Explorer it gets
+    // a window that closes the instant it exits, so a successful install and a
+    // failed one both look like a flash of white. That is not hypothetical —
+    // it is what the first person to run this reported. Two answers: --status,
+    // and a log written every time.
+    const st = await runExe(["--status"], { EXSIEM_INSTALL_DIR: installDir });
+    ok(/install dir/.test(st) && st.includes(installDir),
+      `--status names the install directory — got: ${st.trim().split("\n")[0] || "<no output>"}`);
+    ok(/executable\s+present/.test(st), "…reports the executable is present");
+    ok(/config\s+present/.test(st) && st.includes(siem),
+      "…reports the config and which server it points at");
+    ok(/Installed\./.test(st), "…and ends with a plain verdict a non-expert can act on");
+
+    const logPath = join(installDir, "install.log");
+    ok(existsSync(logPath), "the install wrote install.log beside the agent");
+    const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+    ok(/installed to/.test(log),
+      "…carrying what the console said, so the evidence survives the window closing");
+    ok(!log.includes("exs_gate_notasecret"),
+      "…and NOT the credential: a log an admin may attach to a ticket must not carry the agent's key");
+
+    // A FAILING install must be as visible as a working one, and must never be
+    // reported as success. The realistic Windows failure is "the install
+    // directory could not be created" — no elevation, a policy-locked path — so
+    // block the directory with a FILE and let mkdir fail the way it would there.
+    const blocker = join(work, "blocked");
+    writeFileSync(blocker, "not a directory");
+    const failedRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: join(blocker, "ExSIEM Agent") });
+    const failOut = failedRun.out, failCode = failedRun.code;
+    ok(failCode === 1, `a failed install exits non-zero (got ${failCode})`);
+    ok(/install FAILED/i.test(failOut),
+      `…and says so in words, not a stack trace — got: ${failOut.trim().split("\n").filter(Boolean).slice(-2).join(" / ") || "<no output>"}`);
+    ok(/Nothing was left running/.test(failOut),
+      "…and says what state the machine is in afterwards");
+
+    // ── an unreachable server must STOP the install ────────────────────────
+    // An agent that cannot reach ExSIEM is worse than no agent: it looks
+    // installed, reports nothing, and nobody finds out until someone needs the
+    // logs. Checking before any change also means a refusal leaves the endpoint
+    // exactly as it was.
+    // Kill the stand-in: the baked URL now points at nothing, which is the same
+    // shape as a wrong URL, a firewall, or a server that is down.
+    await new Promise<void>((r) => srv.close(() => r()));
+    {
+      const dead = join(work, "dead-install");
+      const deadRun = await runExeRaw([], { EXSIEM_INSTALL_DIR: dead });
+      ok(deadRun.code === 1, `an unreachable server fails the install (exit ${deadRun.code})`);
+      ok(/install FAILED/i.test(deadRun.out), "…in words");
+      ok(/Nothing was installed/.test(deadRun.out),
+        `…and says the machine was left alone — got: ${deadRun.out.trim().split("\n").filter(Boolean).slice(-3).join(" / ")}`);
+      ok(!existsSync(join(dead, "agent-config.json")),
+        "…and really did leave it alone: no config was written");
+      ok(/--force/.test(deadRun.out), "…naming the escape hatch for a machine imaged before it can see the server");
+
+      const forced = await runExeRaw(["--force"], { EXSIEM_INSTALL_DIR: join(work, "forced") });
+      ok(forced.code === 0, `--force installs anyway (exit ${forced.code})`);
+      ok(/NOT REACHED/.test(forced.out), "…and says plainly that the server was NOT reached");
+      ok(existsSync(join(work, "forced", "agent-config.json")), "…having actually installed");
+      ok(!/DONE — this endpoint is installed and talking to ExSIEM/.test(forced.out),
+        "…and does NOT claim the endpoint is talking to ExSIEM");
+    }
+
     // The bundle must carry the agent, not a stub that downloads it: the whole
     // point is that the endpoint needs nothing else.
     const bytes = readFileSync(bin);
@@ -268,7 +466,10 @@ console.log("\n5. the executable this server builds actually runs, installs, and
       "the agent runtime itself is inside the executable");
     ok(bytes.includes(Buffer.from("exs_gate_notasecret")),
       "and so is the credential, compiled in at build time");
-  } finally { rmSync(work, { recursive: true, force: true }); }
+  } finally {
+    try { srv.close(); } catch {}
+    rmSync(work, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} agent-exe-build: ${passed} passed, ${failed} failed`);

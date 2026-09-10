@@ -234,6 +234,15 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ALL, module: "exsiem-actions.js", configKey: "enableActiveResponse", defaultOn: false,
   },
   {
+    id: "fileresponse", label: "File collection & quarantine", group: "Response",
+    what: "Collects a file for analysis, moves one out of harm's way, or puts a quarantined file back.",
+    sends: "The file itself (collection), or the hash and original path (quarantine).",
+    // Rides the active-response capability: these read or move files on the
+    // endpoint, which is exactly what that switch is for. The agent refuses
+    // anything the machine needs to boot and anything belonging to the agent.
+    os: ALL, module: "exsiem-files.js", configKey: "enableActiveResponse", defaultOn: false,
+  },
+  {
     id: "livequery", label: "Live query", group: "Response",
     what: "Answers on-demand questions about processes, files and directories during an investigation.",
     sends: "Only the answer to the specific question asked, with the reason it was asked recorded.",
@@ -264,6 +273,17 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     what: "Pulls and verifies a new agent build when one is published.",
     sends: "Its current version, so the fleet view can show what is outdated.",
     os: ALL, module: "exsiem-selfupdate.js", configKey: "enableAutoUpgrade", defaultOn: false,
+  },
+  {
+    id: "watchdog", label: "Service watchdog", group: "Operations",
+    what: "Checks that the service or scheduled task which starts the agent still exists, and puts it back if it was removed.",
+    sends: "A high-severity event when the service was removed, and whether it was restored.",
+    // Tamper RESISTANCE, next to selfprotect's tamper EVIDENCE. It does not make
+    // the agent unkillable — nothing running as an ordinary process on a box a
+    // root attacker owns can be — but a removal that leaves the agent alive is
+    // undone and reported instead of going unnoticed until the endpoint never
+    // comes back.
+    os: ALL, module: "exsiem-watchdog.js", configKey: "enableWatchdog", defaultOn: true,
   },
   {
     id: "remoteupgrade", label: "Update from the console", group: "Operations",

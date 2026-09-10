@@ -2974,6 +2974,24 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "category-carried-two-spellings-of-fifteen-concepts",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "a-rule-enumerated-both-spellings-of-one-category",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "teleport-filed-the-command-and-the-login-under-snake-case-keys",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

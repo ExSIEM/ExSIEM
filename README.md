@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1277.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,344 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1276.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -33,8 +33,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,885 log parsers · 1,344 detection rules mapped to MITRE ATT&CK
-(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,329 are enabled on a fresh
+**In the box:** 3,885 log parsers · 1,343 detection rules mapped to MITRE ATT&CK
+(1,268 out-of-box · 42 cloud · 31 AI/MCP), of which **1,328 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,065 built-in data fields aligned to
@@ -201,7 +201,16 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1277.0)** — **S3 has eleven operations whose names begin `DeleteBucket`, and exactly one of them deletes a bucket.** A plain `contains` matched all eleven, so `DeleteBucketTagging by terraform` reported data loss on every IaC run, and `DeleteBucketEncryption` — a bucket's encryption being switched OFF — was reported as the bucket being gone, sending the analyst after missing data while never mentioning that the data is now unencrypted. A trailing word boundary fixes it. That left those events firing nothing at all, so a new rule gives them a correct home. And `DeletePublicAccessBlock` was listed in the made-public rule but unreachable: that rule demands a public-principal token, and removing the guardrail HAS no principal — the removal is the exposure. Detection efficacy **1,255/1,255** at a **0.00%** false-positive rate.
+> **Latest (2.1276.0)** — **The bastion command that no threat-hunting query could see.** Teleport is the SSH bastion: every privileged shell in the estate passes through it, and its `exec` events are the record of what was typed. The parser filed the command, the binary and the login it ran as under `command_line`, `process_name` and `target_user` — snake_case, where the other 166 keys in the field map are camelCase and where sysmon and falco write `commandLine` and `processName`. A LOLBin or credential-access hunt written the ordinary way read sysmon, read falco, and skipped the bastion in silence. The corpus carries what that costs: an operator opening a root session through the bastion and running `cat /etc/shadow` — present in the record, invisible to every query that would have caught it. All three now use the canonical spelling, and a gate recomputes the fold over every key the parser library emits, so the next snake_case twin goes red before it ships.
+
+> **2.1275.0** — **One concept, one bucket.** `category` is a filter and grouping
+> dimension, and the house convention for it was already declared and already
+> implemented — most parsers just never reached the helper. Fifteen concepts were
+> split across two spellings apiece: `cloud_security` beside `cloud-security`,
+> `ot_security` beside `ot-security`, `malware` beside `Malware`. Each spelling
+> is its own bucket, and a query for one silently missed the other. A shipped
+> rule had been written around the inconsistency — it listed both spellings — and
+> that showed up as four lost firings the moment the column was folded.
 
 > **2.1274.0** — **Nobody deletes an immutability policy; they shorten it.** `Backup System Destruction` could only see immutability being `disabled`, `removed` or `turned off` — and that is not the move. An operator shortens the window: `Repository "Immutable-S3" immutability period changed from 30 days to 0` and `Snapshot retention policy for share finance set to 0` both replayed as a MISS. A retention window of zero is a deleted backup that has not been deleted yet, and it is quieter than destruction precisely because nothing is destroyed — which is why it is the step before the encryption, not after it. Also fixed: the ADCS rule carried the msPKI CONSTANT `ENROLLEE_SUPPLIES_SUBJECT` while the Certification Authority console, certutil and event 4899 all write it CamelCase, so it read the flag's name in documentation and not in the event that turns the flag on. Detection efficacy **1,250/1,250** at a **0.00%** false-positive rate.
 
@@ -6474,7 +6483,7 @@ normally handles both and a `git clone` does not:
 | Setting | Why it matters from source |
 |---|---|
 | `BACKUP_DIR` | Where the Backup & Recovery dashboard writes. Unset, it defaults to `/var/lib/exsiem/backups`, which nothing has created for the account you are running as — the dashboard blocks **Create Backup** until it is writable. |
-| `PUBLIC_BASE_URL` | The address other devices reach you at. Unset, the Mobile App page falls back to the browser's own origin, and a QR code built from `http://127.0.0.1:5000` sends a phone to itself. |
+| `PUBLIC_BASE_URL` | The address other devices reach you at — **endpoint agents and phones both**. Unset, ExSIEM works it out per request: it uses the address you are browsing at when that is one another machine can dial, and otherwise falls back to this host's own DNS name or LAN address, so an installer downloaded while you are on `http://127.0.0.1:5000` is never given an address that resolves to the endpoint itself. Set it and the guessing stops. |
 
 Both are documented with the exact commands in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
@@ -6966,12 +6975,12 @@ single worker** with `--max-rate`. Full guide:
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
-Response), not just EDR. A single zero-dependency Node.js agent (v1.29.6, 28
+Response), not just EDR. A single zero-dependency Node.js agent (v1.29.7, 28
 capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,271 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,270 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -7031,6 +7040,38 @@ seconds** while the base runtime is fetched; later ones take about 12. The file
 is ~80 MB because the Node runtime travels inside it, and it ships **unsigned** —
 Authenticode-sign it with your own certificate if your fleet requires that.
 
+**It proves it can reach ExSIEM before it changes anything.** The installer calls
+`/api/health` on your server and then makes an **authenticated** call with this
+agent's own key, from that machine, over that network. If the server is
+unreachable — wrong URL, DNS, a firewall, an untrusted certificate — or the key
+is rejected, it says which of those happened and **installs nothing**, leaving
+the endpoint exactly as it was. An agent that cannot reach ExSIEM is worse than
+no agent: it looks installed, reports nothing, and nobody finds out until someone
+needs the logs. For a machine being imaged before it can see the server, `--force`
+installs anyway and says plainly that the server was not reached.
+
+It then starts the task and waits to confirm the agent is **actually running**,
+because starting a task proves the scheduler accepted it, not that the process
+survived.
+
+**How to tell it worked.** A console-subsystem executable launched from Explorer
+gets a window that closes the instant it exits — so on the first build a
+successful install and a failed one looked identical: a flash of white. Now the
+window **stays open** until you press Enter, every run **appends to
+`install.log`** beside the agent (or in `%TEMP%` if the install directory could
+not be created), and you can ask at any time:
+
+```
+"C:\Program Files\ExSIEM Agent\ExSIEMAgent.exe" --status
+```
+
+which reports the executable, the config and the **actual state of the scheduled
+task read back from Windows** — not an assumption that registering it worked. A
+failed install says so in words, leaves nothing running, and exits non-zero.
+
+For unattended deployment add `--silent` (`/S`, `/quiet` and `/qn` also work), so
+no window is held open.
+
 Two other Windows options remain in the dropdown:
 
 - **Windows (MSI, for GPO)** — `ExSIEMAgent.msi`, for GPO/SCCM/Intune rollouts
@@ -7061,6 +7102,33 @@ from its last heartbeat — **Online / Stale / Offline / Never connected** — u
 the tenant's Fleet Health SLA as the boundary (so it never contradicts the Fleet
 Health page), plus search, Online/Offline filters, worst-first sort, per-agent
 CPU/RAM/disk usage, and bulk revoke.
+
+### Removing an agent
+
+Two different jobs, kept apart because conflating them is what leaves a fleet
+full of entries nobody can explain:
+
+- **Uninstall & remove** takes the agent off the machine. It unregisters the
+  service or scheduled task, deletes the install directory, and — crucially —
+  **reports the outcome before it removes itself**, so the console can tell
+  "uninstalled cleanly" from "went offline". The record here disappears once the
+  endpoint confirms.
+- **Delete record** removes the entry from this console only, for a machine that
+  is already gone: reimaged, scrapped, or a duplicate left by a re-enrolment.
+  The server **refuses** while the agent is still checking in unless you
+  explicitly override — deleting a live agent's record would leave it installed
+  and reporting under an id nothing can resolve.
+
+**Revoke first and you can never remove it.** An agent whose key is revoked is
+refused on every endpoint, including the command queue, so the uninstall can
+never reach it — it would sit installed and running, retrying forever against a
+server that rejects it. Uninstall & remove handles this: the agent moves to a
+*decommissioning* state where it may reach the command queue **and nothing
+else** — not ingest, not config — for exactly as long as it takes to receive and
+confirm its own removal.
+
+**Logs are kept.** Security events carry the agent's id as a plain value with no
+foreign key, so removing an endpoint never erases what it reported.
 
 ### Updating agents from the console
 
@@ -7237,7 +7305,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,271 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,270 out-of-box correlation rules, 3,885 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -7414,7 +7482,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,271 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,270 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

@@ -57,7 +57,7 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
     os: "linux",
     label: "Linux",
     filename: "exsiem-agent-install-linux.sh",
-    blurb: "Shell installer — installs a systemd service. Run as root.",
+    blurb: "Shell installer — installs a systemd service. Run as root. No prerequisites: it downloads and verifies a private Node runtime if the host does not already have Node 18+.",
     installCmd: "sudo bash exsiem-agent-install-linux.sh",
   },
   {
@@ -71,7 +71,15 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
     os: "macos",
     label: "macOS",
     filename: "exsiem-agent-install-macos.command",
-    blurb: "Double-clickable installer — installs a launchd daemon. Requires Homebrew Node.",
+    // "Requires Homebrew Node" was true once and then was not: the installer
+    // gained the same private-Node download the Linux and PowerShell ones have
+    // (it fetches the official build from nodejs.org, or from this server's
+    // cache on an air-gapped network, and verifies it against SHASUMS256.txt
+    // before use). Nothing updated this line, so the page kept telling
+    // operators to put Homebrew on every Mac endpoint — which on a managed
+    // fleet is not a small ask, and is the kind of stated prerequisite that
+    // makes a platform get skipped rather than installed.
+    blurb: "Double-clickable installer — installs a launchd daemon. No prerequisites: it downloads and verifies a private Node runtime if the Mac does not already have Node 18+.",
     installCmd: "bash exsiem-agent-install-macos.command",
   },
   {

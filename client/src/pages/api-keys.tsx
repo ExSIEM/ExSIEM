@@ -19,6 +19,8 @@ import {
   Key, Plus, Trash2, Copy, Check, ArrowLeft, AlertTriangle, RefreshCw, ShieldCheck,
   Clock, Activity, Network, RotateCw, Pencil, Info, Search,
 } from "lucide-react";
+import { useExternalAddress } from "@/hooks/useExternalAddress";
+import { ExternalAddressNotice } from "@/components/ExternalAddressNotice";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface ApiKey {
@@ -222,7 +224,10 @@ export default function ApiKeys() {
   }, [keys]);
 
   if (!user) return null;
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://your-exsiem";
+  // The address a SCRIPT will call, which is not necessarily the one this
+  // browser is pointed at. See client/src/hooks/useExternalAddress.ts.
+  const address = useExternalAddress();
+  const origin = address.origin || "https://your-exsiem";
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
@@ -442,6 +447,7 @@ export default function ApiKeys() {
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground">Use it like this:</Label>
+              <ExternalAddressNotice address={address} />
               <pre className="text-xs bg-muted rounded-md p-3 overflow-x-auto text-foreground">{`curl -H "X-API-Key: ${revealKey ?? "<key>"}" \\\n  ${origin}/api/siem/logs`}</pre>
             </div>
           </div>

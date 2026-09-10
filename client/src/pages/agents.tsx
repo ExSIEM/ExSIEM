@@ -25,6 +25,36 @@ import { insertAgentSchema, type InsertAgent, type Agent as AgentRow } from "@sh
 // undefined and the action stays available rather than being wrongly blocked.
 type Agent = AgentRow & { liveQueryEnabled?: boolean };
 
+/**
+ * The address the server will bake into an installer, as it reports it.
+ *
+ * This is shown BEFORE the download rather than discovered from a failed
+ * install. Every installer used to inherit the Host header of the browser that
+ * clicked Download, so an administrator working on the ExSIEM box shipped
+ * http://127.0.0.1:5000 to the whole fleet with nothing on this page saying so.
+ * The server now refuses to choose an unreachable address on its own
+ * (server/lib/installerBaseUrl.ts); this panel makes the choice visible and
+ * lets the operator overrule it for one download.
+ */
+interface InstallerAddressCandidate {
+  url: string;
+  kind: "dns-name" | "interface";
+  detail: string;
+}
+interface ResolvedServerAddress {
+  url: string;
+  source: "override" | "PUBLIC_BASE_URL" | "request" | "dns-name" | "interface";
+  originClass: string;
+  reachable: boolean;
+  secure: boolean;
+  note: string;
+  candidates: InstallerAddressCandidate[];
+  guidance: string[];
+}
+type InstallerServerAddress =
+  | ResolvedServerAddress
+  | { error: string; guidance: string[]; candidates: InstallerAddressCandidate[] };
+
 // The REGISTRATION FORM's schema — the operator-provided fields only.
 //
 // This form used to resolve against `insertAgentSchema` directly. That is the
@@ -98,6 +128,7 @@ interface AgentConfig {
   queryPollSecs?: number;
   enableAutoUpgrade?: boolean;
   enableRemoteUpgrade?: boolean;
+  enableWatchdog?: boolean;
   upgradeCheckSecs?: number;
   queueMaxDiskMb?: number;
   enableKernelTelemetry?: boolean;
@@ -215,26 +246,41 @@ export default function AgentsPage() {
   // Whether THIS server can hand out the Windows MSI (cached + customisable).
   // Asked only while the dialog is open; the answer changes only when an
   // operator runs the fetch script or installs msitools, so no polling.
-  const installerCaps = useQuery<{ windowsExe?: { available: boolean; reason?: string }; windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string } }>({
+  const installerCaps = useQuery<{
+    windowsExe?: { available: boolean; reason?: string };
+    windowsMsi: { available: boolean; bakeable: boolean; version: string; filename: string; reason?: string };
+    serverAddress?: InstallerServerAddress;
+  }>({
     queryKey: ["/api/agents/installer-capabilities"],
     queryFn: () => apiJson("/api/agents/installer-capabilities"),
     enabled: !!installAgent,
     staleTime: 60_000,
   });
+  // An address the operator typed for THIS download, overriding what the server
+  // worked out. Empty means "use the server's answer", which is the normal case.
+  const [addressOverride, setAddressOverride] = useState("");
+  const [editingAddress, setEditingAddress] = useState(false);
+  const serverAddress = installerCaps.data?.serverAddress;
+  const resolvedAddress = "url" in (serverAddress ?? {}) ? (serverAddress as ResolvedServerAddress) : null;
+  const effectiveAddress = addressOverride.trim() || resolvedAddress?.url || "";
   const [showCapabilities, setShowCapabilities] = useState(false);
   const [agentSearch, setAgentSearch] = useState("");
   const [connFilter, setConnFilter] = useState<"all" | "online" | "offline">("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showBulkRevoke, setShowBulkRevoke] = useState(false);
   const [bulkUpgradeIds, setBulkUpgradeIds] = useState<string[]>([]);
+  const [uninstallIds, setUninstallIds] = useState<string[]>([]);
+  const [uninstallReason, setUninstallReason] = useState("Decommissioning this endpoint");
+  const [deleteIds, setDeleteIds] = useState<string[]>([]);
+  const [deleteForce, setDeleteForce] = useState(false);
   const [bulkUpgradeReason, setBulkUpgradeReason] = useState("Fleet update to the agent version this server ships");
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
   const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
   const [responseForm, setResponseForm] = useState<{
     actionType: string; ip: string; pid: string; processName: string;
-    username: string; reason: string; ttlSecs: string;
-  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
+    username: string; filePath: string; reason: string; ttlSecs: string;
+  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900" });
   const [configForm, setConfigForm] = useState<{
     fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
     intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
@@ -245,7 +291,7 @@ export default function AgentsPage() {
     enableWhodata: boolean; registryPaths: string;
     enableActiveResponse: boolean; actionPollSecs: string;
     enableLiveQuery: boolean; queryPollSecs: string;
-    enableAutoUpgrade: boolean; upgradeCheckSecs: string; enableRemoteUpgrade: boolean;
+    enableAutoUpgrade: boolean; upgradeCheckSecs: string; enableRemoteUpgrade: boolean; enableWatchdog: boolean;
     queueMaxDiskMb: string;
     enableKernelTelemetry: boolean; kernelTelemetryAutoProvision: boolean;
     kernelTelemetrySidecarPath: string; kernelTelemetrySidecarSha256: string;
@@ -255,10 +301,15 @@ export default function AgentsPage() {
     queryType: string; name: string; path: string; dir: string; namePattern: string; reason: string; ttlSecs: string;
   }>({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", reason: "", ttlSecs: "300" });
 
-  const downloadInstaller = async (agent: Agent, os: string, filename: string) => {
+  const downloadInstaller = async (agent: Agent, os: string, filename: string, baseUrl?: string) => {
     setDownloadingOs(os);
     try {
-      const res = await apiRequest(`/api/agents/${agent.id}/installer?os=${os}`, "GET");
+      // baseUrl is the address the agent will dial for the rest of its life.
+      // Sent only when the operator overrode it; otherwise the server resolves
+      // it (server/lib/installerBaseUrl.ts) and never picks a loopback one.
+      const query = `os=${encodeURIComponent(os)}` +
+        (baseUrl ? `&baseUrl=${encodeURIComponent(baseUrl)}` : "");
+      const res = await apiRequest(`/api/agents/${agent.id}/installer?${query}`, "GET");
       // The server may legitimately hand back a DIFFERENT installer than the one
       // asked for — the PowerShell script when the Windows MSI is not cached or
       // cannot be customised — and it says so in a header. Name the file from
@@ -320,6 +371,7 @@ export default function AgentsPage() {
       queryPollSecs: String(cfg.queryPollSecs ?? 30),
       enableAutoUpgrade: cfg.enableAutoUpgrade ?? false,
       enableRemoteUpgrade: cfg.enableRemoteUpgrade ?? true,
+      enableWatchdog: cfg.enableWatchdog ?? true,
       upgradeCheckSecs: String(cfg.upgradeCheckSecs ?? 3600),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
       enableKernelTelemetry: cfg.enableKernelTelemetry ?? false,
@@ -580,6 +632,60 @@ export default function AgentsPage() {
     },
   });
 
+  // Bulk "take these off their machines". Same audited action endpoint as one
+  // agent, so there is no second path that could drift from it. The record is
+  // deleted by the server when the endpoint confirms — not here, and not on a
+  // timer, because "removed" must mean the machine said so.
+  const bulkUninstallMutation = useMutation({
+    mutationFn: async ({ ids, reason }: { ids: string[]; reason: string }) => {
+      const results = await Promise.allSettled(
+        ids.map((id) => apiJson(`/api/agents/${id}/actions`, "POST", {
+          actionType: "uninstall_agent", params: {}, reason, ttlSecs: 86400,
+        })),
+      );
+      return { total: ids.length, failed: results.filter((r) => r.status === "rejected").length };
+    },
+    onSuccess: ({ total, failed }) => {
+      invalidateAgentQueries();
+      setSelectedIds(new Set());
+      setUninstallIds([]);
+      toast({
+        title: failed ? "Removal queued with failures" : "Removal queued",
+        description: failed
+          ? `${total - failed} agent(s) queued, ${failed} rejected.`
+          : `${total} agent(s) will remove themselves on their next poll. Each record disappears once its endpoint confirms.`,
+        variant: failed ? "destructive" : undefined,
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Removal failed", variant: "destructive" }),
+  });
+
+  // Delete the RECORD only — for a machine that is already gone. The server
+  // refuses while an agent is still checking in unless force is set, so a live
+  // agent cannot be turned invisible by accident.
+  const deleteRecordsMutation = useMutation({
+    mutationFn: async ({ ids, force }: { ids: string[]; force: boolean }) => {
+      const results = await Promise.allSettled(
+        ids.map((id) => apiRequest(`/api/agents/${id}${force ? "?force=true" : ""}`, "DELETE")),
+      );
+      const refused = results.filter((r) => r.status === "rejected").length;
+      return { total: ids.length, refused };
+    },
+    onSuccess: ({ total, refused }) => {
+      invalidateAgentQueries();
+      setSelectedIds(new Set());
+      setDeleteIds([]);
+      toast({
+        title: refused ? "Some records were not deleted" : "Records deleted",
+        description: refused
+          ? `${total - refused} deleted. ${refused} refused — those agents are still checking in; use Uninstall & remove, or tick "delete anyway".`
+          : `${total} record(s) deleted. Their logs are kept.`,
+        variant: refused ? "destructive" : undefined,
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Delete failed", variant: "destructive" }),
+  });
+
   const updateConfigMutation = useMutation({
     mutationFn: async ({ agentId, config }: { agentId: string; config: Record<string, unknown> }) => {
       return await apiJson(`/api/agents/${agentId}/config`, "PATCH", config);
@@ -677,13 +783,13 @@ export default function AgentsPage() {
   };
 
   const openResponseDialog = useCallback((agent: Agent) => {
-    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
+    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900" });
     setResponseAgent(agent);
   }, []);
 
   const submitAction = () => {
     if (!responseAgent) return;
-    const { actionType, ip, pid, processName, username, reason, ttlSecs } = responseForm;
+    const { actionType, ip, pid, processName, username, filePath, reason, ttlSecs } = responseForm;
     if (!reason.trim() || reason.trim().length < 3) {
       toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" });
       return;
@@ -695,6 +801,8 @@ export default function AgentsPage() {
       if (pid.trim()) (params as any).pid = parseInt(pid.trim(), 10);
       if (processName.trim()) (params as any).processName = processName.trim();
     } else if (actionType === "disable_user") params = { username: username.trim() };
+    else if (actionType === "collect_file" || actionType === "quarantine_file") params = { path: filePath.trim() };
+    else if (actionType === "restore_file") params = { path: filePath.trim() };
     createActionMutation.mutate({
       agentId: responseAgent.id,
       body: { actionType, params, reason: reason.trim(), ttlSecs: parseInt(ttlSecs, 10) || 900 },
@@ -741,6 +849,7 @@ export default function AgentsPage() {
         queryPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.queryPollSecs, 10) || 30)),
         enableAutoUpgrade: configForm.enableAutoUpgrade,
         enableRemoteUpgrade: configForm.enableRemoteUpgrade,
+        enableWatchdog: configForm.enableWatchdog,
         upgradeCheckSecs: Math.min(604800, Math.max(300, parseInt(configForm.upgradeCheckSecs, 10) || 3600)),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
@@ -1334,6 +1443,20 @@ export default function AgentsPage() {
                     />
                     <Label>Allow "Update agent" from this console</Label>
                   </div>
+                  <div className="flex items-center space-x-2 pt-1">
+                    <Switch
+                      checked={configForm.enableWatchdog}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableWatchdog: v })}
+                      data-testid="switch-watchdog"
+                    />
+                    <Label>Service watchdog — restore the service if it is removed</Label>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    On by default. Deleting the scheduled task or disabling the unit is a one-liner that leaves the
+                    agent running until the next reboot — nothing looks wrong until the endpoint simply never comes
+                    back. The watchdog notices, puts it back where it can, and reports it either way. It does not make
+                    the agent unkillable: anything running as SYSTEM or root can remove it outright.
+                  </p>
                   <p className="text-xs text-muted-foreground">
                     On by default. The upgrade runs the same signed, sha256-verified, all-or-nothing swap as the
                     timer above — an admin pressing Update only skips the timer, never a check. Turn it off for a
@@ -1405,7 +1528,7 @@ export default function AgentsPage() {
         </Dialog>
 
         {/* Install dialog — per-OS downloadable installers with the key baked in */}
-        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) setInstallAgent(null); }}>
+        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) { setInstallAgent(null); /* A typed address belongs to one download, not to the next agent someone opens. */ setAddressOverride(""); setEditingAddress(false); } }}>
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Deploy agent: {installAgent?.name}</DialogTitle>
@@ -1473,12 +1596,91 @@ export default function AgentsPage() {
                       </TabsList>
 
                       <TabsContent value="install" className="space-y-5 pt-4">
-                        {/* Step 2 — download the installer (key baked in) */}
+                        {/* Step 2 — the address this endpoint will dial, shown before
+                            it is baked in rather than discovered from a failed install. */}
                         <div className="space-y-2">
-                          <Label className="block text-sm font-medium">2. Download the installer</Label>
+                          <Label className="block text-sm font-medium">2. Address this endpoint will use</Label>
+                          {installerCaps.isLoading && (
+                            <p className="text-xs text-muted-foreground">Working out how endpoints reach this server…</p>
+                          )}
+                          {serverAddress && "error" in serverAddress && (
+                            <div className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs" data-testid="notice-address-unresolved">
+                              <AlertTriangle className="w-4 h-4 shrink-0 text-destructive" />
+                              <div className="space-y-1">
+                                <p className="font-medium">ExSIEM cannot tell what address your endpoints should dial.</p>
+                                <p className="text-muted-foreground">{serverAddress.error}</p>
+                                {serverAddress.guidance.map((g, i) => (
+                                  <p key={i} className="text-muted-foreground">{g}</p>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {resolvedAddress && !editingAddress && (
+                            <div className="rounded-lg border p-3 bg-muted/50 space-y-2" data-testid="panel-installer-address">
+                              <div className="flex items-center gap-2">
+                                <code className="text-xs break-all flex-1" data-testid="text-installer-base-url">{effectiveAddress}</code>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => { setAddressOverride(effectiveAddress); setEditingAddress(true); }}
+                                  data-testid="button-edit-installer-address"
+                                >
+                                  Change
+                                </Button>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                {addressOverride.trim() ? "The address you entered for this download." : resolvedAddress.note}
+                              </p>
+                              {!addressOverride.trim() && resolvedAddress.guidance.map((g, i) => (
+                                <p key={i} className="text-xs text-amber-600 dark:text-amber-500" data-testid="text-installer-address-guidance">{g}</p>
+                              ))}
+                            </div>
+                          )}
+                          {resolvedAddress && editingAddress && (
+                            <div className="rounded-lg border p-3 space-y-2">
+                              <Input
+                                value={addressOverride}
+                                onChange={(e) => setAddressOverride(e.target.value)}
+                                placeholder="https://siem.example.com"
+                                data-testid="input-installer-address"
+                              />
+                              <div className="flex flex-wrap gap-2">
+                                {resolvedAddress.candidates.map((c) => (
+                                  <Button
+                                    key={c.url}
+                                    variant="outline"
+                                    size="sm"
+                                    className="text-xs"
+                                    title={c.detail}
+                                    onClick={() => setAddressOverride(c.url)}
+                                    data-testid={`button-address-candidate-${c.kind}`}
+                                  >
+                                    {c.url}
+                                  </Button>
+                                ))}
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                This is baked into the installer and is what the agent dials forever after. Endpoints
+                                must be able to reach it — a loopback address like <code>127.0.0.1</code> resolves to
+                                the endpoint itself. Set <code>PUBLIC_BASE_URL</code> on the server to make an answer
+                                permanent instead of typing it per download.
+                              </p>
+                              <div className="flex gap-2">
+                                <Button size="sm" onClick={() => setEditingAddress(false)} data-testid="button-use-installer-address">Use this address</Button>
+                                <Button size="sm" variant="outline" onClick={() => { setAddressOverride(""); setEditingAddress(false); }}>
+                                  Reset
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Step 3 — download the installer (key baked in) */}
+                        <div className="space-y-2">
+                          <Label className="block text-sm font-medium">3. Download the installer</Label>
                           <Button
-                            onClick={() => downloadInstaller(installAgent, opt.os, opt.filename)}
-                            disabled={downloadingOs === opt.os}
+                            onClick={() => downloadInstaller(installAgent, opt.os, opt.filename, addressOverride.trim() || undefined)}
+                            disabled={downloadingOs === opt.os || (!!serverAddress && "error" in serverAddress && !addressOverride.trim())}
                           >
                             {downloadingOs === opt.os
                               ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating…</>
@@ -1524,7 +1726,7 @@ export default function AgentsPage() {
 
                         {/* Step 3 — run this on the endpoint to install */}
                         <div className="space-y-2">
-                          <Label className="block text-sm font-medium">3. Run this on the endpoint to install</Label>
+                          <Label className="block text-sm font-medium">4. Run this on the endpoint to install</Label>
                           <div className="flex items-center gap-2 rounded-lg border p-3 bg-muted/50">
                             <code className="text-xs break-all flex-1">{opt.installCmd}</code>
                             <Button
@@ -1557,7 +1759,7 @@ export default function AgentsPage() {
             })()}
 
             <DialogFooter>
-              <Button variant="outline" onClick={() => setInstallAgent(null)}>Close</Button>
+              <Button variant="outline" onClick={() => { setInstallAgent(null); setAddressOverride(""); setEditingAddress(false); }}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -1623,6 +1825,11 @@ export default function AgentsPage() {
                     <SelectItem value="isolate_host">Isolate Host</SelectItem>
                     <SelectItem value="unisolate_host">Un-isolate Host</SelectItem>
                     <SelectItem value="upgrade_agent">Update Agent</SelectItem>
+                    <SelectItem value="collect_file">Collect File (copy it here for analysis)</SelectItem>
+                    <SelectItem value="quarantine_file">Quarantine File (move it out of harm's way)</SelectItem>
+                    <SelectItem value="restore_file">Restore File (undo a quarantine)</SelectItem>
+                    <SelectItem value="collect_diagnostics">Collect Diagnostics Bundle</SelectItem>
+                    <SelectItem value="uninstall_agent">Uninstall Agent (remove from endpoint)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1659,6 +1866,59 @@ export default function AgentsPage() {
                   {responseForm.actionType === "isolate_host"
                     ? "Installs a default-drop firewall policy that permits only the SIEM link, DNS and DHCP. The prior ruleset is snapshotted so it can be restored."
                     : "Restores the firewall ruleset snapshotted when the host was isolated."}
+                </p>
+              )}
+
+              {(responseForm.actionType === "collect_file" || responseForm.actionType === "quarantine_file" ||
+                responseForm.actionType === "restore_file") && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">
+                    {responseForm.actionType === "restore_file"
+                      ? "Original path of the quarantined file"
+                      : "Absolute path on the endpoint"}
+                  </Label>
+                  <Input
+                    value={responseForm.filePath}
+                    onChange={(e) => setResponseForm({ ...responseForm, filePath: e.target.value })}
+                    placeholder="C:\Users\jane\Downloads\invoice.pdf.exe"
+                    data-testid="input-file-path"
+                  />
+                </div>
+              )}
+
+              {responseForm.actionType === "collect_file" && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50">
+                  Copies the file here for analysis and <strong>changes nothing</strong> on the endpoint. It arrives as
+                  an opaque blob named by its sha256 — never under the name it had on the machine, because a collected
+                  artifact is frequently the malware itself and "invoice.pdf.exe" is how a sample gets double-clicked by
+                  the person investigating it. Symlinks are refused; the limit is 64 MB.
+                </p>
+              )}
+
+              {responseForm.actionType === "quarantine_file" && (
+                <p className="text-xs rounded border border-amber-500/40 bg-amber-500/10 p-3" data-testid="text-quarantine-explainer">
+                  <span className="font-medium text-amber-700 dark:text-amber-400">Moves the file</span> into the
+                  agent's quarantine directory, where it cannot execute, keeping its hash and its original path so this
+                  is <strong>reversible</strong> with Restore File. The agent refuses anything the machine needs in
+                  order to boot, and anything belonging to the agent itself — an operator with a typo must not be able
+                  to make a fleet unbootable.
+                </p>
+              )}
+
+              {responseForm.actionType === "collect_diagnostics" && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50">
+                  Runs the agent's own support-bundle collector and sends the result here — secrets redacted — so a
+                  support conversation does not start by asking someone to email logs from a machine they cannot reach.
+                </p>
+              )}
+
+              {responseForm.actionType === "uninstall_agent" && (
+                <p className="text-xs rounded border border-red-500/40 bg-red-500/10 p-3" data-testid="text-uninstall-explainer">
+                  <span className="font-medium text-red-600 dark:text-red-400">This removes the agent from the machine.</span>{" "}
+                  It unregisters the service or scheduled task and deletes the install directory. The agent reports the
+                  outcome first, then removes itself — so the console can tell "uninstalled" from "went offline". Once it
+                  confirms, this agent's record is deleted here too. Its <strong>logs are kept</strong>. The endpoint stops
+                  being monitored immediately; reinstalling means downloading a new installer.
                 </p>
               )}
 
@@ -1967,6 +2227,25 @@ export default function AgentsPage() {
               <Download className="w-4 h-4 mr-1.5" />
               Update selected
             </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => setUninstallIds(Array.from(selectedIds))}
+              disabled={bulkUninstallMutation.isPending}
+              data-testid="button-bulk-uninstall"
+            >
+              <Trash2 className="w-4 h-4 mr-1.5" />
+              Uninstall &amp; remove
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => { setDeleteForce(false); setDeleteIds(Array.from(selectedIds)); }}
+              disabled={deleteRecordsMutation.isPending}
+              data-testid="button-bulk-delete-records"
+            >
+              Delete record only
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
               Clear
             </Button>
@@ -2004,6 +2283,92 @@ export default function AgentsPage() {
                 data-testid="button-confirm-bulk-upgrade"
               >
                 {bulkUpgradeMutation.isPending ? "Queuing…" : `Update ${bulkUpgradeIds.length}`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Uninstall & remove — destructive, and it says exactly what it does. */}
+        <Dialog open={uninstallIds.length > 0} onOpenChange={(o) => { if (!o) setUninstallIds([]); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-red-500" />
+                Remove {uninstallIds.length} agent(s) from their machines?
+              </DialogTitle>
+              <DialogDescription asChild>
+                <div className="space-y-2 text-sm">
+                  <p>
+                    Each agent unregisters its own service or scheduled task and deletes its install directory. It
+                    reports the outcome <strong>before</strong> removing itself, so this console can tell "uninstalled"
+                    from "went offline" — and each record here disappears once its endpoint confirms.
+                  </p>
+                  <p>
+                    Those endpoints stop being monitored immediately. Their <strong>logs are kept</strong>. Getting them
+                    back means downloading a new installer and running it on each machine.
+                  </p>
+                  <p className="text-muted-foreground">
+                    An agent that is offline right now picks this up when it returns, within 24 hours.
+                  </p>
+                </div>
+              </DialogDescription>
+            </DialogHeader>
+            <div>
+              <Label className="text-xs text-muted-foreground">Reason (required — for audit)</Label>
+              <Textarea rows={2} value={uninstallReason} onChange={(e) => setUninstallReason(e.target.value)} data-testid="input-uninstall-reason" />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setUninstallIds([])}>Cancel</Button>
+              <Button
+                variant="destructive"
+                onClick={() => bulkUninstallMutation.mutate({ ids: uninstallIds, reason: uninstallReason })}
+                disabled={bulkUninstallMutation.isPending || uninstallReason.trim().length < 3}
+                data-testid="button-confirm-uninstall"
+              >
+                {bulkUninstallMutation.isPending ? "Queuing…" : `Remove ${uninstallIds.length}`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Delete the record only — for a machine that no longer exists. */}
+        <Dialog open={deleteIds.length > 0} onOpenChange={(o) => { if (!o) setDeleteIds([]); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Delete {deleteIds.length} record(s)?</DialogTitle>
+              <DialogDescription asChild>
+                <div className="space-y-2 text-sm">
+                  <p>
+                    This removes the entry from this console <strong>only</strong>. It does not touch the machine — use
+                    <strong> Uninstall &amp; remove</strong> for that. Use this for an endpoint that is already gone:
+                    reimaged, scrapped, or a duplicate left by a re-enrolment.
+                  </p>
+                  <p>
+                    The agents' <strong>logs are kept</strong>. Any files or diagnostics bundles collected FROM these
+                    endpoints are deleted with them — download anything worth keeping first.
+                  </p>
+                </div>
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+              <Checkbox checked={deleteForce} onCheckedChange={(v) => setDeleteForce(!!v)} data-testid="checkbox-delete-force" />
+              <div>
+                <p className="font-medium">Delete even if the agent is still checking in</p>
+                <p className="text-muted-foreground">
+                  Without this, the server refuses to delete a live agent's record — it would stay installed and keep
+                  reporting under an id this console can no longer resolve.
+                </p>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeleteIds([])}>Cancel</Button>
+              <Button
+                variant="destructive"
+                onClick={() => deleteRecordsMutation.mutate({ ids: deleteIds, force: deleteForce })}
+                disabled={deleteRecordsMutation.isPending}
+                data-testid="button-confirm-delete-records"
+              >
+                {deleteRecordsMutation.isPending ? "Deleting…" : `Delete ${deleteIds.length}`}
               </Button>
             </DialogFooter>
           </DialogContent>

@@ -25,7 +25,25 @@
  * internet yet is still a working ExSIEM, and the Agents page reports the state.
  */
 import { AGENT_VERSION } from "../server/agentInstaller.ts";
-import { ensureGenericWindowsExe, exeToolingAvailable, genericExeIfReady, exeCacheDir } from "../server/agentExe.ts";
+import { ensureGenericWindowsExe, exeToolingAvailable, genericExeIfReady, exeCacheDir, genericExeFilename } from "../server/agentExe.ts";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * Drop cached executables from earlier builds. Each is ~80 MB and the cache is
+ * keyed on the agent source's fingerprint, so every update leaves one behind.
+ * Only ExSIEMAgent-*.exe is touched — the Node base binaries beside it are
+ * shared with the air-gapped endpoint cache and are expensive to refetch.
+ */
+function pruneOldExes(dir, keep) {
+  if (!existsSync(dir)) return 0;
+  let freed = 0;
+  for (const f of readdirSync(dir)) {
+    if (f === keep || !/^ExSIEMAgent-.*\.exe$/.test(f)) continue;
+    try { freed += statSync(join(dir, f)).size; rmSync(join(dir, f), { force: true }); } catch {}
+  }
+  return freed;
+}
 
 const t0 = Date.now();
 const tooling = exeToolingAvailable();
@@ -46,6 +64,8 @@ try {
   const { statSync } = await import("node:fs");
   const mb = (statSync(out).size / 1024 / 1024).toFixed(1);
   console.log(`Built ${out} (${mb} MB) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  const freed = pruneOldExes(exeCacheDir(), genericExeFilename());
+  if (freed) console.log(`Removed ${(freed / 1048576).toFixed(1)} MB of executables from earlier builds.`);
   console.log("The Agents page can now hand out ExSIEMAgent.exe, and .exe agents can upgrade themselves.");
 } catch (e) {
   console.error(`Could not build the Windows agent executable: ${e?.message ?? e}`);

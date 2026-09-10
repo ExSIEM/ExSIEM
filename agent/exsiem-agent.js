@@ -36,6 +36,9 @@ const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate, isSupervised } = require("./exsiem-selfupdate");
+const { applyProxy, describeProxy } = require("./exsiem-proxy");
+const { watchdogTick } = require("./exsiem-watchdog");
+const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -59,7 +62,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.6";
+const AGENT_VERSION = "1.29.7";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -460,6 +463,21 @@ function loadConfig() {
     enableRemoteUpgrade: getBool("ENABLE_REMOTE_UPGRADE", "enableRemoteUpgrade", true),
     upgradeCheckSecs: Math.max(300, parseInt(get("UPGRADE_CHECK_SECS", "upgradeCheckSecs", "3600"), 10) || 3600),
     updateVerifyToken: get("UPDATE_VERIFY_TOKEN", "updateVerifyToken", null),
+    // Outbound proxy. Left unset the agent uses HTTPS_PROXY/HTTP_PROXY/NO_PROXY
+    // like everything else on the box; set here it wins, because a service
+    // started by systemd or a scheduled task often has no environment at all and
+    // the config file has to be able to say it on its own.
+    proxyUrl: get("EXSIEM_PROXY", "proxyUrl", null),
+    noProxy: get("NO_PROXY", "noProxy", null),
+    // Tamper RESISTANCE, distinct from exsiem-selfprotect.js's tamper EVIDENCE:
+    // check that the thing which starts this agent still exists, and put it back.
+    // On by default — the attack it closes (`schtasks /delete`, `systemctl
+    // disable`) costs one line and leaves the agent running until the next
+    // reboot, so nothing looks wrong until the endpoint simply never returns.
+    enableWatchdog: getBool("ENABLE_WATCHDOG", "enableWatchdog", true),
+    watchdogIntervalSecs: Math.max(60, parseInt(get("WATCHDOG_INTERVAL_SECS", "watchdogIntervalSecs", "300"), 10) || 300),
+    // Local-only, like every other secret here: never pushed from the server.
+    uninstallToken: get("EXSIEM_UNINSTALL_TOKEN", "uninstallToken", null),
     // Explicit, informed waiver of the upgrade-manifest signature requirement.
     // Default false = self-upgrade REFUSES an unsigned manifest (the files it
     // names replace this runtime and run as root). Local-only by design, like
@@ -627,6 +645,10 @@ const REMOTE_CONFIG_KEYS = [
   // signed — the fleet-wide toggle keeps working for an operator who has
   // provisioned the token, and is inert for a server that has not.
   "enableAutoUpgrade", "upgradeCheckSecs", "enableRemoteUpgrade",
+  "enableWatchdog", "watchdogIntervalSecs",
+  // uninstallToken, proxyUrl and noProxy are deliberately NOT here. It decides where this agent's traffic
+  // goes, so a server able to push it could point the agent at a host of its
+  // choosing — the same reason url/apiKey/updateVerifyToken are local-only.
   // enableSelfProtection is local-only like updateVerifyToken: the anti-tamper
   // loop must not be switchable off over the channel it distrusts. The
   // interval stays pushable.
@@ -748,6 +770,18 @@ function safeStringList(value) {
 const MAX_RETRY = 3;
 const RETRY_BASE_MS = 1000;
 
+/**
+ * The environment proxy resolution sees.
+ *
+ * config.noProxy is folded in so an operator can write the exception list in
+ * agent-config.json — the same reason proxyUrl lives there: a scheduled task or
+ * a systemd unit has essentially no environment, and a rule that only exists in
+ * a shell is a rule the running agent never sees.
+ */
+function proxyEnv() {
+  return config.noProxy ? { ...process.env, NO_PROXY: config.noProxy } : process.env;
+}
+
 function pickModule(url) {
   return url.startsWith("https://") ? https : http;
 }
@@ -808,15 +842,24 @@ function applyServerTls(options) {
 // Enforce a leaf-cert fingerprint pin on a request's TLS socket. No-op if pin is null.
 function enforceFingerprintPin(req, pin) {
   if (!pin) return;
+  const check = (socket) => {
+    const cert = socket.getPeerCertificate();
+    const got = normalizeFingerprint(cert && cert.fingerprint256);
+    if (got !== pin) {
+      req.destroy(new Error(`server certificate fingerprint mismatch (pin failed): got ${got || "none"}`));
+    }
+  };
   req.on("socket", (socket) => {
     if (typeof socket.getPeerCertificate !== "function") return; // plain http
-    socket.on("secureConnect", () => {
-      const cert = socket.getPeerCertificate();
-      const got = normalizeFingerprint(cert && cert.fingerprint256);
-      if (got !== pin) {
-        req.destroy(new Error(`server certificate fingerprint mismatch (pin failed): got ${got || "none"}`));
-      }
-    });
+    // THROUGH A PROXY TUNNEL the socket handed to the request is already a
+    // TLSSocket, and its handshake may have completed before this listener was
+    // attached — in which case waiting for "secureConnect" would mean the pin is
+    // never checked at all. Silently unpinning a pinned agent is the worst
+    // possible outcome of adding proxy support, so check now if the certificate
+    // is already there and fall back to the event if it is not.
+    const early = socket.getPeerCertificate();
+    if (early && early.fingerprint256) { check(socket); return; }
+    socket.on("secureConnect", () => check(socket));
   });
 }
 
@@ -861,6 +904,11 @@ function doRequest(url, method, body, timeoutMs = 10000, extraHeaders = null) {
       const fp = mtls.getFingerprint();
       if (fp) options.headers["X-SSL-Client-Fingerprint"] = fp;
     }
+
+    // AFTER applyServerTls and the mTLS block: the tunnel agent carries those
+    // options through to the real server, so verification and client certs are
+    // unchanged by the proxy. A direct connection leaves options untouched.
+    applyProxy(options, url, proxyEnv(), config.proxyUrl);
 
     const mod = pickModule(url);
     const MAX_RES_BYTES = 16 * 1024 * 1024; // cap the response body — a compromised/MITM
@@ -3007,6 +3055,7 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
       timeout: timeoutMs,
     };
     const _serverPin = parsed.protocol === "https:" ? applyServerTls(options) : null;
+    applyProxy(options, url, proxyEnv(), config.proxyUrl);
     const mod = pickModule(url);
     const req = mod.request(options, (res) => {
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -3763,6 +3812,175 @@ async function runRemoteUpgrade() {
   }
 }
 
+/**
+ * Remove this agent from the machine it is running on.
+ *
+ * ORDER IS THE WHOLE DESIGN. The outcome is reported to the server FIRST, by
+ * the caller, and only then does this run — because an agent that removed
+ * itself and then tried to report would be reporting from a process that no
+ * longer has a service, a config, or (on Windows) a file on disk. The console
+ * would be left unable to tell "uninstalled cleanly" from "went offline",
+ * which is the one distinction the operator pressed the button to learn.
+ *
+ * The DELETION IS DETACHED for the same reason a program cannot saw off the
+ * branch it stands on: on Windows a running image cannot be deleted, and on
+ * Linux the systemd stop kills this process mid-rm. So the service is torn down
+ * from here, and a short detached helper does the file deletion after this
+ * process is gone.
+ *
+ * Returns a description of what it did; never throws.
+ */
+function removeSelfFromEndpoint() {
+  const dir = INSTALL_DIR;
+  const steps = [];
+  const run = (cmd, args) => {
+    try { execFileSync(cmd, args, { stdio: "ignore", timeout: 30000 }); return true; }
+    catch { return false; }
+  };
+
+  try {
+    if (PLATFORM === "win32") {
+      // Unregister first: with the task gone, nothing restarts the agent when
+      // this process exits, and the endpoint is already effectively removed
+      // even if the file deletion below is refused.
+      steps.push(run("schtasks.exe", ["/Delete", "/TN", "ExSIEM Agent", "/F"])
+        ? "scheduled task removed" : "scheduled task could not be removed");
+      // A detached cmd that outlives this process, waits for it to exit, then
+      // deletes the directory — including the running executable, which Windows
+      // will not let this process delete while it is running.
+      const { spawn } = require("child_process");
+      const child = spawn("cmd.exe",
+        ["/c", "ping", "127.0.0.1", "-n", "6", ">nul", "&", "rmdir", "/s", "/q", `"${dir}"`],
+        { detached: true, stdio: "ignore", windowsVerbatimArguments: true });
+      child.unref();
+      steps.push("install directory scheduled for deletion");
+    } else if (PLATFORM === "darwin") {
+      const plist = "/Library/LaunchDaemons/com.exsiem.agent.plist";
+      steps.push(run("launchctl", ["unload", plist]) ? "launchd daemon unloaded" : "launchd daemon was not loaded");
+      try { fs.rmSync(plist, { force: true }); steps.push("launchd plist removed"); } catch {}
+      const { spawn } = require("child_process");
+      spawn("/bin/sh", ["-c", `sleep 5; rm -rf '${dir.replace(/'/g, "'\\''")}'`],
+        { detached: true, stdio: "ignore" }).unref();
+      steps.push("install directory scheduled for deletion");
+    } else {
+      // systemd: disable AND stop, so nothing brings it back. `disable --now`
+      // sends the stop, which kills this process — hence the detached cleanup.
+      const { spawn } = require("child_process");
+      spawn("/bin/sh", ["-c",
+        "sleep 5; " +
+        "systemctl disable --now exsiem-agent 2>/dev/null; " +
+        "rm -f /etc/systemd/system/exsiem-agent.service 2>/dev/null; " +
+        "systemctl daemon-reload 2>/dev/null; " +
+        `rm -rf '${dir.replace(/'/g, "'\\''")}'`,
+      ], { detached: true, stdio: "ignore" }).unref();
+      steps.push("systemd unit and install directory scheduled for removal");
+    }
+  } catch (e) {
+    steps.push(`removal error: ${e.message}`);
+  }
+  // Who ends this process matters. On Windows the task is already gone, so
+  // exiting is safe and nothing restarts us. Under systemd/launchd the unit is
+  // still active with Restart=always — exiting would just be restarted, and
+  // `disable` does not change that for a running unit. So there the detached
+  // helper STOPS the service, which is what ends this process, and we simply
+  // stop working and wait for it.
+  return { detail: steps.join("; "), exitSelf: PLATFORM === "win32" };
+}
+
+/**
+ * Upload an artifact this agent was asked to collect.
+ *
+ * The bytes go to the server keyed by the ACTION that asked for them, so the
+ * server can refuse an upload no action requested — an endpoint must not be able
+ * to push files at its manager just because it holds a credential.
+ */
+async function uploadArtifact(actionId, meta, content) {
+  const url = `${config.url}/api/agents/artifacts?actionId=${encodeURIComponent(actionId)}`;
+  return await new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const options = {
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": content.length,
+        "Authorization": `Bearer ${config.apiKey}`,
+        "X-Agent-Version": AGENT_VERSION,
+        "X-Artifact-Filename": String(meta.filename || "artifact.bin").replace(/[^\x20-\x7e]/g, "_"),
+        "X-Artifact-Sha256": String(meta.sha256 || ""),
+        "X-Artifact-Source-Path": String(meta.sourcePath || "").replace(/[^\x20-\x7e]/g, "_"),
+      },
+      timeout: 120000,
+    };
+    const pin = parsed.protocol === "https:" ? applyServerTls(options) : null;
+    applyProxy(options, url, proxyEnv(), config.proxyUrl);
+    const req = pickModule(url).request(options, (res) => {
+      let body = "";
+      res.on("data", (c) => { if (body.length < 4096) body += c; });
+      res.on("end", () => (res.statusCode >= 200 && res.statusCode < 300
+        ? resolve(JSON.parse(body || "{}"))
+        : reject(new Error(`HTTP ${res.statusCode}: ${body.slice(0, 200)}`))));
+    });
+    enforceFingerprintPin(req, pin);
+    req.on("timeout", () => { req.destroy(); reject(new Error("upload timed out")); });
+    req.on("error", reject);
+    req.end(content);
+  });
+}
+
+/** collect_file / quarantine_file / restore_file / collect_diagnostics. */
+async function runFileAction(action) {
+  const fail = (message) => ({ status: "failed", result: { message, stdout: "", stderr: "", exitCode: null, commands: [] } });
+  const done = (message, extra) => ({ status: "completed", result: { message, ...(extra || {}), stdout: "", stderr: "", exitCode: null, commands: [] } });
+  const p = (action && action.params) || {};
+
+  try {
+    if (action.actionType === "collect_file") {
+      const r = collectFile({ path: String(p.path || "") });
+      if (!r.ok) return fail(r.reason);
+      const up = await uploadArtifact(action.id, r, r.content);
+      return done(`collected ${r.sourcePath} (${r.size} bytes, sha256 ${r.sha256})`, { artifactId: up.id, sha256: r.sha256, size: r.size });
+    }
+
+    if (action.actionType === "quarantine_file") {
+      const r = quarantineFile({ path: String(p.path || ""), platform: PLATFORM, installDir: INSTALL_DIR });
+      if (!r.ok) return fail(r.reason);
+      return done(`quarantined ${r.sourcePath} (sha256 ${r.sha256})`, {
+        quarantinePath: r.quarantinePath, sourcePath: r.sourcePath, sha256: r.sha256, size: r.size, filename: r.filename,
+      });
+    }
+
+    if (action.actionType === "restore_file") {
+      // The console sends the quarantine path it recorded; the sidecar beside the
+      // file is the fallback, so a restore still works when the record is lost.
+      const qPath = String(p.quarantinePath || "") ||
+        (p.sha256 ? require("path").join(quarantineDir(INSTALL_DIR), `${p.sha256}.quarantined`) : "");
+      const r = restoreFile({ quarantinePath: qPath, originalPath: String(p.path || "") });
+      if (!r.ok) return fail(r.reason);
+      return done(`restored ${r.restoredTo}`, { restoredTo: r.restoredTo });
+    }
+
+    if (action.actionType === "collect_diagnostics") {
+      const os = require("os"), fsx = require("fs"), pathx = require("path");
+      const out = pathx.join(os.tmpdir(), `exsiem-diagnostics-${Date.now()}.tar`);
+      try {
+        // Redaction is ON (the default): the bundle is meant to be uploadable.
+        await require("./exsiem-agent-collect.js").main([`--install-dir=${INSTALL_DIR}`, `--out=${out}`]);
+        const buf = fsx.readFileSync(out);
+        const sha256 = require("crypto").createHash("sha256").update(buf).digest("hex");
+        const up = await uploadArtifact(action.id, { filename: pathx.basename(out), sha256, sourcePath: out }, buf);
+        return done(`diagnostics bundle uploaded (${buf.length} bytes)`, { artifactId: up.id, size: buf.length, sha256 });
+      } finally { try { fsx.rmSync(out, { force: true }); } catch {} }
+    }
+
+    return fail(`unhandled action ${action.actionType}`);
+  } catch (e) {
+    return fail(`${action.actionType} failed: ${e.message}`);
+  }
+}
+
 async function actionsTick() {
   // TWO capabilities feed this one queue, and they are not the same permission.
   // enableActiveResponse (default OFF) is "this agent may be commanded to block,
@@ -3778,14 +3996,28 @@ async function actionsTick() {
     if (actions.length === 0) return;
 
     const runner = makeActionRunner();
+    let uninstallRequested = false;
     for (const action of actions) {
       const isUpgrade = action && action.actionType === "upgrade_agent";
+      const isUninstall = action && action.actionType === "uninstall_agent";
+      const isFileAction = action && ["collect_file", "quarantine_file", "restore_file", "collect_diagnostics"]
+        .includes(action.actionType);
       let outcome;
       // A command this agent is not permitted to run is REPORTED, not dropped.
       // Silence here looks identical to an offline agent in the console, and an
       // operator waiting on a containment that was never permitted is worse off
       // than one told why it did not happen.
-      const permitted = isUpgrade ? config.enableRemoteUpgrade : config.enableActiveResponse;
+      // An uninstall is always permitted: it is the operator taking their own
+      // agent off their own machine, and an agent that could refuse to be
+      // removed would be the harder problem. It is rate-capped server-side with
+      // the containment actions instead.
+      // collect/quarantine/restore/diagnostics ride the containment capability:
+      // they read or move files on the endpoint, which is what enableActiveResponse
+      // is the switch for. An update and an uninstall are their own questions.
+      const permitted = isUninstall ? true
+        : isUpgrade ? config.enableRemoteUpgrade
+        : config.enableActiveResponse;
+      void isFileAction;
       if (!permitted) {
         outcome = { status: "failed", result: {
           message: isUpgrade
@@ -3794,6 +4026,17 @@ async function actionsTick() {
           stdout: "", stderr: "", exitCode: null, commands: [] } };
       } else if (isUpgrade) {
         outcome = await runRemoteUpgrade();
+      } else if (isFileAction) {
+        outcome = await runFileAction(action);
+      } else if (isUninstall) {
+        // Describe what WILL happen, report it, and only then do it. See
+        // removeSelfFromEndpoint(): reporting after the fact is impossible.
+        outcome = { status: "completed", result: {
+          message: `removing this agent from ${INSTALL_DIR}`,
+          installKind: IS_SEA ? "executable" : "script",
+          stdout: "", stderr: "", exitCode: null, commands: [],
+        } };
+        uninstallRequested = true;
       } else {
       try {
         outcome = runner.execute(action);
@@ -3837,11 +4080,50 @@ async function actionsTick() {
       } catch (e) {
         stats.lastError = `action-result report failed: ${e.message}`;
       }
+
+      // NOW remove ourselves — after the report is on the wire and after the
+      // event queue is flushed below. Everything this agent will ever say has
+      // been said by this point.
+      if (uninstallRequested) {
+        await flushQueue().catch(() => {});
+        const removal = removeSelfFromEndpoint();
+        console.log(`[uninstall] ${removal.detail}`);
+        shuttingDown = true;                 // stop every other loop from firing
+        clearManagedIntervals();
+        if (removal.exitSelf) {
+          // Exit 0, NOT the 75 an upgrade uses: 75 exists to make a supervisor
+          // restart us, and this is the one case where being restarted would
+          // undo exactly what was asked for.
+          setTimeout(() => process.exit(0), 500);
+        }
+        return;
+      }
     }
     await flushQueue();
   } catch (err) {
     // Non-fatal — polling resumes on the next tick.
     stats.lastError = err.message;
+  }
+}
+
+// ── Service watchdog ─────────────────────────────────────────────────────────
+// See exsiem-watchdog.js for the honest scope. Suspended while an upgrade is
+// mid-flight (the swap legitimately disturbs things) and while this agent is
+// being uninstalled on purpose — a watchdog that fought an authorised removal
+// would be a bug, not a feature.
+function watchdogRun() {
+  if (shuttingDown || !config.enableWatchdog) return;
+  try {
+    watchdogTick({
+      platform: PLATFORM,
+      isSea: IS_SEA,
+      execPath: process.execPath,
+      exec: (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"] }),
+      suspended: () => upgradeInProgress || (selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade()),
+      emit: (ev) => enqueue(ev),
+    });
+  } catch (e) {
+    stats.lastError = `watchdog: ${e.message}`;
   }
 }
 
@@ -3913,6 +4195,8 @@ async function register() {
     if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
     if (config.enableActiveResponse) capabilities.push("active-response");
     if (config.enableRemoteUpgrade) capabilities.push("remote-upgrade");
+    if (config.enableWatchdog) capabilities.push("watchdog");
+    if (config.uninstallToken) capabilities.push("uninstall-protected");
     if (IS_SEA) capabilities.push("single-executable");
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
@@ -4643,6 +4927,8 @@ async function main() {
   console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
+  console.log(`  Watchdog : ${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${config.watchdogIntervalSecs}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);
+  console.log(`  Egress   : ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}`);
   console.log(`  RemoteUpg: ${config.enableRemoteUpgrade ? `ENABLED (an admin can update this ${IS_SEA ? "executable" : "agent"} from the console)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
   console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection / ${preDetect.summary().containerRuleCount} container)` : "disabled"}`);
@@ -4813,6 +5099,11 @@ async function main() {
   if (config.enableActiveResponse || config.enableRemoteUpgrade) {
     if (config.enableActiveResponse) await resolveActiveResponseContext();
     setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+  }
+
+  // Service watchdog — on by default; see exsiem-watchdog.js.
+  if (config.enableWatchdog) {
+    setManagedInterval("watchdog", watchdogRun, config.watchdogIntervalSecs * 1000);
   }
 
   // Live query poll loop — only armed when explicitly enabled. READ-ONLY

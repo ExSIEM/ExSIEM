@@ -3,53 +3,51 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1277.0] - 2026-09-10
+## [2.1276.0] - 2026-09-10
 
-### Eleven API names start with DeleteBucket; one is a deletion
+### Fixed
 
-**`contains "DeleteBucket"` matched eleven real S3 operations.** Only
-`DeleteBucket` deletes a bucket. The other ten — `DeleteBucketPolicy`,
-`DeleteBucketEncryption`, `DeleteBucketReplication`, `DeleteBucketLifecycle`,
-`DeleteBucketTagging`, `DeleteBucketCors`, `DeleteBucketWebsite`,
-`DeleteBucketOwnershipControls` and three `DeleteBucket*Configuration` calls —
-all raised "AWS S3 Bucket Deleted" at high severity. Two consequences, and the
-second is worse: `DeleteBucketTagging by terraform` means every IaC run that
-adjusts a tag reports data loss, and `DeleteBucketEncryption` is reported as the
-bucket being gone, so the analyst goes looking for missing data and never learns
-the data is now unencrypted. A trailing word boundary is the whole fix.
+- **Teleport `exec` events reach the field names hunts are written against.** The bastion parser wrote `command_line`, `process_name` and `target_user`; the rest of the library — 166 of 180 keys, sysmon and falco included — writes `commandLine`, `processName` and `targetUser`. Queries for LOLBin execution or credential access matched everywhere except the one host every privileged session passes through. All three keys are now canonical.
+- **A gate that catches the next one.** `parser-universe` folds every `fields.*` key the corpus produces (`toLowerCase`, separators stripped) and fails if one concept appears under two spellings, then pins the Teleport record by name.
 
-**`DeletePublicAccessBlock` was listed and unreachable.** It sat in the API-name
-list of `AWS S3 Bucket Made Public`, which then demands a public-principal token
-— AllUsers, `"Principal":"*"`, public-read — within 400 characters. The call has
-no principal: removing the block IS the exposure. So the single event that takes
-the guardrail off could never fire, and it replayed as a MISS. Split out, along
-with the block being rewritten with its protections set false. The ACL and policy
-calls keep the principal requirement, because for those the principal is exactly
-what separates a public grant from an ordinary one.
+## [2.1275.0] - 2026-09-10
 
-**A new rule, because the fix would otherwise have created a blind spot.**
-Nothing else in the library reads `DeleteBucketEncryption` or
-`DeleteBucketReplication`, so the word-boundary fix would have traded a wrong
-alert for silence. `AWS S3 Bucket Protection Removed` covers encryption deleted,
-replication removed, versioning suspended and an object legal hold switched off.
-Versioning is the ransomware-relevant one: it cannot be deleted, only suspended,
-and a bucket without it has no recovery from an overwrite. `DeleteBucketPolicy` is
-deliberately absent — removing a policy can tighten access as easily as loosen it,
-since a policy is often what GRANTS the access, and guessing a direction would be
-inventing a verdict.
+### Fixed — parsers: one concept, one bucket
 
-**A probe line that was fiction, caught before it became a fix.** The first pass
-at this used `DeleteBucketPublicAccessBlock`, which is not an AWS operation at all
-— the real names are `PutPublicAccessBlock` and `DeletePublicAccessBlock`. The
-defect was then re-established against the five genuine event names before
-anything was changed. A fix built on an invented log line would have been fiction
-that happened to compile.
+`category` is a filter and grouping dimension, and the house convention for it is
+not only declared but already implemented: `_houseCategory` folds case and
+separators so that "Account Management" and "account-management" cannot become two
+more buckets, and `_HOUSE_CATEGORIES` is underscored throughout. Its comment says
+why — each vendor inventing its own bucket "fragments the taxonomy permanently,
+one unclaimed record at a time."
 
-Verification ledger: PROVEN 711 → **713**, UNTESTED 616 → **615**. Detection
-efficacy **1,255/1,255**. False-positive rate **0.00%**. Alert multiplicity
-**1.40** across **1,148** detected scenarios. Gate 878 pins all three changes,
-including each of the eight non-deletion operations by name, and every mutation
-was shown to fail.
+Most parsers set the field directly and never reach that helper. Measured over the
+corpus, **15 concepts were split across two spellings apiece** — `cloud_security`
+beside `cloud-security` (20 records against 4), plus `ot_security`,
+`email_security`, `container_security`, `threat_intel`,
+`vulnerability_management`, `network_security`, `privileged_access` and others,
+and `malware` beside `Malware`. Of 198 distinct values, 60 used a hyphen and 37 an
+underscore for the same job.
+
+Folded at the choke point — only the folding half of `_houseCategory`, not its
+pass-list, which would have erased ~150 legitimate vendor-specific buckets already
+in use. 198 values become 183, with no concept split and no hyphen left.
+
+**A rule had been written around the inconsistency.** The one shipped rule that
+scopes by category listed `endpoint-security` beside `endpoint_protection` — the
+two spellings of one bucket — and matching the hyphen literally cost it four of
+its sixty firings the moment the column was folded. Caught by the rule-firing
+measurement, traced to that rule, and fixed there so it accepts either separator.
+
+Four existing assertions were updated rather than patched around; one was
+reworked, because it pinned the rule's alternation verbatim while its own note
+says it is about *which tokens the rule keys on*. It now runs the rule's regex
+against each token, verified by dropping two and watching it go red. Sixteen
+corpus expectations were updated where the stored value genuinely changed.
+
+Clean negative recorded: the invariant the CEF parser states — a per-event value
+would give category unbounded cardinality — holds. None of the 198 values is
+per-event.
 
 ## [2.1274.0] - 2026-09-10
 

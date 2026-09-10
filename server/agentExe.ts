@@ -37,7 +37,7 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
-import { NODE_DIST_VERSION, AGENT_VERSION } from "./agentInstaller";
+import { NODE_DIST_VERSION, AGENT_VERSION, RUNTIME_JS } from "./agentInstaller";
 
 // The server bundle is ESM, so `require.resolve` is not in scope. This resolves
 // against THIS file, which is what makes the lookup find the ExSIEM install's
@@ -306,8 +306,36 @@ export function buildSeaExecutable(o: { base: string; builderNode: string; baked
  * binary. A cache keyed on only one of them would serve a stale executable
  * after the other moved.
  */
+/**
+ * A short digest of everything that goes INTO the executable.
+ *
+ * Naming the cache by version alone is how a server ends up serving an
+ * executable built from code it no longer runs: an update lands, AGENT_VERSION
+ * has not moved (or moved and moved back), the cached file still matches the
+ * name, and every download and every self-upgrade gets the old bytes while the
+ * page reports the new version. That failure is invisible from the outside —
+ * which is the same shape as every other Windows-packaging failure this feature
+ * replaced — so the cache is keyed on the CONTENT instead of on a promise about
+ * it. Hashing ~1 MB of agent source takes a few milliseconds and is done once
+ * per build, not per request.
+ */
+export function agentSourceFingerprint(): string {
+  const dir = agentSourceDir();
+  if (!dir) throw new Error("the agent/ source directory is missing from this ExSIEM install");
+  const h = createHash("sha256");
+  h.update(AGENT_VERSION).update("\0").update(NODE_DIST_VERSION).update("\0");
+  // Sorted, and the SEA entry point explicitly: the bundle is exactly this
+  // entry plus what it reaches, and RUNTIME_JS is that reachable set.
+  for (const name of ["exsiem-agent-sea.js", ...[...RUNTIME_JS].sort()]) {
+    const f = join(dir, name);
+    if (!existsSync(f)) continue;
+    h.update(name).update("\0").update(readFileSync(f)).update("\0");
+  }
+  return h.digest("hex").slice(0, 12);
+}
+
 export function genericExeFilename(): string {
-  return `ExSIEMAgent-${AGENT_VERSION}-node${NODE_DIST_VERSION}.exe`;
+  return `ExSIEMAgent-${AGENT_VERSION}-${agentSourceFingerprint()}.exe`;
 }
 
 export function genericExePath(): string {

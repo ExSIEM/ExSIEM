@@ -33,6 +33,11 @@ SERVICE_USER="${EXSIEM_SERVICE_USER:-exsiem}"
 # Root-only state for exsiem-update / exsiem-rollback. MUST NOT live under
 # INSTALL_DIR or any path the service user can write — see create_update_script.
 UPDATE_STATE_DIR="${EXSIEM_UPDATE_STATE_DIR:-/var/backups/exsiem}"
+# Where exsiem-update / exsiem-rollback are installed. A variable so a test can
+# generate the REAL scripts into a sandbox and inspect them, instead of pinning a
+# copy of what they are supposed to contain — the update path had grown three
+# improvements that no test could see and no existing install ever ran.
+HELPER_BIN_DIR="${EXSIEM_HELPER_BIN_DIR:-/usr/local/bin}"
 DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
 DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 # Validate DB identifier format (prevents SQL injection in heredocs below)
@@ -2378,6 +2383,7 @@ create_env_config() {
     print_step "Configuration"
 
     local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
+    local public_base_url _public_base_url_block _detected_host
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
     # EXSIEM_INSTALL_ID, and EXSIEM_COLD_MASTER_KEY from the existing .env so
@@ -2388,10 +2394,19 @@ create_env_config() {
         field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         install_id=$(    grep '^EXSIEM_INSTALL_ID='     "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         cold_master_key=$(grep '^EXSIEM_COLD_MASTER_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        # PUBLIC_BASE_URL is the address endpoints and phones dial. Losing it on
+        # every upgrade is not cosmetic: unset, each surface works the address
+        # out per request, so a fleet installed against a pinned hostname starts
+        # being handed whatever this host looks like from the inside instead.
+        # It was named in the warning below as a thing the operator must
+        # re-add by hand — which is the same as saying nobody did.
+        public_base_url=$(grep '^PUBLIC_BASE_URL='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         existing_cluster_key=$(grep '^CLUSTER_KEY='       "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
         # The file is regenerated from the template below, so anything the operator
-        # added by hand (PUBLIC_BASE_URL, SMTP/Slack keys, AI endpoints, proxy hops,
-        # a custom BACKUP_DIR …) is about to disappear. Keep a copy and say so.
+        # added by hand (SMTP/Slack keys, AI endpoints, proxy hops, a custom
+        # BACKUP_DIR …) is about to disappear. Keep a copy and say so.
+        # PUBLIC_BASE_URL is carried over explicitly above rather than left to
+        # that warning.
         _env_bak="$INSTALL_DIR/.env.bak.$(date +%Y%m%d%H%M%S)"
         cp -P "$INSTALL_DIR/.env" "$_env_bak" && chmod 600 "$_env_bak" && chown "$SERVICE_USER" "$_env_bak" 2>/dev/null || true
         print_warning "Existing .env backed up to $_env_bak — settings the installer does not manage must be re-added by hand."
@@ -2428,6 +2443,37 @@ create_env_config() {
         _cookie_secure="true"
     fi
 
+    # ── The address other machines dial ───────────────────────────────────────
+    #
+    # An operator's own value is carried through. When there is none, the line
+    # is written COMMENTED with the address this host was detected at, and not
+    # applied: ExSIEM resolves one per request now (server/lib/installerBaseUrl.ts,
+    # which prefers a forward-confirmed DNS name over an interface address and
+    # refuses loopback), and a wrong static value here would override that
+    # correct runtime answer with a guess made at install time on a host whose
+    # networking may not be finished. So: detect it, show it, let the operator
+    # confirm it — never assert it.
+    _detected_host=$(hostname -f 2>/dev/null || true)
+    # Only a name that resolves is worth suggesting; a bare label or an
+    # unresolvable FQDN sends the operator's fleet somewhere that does not exist.
+    if [[ -z "$_detected_host" || "$_detected_host" != *.* ]] || ! getent hosts "$_detected_host" >/dev/null 2>&1; then
+        _detected_host=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
+        [[ -z "$_detected_host" ]] && _detected_host=$(hostname -I 2>/dev/null | awk '{print $1}')
+    fi
+    [[ -z "$_detected_host" ]] && _detected_host="<this-host>"
+
+    if [[ -n "$public_base_url" ]]; then
+        _public_base_url_block="# The address endpoints and phones dial. Carried over from your previous .env.
+PUBLIC_BASE_URL=${public_base_url}"
+        print_status "PUBLIC_BASE_URL preserved: ${public_base_url}"
+    else
+        _public_base_url_block="# The address endpoints, agents and phones reach this instance at. Unset, ExSIEM
+# works one out per request and will never hand out a loopback address — but it
+# can only pick what looks best from inside this host. Uncomment to pin it, and
+# use https once you have a certificate:
+# PUBLIC_BASE_URL=http://${_detected_host}"
+    fi
+
     case "$DEPLOY_MODE" in
 
         # ── Standalone ──────────────────────────────────────────────────────
@@ -2440,6 +2486,8 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
+
+${_public_base_url_block}
 # Set COOKIE_SECURE=true after enabling HTTPS/TLS (certbot) and restart the service
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
@@ -2574,6 +2622,8 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
+
+${_public_base_url_block}
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
@@ -2666,6 +2716,8 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
+
+${_public_base_url_block}
 COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
@@ -3632,7 +3684,8 @@ EOF
 create_update_script() {
     # Write the service user as a constant at the top (expand at install time),
     # then append the rest of the script without expansion.
-    cat > /usr/local/bin/exsiem-update <<EOF
+    local _upd="${HELPER_BIN_DIR}/.exsiem-update.$$"
+    cat > "$_upd" <<EOF
 #!/bin/bash
 # ExSIEM Safe Update Script
 # Preserves: .env, DB data, custom rules/parsers/playbooks, all user configurations
@@ -3655,7 +3708,7 @@ BACKUP_ROOT="${UPDATE_STATE_DIR}"
 # (empty port) and every update would falsely fail the health check.
 APP_PORT="${APP_PORT}"
 EOF
-    cat >> /usr/local/bin/exsiem-update <<'UPDATEEOF'
+    cat >> "$_upd" <<'UPDATEEOF'
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BACKUP_DIR="${BACKUP_ROOT}/pre-update-${TIMESTAMP}"
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
@@ -3945,17 +3998,45 @@ else
 fi
 
 # ── Step 7: Health check ──────────────────────────────────────────────────────
+# WAIT FOR THE NEW PROCESS, not for a fixed number of seconds.
+#
+# This used to `sleep 3` and read /api/health once. The server reads VERSION at
+# module load, so the number it reports is the version the RUNNING process
+# booted with — and during a systemd restart the OLD process can still be
+# draining and answering. The summary below therefore printed the version the
+# operator had just upgraded AWAY from, which reads as "the update did nothing".
+#
+# So poll until the served version matches the VERSION now on disk, and if it
+# never does, say that instead of printing a number that is wrong.
 log "Verifying health..."
-sleep 3
-HEALTH=$(curl -sf --max-time 10 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
-STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
-VERSION=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null || echo "?")
+TARGET_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo "")"
+STATUS="unknown"; VERSION="?"
+_health_deadline=$(( $(date +%s) + 120 ))
+while :; do
+    HEALTH=$(curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
+    STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
+    VERSION=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null || echo "?")
+    # Healthy AND serving the version we just installed = the new process is up.
+    if [[ "$STATUS" == "healthy" ]] && { [[ -z "$TARGET_VERSION" ]] || [[ "$VERSION" == "$TARGET_VERSION" ]]; }; then
+        break
+    fi
+    [[ $(date +%s) -ge $_health_deadline ]] && break
+    sleep 3
+done
+if [[ "$STATUS" == "healthy" && -n "$TARGET_VERSION" && "$VERSION" != "$TARGET_VERSION" ]]; then
+    warn "The service is healthy but still serving ${VERSION}; ${TARGET_VERSION} is what was installed."
+    warn "It may still be restarting — check: systemctl status $SERVICE  and  curl -s http://127.0.0.1:${APP_PORT}/api/health"
+fi
 
 if [[ "$STATUS" == "healthy" ]]; then
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}${BOLD}║   ExSIEM updated successfully!                   ║${NC}"
-    echo -e "${GREEN}${BOLD}║   Version: ${VERSION}$(printf '%*s' $((38 - ${#VERSION})) '')║${NC}"
+    # The version the server ACTUALLY SERVED, with the installed one beside it
+    # when they differ — never a number this script assumed.
+    _ver_line="${VERSION}"
+    [[ -n "$TARGET_VERSION" && "$VERSION" != "$TARGET_VERSION" ]] && _ver_line="${VERSION} (installed ${TARGET_VERSION})"
+    echo -e "${GREEN}${BOLD}║   Version: ${_ver_line}$(printf '%*s' $(( 38 - ${#_ver_line} < 0 ? 0 : 38 - ${#_ver_line} )) '')║${NC}"
     echo -e "${GREEN}${BOLD}║   All configurations preserved.                  ║${NC}"
     echo -e "${GREEN}${BOLD}║   Rollback point: ${TIMESTAMP}     ║${NC}"
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
@@ -3977,6 +4058,34 @@ if [[ "$STATUS" == "healthy" ]]; then
             warn "Validator: $FAILED check(s) failed — see $VLOG"
         fi
     fi
+    # ── Adopt the NEW update helpers ───────────────────────────────────────
+    # THIS SCRIPT NEVER UPDATED ITSELF. exsiem-update is generated by install.sh
+    # at install time and then frozen, so every later improvement to the update
+    # path — installing msitools, building the Windows agent executable — was
+    # dead code on every server that had already been installed. The operator
+    # ran `sudo exsiem-update`, got the new application, and none of the new
+    # update steps, with nothing on screen to say so. That is the same shape as
+    # the packaging failures this release spent its time on: the fix shipped,
+    # the machine never ran it.
+    #
+    # So regenerate the helpers from the source just pulled, using the values
+    # baked into THIS script rather than re-deriving them. install.sh is safe to
+    # source (it only runs main when executed directly), and create_update_script
+    # writes through a temp file and renames, so replacing this running script is
+    # safe — bash keeps reading the inode it already opened.
+    #
+    # Best-effort, and last: a failure here must never fail an update that has
+    # already succeeded. The next run simply uses the old helper again.
+    if [[ -f "$INSTALL_DIR/install.sh" ]]; then
+        if EXSIEM_INSTALL_DIR="$INSTALL_DIR" EXSIEM_PORT="$APP_PORT" \
+           EXSIEM_SERVICE_USER="$SVC_USER" EXSIEM_UPDATE_STATE_DIR="$BACKUP_ROOT" \
+           bash -c 'set -euo pipefail; source "$1/install.sh"; create_update_script' _ "$INSTALL_DIR" >/dev/null 2>&1; then
+            log "Update helpers refreshed from the new source"
+        else
+            warn "Could not refresh exsiem-update/exsiem-rollback from the new source — this update applied, but new UPDATE steps will not run until you re-run install.sh"
+        fi
+    fi
+
     # Clean old backups (keep last 5)
     ls -dt "${BACKUP_ROOT}"/pre-update-* 2>/dev/null | tail -n +6 | xargs rm -rf 2>/dev/null || true
 else
@@ -3986,7 +4095,8 @@ fi
 UPDATEEOF
 
     # ── Rollback script ────────────────────────────────────────────────────
-    cat > /usr/local/bin/exsiem-rollback <<EOF
+    local _rb="${HELPER_BIN_DIR}/.exsiem-rollback.$$"
+    cat > "$_rb" <<EOF
 #!/bin/bash
 # ExSIEM Rollback — restores a previous version without touching DB data
 set -euo pipefail
@@ -3997,7 +4107,7 @@ BACKUP_ROOT="${UPDATE_STATE_DIR}"
 SERVICE="exsiem"
 APP_PORT="${APP_PORT}"
 EOF
-    cat >> /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
+    cat >> "$_rb" <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
 
 die() { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
@@ -4111,8 +4221,14 @@ fi
 echo "Note: DB data was NOT changed — all customer data is intact."
 ROLLBACKEOF
 
-    chmod +x /usr/local/bin/exsiem-update
-    chmod +x /usr/local/bin/exsiem-rollback
+    # Atomic install: chmod the staged file, then rename over the target. A
+    # running exsiem-update keeps reading the OLD inode, so it can replace
+    # itself mid-run without the shell reading half of one script and half of
+    # another. `cat >` onto the live path could not do that safely.
+    chmod 0755 "$_upd" "$_rb"
+    mkdir -p "$HELPER_BIN_DIR"
+    mv -f "$_upd" "${HELPER_BIN_DIR}/exsiem-update"
+    mv -f "$_rb"  "${HELPER_BIN_DIR}/exsiem-rollback"
     print_success "Update and rollback scripts created"
 }
 
@@ -4281,6 +4397,14 @@ display_summary() {
     fi
     echo ""
     echo "  5. Point your devices to ExSIEM:"
+    echo "     Endpoints, forwarders and phones reach this instance at ${app_url}"
+    echo "     — that is the address baked into agent installers and shown in the UI."
+    if ! grep -q '^PUBLIC_BASE_URL=' "$INSTALL_DIR/.env" 2>/dev/null; then
+        echo "     ExSIEM works this out per request and will never hand out a loopback"
+        echo "     address, but it can only pick what looks best from inside this host."
+        echo "     To pin it (recommended once you have a hostname or a certificate):"
+        echo "       set PUBLIC_BASE_URL in ${INSTALL_DIR}/.env and restart."
+    fi
     echo "     Syslog → ${ip}:5514 (UDP or TCP)"
     echo "     HTTP   → ${app_url}"
     echo ""

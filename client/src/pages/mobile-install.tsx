@@ -57,6 +57,14 @@ interface InstallConfig {
   configured: boolean;
   invalidReason: string | null;
   forwardedOrigin: string | null;
+  /**
+   * An address this HOST answers to, worked out server-side — a
+   * forward-confirmed DNS name or a routable LAN address. Null when the host
+   * has nothing routable. It is what lets the first-run case produce a working
+   * QR code instead of only an accurate refusal.
+   */
+  resolvedOrigin: string | null;
+  addressCandidates: Array<{ url: string; kind: string; detail: string }>;
   envVar: string;
 }
 
@@ -86,13 +94,21 @@ export default function MobileInstall() {
   }, []);
 
   // Preference order: what the operator typed here, then the deployment's
-  // configured public URL, then what a reverse proxy says this request arrived
-  // as (only if the browser origin is unusable), then the browser origin.
+  // configured public URL, then — only when the browser origin cannot be used
+  // by another device — what a reverse proxy says this request arrived as, then
+  // the address the server worked out for itself, then the browser origin.
+  //
+  // That fourth step is the one that makes the first-run case work rather than
+  // merely fail honestly: an administrator on the ExSIEM box has a loopback
+  // origin, no PUBLIC_BASE_URL and no proxy, and used to be shown an accurate
+  // refusal and an empty text box. The host knows its own LAN address; offering
+  // it turns a dead end into one confirmation.
   const candidate = useMemo(() => {
     if (override.trim()) return override.trim();
     if (config?.publicBaseUrl) return config.publicBaseUrl;
-    if (config?.forwardedOrigin && !assessMobileUrl(window.location.origin).usableForQr) {
-      if (assessMobileUrl(config.forwardedOrigin).usableForQr) return config.forwardedOrigin;
+    if (!assessMobileUrl(window.location.origin).usableForQr) {
+      if (config?.forwardedOrigin && assessMobileUrl(config.forwardedOrigin).usableForQr) return config.forwardedOrigin;
+      if (config?.resolvedOrigin && assessMobileUrl(config.resolvedOrigin).usableForQr) return config.resolvedOrigin;
     }
     return window.location.origin;
   }, [override, config]);

@@ -167,6 +167,21 @@ const ipSchema = z.string().refine(isValidIp, "must be a valid IPv4 or IPv6 addr
 const nameSchema = z.string().min(1).max(256).regex(/^(?!-)[A-Za-z0-9._\-\\$@]+$/, "contains disallowed characters");
 const pidSchema = z.number().int().positive().max(4294967295);
 
+/**
+ * An absolute path on the endpoint.
+ *
+ * Refuses a relative path (which would resolve against whatever directory the
+ * agent happens to be in), any `..` segment, and the NUL byte that truncates a
+ * path in a C API while looking harmless in JSON. It deliberately does NOT try
+ * to decide which paths are safe to touch — that needs to know the platform and
+ * the machine, so the AGENT decides it, at execution time, where the answer is
+ * actually knowable.
+ */
+const absPathSchema = z.string().min(2).max(4096)
+  .refine((p) => !p.includes("\0"), "must not contain a NUL byte")
+  .refine((p) => /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p), "must be an absolute path")
+  .refine((p) => !p.split(/[\\/]+/).includes(".."), "must not contain a '..' segment");
+
 const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
   block_ip: z.object({ ip: ipSchema }).strict(),
   unblock_ip: z.object({ ip: ipSchema }).strict(),
@@ -182,6 +197,21 @@ const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
   // operator's console into a way to point an agent's root-privileged
   // self-replacement at something the server did not sign.
   upgrade_agent: z.object({}).strict().optional().transform((v) => v ?? {}),
+  // No parameters, for the same reason as upgrade_agent: a console must not be
+  // able to aim an endpoint's self-removal at a path of its choosing.
+  uninstall_agent: z.object({}).strict().optional().transform((v) => v ?? {}),
+  // An absolute path, and only that. The agent applies its own, stricter rules
+  // at execution time (exsiem-files.js) — this is the first of two gates, not
+  // the only one, exactly as for kill_process and disable_user.
+  collect_file: z.object({ path: absPathSchema }).strict(),
+  quarantine_file: z.object({ path: absPathSchema }).strict(),
+  // Either the artifact row the quarantine produced, or the original path. One
+  // of the two, never both: two ways to name the same file is two ways for the
+  // console and the endpoint to disagree about which file is being restored.
+  restore_file: z.object({ artifactId: z.string().uuid().optional(), path: absPathSchema.optional() })
+    .strict()
+    .refine((v) => Boolean(v.artifactId) !== Boolean(v.path), "exactly one of artifactId or path is required"),
+  collect_diagnostics: z.object({}).strict().optional().transform((v) => v ?? {}),
 };
 
 export function isValidActionType(t: any): t is AgentActionType {
