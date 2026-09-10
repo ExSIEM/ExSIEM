@@ -4005,10 +4005,22 @@ export function parseTeleportJson(obj: any): NormalizedLog | null {
     obj.error ? `error=${obj.error}` : "",
   ].filter(Boolean);
 
+  // These three were the only keys in the whole `fields` vocabulary that split a
+  // concept across two spellings: 166 of the 180 keys the corpus produces are
+  // camelCase, and `commandLine` (26 records, sysmon/falco/windows) and
+  // `targetUser` (37, azure/windows) are the canonical homes — written here in
+  // snake_case, so Teleport's records were the ones nothing reading those keys
+  // could see.
+  //
+  // Teleport is a bastion: its `exec` event is a command run on a server through
+  // it, as a login that is usually not the operator's own. The corpus record is
+  // `mallory` running `cat /etc/shadow` as `root` on prod-db-01 — precisely the
+  // shape a credential-access query goes looking for, and it was filed under a
+  // key no such query reads.
   const fields: Record<string, string | number> = {};
-  if (cmdline) fields.command_line = cmdline.substring(0, 1000);
-  if (obj.program || obj.path) fields.process_name = String(obj.program || obj.path).substring(0, 260);
-  if (obj.login) fields.target_user = String(obj.login).substring(0, 128);
+  if (cmdline) fields.commandLine = cmdline.substring(0, 1000);
+  if (obj.program || obj.path) fields.processName = String(obj.program || obj.path).substring(0, 260);
+  if (obj.login) fields.targetUser = String(obj.login).substring(0, 128);
 
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),

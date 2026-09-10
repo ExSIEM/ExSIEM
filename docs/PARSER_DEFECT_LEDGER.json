@@ -2986,6 +2986,12 @@
       "severity": "low",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "teleport-filed-the-command-and-the-login-under-snake-case-keys",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
