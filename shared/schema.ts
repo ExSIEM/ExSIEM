@@ -2441,6 +2441,141 @@ export const insertAgentArtifactSchema = createInsertSchema(agentArtifacts).omit
 export type AgentArtifact = typeof agentArtifacts.$inferSelect;
 export type InsertAgentArtifact = z.infer<typeof insertAgentArtifactSchema>;
 
+// ── Staged rollout for fleet updates ─────────────────────────────────────────
+/**
+ * "Update the whole fleet" is one click, and a bad agent build reaches every
+ * endpoint you have before anyone reads the first result. There is no undo: the
+ * channel that would push a fix is the agent that just stopped working.
+ *
+ * A rollout puts a gate between waves. Wave 0 is the canary — a handful of
+ * hosts. The rest is dispatched only once every canary member has upgraded AND
+ * CHECKED BACK IN at the new version. "The agent reported success" is not the
+ * signal; an agent can report success and then fail to start, and that is
+ * precisely the failure mode worth catching, because it is the one that takes
+ * the endpoint's monitoring with it.
+ *
+ * Failures are counted, not tolerated silently: `failureThreshold` failures in
+ * a wave halt the rollout and every undispatched member is marked `skipped`.
+ *
+ * The distinction that makes this usable in a real fleet: an agent that took the
+ * update and broke is a FAILURE and counts toward the threshold; an agent that
+ * never collected the action (laptop shut, on holiday) is UNREACHABLE — the
+ * build is not implicated, so it settles the wave without halting anything.
+ * Without that split, the first person on leave stops your rollout.
+ */
+export const AGENT_ROLLOUT_STATUSES = [
+  "in_progress", // at least one wave dispatched, more to come
+  "completed",   // every wave dispatched and settled
+  "halted",      // a wave failed its threshold, or an operator stopped it
+] as const;
+export type AgentRolloutStatus = (typeof AGENT_ROLLOUT_STATUSES)[number];
+
+export const AGENT_ROLLOUT_MEMBER_STATUSES = [
+  "pending",     // in a wave that has not been dispatched yet
+  "dispatched",  // upgrade_agent enqueued, waiting on the agent
+  "upgraded",    // the agent reported the upgrade done — NOT yet proof it works
+  "healthy",     // checked back in at the target version after upgrading
+  "failed",      // the upgrade failed, or it "succeeded" and never came back
+  "unreachable", // never collected the action before its TTL — build not implicated
+  "skipped",     // the rollout halted before this member's wave went out
+] as const;
+export type AgentRolloutMemberStatus = (typeof AGENT_ROLLOUT_MEMBER_STATUSES)[number];
+
+/** Member states that will never change again without operator action. */
+export const AGENT_ROLLOUT_TERMINAL_MEMBER_STATUSES = [
+  "healthy", "failed", "unreachable", "skipped",
+] as const;
+
+export const agentUpgradeRollouts = pgTable("agent_upgrade_rollouts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  // The version this rollout is driving the fleet to. A member is healthy only
+  // when the agent reports THIS version back, so a rollout cannot be satisfied
+  // by an agent that stayed where it was.
+  targetVersion: text("target_version").notNull(),
+  reason: text("reason").notNull(),
+  requestedBy: varchar("requested_by").references(() => users.id),
+  // Wave 0's size. Deliberately separate from waveSize: a canary is a few hosts
+  // you can afford to lose, the waves after it are a quarter of the fleet.
+  canarySize: integer("canary_size").notNull().default(3),
+  waveSize: integer("wave_size").notNull().default(25),
+  // How many failures in ONE wave halt the whole rollout.
+  failureThreshold: integer("failure_threshold").notNull().default(1),
+  // How long an agent has, after reporting the upgrade done, to check back in at
+  // targetVersion before it is counted a failure. This is the window in which a
+  // build that installs and then will not start gets caught.
+  healthGraceSecs: integer("health_grace_secs").notNull().default(900),
+  // TTL on each dispatched upgrade_agent action. Shorter than the 24h a manual
+  // fleet update uses on purpose: a wave that waits a day for one offline laptop
+  // is not a rollout. Stragglers settle as `unreachable` and can be updated
+  // afterwards by the ordinary fleet update.
+  actionTtlSecs: integer("action_ttl_secs").notNull().default(3600),
+  // Highest wave index dispatched so far; -1 before the canary goes out.
+  currentWave: integer("current_wave").notNull().default(-1),
+  totalWaves: integer("total_waves").notNull().default(0),
+  status: text("status").notNull().default("in_progress"),
+  haltReason: text("halt_reason"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_agent_rollouts_tenant_created").on(table.tenantId, table.createdAt),
+  index("idx_agent_rollouts_status").on(table.status),
+]);
+
+export const agentUpgradeRolloutMembers = pgTable("agent_upgrade_rollout_members", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  rolloutId: varchar("rollout_id").references(() => agentUpgradeRollouts.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  agentId: varchar("agent_id").references(() => agents.id, { onDelete: "cascade" }).notNull(),
+  // 0 is the canary. Assigned once, when the rollout is created, so the order
+  // the fleet was updated in is a fact on the record and not re-derived later.
+  wave: integer("wave").notNull(),
+  status: text("status").notNull().default("pending"),
+  // The upgrade_agent row this member is waiting on. Nullable: null until the
+  // wave is dispatched, and it stays a plain varchar rather than a foreign key
+  // so action cleanup never deletes the rollout's history of what it did.
+  actionId: varchar("action_id"),
+  // What the agent was on when its wave went out — the only place the rollout
+  // can honestly answer "what did we upgrade from" after the fact.
+  fromVersion: text("from_version"),
+  detail: text("detail"),
+  dispatchedAt: timestamp("dispatched_at"),
+  upgradedAt: timestamp("upgraded_at"),
+  settledAt: timestamp("settled_at"),
+}, (table) => [
+  index("idx_agent_rollout_members_rollout_wave").on(table.rolloutId, table.wave),
+  index("idx_agent_rollout_members_agent").on(table.agentId),
+]);
+
+export const insertAgentUpgradeRolloutSchema = createInsertSchema(agentUpgradeRollouts).omit({
+  id: true, createdAt: true, updatedAt: true, completedAt: true,
+});
+export const insertAgentUpgradeRolloutMemberSchema = createInsertSchema(agentUpgradeRolloutMembers).omit({
+  id: true,
+});
+export type AgentUpgradeRollout = typeof agentUpgradeRollouts.$inferSelect;
+export type InsertAgentUpgradeRollout = z.infer<typeof insertAgentUpgradeRolloutSchema>;
+export type AgentUpgradeRolloutMember = typeof agentUpgradeRolloutMembers.$inferSelect;
+export type InsertAgentUpgradeRolloutMember = z.infer<typeof insertAgentUpgradeRolloutMemberSchema>;
+
+/**
+ * Which wave each agent lands in. Pure, so the wave plan can be tested without a
+ * database and so the server and the UI can never disagree about what a rollout
+ * is about to do.
+ */
+export function planRolloutWaves(
+  agentIds: string[],
+  opts: { canarySize?: number; waveSize?: number } = {},
+): { agentId: string; wave: number }[] {
+  const canary = Math.max(1, Math.floor(opts.canarySize ?? 3));
+  const size = Math.max(1, Math.floor(opts.waveSize ?? 25));
+  return agentIds.map((agentId, i) => ({
+    agentId,
+    wave: i < canary ? 0 : 1 + Math.floor((i - canary) / size),
+  }));
+}
+
 export const agentQueries = pgTable("agent_queries", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),

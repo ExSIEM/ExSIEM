@@ -7159,6 +7159,41 @@ yourself on a timer, unattended") stays **off** by default; `enableRemoteUpgrade
 Response first. Turn it off per agent, or fleet-wide via a group template, for a
 host whose software must change only through your own change process.
 
+#### Staged rollout — the canary decides whether the rest gets it
+
+Updating a fleet in one click has no undo. If the new build installs and then
+will not start, the endpoints lose their monitoring, and the channel that would
+push a fix **is the agent that stopped working** — you repair it host by host.
+
+So the update dialog offers a **staged rollout**, on by default. It sends the
+update to a small **canary** first and releases the next wave only once every
+canary agent has **checked back in at the new version**. "The agent reported the
+upgrade succeeded" is deliberately not the gate: an agent reports success from
+the process that is about to be replaced, so a build that installs and then
+crashes on boot reports success too. Coming back alive at the new version is the
+only thing that proves it works.
+
+Pick a canary size and a wave size; the rest is the server's job, not the
+browser's — a rollout driven from a page you closed is a rollout abandoned
+half-applied. If a wave's failures reach the threshold (one, by default) the
+rollout **halts**, and every agent not yet dispatched is marked *never sent*.
+The blast radius of a bad build is one wave.
+
+A machine that was simply switched off is **not** a failure. It settles as
+*unreachable* — the build is not implicated by a laptop that was shut — so the
+rollout carries on, and you update the stragglers afterwards with an ordinary
+fleet update. Without that distinction, one person on leave halts every rollout
+you ever run.
+
+**Halt** stops it and cancels the updates that have gone out but no endpoint has
+collected yet. An agent that already collected its update will still apply it;
+that cannot be recalled, and the console says so rather than implying otherwise.
+
+One rollout runs per tenant at a time — two rollouts gating on overlapping
+agents would mean neither gate meant anything. Turning staging off restores the
+old behaviour: every selected agent updates on its next poll, with a 24-hour
+window for the ones that are offline.
+
 ### Deploying to a fleet — one token, one artifact
 
 The three steps above bake **this agent's own key** into **this agent's own

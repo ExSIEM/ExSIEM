@@ -109,6 +109,10 @@ import {
   type AgentArtifact,
   type InsertAgentArtifact,
   agentActions,
+  agentUpgradeRollouts,
+  agentUpgradeRolloutMembers,
+  type AgentUpgradeRollout, type InsertAgentUpgradeRollout,
+  type AgentUpgradeRolloutMember, type InsertAgentUpgradeRolloutMember,
   agentQueries,
   type AgentQuery, type InsertAgentQuery,
   agentQueryBatches,
@@ -613,6 +617,24 @@ export interface IStorage {
   // never ran, and the operator who dispatched it is not told unless the caller
   // can name which agent and which verb — see server/index.ts.
   expireStaleAgentActions(): Promise<ExpiredAgentAction[]>;
+
+  // Staged rollout for fleet updates — see server/agentRollout.ts. The rollout
+  // row and its member rows are created in ONE transaction: a rollout whose
+  // members only partly exist would gate on a wave that is missing half the
+  // fleet and call it healthy.
+  createAgentRollout(rollout: InsertAgentUpgradeRollout, members: Omit<InsertAgentUpgradeRolloutMember, "rolloutId">[]): Promise<AgentUpgradeRollout>;
+  getAgentRolloutById(id: string): Promise<AgentUpgradeRollout | undefined>;
+  getAgentRollouts(tenantId: string, filters?: { limit?: number }): Promise<AgentUpgradeRollout[]>;
+  getAgentRolloutMembers(rolloutId: string): Promise<AgentUpgradeRolloutMember[]>;
+  listActiveAgentRollouts(): Promise<AgentUpgradeRollout[]>;
+  updateAgentRollout(id: string, patch: Record<string, unknown>): Promise<AgentUpgradeRollout | undefined>;
+  updateAgentRolloutMember(id: string, patch: Record<string, unknown>): Promise<AgentUpgradeRolloutMember | undefined>;
+  // Expire named actions that the agent has NOT collected yet. Halting a
+  // rollout has to reach the updates already in flight, or "stop" only stops
+  // the waves that had not started. Anything already 'acknowledged' or
+  // 'completed' is left alone — it cannot be recalled and must not be
+  // misreported as cancelled.
+  cancelPendingAgentActions(actionIds: string[]): Promise<number>;
 
   // Live Query (osquery-style on-demand READ-ONLY endpoint interrogation)
   createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery>;
@@ -4098,6 +4120,71 @@ export class DatabaseStorage implements IStorage {
     return updated as ExpiredAgentAction[];
   }
 
+  // ── Staged rollout for fleet updates ───────────────────────────────────
+  async createAgentRollout(
+    rollout: InsertAgentUpgradeRollout,
+    members: Omit<InsertAgentUpgradeRolloutMember, "rolloutId">[],
+  ): Promise<AgentUpgradeRollout> {
+    return await db.transaction(async (tx: typeof db) => {
+      const [row] = await tx.insert(agentUpgradeRollouts).values(rollout as any).returning();
+      if (members.length) {
+        await tx.insert(agentUpgradeRolloutMembers)
+          .values(members.map((m) => ({ ...m, rolloutId: row.id })) as any);
+      }
+      return row;
+    });
+  }
+
+  async getAgentRolloutById(id: string): Promise<AgentUpgradeRollout | undefined> {
+    const [row] = await db.select().from(agentUpgradeRollouts).where(eq(agentUpgradeRollouts.id, id)).limit(1);
+    return row;
+  }
+
+  async getAgentRollouts(tenantId: string, filters: { limit?: number } = {}): Promise<AgentUpgradeRollout[]> {
+    return await db.select().from(agentUpgradeRollouts)
+      .where(eq(agentUpgradeRollouts.tenantId, tenantId))
+      .orderBy(desc(agentUpgradeRollouts.createdAt))
+      .limit(Math.min(filters.limit ?? 50, 200));
+  }
+
+  async getAgentRolloutMembers(rolloutId: string): Promise<AgentUpgradeRolloutMember[]> {
+    return await db.select().from(agentUpgradeRolloutMembers)
+      .where(eq(agentUpgradeRolloutMembers.rolloutId, rolloutId))
+      .orderBy(agentUpgradeRolloutMembers.wave);
+  }
+
+  async listActiveAgentRollouts(): Promise<AgentUpgradeRollout[]> {
+    return await db.select().from(agentUpgradeRollouts)
+      .where(eq(agentUpgradeRollouts.status, "in_progress"))
+      .orderBy(agentUpgradeRollouts.createdAt);
+  }
+
+  async updateAgentRollout(id: string, patch: Record<string, unknown>): Promise<AgentUpgradeRollout | undefined> {
+    const [row] = await db.update(agentUpgradeRollouts)
+      .set({ ...(patch as any), updatedAt: new Date() })
+      .where(eq(agentUpgradeRollouts.id, id)).returning();
+    return row;
+  }
+
+  async updateAgentRolloutMember(id: string, patch: Record<string, unknown>): Promise<AgentUpgradeRolloutMember | undefined> {
+    const [row] = await db.update(agentUpgradeRolloutMembers)
+      .set(patch as any)
+      .where(eq(agentUpgradeRolloutMembers.id, id)).returning();
+    return row;
+  }
+
+  async cancelPendingAgentActions(actionIds: string[]): Promise<number> {
+    if (!actionIds.length) return 0;
+    const rows = await db.update(agentActions)
+      .set({ status: "expired" })
+      .where(and(
+        inArray(agentActions.id, actionIds),
+        inArray(agentActions.status, ["pending", "sent"]),
+      ))
+      .returning({ id: agentActions.id });
+    return rows.length;
+  }
+
   // ── Live Query (on-demand READ-ONLY endpoint interrogation) ─────────────
   async createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery> {
     const [result] = await db.insert(agentQueries).values(query as any).returning();
@@ -6823,6 +6910,77 @@ export class MemStorage implements IStorage {
       }
     }
     return expired;
+  }
+
+  // ── Staged rollout for fleet updates ───────────────────────────────────
+  private agentRolloutsMap?: Map<string, AgentUpgradeRollout>;
+  private agentRolloutMembersMap?: Map<string, AgentUpgradeRolloutMember>;
+
+  async createAgentRollout(
+    rollout: InsertAgentUpgradeRollout,
+    members: Omit<InsertAgentUpgradeRolloutMember, "rolloutId">[],
+  ): Promise<AgentUpgradeRollout> {
+    this.agentRolloutsMap = this.agentRolloutsMap || new Map();
+    this.agentRolloutMembersMap = this.agentRolloutMembersMap || new Map();
+    const now = new Date();
+    const row = {
+      id: randomUUID(), createdAt: now, updatedAt: now, completedAt: null,
+      ...(rollout as any),
+    } as AgentUpgradeRollout;
+    this.agentRolloutsMap.set(row.id, row);
+    for (const m of members) {
+      const mem = { id: randomUUID(), ...(m as any), rolloutId: row.id } as AgentUpgradeRolloutMember;
+      this.agentRolloutMembersMap.set(mem.id, mem);
+    }
+    return row;
+  }
+
+  async getAgentRolloutById(id: string): Promise<AgentUpgradeRollout | undefined> {
+    return this.agentRolloutsMap?.get(id);
+  }
+
+  async getAgentRollouts(tenantId: string, filters: { limit?: number } = {}): Promise<AgentUpgradeRollout[]> {
+    const all = Array.from(this.agentRolloutsMap?.values() ?? []).filter((r) => (r as any).tenantId === tenantId);
+    all.sort((a, b) => new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime());
+    return all.slice(0, Math.min(filters.limit ?? 50, 200));
+  }
+
+  async getAgentRolloutMembers(rolloutId: string): Promise<AgentUpgradeRolloutMember[]> {
+    return Array.from(this.agentRolloutMembersMap?.values() ?? [])
+      .filter((m) => m.rolloutId === rolloutId)
+      .sort((a, b) => a.wave - b.wave);
+  }
+
+  async listActiveAgentRollouts(): Promise<AgentUpgradeRollout[]> {
+    return Array.from(this.agentRolloutsMap?.values() ?? []).filter((r) => r.status === "in_progress");
+  }
+
+  async updateAgentRollout(id: string, patch: Record<string, unknown>): Promise<AgentUpgradeRollout | undefined> {
+    const existing = this.agentRolloutsMap?.get(id);
+    if (!existing) return undefined;
+    const updated = { ...existing, ...(patch as any), updatedAt: new Date() } as AgentUpgradeRollout;
+    this.agentRolloutsMap!.set(id, updated);
+    return updated;
+  }
+
+  async updateAgentRolloutMember(id: string, patch: Record<string, unknown>): Promise<AgentUpgradeRolloutMember | undefined> {
+    const existing = this.agentRolloutMembersMap?.get(id);
+    if (!existing) return undefined;
+    const updated = { ...existing, ...(patch as any) } as AgentUpgradeRolloutMember;
+    this.agentRolloutMembersMap!.set(id, updated);
+    return updated;
+  }
+
+  async cancelPendingAgentActions(actionIds: string[]): Promise<number> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    let n = 0;
+    for (const id of actionIds) {
+      const a = this.agentActionsMap.get(id);
+      if (!a || (a.status !== "pending" && a.status !== "sent")) continue;
+      this.agentActionsMap.set(id, { ...a, status: "expired" } as any);
+      n++;
+    }
+    return n;
   }
 
   // ── Live Query (on-demand READ-ONLY endpoint interrogation) ─────────────

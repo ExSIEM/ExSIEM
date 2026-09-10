@@ -1438,7 +1438,7 @@ GET    /api/agent-version                — current runtime version the server 
 **Response actions & live queries (admin):** every dispatch requires a `reason` (≥3 chars, audited) and is HMAC-signed; results are verified against the signature (`409` on mismatch).
 
 ```
-POST /api/agents/:id/actions             — enqueue: { "actionType": "block_ip|unblock_ip|kill_process|disable_user|isolate_host|unisolate_host", "params", "reason" (required), "ttlSecs"? }
+POST /api/agents/:id/actions             — enqueue: { "actionType": "block_ip|unblock_ip|kill_process|disable_user|isolate_host|unisolate_host|upgrade_agent|uninstall_agent|collect_file|quarantine_file|restore_file|collect_diagnostics", "params", "reason" (required), "ttlSecs"? }
 GET  /api/agents/:id/actions             — audit list (?status=)
 POST /api/agents/:id/queries             — enqueue a read-only live query: { "queryType": "processes|connections|listening_ports|users|installed_package|file|find_file|service_status|kernel_modules", "params", "reason", "ttlSecs"? }
 GET  /api/agents/:id/queries             — audit list + answers
@@ -1448,6 +1448,26 @@ GET  /api/agents/queries/batches/:id     — batch detail + per-agent rows (row-
 ```
 
 Destructive actions are capped by a blast-radius breaker (`EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW` per window; reversals never capped) — `429` when tripped.
+
+**Staged rollouts (admin):** update a fleet in waves, releasing the next only
+once the previous one has checked back in *at the new version* — see
+[README → Staged rollout](../README.md#staged-rollout--the-canary-decides-whether-the-rest-gets-it).
+
+```
+POST /api/agents/rollouts                — start: { "target": {"mode":"all"} | {"mode":"group","groupId"} | {"mode":"agents","agentIds":[...]},
+                                                   "reason" (required), "canarySize"? (3), "waveSize"? (25),
+                                                   "failureThreshold"? (1), "healthGraceSecs"? (900),
+                                                   "actionTtlSecs"? (3600), "includeUpToDate"? (false) }
+                                           409 while another rollout is running for the tenant
+GET  /api/agents/rollouts                — recent rollouts with member-state rollups
+GET  /api/agents/rollouts/:id            — one rollout + per-agent members
+POST /api/agents/rollouts/:id/halt       — stop it; cancels updates no endpoint has collected yet
+```
+
+Member states: `pending` → `dispatched` → `upgraded` (the agent said so) →
+`healthy` (it came back at the target version). `failed` counts toward
+`failureThreshold`; `unreachable` (never collected the update — the machine was
+off) deliberately does not; `skipped` is everything a halt never sent.
 
 ### Installer & downloads
 
