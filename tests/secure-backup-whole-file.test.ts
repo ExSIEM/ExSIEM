@@ -125,8 +125,23 @@ async function part2() {
     const sb = await import("../server/secureBackupService");
     const { db } = await import("../server/db");
     const { correlationRules, offenses } = await import("../shared/schema");
-    const { eq } = await import("drizzle-orm");
+    const { eq, sql } = await import("drizzle-orm");
     const TENANT = "default";
+
+    // Seed the tenant ROW, not just its id. Everything below is tenant-scoped
+    // and correlation_rules.tenant_id carries an FK to tenants(id), so without
+    // this the very first insert dies with
+    //   23503 … Key (tenant_id)=(default) is not present in table "tenants"
+    // and Part 2 never runs. "default" exists on a real install because the
+    // application creates it at boot; the db-simulation job applies the schema
+    // and never boots the app, so nothing had ever created it there — this
+    // step has failed on main for weeks for exactly that reason, and being the
+    // job's 8th step it took every DB-backed gate after it down with it.
+    // Idempotent, and the same shape every other DB-backed test here uses.
+    await db.execute(sql`
+      INSERT INTO tenants (id, name, contact_email)
+      VALUES (${TENANT}, 'default', 'default@local') ON CONFLICT (id) DO NOTHING`);
+
     const ruleId = randomUUID(), offId = randomUUID();
     await db.insert(correlationRules).values({ id: ruleId, tenantId: TENANT, name: MARKERS[5], description: MARKERS[7],
       ruleType: "threshold", conditions: { field: "message", op: "contains", value: MARKERS[6] }, severity: "medium", enabled: true } as any).onConflictDoNothing();
