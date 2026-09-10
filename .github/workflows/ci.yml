@@ -794,6 +794,10 @@ jobs:
         run: npx tsx tests/agent-version.test.ts
       - name: 'Agent capability matrix (every advertised capability has a shipped module, every Configure toggle is explained, per-OS claims match the installers, detectAgentOs refuses to guess)'
         run: npx tsx tests/agent-capabilities.test.ts
+      - name: GeoIP archive reader (only the CSVs are decompressed; an oversized entry is refused before decompression)
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
+        run: npx tsx tests/geoip-archive-unzip.test.ts
       - name: v7 audit regression (v7 tables in schema, agent security categories handled, alert enrich/investigate reachable, client↔server API paths agree)
         run: npx tsx tests/v7-audit-regression.test.ts
       - name: Cloud-poller cursor gate (zero-loss — cursor never advances past a backpressure-shed event)

@@ -6213,15 +6213,29 @@ function goCaseWords(src: string, probe: string): string[] {
     "realtimePipeline.ts: createOffenseFromAlert must stitch same-source-log alerts into one offense (F-003)");
 }
 
-// ── 424. v13 F-004: adm-zip patched + compressed-archive cap before parse ─
+// ── 424. v13 F-004: the GeoIP archive is bounded before AND during unzip ────
+// Originally "adm-zip must be >= 0.6.0 (patched)". That pin is gone because the
+// dependency is: GHSA-vwc7-r8mq-g2x9 covers adm-zip >= 0.5.9 <= 0.6.0 with NO
+// patched version, so there was no version of it left to pin to. The loader
+// reads entries out of a buffer and never called the vulnerable disk-extraction
+// APIs, so the finding did not reproduce — but a package with a permanently
+// open advisory cannot stay in `dependencies` behind an audit gate. fflate has
+// no disk-writing API at all, so what F-004 was about is now structural.
 {
   const pkg = JSON.parse(read("package.json"));
-  const adm = pkg.dependencies?.["adm-zip"] ?? "";
-  ok(/\^?0\.(6|[7-9]|\d{2,})\./.test(adm) || /\^?[1-9]/.test(adm),
-    `package.json: adm-zip must be >= 0.6.0 (patched), got ${adm} — F-004`);
+  ok(!pkg.dependencies?.["adm-zip"] && !pkg.devDependencies?.["adm-zip"],
+    `package.json: adm-zip must not be a dependency (GHSA-vwc7-r8mq-g2x9 has no patched version), got ${pkg.dependencies?.["adm-zip"] ?? pkg.devDependencies?.["adm-zip"] ?? "(absent)"} — F-004`);
   const mm = stripComments(read("server/maxmindService.ts"));
   ok(/zipBuf\.length > MAX_ZIP_ARCHIVE_BYTES/.test(mm),
-    "maxmindService.ts: must cap compressed archive size BEFORE AdmZip parse — F-004");
+    "maxmindService.ts: must cap compressed archive size BEFORE the zip is parsed — F-004");
+  ok(!/adm-zip|AdmZip/.test(mm),
+    "maxmindService.ts: no adm-zip import survives — F-004");
+  // The per-entry cap must run in the FILTER, i.e. before the entry is
+  // decompressed. Reading the header first and the bytes second was the old
+  // shape; fflate lets the refusal happen before any allocation.
+  ok(/filter:\s*\(f\)\s*=>/.test(mm) && /f\.originalSize > maxEntryBytes/.test(mm) &&
+     /maxEntryBytes: number = MAX_ZIP_ENTRY_BYTES/.test(mm),
+    "maxmindService.ts: the per-entry uncompressed cap runs in the unzip filter, before decompression, and defaults to the production constant — F-004");
 }
 
 // ── 425. v13 F-005: install.sh --offline must not apt-get PostgreSQL ─

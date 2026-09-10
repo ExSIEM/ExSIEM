@@ -21,7 +21,7 @@
  *
  * #StumpIndustriesLLC;)
  */
-import AdmZip from "adm-zip";
+import { unzipSync } from "fflate";
 import fs from "fs";
 import path from "path";
 import { pool, db } from "./db";
@@ -317,36 +317,65 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
 // decompress it into memory (getData materializes the whole entry as a Buffer).
 const MAX_ZIP_ENTRY_BYTES = 1024 * 1024 * 1024;
 
-function readZipEntry(e: { header: { size: number }; getData(): Buffer; entryName: string }): Buffer {
-  if (e.header && e.header.size > MAX_ZIP_ENTRY_BYTES) {
-    throw new Error(`archive entry ${e.entryName} is ${e.header.size} bytes uncompressed — exceeds ${MAX_ZIP_ENTRY_BYTES} cap (possible zip bomb)`);
-  }
-  return e.getData();
-}
+// The only entries this loader wants. Everything else in a GeoLite2 archive
+// (COPYRIGHT.txt, LICENSE.txt, the .mmdb in some editions) is never decompressed.
+const WANTED_ZIP_ENTRY = /(?:Locations-[^/]*|Blocks-IPv[46])\.csv$/;
 
-// Compressed-archive ceiling checked BEFORE AdmZip parses the central directory
-// (F-004). The per-entry uncompressed cap above only fires after getData(); a
+// Compressed-archive ceiling checked BEFORE the zip is parsed (F-004). The
+// per-entry uncompressed cap below only fires once an entry's header is read; a
 // crafted archive could still make the parse itself over-allocate. A real
 // GeoLite2 City zip is ~60 MB; 512 MB compressed is far beyond any legitimate
-// edition and refuses an oversized blob before it is parsed. (adm-zip is also
-// pinned ≥0.6.0, which patches the underlying advisory — this is defense-in-depth.)
+// edition and refuses an oversized blob before it is parsed.
 const MAX_ZIP_ARCHIVE_BYTES = 512 * 1024 * 1024;
+
+// Reads the wanted entries out of a zip held in memory.
+//
+// fflate rather than adm-zip, and not only because of GHSA-vwc7-r8mq-g2x9
+// (adm-zip >= 0.5.9 <= 0.6.0, NO patched version, so the audit gate can never
+// go green while it is a dependency). That advisory is in extractAllTo /
+// extractAllToAsync / extractEntryTo — writing to disk through a destination
+// symlink — and this loader never called them: it read entries out of a buffer
+// and parsed them as CSV, so the finding did not reproduce here. It is still
+// the right swap: fflate has NO API that writes to disk, so the whole class is
+// structurally absent rather than merely unused, and the size cap now runs in
+// the filter, so an oversized entry is refused BEFORE it is decompressed
+// instead of after.
+// `maxEntryBytes` is a parameter only so the gate can exercise the refusal
+// against a small archive; production always uses the constant.
+export function readWantedCsvEntries(
+  zipBuf: Buffer,
+  maxEntryBytes: number = MAX_ZIP_ENTRY_BYTES,
+): Record<string, Uint8Array> {
+  return unzipSync(new Uint8Array(zipBuf), {
+    filter: (f) => {
+      if (!WANTED_ZIP_ENTRY.test(f.name)) return false;
+      if (f.originalSize > maxEntryBytes) {
+        throw new Error(`archive entry ${f.name} is ${f.originalSize} bytes uncompressed — exceeds ${maxEntryBytes} cap (possible zip bomb)`);
+      }
+      return true;
+    },
+  });
+}
+
+// Zero-copy view of a decompressed entry: these are up to MAX_ZIP_ENTRY_BYTES,
+// and Buffer.from(uint8Array) would duplicate every one of them.
+const asBuffer = (u8: Uint8Array): Buffer => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
 
 async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
   if (zipBuf.length > MAX_ZIP_ARCHIVE_BYTES) {
     throw new Error(`GeoIP archive is ${zipBuf.length} bytes compressed — exceeds ${MAX_ZIP_ARCHIVE_BYTES} cap (refused before parse)`);
   }
-  const zip = new AdmZip(zipBuf);
-  const entries = zip.getEntries();
-  const find = (re: RegExp) => entries.find((e) => re.test(e.entryName));
+  const files = readWantedCsvEntries(zipBuf);
+  const names = Object.keys(files);
+  const find = (re: RegExp) => names.find((n) => re.test(n));
 
-  const locEntry = find(/Locations-en\.csv$/) || find(/Locations-.*\.csv$/);
-  if (!locEntry) throw new Error("Locations CSV not found in archive");
-  const blockEntries = entries.filter((e) => /Blocks-IPv[46]\.csv$/.test(e.entryName));
-  if (blockEntries.length === 0) throw new Error("Blocks CSV not found in archive");
+  const locName = find(/Locations-en\.csv$/) || find(/Locations-.*\.csv$/);
+  if (!locName) throw new Error("Locations CSV not found in archive");
+  const blockNames = names.filter((n) => /Blocks-IPv[46]\.csv$/.test(n));
+  if (blockNames.length === 0) throw new Error("Blocks CSV not found in archive");
 
   // geoname_id -> { countryCode, countryName, city }
-  const loc = csvRows(readZipEntry(locEntry));
+  const loc = csvRows(asBuffer(files[locName]));
   const lGeo = colIndex(loc.header, "geoname_id");
   const lIso = colIndex(loc.header, "country_iso_code");
   const lCountry = colIndex(loc.header, "country_name");
@@ -373,8 +402,8 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
     await client.query("DROP TABLE IF EXISTS geoip_networks_new");
     await client.query("CREATE TABLE geoip_networks_new (LIKE geoip_networks INCLUDING ALL)");
     await client.query("BEGIN");
-    for (const blk of blockEntries) {
-      const b = csvRows(readZipEntry(blk));
+    for (const blkName of blockNames) {
+      const b = csvRows(asBuffer(files[blkName]));
       const bNet = colIndex(b.header, "network");
       const bGeo = colIndex(b.header, "geoname_id");
       const bRegGeo = colIndex(b.header, "registered_country_geoname_id");
