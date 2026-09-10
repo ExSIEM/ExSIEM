@@ -266,6 +266,17 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ALL, module: "exsiem-selfupdate.js", configKey: "enableAutoUpgrade", defaultOn: false,
   },
   {
+    id: "watchdog", label: "Service watchdog", group: "Operations",
+    what: "Checks that the service or scheduled task which starts the agent still exists, and puts it back if it was removed.",
+    sends: "A high-severity event when the service was removed, and whether it was restored.",
+    // Tamper RESISTANCE, next to selfprotect's tamper EVIDENCE. It does not make
+    // the agent unkillable — nothing running as an ordinary process on a box a
+    // root attacker owns can be — but a removal that leaves the agent alive is
+    // undone and reported instead of going unnoticed until the endpoint never
+    // comes back.
+    os: ALL, module: "exsiem-watchdog.js", configKey: "enableWatchdog", defaultOn: true,
+  },
+  {
     id: "remoteupgrade", label: "Update from the console", group: "Operations",
     what: "Accepts an operator-issued \"Update agent\" and upgrades itself to the version this server signs.",
     sends: "The outcome of the upgrade, and its version afterwards.",

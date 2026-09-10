@@ -2618,6 +2618,11 @@ export const updateAgentConfigSchema = z.object({
   // Whether an admin can press "Update agent" in the console. Pushable so a
   // group template can set it fleet-wide, like enableAutoUpgrade beside it.
   enableRemoteUpgrade: z.boolean().optional(),
+  // Tamper resistance: restore the service if it is removed. Pushable so a group
+  // template can set it fleet-wide. The uninstall TOKEN is not pushable — a
+  // server able to set it could set it to a value of its choosing.
+  enableWatchdog: z.boolean().optional(),
+  watchdogIntervalSecs: z.number().int().min(60).max(86400).optional(),
   upgradeCheckSecs: z.number().int().min(300).max(604800).optional(),
   updateVerifyToken: z.string().min(8).max(256).optional(),
   // Agent self-protection / anti-tamper. OFF BY DEFAULT — opt-in (recommended

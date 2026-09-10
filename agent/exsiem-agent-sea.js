@@ -364,6 +364,8 @@ function buildAgentConfig(baked, env, override) {
     ...(tok ? { enrollToken: tok } : { apiKey: key }),
     tlsVerify: url.toLowerCase().startsWith("https://"),
     ...(proxy ? { proxyUrl: proxy } : {}),
+    ...(String(e.EXSIEM_UNINSTALL_TOKEN || "").trim()
+      ? { uninstallToken: String(e.EXSIEM_UNINSTALL_TOKEN).trim() } : {}),
     ...(noProxy ? { noProxy } : {}),
   };
 }
@@ -646,6 +648,47 @@ async function install(opts) {
   return dir;
 }
 
+/**
+ * Refuse a local uninstall unless whoever is asking can prove they may.
+ *
+ * HONEST SCOPE. This stops the cheap removals — an administrator "tidying up",
+ * a scripted one-liner, malware that shells out to the documented uninstall. It
+ * does NOT make the agent unremovable: anything running as SYSTEM can delete the
+ * task and the files directly without going near this code, and no process can
+ * prevent that. What it buys is that removal stops being a one-liner, and that
+ * the removals which DO happen are either authorised or noisy.
+ *
+ * The token lives only on the endpoint and is never sent anywhere. The
+ * SERVER-authorised removal (Uninstall & remove in the console) does not use it
+ * at all — that path is already authenticated, and requiring a local secret for
+ * it would mean an operator could not remove an agent from the console.
+ */
+function uninstallAuthorised(argv) {
+  const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
+  let expected = "";
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, "agent-config.json"), "utf8"));
+    expected = String(cfg.uninstallToken || "").trim();
+  } catch { /* no config, or unreadable — nothing to enforce */ }
+  if (!expected) return { ok: true };
+
+  const i = argv.findIndex((a) => String(a).toLowerCase() === "--token");
+  const given = i >= 0 ? String(argv[i + 1] ?? "") : String(process.env.EXSIEM_UNINSTALL_TOKEN ?? "");
+  // Length-independent compare on equal-length buffers; unequal lengths are
+  // already distinguishable by timing and are simply wrong.
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  const okToken = a.length === b.length && require("crypto").timingSafeEqual(a, b);
+  if (okToken) return { ok: true };
+  return {
+    ok: false,
+    message:
+      "this agent is protected: removing it needs the uninstall token.\n" +
+      `  ${EXE_NAME} --uninstall --token <token>\n` +
+      "The token was set when the agent was installed. An administrator can also remove this agent " +
+      "from the ExSIEM console (Agents -> Uninstall & remove), which needs no local token.",
+  };
+}
+
 function uninstall() {
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
   if (process.platform === "win32") {
@@ -680,7 +723,7 @@ const HELP = `ExSIEM Agent installer
 
   ${EXE_NAME}                install (double-click, or run as Administrator)
   ${EXE_NAME} --status       is it installed, and is the task running?
-  ${EXE_NAME} --uninstall    remove the scheduled task
+  ${EXE_NAME} --uninstall    remove the scheduled task (--token <t> when protected)
   ${EXE_NAME} --version      print the agent version
   ${EXE_NAME} --silent       install with no window held open (GPO / Intune / SCCM)
   ${EXE_NAME} --force        install even if the server cannot be reached yet
@@ -745,7 +788,18 @@ async function main() {
 
   let code = 0;
   try {
-    if (has("--uninstall")) uninstall();
+    if (has("--uninstall")) {
+      const allowed = uninstallAuthorised(argv);
+      if (!allowed.ok) throw new Error(allowed.message);
+      uninstall();
+    } else if (has("--register-task")) {
+      // What the watchdog re-runs when the scheduled task is deleted out from
+      // under a live agent. The SAME registration the install performs — a
+      // second copy of the task definition is how the two come to disagree.
+      const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
+      const state = registerTask(dir);
+      say(`scheduled task "${TASK_NAME}" re-registered (state ${state})`);
+    }
     else if (has("--status")) code = (await status()) ? 0 : 1;
     else await install({ force, url });
   } catch (e) {

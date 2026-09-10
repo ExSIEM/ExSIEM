@@ -37,6 +37,7 @@ const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate, isSupervised } = require("./exsiem-selfupdate");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
+const { watchdogTick } = require("./exsiem-watchdog");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -467,6 +468,15 @@ function loadConfig() {
     // the config file has to be able to say it on its own.
     proxyUrl: get("EXSIEM_PROXY", "proxyUrl", null),
     noProxy: get("NO_PROXY", "noProxy", null),
+    // Tamper RESISTANCE, distinct from exsiem-selfprotect.js's tamper EVIDENCE:
+    // check that the thing which starts this agent still exists, and put it back.
+    // On by default — the attack it closes (`schtasks /delete`, `systemctl
+    // disable`) costs one line and leaves the agent running until the next
+    // reboot, so nothing looks wrong until the endpoint simply never returns.
+    enableWatchdog: getBool("ENABLE_WATCHDOG", "enableWatchdog", true),
+    watchdogIntervalSecs: Math.max(60, parseInt(get("WATCHDOG_INTERVAL_SECS", "watchdogIntervalSecs", "300"), 10) || 300),
+    // Local-only, like every other secret here: never pushed from the server.
+    uninstallToken: get("EXSIEM_UNINSTALL_TOKEN", "uninstallToken", null),
     // Explicit, informed waiver of the upgrade-manifest signature requirement.
     // Default false = self-upgrade REFUSES an unsigned manifest (the files it
     // names replace this runtime and run as root). Local-only by design, like
@@ -634,7 +644,8 @@ const REMOTE_CONFIG_KEYS = [
   // signed — the fleet-wide toggle keeps working for an operator who has
   // provisioned the token, and is inert for a server that has not.
   "enableAutoUpgrade", "upgradeCheckSecs", "enableRemoteUpgrade",
-  // proxyUrl and noProxy are deliberately NOT here. It decides where this agent's traffic
+  "enableWatchdog", "watchdogIntervalSecs",
+  // uninstallToken, proxyUrl and noProxy are deliberately NOT here. It decides where this agent's traffic
   // goes, so a server able to push it could point the agent at a host of its
   // choosing — the same reason url/apiKey/updateVerifyToken are local-only.
   // enableSelfProtection is local-only like updateVerifyToken: the anti-tamper
@@ -3990,6 +4001,27 @@ async function actionsTick() {
   }
 }
 
+// ── Service watchdog ─────────────────────────────────────────────────────────
+// See exsiem-watchdog.js for the honest scope. Suspended while an upgrade is
+// mid-flight (the swap legitimately disturbs things) and while this agent is
+// being uninstalled on purpose — a watchdog that fought an authorised removal
+// would be a bug, not a feature.
+function watchdogRun() {
+  if (shuttingDown || !config.enableWatchdog) return;
+  try {
+    watchdogTick({
+      platform: PLATFORM,
+      isSea: IS_SEA,
+      execPath: process.execPath,
+      exec: (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"] }),
+      suspended: () => upgradeInProgress || (selfUpdate.hasPendingUpgrade && selfUpdate.hasPendingUpgrade()),
+      emit: (ev) => enqueue(ev),
+    });
+  } catch (e) {
+    stats.lastError = `watchdog: ${e.message}`;
+  }
+}
+
 // ── Certificate-pinned auth (mTLS) ────────────────────────────────────────────
 // Instantiate the client-cert handler, load or generate the cert, and remember
 // its fingerprint. Best-effort: any failure degrades to Bearer-only.
@@ -4058,6 +4090,8 @@ async function register() {
     if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
     if (config.enableActiveResponse) capabilities.push("active-response");
     if (config.enableRemoteUpgrade) capabilities.push("remote-upgrade");
+    if (config.enableWatchdog) capabilities.push("watchdog");
+    if (config.uninstallToken) capabilities.push("uninstall-protected");
     if (IS_SEA) capabilities.push("single-executable");
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
@@ -4788,6 +4822,7 @@ async function main() {
   console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
+  console.log(`  Watchdog : ${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${config.watchdogIntervalSecs}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);
   console.log(`  Egress   : ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}`);
   console.log(`  RemoteUpg: ${config.enableRemoteUpgrade ? `ENABLED (an admin can update this ${IS_SEA ? "executable" : "agent"} from the console)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
@@ -4959,6 +4994,11 @@ async function main() {
   if (config.enableActiveResponse || config.enableRemoteUpgrade) {
     if (config.enableActiveResponse) await resolveActiveResponseContext();
     setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+  }
+
+  // Service watchdog — on by default; see exsiem-watchdog.js.
+  if (config.enableWatchdog) {
+    setManagedInterval("watchdog", watchdogRun, config.watchdogIntervalSecs * 1000);
   }
 
   // Live query poll loop — only armed when explicitly enabled. READ-ONLY

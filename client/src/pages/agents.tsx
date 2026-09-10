@@ -128,6 +128,7 @@ interface AgentConfig {
   queryPollSecs?: number;
   enableAutoUpgrade?: boolean;
   enableRemoteUpgrade?: boolean;
+  enableWatchdog?: boolean;
   upgradeCheckSecs?: number;
   queueMaxDiskMb?: number;
   enableKernelTelemetry?: boolean;
@@ -290,7 +291,7 @@ export default function AgentsPage() {
     enableWhodata: boolean; registryPaths: string;
     enableActiveResponse: boolean; actionPollSecs: string;
     enableLiveQuery: boolean; queryPollSecs: string;
-    enableAutoUpgrade: boolean; upgradeCheckSecs: string; enableRemoteUpgrade: boolean;
+    enableAutoUpgrade: boolean; upgradeCheckSecs: string; enableRemoteUpgrade: boolean; enableWatchdog: boolean;
     queueMaxDiskMb: string;
     enableKernelTelemetry: boolean; kernelTelemetryAutoProvision: boolean;
     kernelTelemetrySidecarPath: string; kernelTelemetrySidecarSha256: string;
@@ -370,6 +371,7 @@ export default function AgentsPage() {
       queryPollSecs: String(cfg.queryPollSecs ?? 30),
       enableAutoUpgrade: cfg.enableAutoUpgrade ?? false,
       enableRemoteUpgrade: cfg.enableRemoteUpgrade ?? true,
+      enableWatchdog: cfg.enableWatchdog ?? true,
       upgradeCheckSecs: String(cfg.upgradeCheckSecs ?? 3600),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
       enableKernelTelemetry: cfg.enableKernelTelemetry ?? false,
@@ -845,6 +847,7 @@ export default function AgentsPage() {
         queryPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.queryPollSecs, 10) || 30)),
         enableAutoUpgrade: configForm.enableAutoUpgrade,
         enableRemoteUpgrade: configForm.enableRemoteUpgrade,
+        enableWatchdog: configForm.enableWatchdog,
         upgradeCheckSecs: Math.min(604800, Math.max(300, parseInt(configForm.upgradeCheckSecs, 10) || 3600)),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
@@ -1438,6 +1441,20 @@ export default function AgentsPage() {
                     />
                     <Label>Allow "Update agent" from this console</Label>
                   </div>
+                  <div className="flex items-center space-x-2 pt-1">
+                    <Switch
+                      checked={configForm.enableWatchdog}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableWatchdog: v })}
+                      data-testid="switch-watchdog"
+                    />
+                    <Label>Service watchdog — restore the service if it is removed</Label>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    On by default. Deleting the scheduled task or disabling the unit is a one-liner that leaves the
+                    agent running until the next reboot — nothing looks wrong until the endpoint simply never comes
+                    back. The watchdog notices, puts it back where it can, and reports it either way. It does not make
+                    the agent unkillable: anything running as SYSTEM or root can remove it outright.
+                  </p>
                   <p className="text-xs text-muted-foreground">
                     On by default. The upgrade runs the same signed, sha256-verified, all-or-nothing swap as the
                     timer above — an admin pressing Update only skips the timer, never a check. Turn it off for a

@@ -115,6 +115,9 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `DECOY_PORTS` | No | `2323=telnet,8087=http` | Comma-separated `port=persona` decoy listeners. Personas: `telnet`, `ssh`, `http`, `redis`, `generic` (persona sets the banner a scanner sees). Ports 22/3389/5514 (the agent's own live services) are refused; up to 16 listeners |
 | `DECOY_FILES` | No | — | Comma-separated absolute paths of canary bait files. Each is planted with obviously-fake content (chosen by name: `.env`→fake creds, `id_rsa`/`.key`→fake key, `password`→fake list) if absent and then watched; a write/rename/delete fires an event and the bait is re-planted. Up to 32 files. **Note:** `fs.watch` surfaces writes/renames/deletes portably, not pure reads — pair with `ENABLE_WHODATA` where read auditing matters |
 | `DECOY_MAX_EVENTS_PER_MIN` | No | `30` | Per-source-IP cap on decoy events per minute (a port sweep can't flood the pipeline); suppressed hits are counted and the count rides the next surfaced event |
+| `ENABLE_WATCHDOG` | No | `true` | Restore the service or scheduled task if it is removed while the agent is running, and report it either way. |
+| `WATCHDOG_INTERVAL_SECS` | No | `300` | How often to check (min 60). |
+| `EXSIEM_UNINSTALL_TOKEN` | No | _(unset)_ | When set, a local `--uninstall` must present it. The console's Uninstall & remove does not need it. |
 | `EXSIEM_PROXY` | No | _(unset)_ | Outbound proxy for everything the agent sends. Unset, it follows `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` like the rest of the box; set, it wins. **Also stored in `agent-config.json` at install time**, because a systemd unit or a scheduled task starts with essentially no environment — an agent that only read the variable at run time would work during the install and never again. https goes through a `CONNECT` tunnel, so TLS still terminates at your server and certificate pinning is unaffected. Credentials may be embedded (`http://user:pass@proxy:8080`) and are never logged. |
 | `NO_PROXY` | No | _(unset)_ | Hosts to reach directly. Exact host, `.suffix` or bare suffix, `host:port`, or `*`. A suffix is a suffix, not a substring — `corp.local` does not match `notcorp.local`. |
 | `ENABLE_REMOTE_UPGRADE` | No | `true` | Whether an admin can press **Update agent** in the console and have this agent upgrade itself. Same signed manifest, sha256 and rollback as the timer below — it only skips `enableAutoUpgrade`. Set `false` for a host whose software must change only through your own change process. |
@@ -439,6 +442,41 @@ re-pulls whenever that value is newer than what it last applied — so editing a
 group's template (which bumps the group's `configUpdatedAt`) makes **every
 member** re-pull and re-apply on its next heartbeat. Deleting a group unassigns
 its members (sets their group to none); it never deletes agents.
+
+### Tamper resistance
+
+`enableSelfProtection` makes tampering tamper-**evident**. It cannot put anything
+back, so the cheapest way to blind an endpoint stayed open — one line
+(`schtasks /delete`, `systemctl disable --now`) and the agent keeps running until
+the next reboot, with nothing looking wrong until the endpoint simply never
+returns.
+
+**`enableWatchdog`** (env `ENABLE_WATCHDOG`, **on** by default, interval
+`WATCHDOG_INTERVAL_SECS`, min 60s) checks that the service or scheduled task
+which starts the agent still exists, and restores it. On Windows it re-runs the
+installer's own registration (`ExSIEMAgent.exe --register-task`) rather than a
+copy kept in the watchdog; under systemd/launchd it re-enables a unit that still
+exists. When the unit file itself is gone it says so and names the fix, because
+inventing one would be worse. It is **silent when healthy** and reports a
+high-severity `agent-tamper` event when it is not — including when it repaired
+the damage, because the removal still happened. It suspends itself during an
+upgrade and during an authorised uninstall.
+
+A probe that fails for a reason other than "absent" is treated as **unknown** and
+does nothing. A watchdog that "repairs" a healthy service on a bad probe is worse
+than no watchdog.
+
+**`EXSIEM_UNINSTALL_TOKEN`** makes local removal need authorisation: with it set,
+`ExSIEMAgent.exe --uninstall` requires `--token <value>`. Agents with no token
+set are unaffected. The console's **Uninstall & remove** never needs it — that
+path is already authenticated, and requiring a local secret there would mean an
+operator could not remove their own agent.
+
+**Honest scope.** Both raise the cost of a casual or scripted removal, which is
+the common case. Neither makes the agent unkillable: anything running as SYSTEM
+or root can stop the process and delete the files without going near this code,
+and nothing running as an ordinary process can prevent that. What they guarantee
+is that a removal which leaves the agent alive is undone, and reported.
 
 ### The Windows single executable
 
