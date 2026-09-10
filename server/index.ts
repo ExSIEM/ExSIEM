@@ -929,7 +929,11 @@ async function startServer(): Promise<void> {
     if (wid <= 1 && _role !== "ingest") {
       void (async () => {
         try {
-          const { installerAddressCandidates } = await import("./lib/installerBaseUrl");
+          const { installerAddressCandidates, refreshBestKnownPublicOrigin } = await import("./lib/installerBaseUrl");
+          // Warm the resolver's memory even when PUBLIC_BASE_URL is set, so a
+          // caller with no request in hand (the report schedulers, via
+          // publicUrlFor) always has an address to build a link from.
+          await refreshBestKnownPublicOrigin("http", String(port));
           const configured = (process.env.PUBLIC_BASE_URL || "").trim();
           if (configured) {
             log(`Endpoints and phones should reach this instance at ${configured} (PUBLIC_BASE_URL)`);

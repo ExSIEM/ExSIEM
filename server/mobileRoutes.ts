@@ -10,6 +10,7 @@ import { offenses, alerts, uebaAnomalies, soarPlaybooks, type InsertMobileDevice
 import { desc, eq, and, gte, count, sql, inArray } from 'drizzle-orm';
 import { executePlaybook } from './soarEngine';
 import { z } from 'zod';
+import { resolveInstallerBaseUrl, InstallerBaseUrlError } from './lib/installerBaseUrl';
 
 const router = Router();
 
@@ -50,7 +51,7 @@ const deviceRegisterSchema = z.object({
  * arrived as, so the page can compare and explain. No secrets: an authenticated
  * operator is being told the address of the instance they are already using.
  */
-router.get('/install-config', isAuthenticated, (req: Request, res: Response) => {
+router.get('/install-config', isAuthenticated, async (req: Request, res: Response) => {
   const raw = (process.env.PUBLIC_BASE_URL || '').trim();
   let publicBaseUrl: string | null = null;
   let invalidReason: string | null = null;
@@ -74,11 +75,31 @@ router.get('/install-config', isAuthenticated, (req: Request, res: Response) => 
   const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
   const forwardedOrigin = fwdHost ? `${fwdProto || req.protocol}://${fwdHost}` : null;
 
+  // What this host answers to, worked out from the host itself rather than from
+  // the request. Before this the page could only REFUSE a loopback origin and
+  // ask the operator to type the right address — correct, but it left the
+  // polished install flow dead on exactly the first-run setup it was written
+  // for. The resolver already knows a forward-confirmed DNS name or a routable
+  // LAN address (server/lib/installerBaseUrl.ts), so offer it: a phone on the
+  // same Wi-Fi can use it, and the operator confirms rather than guesses.
+  let resolvedOrigin: string | null = null;
+  let addressCandidates: Array<{ url: string; kind: string; detail: string }> = [];
+  try {
+    const resolved = await resolveInstallerBaseUrl(req);
+    resolvedOrigin = resolved.reachable ? resolved.url : null;
+    addressCandidates = resolved.candidates;
+  } catch (e: any) {
+    if (!(e instanceof InstallerBaseUrlError)) throw e;
+    addressCandidates = e.candidates;
+  }
+
   res.json({
     publicBaseUrl,
     configured: publicBaseUrl !== null,
     invalidReason,
     forwardedOrigin,
+    resolvedOrigin,
+    addressCandidates,
     envVar: 'PUBLIC_BASE_URL',
   });
 });

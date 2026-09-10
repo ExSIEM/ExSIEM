@@ -437,6 +437,10 @@ If none of those yields an address — a host with nothing but loopback — the 
 
 The same resolution serves every surface that shows an address for something else to call — the agent installers, the mobile QR code, and the endpoint URLs on **Log Sources**, **API Keys** and the forwarder panels (`GET /api/system/public-address`). Those pages used to print `window.location.origin`, which is where *your browser* is pointed, so an address meaning "this machine" got copied into firewalls and forwarder configs on other machines. They now show the resolved address and say when it differs from the one in your address bar.
 
+It also decides what goes in a link with **no browser behind it**. A scheduled report or compliance e-mail is composed by a timer, so there is no request to derive an address from: those links used to be root-relative paths, which a mail client resolves to nothing, and every "Download report" button was dead unless `PUBLIC_BASE_URL` was set. They now fall back to this host's own resolved address.
+
+> One consequence worth deciding about: with `PUBLIC_BASE_URL` unset, an outbound report e-mail now carries this host's LAN address or internal hostname. That is useful to a colleague on the same network and useless to anyone else — but if your report recipients are outside your network, set `PUBLIC_BASE_URL` to the address you want in those e-mails rather than letting the internal one travel.
+
 `install.sh` carries an existing `PUBLIC_BASE_URL` across a reinstall or `exsiem-update` — it regenerates `.env` from a template, and this variable used to be lost with everything else the operator had added by hand. A fresh install writes the detected address as a **commented** suggestion rather than setting it, because a static value guessed at install time would override the correct per-request answer on a host whose networking was not finished.
 
 Two consequences worth knowing:

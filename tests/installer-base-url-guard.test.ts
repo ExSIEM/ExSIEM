@@ -328,6 +328,76 @@ console.log("\n=== every address handed to another machine comes from the same r
     "…through the same resolver the installers use, not a second implementation");
 }
 
+console.log("\n=== a link with no browser behind it is still absolute ===");
+{
+  // publicUrlFor is called by SCHEDULERS — a nightly report e-mail composed by a
+  // timer, with no request to derive an address from. It returned the bare path
+  // when PUBLIC_BASE_URL was unset, and a mail client resolves a root-relative
+  // href to nothing, so every "Download report" button in every scheduled mail
+  // was dead on a default install.
+  const { publicUrlFor, publicUrlConfigured } = await import("../server/lib/publicUrl");
+  const { refreshBestKnownPublicOrigin, bestKnownPublicOrigin, _resetInstallerAddressCache } =
+    await import("../server/lib/installerBaseUrl");
+
+  _resetInstallerAddressCache();
+  await refreshBestKnownPublicOrigin("http", "5000");
+  const known = bestKnownPublicOrigin();
+  if (known) {
+    const url = publicUrlFor("/api/reports/abc/download.pdf");
+    ok(/^https?:\/\//.test(url), "a scheduled-report link is absolute without PUBLIC_BASE_URL being set");
+    ok(url.startsWith(known), "…built from this host's own resolved address");
+    ok(!/^https?:\/\/(127\.|localhost|0\.0\.0\.0)/.test(url), "…and never from a loopback one");
+    ok(publicUrlConfigured() === true, "…so callers that ask 'is a link worth sending?' get yes");
+  } else {
+    ok(publicUrlFor("/api/reports/abc/download.pdf") === "/api/reports/abc/download.pdf",
+      "a host with no routable address keeps the old relative-path behaviour");
+  }
+
+  process.env.PUBLIC_BASE_URL = "https://siem.example.com";
+  ok(publicUrlFor("/x") === "https://siem.example.com/x", "PUBLIC_BASE_URL still wins outright");
+  ok(publicUrlFor("https://elsewhere.example/x") === "https://elsewhere.example/x",
+    "…and an already-absolute URL is left alone");
+  delete process.env.PUBLIC_BASE_URL;
+
+  const pub = readFileSync(join(ROOT, "server", "lib", "publicUrl.ts"), "utf8");
+  ok(pub.includes("bestKnownPublicOrigin"),
+    "publicUrlFor reads the resolver's answer rather than PUBLIC_BASE_URL alone");
+  const boot = readFileSync(join(ROOT, "server", "index.ts"), "utf8");
+  ok(boot.includes("refreshBestKnownPublicOrigin"),
+    "…and boot warms it, since a scheduler cannot await a resolution mid-e-mail");
+}
+
+console.log("\n=== a config pasted into a collector is a URL, not a path ===");
+{
+  // `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/fluentbit/logs/<id>` collapses
+  // to `POST /api/fluentbit/logs/<id>` when the variable is unset — handed to a
+  // Fluent Bit instance on another machine as the address to send to.
+  const routes = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const at = routes.indexOf('app.post("/api/tenants/:id/forwarder-secret"');
+  ok(at > 0, "the forwarder-secret route is still registered");
+  const block = routes.slice(at, at + 6000);
+  ok(!/PUBLIC_BASE_URL \?\? ""/.test(block),
+    "the forwarder usage lines no longer collapse to a root-relative path");
+  ok(block.includes("resolveInstallerBaseUrl("),
+    "…they resolve an address the collector can actually POST to");
+}
+
+console.log("\n=== the mobile page can offer an address, not just refuse one ===");
+{
+  // The QR guard was right to refuse a loopback origin, but refusing was all it
+  // could do: the operator got an accurate explanation and an empty text box on
+  // exactly the first-run setup the flow exists for.
+  const mobile = readFileSync(join(ROOT, "server", "mobileRoutes.ts"), "utf8");
+  ok(mobile.includes("resolveInstallerBaseUrl("), "the install-config route resolves this host's own address");
+  ok(mobile.includes("resolvedOrigin"), "…and publishes it to the page");
+  const page = readFileSync(join(ROOT, "client", "src", "pages", "mobile-install.tsx"), "utf8");
+  ok(page.includes("config?.resolvedOrigin"), "the page prefers it when the browser origin cannot be used");
+  ok(page.indexOf("config?.forwardedOrigin && assessMobileUrl") < page.indexOf("config?.resolvedOrigin && assessMobileUrl"),
+    "…after a reverse proxy's own answer, which is more authoritative than an interface guess");
+  ok(/assessMobileUrl\(config\.resolvedOrigin\)\.usableForQr/.test(page),
+    "…and still runs it through the same guard, so a bad answer cannot become a QR code");
+}
+
 console.log("\n=== the durable setting survives an upgrade ===");
 {
   // Setting PUBLIC_BASE_URL fixed nothing if the next `exsiem-update` threw it

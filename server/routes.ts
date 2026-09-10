@@ -5028,6 +5028,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         rotated: (tenant as any).forwarderSecretHash ? true : false,
       }, req);
 
+      // The address a collector on another machine will POST to. Resolved, not
+      // read straight from PUBLIC_BASE_URL, so the usage lines below are usable
+      // on a default install where that variable is unset.
+      let forwarderBase = "";
+      try {
+        forwarderBase = (await resolveInstallerBaseUrl(req)).url;
+      } catch (e: any) {
+        if (!(e instanceof InstallerBaseUrlError)) throw e;
+        // A host with no routable address of its own: say so in the string
+        // rather than emitting a path that silently is not a URL.
+        forwarderBase = "https://<this-exsiem-host>";
+      }
+
       res.json({
         // Shown ONCE. There is no route that can return it again.
         secret: rawSecret,
@@ -5036,8 +5049,13 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         usage: {
           header: "X-API-Key",
           alternative: "Authorization: Bearer <secret>",
-          fluentbit: `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/fluentbit/logs/${(tenant as any).fluentbitAgentId ?? "<agent-id>"}`,
-          bindplane: `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/bindplane/logs/${(tenant as any).bindplaneAgentId ?? "<agent-id>"}`,
+          // These two lines are pasted into a Fluent Bit / BindPlane config on
+          // ANOTHER machine. With PUBLIC_BASE_URL unset — the default — the
+          // interpolation collapsed to `POST /api/fluentbit/logs/<id>`, a
+          // root-relative path, which is not something a collector can send to.
+          // Resolve it the same way the installers do.
+          fluentbit: `POST ${forwarderBase}/api/fluentbit/logs/${(tenant as any).fluentbitAgentId ?? "<agent-id>"}`,
+          bindplane: `POST ${forwarderBase}/api/bindplane/logs/${(tenant as any).bindplaneAgentId ?? "<agent-id>"}`,
         },
         warning: "Store this now — it is not recoverable. Ingest for this tenant requires it from the next request.",
       });

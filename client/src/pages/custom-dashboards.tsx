@@ -36,10 +36,15 @@ import { useRole } from "@/hooks/useRole";
 import { copyText } from "@/lib/copyText";
 import { DASHBOARD_CATALOG } from "@/lib/navigation";
 import type { CustomDashboard } from "@shared/schema";
+import { useExternalAddress } from "@/hooks/useExternalAddress";
 
 // ─── Dashboard List View ─────────────────────────────────────────────────────
 
 function DashboardListView() {
+  // A shared dashboard link is opened by someone else, on another machine, so
+  // it needs the address THEY reach ExSIEM at — not the one this browser is
+  // pointed at. See client/src/hooks/useExternalAddress.ts.
+  const shareOrigin = useExternalAddress().origin;
   const [, navigate] = useLocation();
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -64,7 +69,7 @@ function DashboardListView() {
   });
 
   const shareDashboard = async (dashboard: CustomDashboard) => {
-    const url = `${window.location.origin}/custom-dashboards/${dashboard.id}`;
+    const url = `${shareOrigin}/custom-dashboards/${dashboard.id}`;
     if (await copyText(url)) {
       toast({ title: "Link Copied", description: "Dashboard link copied to clipboard." });
     } else {
@@ -327,6 +332,8 @@ function DashboardListView() {
 // ─── Dashboard Detail View ───────────────────────────────────────────────────
 
 function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
+  // As in DashboardListView: the recipient is not this browser.
+  const shareOrigin = useExternalAddress().origin;
   const [, navigate] = useLocation();
   // A freshly-created dashboard (manual or AI) lands here with ?edit=true.
   // Open straight into edit mode and auto-start a refresh timer so the new
@@ -438,7 +445,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
   });
 
   const handleShare = async () => {
-    const url = `${window.location.origin}/custom-dashboards/${dashboardId}`;
+    const url = `${shareOrigin}/custom-dashboards/${dashboardId}`;
     if (await copyText(url)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);

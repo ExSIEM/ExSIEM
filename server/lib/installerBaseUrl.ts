@@ -211,6 +211,35 @@ let cache: { at: number; key: string; candidates: InstallerAddressCandidate[] } 
 const CACHE_MS = 60_000;
 
 /**
+ * The best address this host knows for itself, for callers with no request in
+ * hand and no ability to await one.
+ *
+ * The schedulers are the reason it exists. A nightly report e-mail is composed
+ * by a timer, not by a browser, so `publicUrlFor` had nothing to derive an
+ * address from and returned a ROOT-RELATIVE path — which resolves to nothing in
+ * a mail client, so every "Download report" button in every scheduled e-mail was
+ * dead unless PUBLIC_BASE_URL happened to be set. This host's own address is a
+ * better answer than no answer, and it is one the resolver already computes.
+ *
+ * Populated at boot (server/index.ts warms it) and refreshed by every
+ * installerAddressCandidates call. Null until then, and null on a host with no
+ * routable address — both of which mean "keep doing what you did before".
+ */
+let bestKnown: string | null = null;
+
+/** The last routable address resolved for this host, or null if none is known. */
+export function bestKnownPublicOrigin(): string | null {
+  const configured = toBaseUrl(process.env.PUBLIC_BASE_URL);
+  return configured ?? bestKnown;
+}
+
+/** Compute and remember this host's own address. Called once at boot. */
+export async function refreshBestKnownPublicOrigin(proto: string, port: string): Promise<string | null> {
+  await installerAddressCandidates(proto, port);
+  return bestKnownPublicOrigin();
+}
+
+/**
  * The addresses this host can offer an agent, best first.
  *
  * Cached for a minute: the Agents page asks on every dialog open, and a DNS
@@ -241,12 +270,14 @@ export async function installerAddressCandidates(proto: string, port: string): P
   }
 
   cache = { at: Date.now(), key, candidates };
+  if (candidates.length > 0) bestKnown = candidates[0].url;
   return candidates;
 }
 
-/** Only for tests: drop the memoized candidate list. */
+/** Only for tests: drop the memoized candidate list and the remembered address. */
 export function _resetInstallerAddressCache(): void {
   cache = null;
+  bestKnown = null;
 }
 
 /** The port an agent should dial: the one this request came in on, else PORT. */
