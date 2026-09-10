@@ -77,9 +77,30 @@ if (!nginxBin) {
     for (const c of cases) {
       const t = templates[c.idx].replace(/\/etc\/exsiem\/tls\/server\.(crt|key)/g, join(dir, "server.$1"));
       const render = `APP_PORT=5000; _server_name='${c.server}'; _proxy_host='${c.host}'; cat <<NGINX\n${t}\nNGINX\n`;
-      const rendered = execFileSync("bash", ["-c", render], { encoding: "utf8" });
+      // install.sh writes these through an UNQUOTED heredoc, deliberately, so
+      // that ${APP_PORT} and ${_proxy_host} expand. That also makes bash run any
+      // backtick or $() in the text — as root, on the installing host. It did:
+      // a comment reading "`add_header` appends" executed `add_header`, printing
+      // "add_header: command not found" during every install.sh run and writing
+      // the comment with the word DELETED. Harmless in a comment and a live
+      // command-substitution hazard in a template, and nothing saw it because
+      // the render's stderr went to the terminal and the config still parsed.
+      const r0 = spawnSync("bash", ["-c", render], { encoding: "utf8" });
+      ok(r0.status === 0 && (r0.stderr ?? "").trim() === "",
+        `${c.name}: rendering the template executes NOTHING and writes no stderr${(r0.stderr ?? "").trim() ? " — got: " + (r0.stderr ?? "").trim().split("\n")[0] : ""}`);
+      const rendered = r0.stdout;
+      ok(/`add_header` appends/.test(rendered),
+        `${c.name}: the backticked text survives rendering — an executed backtick silently deletes the word it wraps`);
       const site = join(dir, `${c.name}.conf`);
-      writeFileSync(site, rendered);
+      // `nginx -t` OPENS the listen sockets, so a config with `listen 80` fails
+      // with EACCES for any non-root user — which is every CI runner:
+      // "bind() to 0.0.0.0:80 failed (13: Permission denied)". The ports are not
+      // what this checks; the Upgrade/Connection maps and proxy_set_header lines
+      // are, and they are untouched. Without this the step could only ever fail
+      // in CI, which it did on every run for weeks.
+      writeFileSync(site, rendered
+        .replace(/^(\s*listen\s+)80(\s*;)/gm, "$18080$2")
+        .replace(/^(\s*listen\s+)443(\s|;)/gm, "$18443$2"));
       const wrapper = join(dir, `${c.name}-main.conf`);
       writeFileSync(wrapper, `pid ${dir}/${c.name}.pid;\nerror_log ${dir}/${c.name}.err;\nevents {}\nhttp {\n  access_log off;\n  include ${site};\n}\n`);
       const r = spawnSync(nginxBin, ["-t", "-c", wrapper, "-p", dir], { encoding: "utf8" });

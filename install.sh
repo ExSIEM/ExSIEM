@@ -3335,7 +3335,7 @@ server {
     # One authoritative layer per header: the application emits every browser
     # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
     # nosniff, and HSTS when it sees X-Forwarded-Proto: https through the
-    # trusted proxy). nginx MUST NOT add them again. `add_header` appends, so a
+    # trusted proxy). nginx MUST NOT add them again. \`add_header\` appends, so a
     # second copy is not harmless: two Content-Security-Policy headers are
     # INTERSECTED by the browser, and the copy that used to live here allowed
     # neither fonts.googleapis.com/fonts.gstatic.com nor external https: images,
@@ -3400,7 +3400,7 @@ server {
     # One authoritative layer per header: the application emits every browser
     # security header (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy,
     # nosniff, and HSTS when it sees X-Forwarded-Proto: https through the
-    # trusted proxy). nginx MUST NOT add them again. `add_header` appends, so a
+    # trusted proxy). nginx MUST NOT add them again. \`add_header\` appends, so a
     # second copy is not harmless: two Content-Security-Policy headers are
     # INTERSECTED by the browser, and the copy that used to live here allowed
     # neither fonts.googleapis.com/fonts.gstatic.com nor external https: images,
