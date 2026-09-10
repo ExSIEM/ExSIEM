@@ -227,6 +227,10 @@ export default function AgentsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showBulkRevoke, setShowBulkRevoke] = useState(false);
   const [bulkUpgradeIds, setBulkUpgradeIds] = useState<string[]>([]);
+  const [uninstallIds, setUninstallIds] = useState<string[]>([]);
+  const [uninstallReason, setUninstallReason] = useState("Decommissioning this endpoint");
+  const [deleteIds, setDeleteIds] = useState<string[]>([]);
+  const [deleteForce, setDeleteForce] = useState(false);
   const [bulkUpgradeReason, setBulkUpgradeReason] = useState("Fleet update to the agent version this server ships");
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
@@ -578,6 +582,60 @@ export default function AgentsPage() {
     onError: (e: any) => {
       toast({ title: "Error", description: e?.message || "Bulk update failed", variant: "destructive" });
     },
+  });
+
+  // Bulk "take these off their machines". Same audited action endpoint as one
+  // agent, so there is no second path that could drift from it. The record is
+  // deleted by the server when the endpoint confirms — not here, and not on a
+  // timer, because "removed" must mean the machine said so.
+  const bulkUninstallMutation = useMutation({
+    mutationFn: async ({ ids, reason }: { ids: string[]; reason: string }) => {
+      const results = await Promise.allSettled(
+        ids.map((id) => apiJson(`/api/agents/${id}/actions`, "POST", {
+          actionType: "uninstall_agent", params: {}, reason, ttlSecs: 86400,
+        })),
+      );
+      return { total: ids.length, failed: results.filter((r) => r.status === "rejected").length };
+    },
+    onSuccess: ({ total, failed }) => {
+      invalidateAgentQueries();
+      setSelectedIds(new Set());
+      setUninstallIds([]);
+      toast({
+        title: failed ? "Removal queued with failures" : "Removal queued",
+        description: failed
+          ? `${total - failed} agent(s) queued, ${failed} rejected.`
+          : `${total} agent(s) will remove themselves on their next poll. Each record disappears once its endpoint confirms.`,
+        variant: failed ? "destructive" : undefined,
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Removal failed", variant: "destructive" }),
+  });
+
+  // Delete the RECORD only — for a machine that is already gone. The server
+  // refuses while an agent is still checking in unless force is set, so a live
+  // agent cannot be turned invisible by accident.
+  const deleteRecordsMutation = useMutation({
+    mutationFn: async ({ ids, force }: { ids: string[]; force: boolean }) => {
+      const results = await Promise.allSettled(
+        ids.map((id) => apiRequest(`/api/agents/${id}${force ? "?force=true" : ""}`, "DELETE")),
+      );
+      const refused = results.filter((r) => r.status === "rejected").length;
+      return { total: ids.length, refused };
+    },
+    onSuccess: ({ total, refused }) => {
+      invalidateAgentQueries();
+      setSelectedIds(new Set());
+      setDeleteIds([]);
+      toast({
+        title: refused ? "Some records were not deleted" : "Records deleted",
+        description: refused
+          ? `${total - refused} deleted. ${refused} refused — those agents are still checking in; use Uninstall & remove, or tick "delete anyway".`
+          : `${total} record(s) deleted. Their logs are kept.`,
+        variant: refused ? "destructive" : undefined,
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Delete failed", variant: "destructive" }),
   });
 
   const updateConfigMutation = useMutation({
@@ -1623,6 +1681,7 @@ export default function AgentsPage() {
                     <SelectItem value="isolate_host">Isolate Host</SelectItem>
                     <SelectItem value="unisolate_host">Un-isolate Host</SelectItem>
                     <SelectItem value="upgrade_agent">Update Agent</SelectItem>
+                    <SelectItem value="uninstall_agent">Uninstall Agent (remove from endpoint)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1659,6 +1718,16 @@ export default function AgentsPage() {
                   {responseForm.actionType === "isolate_host"
                     ? "Installs a default-drop firewall policy that permits only the SIEM link, DNS and DHCP. The prior ruleset is snapshotted so it can be restored."
                     : "Restores the firewall ruleset snapshotted when the host was isolated."}
+                </p>
+              )}
+
+              {responseForm.actionType === "uninstall_agent" && (
+                <p className="text-xs rounded border border-red-500/40 bg-red-500/10 p-3" data-testid="text-uninstall-explainer">
+                  <span className="font-medium text-red-600 dark:text-red-400">This removes the agent from the machine.</span>{" "}
+                  It unregisters the service or scheduled task and deletes the install directory. The agent reports the
+                  outcome first, then removes itself — so the console can tell "uninstalled" from "went offline". Once it
+                  confirms, this agent's record is deleted here too. Its <strong>logs are kept</strong>. The endpoint stops
+                  being monitored immediately; reinstalling means downloading a new installer.
                 </p>
               )}
 
@@ -1967,6 +2036,25 @@ export default function AgentsPage() {
               <Download className="w-4 h-4 mr-1.5" />
               Update selected
             </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => setUninstallIds(Array.from(selectedIds))}
+              disabled={bulkUninstallMutation.isPending}
+              data-testid="button-bulk-uninstall"
+            >
+              <Trash2 className="w-4 h-4 mr-1.5" />
+              Uninstall &amp; remove
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => { setDeleteForce(false); setDeleteIds(Array.from(selectedIds)); }}
+              disabled={deleteRecordsMutation.isPending}
+              data-testid="button-bulk-delete-records"
+            >
+              Delete record only
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
               Clear
             </Button>
@@ -2004,6 +2092,89 @@ export default function AgentsPage() {
                 data-testid="button-confirm-bulk-upgrade"
               >
                 {bulkUpgradeMutation.isPending ? "Queuing…" : `Update ${bulkUpgradeIds.length}`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Uninstall & remove — destructive, and it says exactly what it does. */}
+        <Dialog open={uninstallIds.length > 0} onOpenChange={(o) => { if (!o) setUninstallIds([]); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-red-500" />
+                Remove {uninstallIds.length} agent(s) from their machines?
+              </DialogTitle>
+              <DialogDescription asChild>
+                <div className="space-y-2 text-sm">
+                  <p>
+                    Each agent unregisters its own service or scheduled task and deletes its install directory. It
+                    reports the outcome <strong>before</strong> removing itself, so this console can tell "uninstalled"
+                    from "went offline" — and each record here disappears once its endpoint confirms.
+                  </p>
+                  <p>
+                    Those endpoints stop being monitored immediately. Their <strong>logs are kept</strong>. Getting them
+                    back means downloading a new installer and running it on each machine.
+                  </p>
+                  <p className="text-muted-foreground">
+                    An agent that is offline right now picks this up when it returns, within 24 hours.
+                  </p>
+                </div>
+              </DialogDescription>
+            </DialogHeader>
+            <div>
+              <Label className="text-xs text-muted-foreground">Reason (required — for audit)</Label>
+              <Textarea rows={2} value={uninstallReason} onChange={(e) => setUninstallReason(e.target.value)} data-testid="input-uninstall-reason" />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setUninstallIds([])}>Cancel</Button>
+              <Button
+                variant="destructive"
+                onClick={() => bulkUninstallMutation.mutate({ ids: uninstallIds, reason: uninstallReason })}
+                disabled={bulkUninstallMutation.isPending || uninstallReason.trim().length < 3}
+                data-testid="button-confirm-uninstall"
+              >
+                {bulkUninstallMutation.isPending ? "Queuing…" : `Remove ${uninstallIds.length}`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Delete the record only — for a machine that no longer exists. */}
+        <Dialog open={deleteIds.length > 0} onOpenChange={(o) => { if (!o) setDeleteIds([]); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Delete {deleteIds.length} record(s)?</DialogTitle>
+              <DialogDescription asChild>
+                <div className="space-y-2 text-sm">
+                  <p>
+                    This removes the entry from this console <strong>only</strong>. It does not touch the machine — use
+                    <strong> Uninstall &amp; remove</strong> for that. Use this for an endpoint that is already gone:
+                    reimaged, scrapped, or a duplicate left by a re-enrolment.
+                  </p>
+                  <p>The agents' <strong>logs are kept</strong>.</p>
+                </div>
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+              <Checkbox checked={deleteForce} onCheckedChange={(v) => setDeleteForce(!!v)} data-testid="checkbox-delete-force" />
+              <div>
+                <p className="font-medium">Delete even if the agent is still checking in</p>
+                <p className="text-muted-foreground">
+                  Without this, the server refuses to delete a live agent's record — it would stay installed and keep
+                  reporting under an id this console can no longer resolve.
+                </p>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeleteIds([])}>Cancel</Button>
+              <Button
+                variant="destructive"
+                onClick={() => deleteRecordsMutation.mutate({ ids: deleteIds, force: deleteForce })}
+                disabled={deleteRecordsMutation.isPending}
+                data-testid="button-confirm-delete-records"
+              >
+                {deleteRecordsMutation.isPending ? "Deleting…" : `Delete ${deleteIds.length}`}
               </Button>
             </DialogFooter>
           </DialogContent>

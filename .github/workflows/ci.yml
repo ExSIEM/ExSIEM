@@ -636,6 +636,8 @@ jobs:
         run: npx tsx tests/agent-exe-build.test.ts
       - name: Remote agent upgrade (a real agent process is commanded to update with active response OFF and must actually do it — the failure mode is an upgrade that reports success and changes nothing)
         run: npx tsx tests/agent-remote-upgrade.test.ts
+      - name: Agent removal (revoking locks an agent out of the channel that would remove it, and deleting its row would 500 on the non-cascading activity FK — both are pinned here)
+        run: npx tsx tests/agent-removal.test.ts
       - name: Installed agent starts (agent built from the shipping manifest registers with a mock manager — the gate that proves a customer's agent runs)
         run: npx tsx tests/agent-installed-startup.test.ts
       - name: Agent never reported (an agent enrolled and never started is as visible as one that stopped)

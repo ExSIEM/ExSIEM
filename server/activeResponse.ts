@@ -182,6 +182,9 @@ const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {
   // operator's console into a way to point an agent's root-privileged
   // self-replacement at something the server did not sign.
   upgrade_agent: z.object({}).strict().optional().transform((v) => v ?? {}),
+  // No parameters, for the same reason as upgrade_agent: a console must not be
+  // able to aim an endpoint's self-removal at a path of its choosing.
+  uninstall_agent: z.object({}).strict().optional().transform((v) => v ?? {}),
 };
 
 export function isValidActionType(t: any): t is AgentActionType {

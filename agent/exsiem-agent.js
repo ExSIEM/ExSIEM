@@ -3763,6 +3763,81 @@ async function runRemoteUpgrade() {
   }
 }
 
+/**
+ * Remove this agent from the machine it is running on.
+ *
+ * ORDER IS THE WHOLE DESIGN. The outcome is reported to the server FIRST, by
+ * the caller, and only then does this run — because an agent that removed
+ * itself and then tried to report would be reporting from a process that no
+ * longer has a service, a config, or (on Windows) a file on disk. The console
+ * would be left unable to tell "uninstalled cleanly" from "went offline",
+ * which is the one distinction the operator pressed the button to learn.
+ *
+ * The DELETION IS DETACHED for the same reason a program cannot saw off the
+ * branch it stands on: on Windows a running image cannot be deleted, and on
+ * Linux the systemd stop kills this process mid-rm. So the service is torn down
+ * from here, and a short detached helper does the file deletion after this
+ * process is gone.
+ *
+ * Returns a description of what it did; never throws.
+ */
+function removeSelfFromEndpoint() {
+  const dir = INSTALL_DIR;
+  const steps = [];
+  const run = (cmd, args) => {
+    try { execFileSync(cmd, args, { stdio: "ignore", timeout: 30000 }); return true; }
+    catch { return false; }
+  };
+
+  try {
+    if (PLATFORM === "win32") {
+      // Unregister first: with the task gone, nothing restarts the agent when
+      // this process exits, and the endpoint is already effectively removed
+      // even if the file deletion below is refused.
+      steps.push(run("schtasks.exe", ["/Delete", "/TN", "ExSIEM Agent", "/F"])
+        ? "scheduled task removed" : "scheduled task could not be removed");
+      // A detached cmd that outlives this process, waits for it to exit, then
+      // deletes the directory — including the running executable, which Windows
+      // will not let this process delete while it is running.
+      const { spawn } = require("child_process");
+      const child = spawn("cmd.exe",
+        ["/c", "ping", "127.0.0.1", "-n", "6", ">nul", "&", "rmdir", "/s", "/q", `"${dir}"`],
+        { detached: true, stdio: "ignore", windowsVerbatimArguments: true });
+      child.unref();
+      steps.push("install directory scheduled for deletion");
+    } else if (PLATFORM === "darwin") {
+      const plist = "/Library/LaunchDaemons/com.exsiem.agent.plist";
+      steps.push(run("launchctl", ["unload", plist]) ? "launchd daemon unloaded" : "launchd daemon was not loaded");
+      try { fs.rmSync(plist, { force: true }); steps.push("launchd plist removed"); } catch {}
+      const { spawn } = require("child_process");
+      spawn("/bin/sh", ["-c", `sleep 5; rm -rf '${dir.replace(/'/g, "'\\''")}'`],
+        { detached: true, stdio: "ignore" }).unref();
+      steps.push("install directory scheduled for deletion");
+    } else {
+      // systemd: disable AND stop, so nothing brings it back. `disable --now`
+      // sends the stop, which kills this process — hence the detached cleanup.
+      const { spawn } = require("child_process");
+      spawn("/bin/sh", ["-c",
+        "sleep 5; " +
+        "systemctl disable --now exsiem-agent 2>/dev/null; " +
+        "rm -f /etc/systemd/system/exsiem-agent.service 2>/dev/null; " +
+        "systemctl daemon-reload 2>/dev/null; " +
+        `rm -rf '${dir.replace(/'/g, "'\\''")}'`,
+      ], { detached: true, stdio: "ignore" }).unref();
+      steps.push("systemd unit and install directory scheduled for removal");
+    }
+  } catch (e) {
+    steps.push(`removal error: ${e.message}`);
+  }
+  // Who ends this process matters. On Windows the task is already gone, so
+  // exiting is safe and nothing restarts us. Under systemd/launchd the unit is
+  // still active with Restart=always — exiting would just be restarted, and
+  // `disable` does not change that for a running unit. So there the detached
+  // helper STOPS the service, which is what ends this process, and we simply
+  // stop working and wait for it.
+  return { detail: steps.join("; "), exitSelf: PLATFORM === "win32" };
+}
+
 async function actionsTick() {
   // TWO capabilities feed this one queue, and they are not the same permission.
   // enableActiveResponse (default OFF) is "this agent may be commanded to block,
@@ -3778,14 +3853,20 @@ async function actionsTick() {
     if (actions.length === 0) return;
 
     const runner = makeActionRunner();
+    let uninstallRequested = false;
     for (const action of actions) {
       const isUpgrade = action && action.actionType === "upgrade_agent";
+      const isUninstall = action && action.actionType === "uninstall_agent";
       let outcome;
       // A command this agent is not permitted to run is REPORTED, not dropped.
       // Silence here looks identical to an offline agent in the console, and an
       // operator waiting on a containment that was never permitted is worse off
       // than one told why it did not happen.
-      const permitted = isUpgrade ? config.enableRemoteUpgrade : config.enableActiveResponse;
+      // An uninstall is always permitted: it is the operator taking their own
+      // agent off their own machine, and an agent that could refuse to be
+      // removed would be the harder problem. It is rate-capped server-side with
+      // the containment actions instead.
+      const permitted = isUninstall ? true : (isUpgrade ? config.enableRemoteUpgrade : config.enableActiveResponse);
       if (!permitted) {
         outcome = { status: "failed", result: {
           message: isUpgrade
@@ -3794,6 +3875,15 @@ async function actionsTick() {
           stdout: "", stderr: "", exitCode: null, commands: [] } };
       } else if (isUpgrade) {
         outcome = await runRemoteUpgrade();
+      } else if (isUninstall) {
+        // Describe what WILL happen, report it, and only then do it. See
+        // removeSelfFromEndpoint(): reporting after the fact is impossible.
+        outcome = { status: "completed", result: {
+          message: `removing this agent from ${INSTALL_DIR}`,
+          installKind: IS_SEA ? "executable" : "script",
+          stdout: "", stderr: "", exitCode: null, commands: [],
+        } };
+        uninstallRequested = true;
       } else {
       try {
         outcome = runner.execute(action);
@@ -3836,6 +3926,24 @@ async function actionsTick() {
         );
       } catch (e) {
         stats.lastError = `action-result report failed: ${e.message}`;
+      }
+
+      // NOW remove ourselves — after the report is on the wire and after the
+      // event queue is flushed below. Everything this agent will ever say has
+      // been said by this point.
+      if (uninstallRequested) {
+        await flushQueue().catch(() => {});
+        const removal = removeSelfFromEndpoint();
+        console.log(`[uninstall] ${removal.detail}`);
+        shuttingDown = true;                 // stop every other loop from firing
+        clearManagedIntervals();
+        if (removal.exitSelf) {
+          // Exit 0, NOT the 75 an upgrade uses: 75 exists to make a supervisor
+          // restart us, and this is the one case where being restarted would
+          // undo exactly what was asked for.
+          setTimeout(() => process.exit(0), 500);
+        }
+        return;
       }
     }
     await flushQueue();

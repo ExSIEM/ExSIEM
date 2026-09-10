@@ -488,6 +488,28 @@ non-zero with the reason Windows gave.
 `--run` also sets `EXSIEM_SERVICE_MANAGED=1`, which is what tells the agent to
 exit 75 rather than 0 after an upgrade so the task restarts it.
 
+### Removing an agent from the console
+
+An admin can press **Uninstall & remove** on the Agents page. The agent
+unregisters its own systemd unit / launchd daemon / scheduled task, deletes its
+install directory, and stops.
+
+Two details are load-bearing:
+
+- **It reports the outcome first, then removes itself.** The other order is
+  impossible to report from — no service, no config, and on Windows no file —
+  and would leave the console unable to distinguish a clean uninstall from an
+  endpoint that simply went quiet.
+- **The deletion is detached.** A running Windows image cannot delete itself, and
+  under systemd the `stop` kills this process mid-`rm`. So the service is torn
+  down here and a short detached helper does the file deletion once this process
+  is gone. On Windows the agent exits `0` — never the `75` an upgrade uses to
+  *ask* for a restart, which is the one thing that would undo the request.
+
+The agent never refuses an uninstall: an agent that could decline to be removed
+is the harder problem. It is rate-capped on the server instead, alongside the
+containment actions.
+
 ### Updating an agent from the console
 
 `enableRemoteUpgrade` (env `ENABLE_REMOTE_UPGRADE`, **on** by default) lets an

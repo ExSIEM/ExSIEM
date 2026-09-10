@@ -7101,6 +7101,33 @@ the tenant's Fleet Health SLA as the boundary (so it never contradicts the Fleet
 Health page), plus search, Online/Offline filters, worst-first sort, per-agent
 CPU/RAM/disk usage, and bulk revoke.
 
+### Removing an agent
+
+Two different jobs, kept apart because conflating them is what leaves a fleet
+full of entries nobody can explain:
+
+- **Uninstall & remove** takes the agent off the machine. It unregisters the
+  service or scheduled task, deletes the install directory, and — crucially —
+  **reports the outcome before it removes itself**, so the console can tell
+  "uninstalled cleanly" from "went offline". The record here disappears once the
+  endpoint confirms.
+- **Delete record** removes the entry from this console only, for a machine that
+  is already gone: reimaged, scrapped, or a duplicate left by a re-enrolment.
+  The server **refuses** while the agent is still checking in unless you
+  explicitly override — deleting a live agent's record would leave it installed
+  and reporting under an id nothing can resolve.
+
+**Revoke first and you can never remove it.** An agent whose key is revoked is
+refused on every endpoint, including the command queue, so the uninstall can
+never reach it — it would sit installed and running, retrying forever against a
+server that rejects it. Uninstall & remove handles this: the agent moves to a
+*decommissioning* state where it may reach the command queue **and nothing
+else** — not ingest, not config — for exactly as long as it takes to receive and
+confirm its own removal.
+
+**Logs are kept.** Security events carry the agent's id as a plain value with no
+foreign key, so removing an endpoint never erases what it reported.
+
 ### Updating agents from the console
 
 The fleet card counts how many agents are behind this server's runtime and puts

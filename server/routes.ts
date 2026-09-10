@@ -4633,6 +4633,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
  * forwarder, which a credential-format change would.
  */
 /**
+ * Delete one agent record. Shared by the operator route and by the confirmation
+ * an endpoint sends after removing itself, so both take the same path — a second
+ * implementation is how one of them ends up forgetting the activity rows.
+ */
+async function deleteAgentRecord(agentId: string): Promise<void> {
+  await storage.deleteAgent(agentId);
+}
+
+/**
  * Kick off the credential-free .exe build without making anyone wait for it.
  *
  * Called from the agent version poll, which is on a timer across the whole
@@ -5631,6 +5640,32 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const result = (req.body?.result && typeof req.body.result === "object") ? req.body.result : {};
       const updated = await storage.updateAgentActionStatus(actionId, status, result);
       await storage.updateAgentLastSeen(agent.id, req.ip);
+
+      // The endpoint says it removed itself. Finish the job here rather than
+      // leaving a row an operator has to notice and clean up: "Uninstall &
+      // remove" is one instruction, and a half-done one is how a fleet view
+      // fills with entries nobody can explain. The agent's SECURITY LOGS are
+      // untouched — they hold agentId as a plain column with no foreign key, so
+      // deleting the agent never erases what it reported.
+      if (action.actionType === "uninstall_agent" && status === "completed") {
+        try {
+          await deleteAgentRecord(agent.id);
+          auditLog(SecurityEvents.AGENT_REVOKED, {
+            action: "agent_uninstalled_and_deleted",
+            agentId: agent.id,
+            tenantId: (agent as any).tenantId,
+            resourceType: "agent",
+            resourceId: agent.id,
+            description: `Agent ${(agent as any).name ?? agent.id} confirmed removal from its endpoint; record deleted`,
+          }, req as any);
+          routeLog.info(`Agent ${agent.id} uninstalled itself and its record was deleted`);
+        } catch (e: any) {
+          // The endpoint IS clean; only the bookkeeping failed. Say so rather
+          // than reporting the uninstall as failed and having someone re-run it.
+          routeLog.error(`Agent ${agent.id} uninstalled but its record could not be deleted: ${e?.message ?? String(e)}`);
+        }
+      }
+
       res.json({ message: "recorded", status: updated.status });
     } catch (error: any) {
       routeLog.error(`POST /api/agents/actions/:actionId/result failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -6242,7 +6277,11 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // destructive actions a tenant may enqueue per window; the reversal actions
       // (unblock/unisolate) are never capped so recovery is always possible.
       const arMax = Number(process.env.EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW) || 0;
-      const DESTRUCTIVE_ACTIONS = ["isolate_host", "kill_process", "disable_user", "block_ip"];
+      // uninstall_agent is here and upgrade_agent is not: an update leaves the
+      // endpoint monitored, a removal does not. A compromised console mass-
+      // uninstalling a tenant's fleet is the blind-the-SIEM move, and it is
+      // exactly what this cap exists to slow down.
+      const DESTRUCTIVE_ACTIONS = ["isolate_host", "kill_process", "disable_user", "block_ip", "uninstall_agent"];
       if (arMax > 0 && DESTRUCTIVE_ACTIONS.includes(validated.actionType!)) {
         const arWindowMin = Math.max(1, Number(process.env.EXSIEM_ACTIVE_RESPONSE_WINDOW_MIN) || 10);
         const recent = await storage.countRecentAgentActions((agent as any).tenantId, DESTRUCTIVE_ACTIONS, arWindowMin);
@@ -6280,7 +6319,23 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       } as any);
 
       // Bump configUpdatedAt so the agent polls promptly on its next heartbeat.
-      try { await storage.updateAgent(agent.id, { configUpdatedAt: new Date() } as any); } catch {}
+      // An uninstall ALSO moves the agent to "decommissioning" in the same
+      // breath: from here it may reach the action queue and nothing else, so it
+      // stops shipping logs immediately but can still receive — and confirm —
+      // its own removal. Doing this at enqueue time rather than leaving it to
+      // the operator is what makes "Remove" mean one thing.
+      const decommission = validated.actionType === "uninstall_agent";
+      try {
+        await storage.updateAgent(agent.id, {
+          configUpdatedAt: new Date(),
+          ...(decommission ? { status: "decommissioning" } : {}),
+        } as any);
+      } catch (e: any) {
+        if (decommission) {
+          routeLog.error(`Could not mark agent ${agent.id} decommissioning: ${e?.message ?? String(e)}`);
+          return res.status(500).json({ message: "Could not start the removal — the agent was not changed." });
+        }
+      }
 
       await storage.recordAgentActivity({
         agentId: agent.id,
@@ -6500,6 +6555,59 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
+  /**
+   * Delete an agent's RECORD. This does not touch the endpoint.
+   *
+   * Two different jobs, and conflating them is what leaves fleets full of rows
+   * nobody can explain:
+   *   • "Uninstall & remove" (POST /actions with uninstall_agent) removes the
+   *     agent FROM the machine and deletes this record when it confirms.
+   *   • This route is for a machine that is already gone — reimaged, scrapped,
+   *     a duplicate from a re-enrolment — where there is nothing left to
+   *     uninstall and the row is the only thing remaining.
+   *
+   * Refuses while the agent is still reachable UNLESS ?force=true, because
+   * deleting the record of a live agent leaves it installed, running, and
+   * invisible: it keeps its key, keeps reporting, and its logs arrive attached
+   * to an agentId the console can no longer resolve.
+   */
+  app.delete("/api/agents/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const force = String((req.query as any)?.force ?? "") === "true";
+      const lastSeen = (agent as any).lastSeen ? new Date((agent as any).lastSeen).getTime() : 0;
+      const quietMs = Date.now() - lastSeen;
+      const stillTalking = (agent as any).status === "active" && lastSeen > 0 && quietMs < 15 * 60_000;
+      if (stillTalking && !force) {
+        return res.status(409).json({
+          message: `${(agent as any).name ?? id} checked in ${Math.round(quietMs / 60_000)} minute(s) ago. ` +
+            "Deleting the record would leave it installed and reporting under an id this console can no longer resolve. " +
+            "Use Uninstall & remove to take it off the endpoint, or repeat with ?force=true to delete the record anyway.",
+        });
+      }
+
+      await deleteAgentRecord(id);
+      auditLog(SecurityEvents.AGENT_REVOKED, {
+        action: "agent_record_deleted",
+        agentId: id,
+        tenantId: (agent as any).tenantId,
+        userId: (req as any).user?.id,
+        resourceType: "agent",
+        resourceId: id,
+        forced: force,
+        description: `Agent record deleted: ${(agent as any).name ?? id}${force ? " (forced while still reachable)" : ""}`,
+      }, req);
+      res.json({ message: "deleted", id });
+    } catch (error: any) {
+      routeLog.error(`DELETE /api/agents/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete agent" });
+    }
+  });
+
   // Admin: pin (enroll) a client certificate for an agent — turns on mTLS
   // certificate pinning for it. From now on that agent's Bearer requests must
   // ALSO present a matching client-cert fingerprint (see authenticateAgent).
@@ -6598,6 +6706,29 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     return Object.keys(out).length > 0 ? out : undefined;
   }
 
+  /**
+   * The only endpoints a DECOMMISSIONING agent may still reach.
+   *
+   * An agent on its way out must be able to receive its own removal and report
+   * that it happened — and nothing else. Not ingest, not config, not the upgrade
+   * manifest: it is being deleted, and a machine that keeps shipping logs after
+   * an operator pressed Remove has not been removed.
+   *
+   * Matched on the ROUTE PATH, not on a prefix of the URL, so
+   * "/api/agents/actions/pending/../../logs" cannot talk its way in.
+   */
+  const DECOMMISSIONING_ALLOWED_PATHS = new Set([
+    "/api/agents/actions/pending",
+    "/api/agents/actions/:actionId/result",
+  ]);
+
+  function decommissioningMayProceed(req: any): boolean {
+    // req.route is set by Express to the matched route; fall back to the
+    // registered path when a caller reaches this outside a route handler.
+    const routePath = req?.route?.path ?? req?.baseUrl ?? "";
+    return DECOMMISSIONING_ALLOWED_PATHS.has(String(routePath));
+  }
+
   async function authenticateAgent(req: any, res: any) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -6614,7 +6745,19 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
 
     if (agent.status !== 'active') {
-      res.status(401).json({ message: "Agent access revoked or suspended" });
+      // A decommissioning agent keeps exactly enough access to be removed. This
+      // is the whole reason that state exists: revoking first would 401 the
+      // agent on the action queue too, so the uninstall command could never be
+      // delivered and the endpoint would stay installed and running forever,
+      // retrying against a server that rejects it.
+      if (agent.status === 'decommissioning' && decommissioningMayProceed(req)) {
+        return agent;
+      }
+      res.status(401).json({
+        message: agent.status === 'decommissioning'
+          ? "Agent is being removed — only its removal command is served"
+          : "Agent access revoked or suspended",
+      });
       return null;
     }
 

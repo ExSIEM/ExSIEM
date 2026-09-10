@@ -3606,8 +3606,26 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  /**
+   * Delete an agent record.
+   *
+   * agent_activity.agent_id references agents.id with NO onDelete cascade, and
+   * every agent accumulates activity rows from its registration onward — so the
+   * bare `delete(agents)` this used to be would throw a foreign-key violation
+   * the first time it was called on a real agent. It never was: the method
+   * existed and no route used it. Clearing that table first, in ONE
+   * transaction, is what makes deletion actually work; agent_actions and
+   * agent_queries already cascade.
+   *
+   * The agent's SECURITY LOGS are deliberately untouched. They carry agentId as
+   * a plain column with no foreign key, so removing an endpoint never erases
+   * what it reported — which is the whole point of keeping them.
+   */
   async deleteAgent(id: string): Promise<void> {
-    await db.delete(agents).where(eq(agents.id, id));
+    await db.transaction(async (tx: any) => {
+      await tx.delete(agentActivity).where(eq(agentActivity.agentId, id));
+      await tx.delete(agents).where(eq(agents.id, id));
+    });
   }
 
   // ── Agent enrollment tokens ─────────────────────────────────────────────────

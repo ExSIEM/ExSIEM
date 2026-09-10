@@ -1953,7 +1953,16 @@ export const agents = pgTable("agents", {
   groupId: varchar("group_id").references((): any => agentGroups.id, { onDelete: "set null" }),
 
   // Security & Status
-  status: text("status").notNull().default("active"), // active, inactive, revoked, suspended
+  // active, inactive, revoked, suspended, decommissioning, uninstalled.
+  //
+  // "decommissioning" exists because REVOKING LOCKS AN AGENT OUT OF THE VERY
+  // CHANNEL THAT WOULD REMOVE IT: authenticateAgent refuses anything that is not
+  // active, so a revoked agent 401s on /api/agents/actions/pending and can never
+  // be told to uninstall. It would sit installed and running on the endpoint
+  // forever, retrying against a server that rejects it. A decommissioning agent
+  // is allowed through on the action queue ONLY — not ingest, not config — for
+  // exactly as long as it takes to receive its own removal.
+  status: text("status").notNull().default("active"),
   lastSeen: timestamp("last_seen"),
   lastIpAddress: text("last_ip_address"),
 
@@ -2264,6 +2273,13 @@ export const AGENT_ACTION_TYPES = [
   // the agent reports back. Its own capability gate is enableRemoteUpgrade, NOT
   // enableActiveResponse — see agent/exsiem-agent.js actionsTick().
   "upgrade_agent",
+  // Remove the agent FROM THE ENDPOINT: unregister its service/task, delete its
+  // install directory, stop. Destructive and irreversible from the console, so
+  // it is rate-capped with the containment actions below and needs the same
+  // recorded reason. The agent reports the outcome BEFORE it removes itself —
+  // an agent that vanished first would leave the console unable to tell
+  // "uninstalled cleanly" from "went offline".
+  "uninstall_agent",
 ] as const;
 export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
 
