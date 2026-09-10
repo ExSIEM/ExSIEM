@@ -87,6 +87,7 @@ import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startDetectionValidation, stopDetectionValidation } from "./detectionValidation";
 import { sweepAgentHealth } from "./agentHealth";
+import { rolloutTick } from "./agentRollout";
 import { alertOnExpiredActions } from "./expiredActionAlerts";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
@@ -1265,6 +1266,12 @@ async function startServer(): Promise<void> {
           // auto-quarantine of reachable, tamper-flagged agents also run here.
           sweepAgentHealth({ storage: storage as any, log: (m, meta) => startLog.info(`[fleet-health] ${m}`, meta) })
             .catch((e: any) => startLog.error(`[fleet-health] sweep failed: ${e?.message ?? String(e)}`));
+          // Advance staged fleet-update rollouts: settle what moved, and
+          // release the next wave only once the last one came back healthy.
+          // Everything it needs is in the database, so a restart mid-rollout
+          // resumes where it stopped instead of abandoning it half-applied.
+          rolloutTick({ storage: storage as any, log: (m, meta) => startLog.info(`[rollout] ${m}`, meta) })
+            .catch((e: any) => startLog.error(`[rollout] tick failed: ${e?.message ?? String(e)}`));
         };
         sweep();
         _agentSweepTimer = setInterval(sweep, 60_000);

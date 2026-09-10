@@ -642,6 +642,10 @@ jobs:
         run: npx tsx tests/agent-proxy.test.ts
       - name: Agent file actions (collect, quarantine, restore — a quarantine that cannot be undone is one typo away from an unbootable fleet, and a collected artifact is frequently the malware)
         run: npx tsx tests/agent-file-actions.test.ts
+      - name: Agent staged rollout (a bad build reaching every endpoint at once has no undo — the canary gate holds the fleet back until an agent CHECKS BACK IN at the new version, not merely reports success)
+        env:
+          SESSION_SECRET: ci-rollout-gate-0123456789abcdef
+        run: npx tsx tests/agent-staged-rollout.test.ts
       - name: Agent tamper resistance (deleting the scheduled task or disabling the unit was a one-liner that left the agent running until the next reboot — the watchdog restores it, and an unknown probe result never triggers a "repair")
         run: npx tsx tests/agent-tamper-resistance.test.ts
       - name: Installed agent starts (agent built from the shipping manifest registers with a mock manager — the gate that proves a customer's agent runs)

@@ -25,6 +25,24 @@ import { insertAgentSchema, type InsertAgent, type Agent as AgentRow } from "@sh
 // undefined and the action stays available rather than being wrongly blocked.
 type Agent = AgentRow & { liveQueryEnabled?: boolean };
 
+/** A staged rollout as GET /api/agents/rollouts returns it: the row plus the
+ *  member-state rollup, so the list can show progress without N round trips. */
+interface AgentRollout {
+  id: string;
+  targetVersion: string;
+  reason: string;
+  status: "in_progress" | "completed" | "halted";
+  haltReason: string | null;
+  canarySize: number;
+  waveSize: number;
+  failureThreshold: number;
+  currentWave: number;
+  totalWaves: number;
+  totalTargets: number;
+  counts: Record<string, number>;
+  createdAt: string | null;
+}
+
 /**
  * The address the server will bake into an installer, as it reports it.
  *
@@ -274,6 +292,14 @@ export default function AgentsPage() {
   const [deleteIds, setDeleteIds] = useState<string[]>([]);
   const [deleteForce, setDeleteForce] = useState(false);
   const [bulkUpgradeReason, setBulkUpgradeReason] = useState("Fleet update to the agent version this server ships");
+  // Staged rollout. Defaults ON when the update goes to more than a handful of
+  // endpoints: an unstaged fleet-wide update is one click away from taking the
+  // monitoring off every host at once, and there is no way to push a fix to an
+  // agent that has stopped working.
+  const [stagedRollout, setStagedRollout] = useState(true);
+  const [rolloutCanary, setRolloutCanary] = useState("3");
+  const [rolloutWave, setRolloutWave] = useState("25");
+  const [haltRolloutId, setHaltRolloutId] = useState<string | null>(null);
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
   const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
@@ -447,6 +473,16 @@ export default function AgentsPage() {
   const { data: groups = [] as AgentGroup[] } = useQuery<AgentGroup[]>({ queryKey: ["/api/agent-groups"] });
   const { data: agentVersionInfo } = useQuery<{ version: string }>({ queryKey: ["/api/agent-version"] });
   const serverAgentVersion = agentVersionInfo?.version ?? null;
+
+  // Staged rollouts. Polled while one is running so an operator watching a
+  // canary sees it turn healthy (or fail) without reloading the page — a gate
+  // nobody can see the state of is a gate nobody trusts.
+  const { data: rollouts = [] as AgentRollout[] } = useQuery<AgentRollout[]>({
+    queryKey: ["/api/agents/rollouts"],
+    refetchInterval: 15_000,
+    retry: false,
+  });
+  const activeRollout = rollouts.find((r) => r.status === "in_progress") ?? null;
 
   /**
    * Every agent-derived query, not just the list.
@@ -630,6 +666,40 @@ export default function AgentsPage() {
     onError: (e: any) => {
       toast({ title: "Error", description: e?.message || "Bulk update failed", variant: "destructive" });
     },
+  });
+
+  // Start a STAGED rollout instead of updating everything at once. The server
+  // owns the waves and the gate between them — a rollout driven from a browser
+  // tab is a rollout that a closed tab abandons half-applied.
+  const startRolloutMutation = useMutation({
+    mutationFn: async ({ ids, reason }: { ids: string[]; reason: string }) => {
+      return await apiJson("/api/agents/rollouts", "POST", {
+        target: { mode: "agents", agentIds: ids },
+        reason,
+        canarySize: Number(rolloutCanary) || 3,
+        waveSize: Number(rolloutWave) || 25,
+      });
+    },
+    onSuccess: (r: any) => {
+      invalidateAgentQueries();
+      setSelectedIds(new Set());
+      setBulkUpgradeIds([]);
+      toast({
+        title: "Rollout started",
+        description: `${r.totalTargets} agent(s) in ${r.totalWaves} wave(s). The canary of ${r.waveSizes?.[0] ?? r.canarySize} goes first; the rest is released only once it comes back healthy on v${r.targetVersion}.`,
+      });
+    },
+    onError: (e: any) => toast({ title: "Could not start the rollout", description: e?.message || "Failed", variant: "destructive" }),
+  });
+
+  const haltRolloutMutation = useMutation({
+    mutationFn: async (id: string) => await apiJson(`/api/agents/rollouts/${id}/halt`, "POST", { reason: "Halted from the fleet page" }),
+    onSuccess: (r: any) => {
+      invalidateAgentQueries();
+      setHaltRolloutId(null);
+      toast({ title: "Rollout halted", description: r?.message ?? "The rollout was stopped." });
+    },
+    onError: (e: any) => toast({ title: "Could not halt", description: e?.message || "Failed", variant: "destructive" }),
   });
 
   // Bulk "take these off their machines". Same audited action endpoint as one
@@ -2165,6 +2235,56 @@ export default function AgentsPage() {
           </Card>
         )}
 
+        {/* A rollout in progress, and the last one that finished. Without this the
+            gate is invisible: an operator who started a staged update would have
+            no way to see the canary turn healthy, or to stop it if it did not. */}
+        {(activeRollout || rollouts.some((r) => r.status === "halted")) && (
+          <Card data-testid="card-rollout-status">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2">
+                {activeRollout ? "Staged rollout in progress" : "Last rollout"}
+                {rollouts[0]?.status === "halted" && !activeRollout && (
+                  <Badge variant="destructive">Halted</Badge>
+                )}
+              </CardTitle>
+              <CardDescription>
+                {(() => {
+                  const r = activeRollout ?? rollouts.find((x) => x.status === "halted")!;
+                  const c = r.counts ?? {};
+                  const done = (c.healthy ?? 0) + (c.failed ?? 0) + (c.unreachable ?? 0) + (c.skipped ?? 0);
+                  return (
+                    <>
+                      Wave {Math.max(0, r.currentWave) + 1} of {r.totalWaves} → v{r.targetVersion}
+                      {" · "}{done}/{r.totalTargets} settled
+                      {" · "}{c.healthy ?? 0} healthy
+                      {(c.failed ?? 0) > 0 && <span className="text-red-600 dark:text-red-400">{" · "}{c.failed} failed</span>}
+                      {(c.unreachable ?? 0) > 0 && <>{" · "}{c.unreachable} unreachable</>}
+                      {(c.skipped ?? 0) > 0 && <>{" · "}{c.skipped} never sent</>}
+                    </>
+                  );
+                })()}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0 space-y-2">
+              {rollouts.find((r) => r.status === "halted")?.haltReason && !activeRollout && (
+                <p className="text-xs text-red-600 dark:text-red-400" data-testid="text-rollout-halt-reason">
+                  {rollouts.find((r) => r.status === "halted")!.haltReason}
+                </p>
+              )}
+              {activeRollout && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setHaltRolloutId(activeRollout.id)}
+                  data-testid="button-halt-rollout"
+                >
+                  Halt rollout
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         {agents.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <Checkbox
@@ -2262,8 +2382,10 @@ export default function AgentsPage() {
                 Each selected agent upgrades itself to the runtime this server signs
                 {serverAgentVersion ? ` (v${serverAgentVersion})` : ""}: signed manifest,
                 sha256 per file, all-or-nothing swap with a rollback copy, then a restart. An agent already on that
-                version reports "up to date" and does nothing. Agents that are offline now pick it up when they
-                come back, within 24 hours.
+                version reports "up to date" and does nothing.{" "}
+                {stagedRollout
+                  ? "Each wave's updates expire after an hour, so an agent that is off now settles as unreachable rather than holding the rollout open — update those afterwards."
+                  : "Agents that are offline now pick it up when they come back, within 24 hours."}
               </DialogDescription>
             </DialogHeader>
             <div>
@@ -2275,14 +2397,88 @@ export default function AgentsPage() {
                 data-testid="input-bulk-upgrade-reason"
               />
             </div>
+            {/* Staged rollout. The failure this guards against has no undo:
+                the channel that would push a fix to a broken agent IS the
+                agent that stopped working. */}
+            <div className="rounded-md border p-3 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <Label className="text-sm font-medium">Staged rollout</Label>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Update a small canary first and release the rest only once every canary agent has
+                    checked back in on v{serverAgentVersion ?? "the new version"}. If the build installs and
+                    then fails to start, the rollout halts and the rest of the fleet is never sent it.
+                  </p>
+                </div>
+                <Switch
+                  checked={stagedRollout}
+                  onCheckedChange={setStagedRollout}
+                  aria-label="Staged rollout"
+                  data-testid="switch-staged-rollout"
+                />
+              </div>
+              {stagedRollout && (
+                <div className="flex flex-wrap gap-3">
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Canary agents</Label>
+                    <Input
+                      className="w-24 h-8" type="number" min={1}
+                      value={rolloutCanary}
+                      onChange={(e) => setRolloutCanary(e.target.value)}
+                      data-testid="input-rollout-canary"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Then per wave</Label>
+                    <Input
+                      className="w-24 h-8" type="number" min={1}
+                      value={rolloutWave}
+                      onChange={(e) => setRolloutWave(e.target.value)}
+                      data-testid="input-rollout-wave"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground self-end pb-1">
+                    Agents that are switched off do not hold the rollout up — they settle as unreachable
+                    and can be updated afterwards.
+                  </p>
+                </div>
+              )}
+            </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setBulkUpgradeIds([])}>Cancel</Button>
               <Button
-                onClick={() => bulkUpgradeMutation.mutate({ ids: bulkUpgradeIds, reason: bulkUpgradeReason })}
-                disabled={bulkUpgradeMutation.isPending || bulkUpgradeReason.trim().length < 3}
+                onClick={() => (stagedRollout ? startRolloutMutation : bulkUpgradeMutation)
+                  .mutate({ ids: bulkUpgradeIds, reason: bulkUpgradeReason })}
+                disabled={bulkUpgradeMutation.isPending || startRolloutMutation.isPending || bulkUpgradeReason.trim().length < 3}
                 data-testid="button-confirm-bulk-upgrade"
               >
-                {bulkUpgradeMutation.isPending ? "Queuing…" : `Update ${bulkUpgradeIds.length}`}
+                {bulkUpgradeMutation.isPending || startRolloutMutation.isPending
+                  ? "Queuing…"
+                  : stagedRollout ? `Roll out to ${bulkUpgradeIds.length}` : `Update ${bulkUpgradeIds.length} at once`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!haltRolloutId} onOpenChange={(o) => { if (!o) setHaltRolloutId(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Halt this rollout?</DialogTitle>
+              <DialogDescription>
+                No further waves are dispatched, and updates that have gone out but no endpoint has
+                collected yet are cancelled. An agent that has already collected its update will still
+                apply it — that cannot be recalled.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setHaltRolloutId(null)}>Keep going</Button>
+              <Button
+                variant="destructive"
+                onClick={() => haltRolloutMutation.mutate(haltRolloutId!)}
+                disabled={haltRolloutMutation.isPending}
+                data-testid="button-confirm-halt-rollout"
+              >
+                {haltRolloutMutation.isPending ? "Halting…" : "Halt rollout"}
               </Button>
             </DialogFooter>
           </DialogContent>

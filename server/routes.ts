@@ -76,7 +76,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, enrollLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId, agentLimiter } from "./security";
 import { parseCsvTable } from "@shared/csvRecords";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, patchNetworkAssetSchema, patchNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators, reports as reportsTable , planRolloutWaves } from "@shared/schema";
 import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
@@ -208,6 +208,7 @@ import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction, effectiveManifestVerifyToken } from './activeResponse';
+import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, sweepAgentHealth, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
 import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
@@ -6585,6 +6586,209 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     } catch (error: any) {
       routeLog.error(`GET /api/agents/:id/actions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch actions" });
+    }
+  });
+
+
+  // ── Staged rollout for fleet updates ─────────────────────────────────────
+  // "Update all agents" put a new build on every endpoint at once, and a bad
+  // build takes the fleet's monitoring with it — the channel that would push
+  // the fix IS the agent that stopped working. A rollout dispatches in waves
+  // and will not release the next one until the last came back HEALTHY, which
+  // means checked in AT THE TARGET VERSION, not merely "reported success".
+  // See server/agentRollout.ts. Registered ahead of /api/agents/:id.
+  app.post("/api/agents/rollouts", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "No tenant context" });
+
+      const { target, reason, canarySize, waveSize, failureThreshold, healthGraceSecs, actionTtlSecs, includeUpToDate } = req.body ?? {};
+      if (typeof reason !== "string" || reason.trim().length < 3) {
+        return res.status(400).json({ message: "A reason (min 3 chars) is required for audit." });
+      }
+      const mode = target?.mode;
+      if (mode !== "all" && mode !== "group" && mode !== "agents") {
+        return res.status(400).json({ message: "target.mode must be 'all', 'group', or 'agents'" });
+      }
+
+      // One rollout at a time per tenant. Two concurrent rollouts would each
+      // gate on their own waves while updating overlapping agents, so neither
+      // gate would mean anything — which is the whole feature.
+      const active = (await storage.listActiveAgentRollouts()).filter((r: any) => r.tenantId === tenantId);
+      if (active.length > 0) {
+        return res.status(409).json({
+          message: "A rollout is already running for this tenant. Wait for it to finish, or halt it first.",
+          rolloutId: active[0].id,
+        });
+      }
+
+      const tenantAgents = await storage.getAgents(tenantId);
+      const activeAgents = tenantAgents.filter((a: any) => a.status === "active");
+      let targets: any[] = [];
+
+      if (mode === "all") {
+        targets = [...activeAgents];
+      } else if (mode === "group") {
+        const groupId = typeof target.groupId === "string" ? target.groupId : "";
+        if (!groupId) return res.status(400).json({ message: "target.groupId is required for mode 'group'" });
+        const group = await storage.getAgentGroupById(groupId);
+        if (!group || (group as any).tenantId !== tenantId) return res.status(404).json({ message: "Group not found" });
+        targets = activeAgents.filter((a: any) => a.groupId === groupId);
+      } else {
+        const agentIds: string[] = Array.isArray(target.agentIds) ? target.agentIds.filter((x: any) => typeof x === "string") : [];
+        if (agentIds.length === 0) return res.status(400).json({ message: "target.agentIds must be a non-empty array for mode 'agents'" });
+        const byId = new Map(tenantAgents.map((a: any) => [a.id, a]));
+        const seen = new Set<string>();
+        for (const id of agentIds) {
+          const a = byId.get(id);
+          if (!a) return res.status(404).json({ message: `Agent ${id} not found in this tenant` });
+          if ((a as any).status !== "active" || seen.has(id)) continue;
+          seen.add(id);
+          // Explicit ids keep the CALLER'S order: picking which hosts go first
+          // is the operator's judgement about what they can afford to break,
+          // and the server has no business reordering it.
+          targets.push(a);
+        }
+      }
+
+      // An agent already on the target version has nothing to do, and putting
+      // it in the canary would make the canary pass without testing anything.
+      if (!includeUpToDate) {
+        targets = targets.filter((a: any) => a.agentVersion !== AGENT_VERSION);
+      }
+      if (mode !== "agents") {
+        // Canary the hosts most likely to answer promptly. A canary made of
+        // laptops that are switched off does not test the build, it just holds
+        // the rollout open until the TTL runs out.
+        targets.sort((a: any, b: any) => {
+          const ta = a.lastHeartbeatAt ? new Date(a.lastHeartbeatAt).getTime() : 0;
+          const tb = b.lastHeartbeatAt ? new Date(b.lastHeartbeatAt).getTime() : 0;
+          return tb - ta;
+        });
+      }
+      if (targets.length === 0) {
+        return res.status(400).json({ message: `No active agents need updating to ${AGENT_VERSION}.` });
+      }
+
+      const clampInt = (v: any, lo: number, hi: number, dflt: number) =>
+        Number.isInteger(v) ? Math.min(Math.max(v, lo), hi) : dflt;
+      const canary = clampInt(canarySize, 1, Math.max(1, targets.length), Math.min(3, targets.length));
+      const wave = clampInt(waveSize, 1, 5000, 25);
+      const threshold = clampInt(failureThreshold, 1, 5000, 1);
+      const grace = clampInt(healthGraceSecs, 60, 86400, 900);
+      const ttl = clampInt(actionTtlSecs, 300, 86400, 3600);
+
+      const plan = planRolloutWaves(targets.map((a: any) => a.id), { canarySize: canary, waveSize: wave });
+      const totalWaves = plan.length ? plan[plan.length - 1].wave + 1 : 0;
+
+      const rollout = await storage.createAgentRollout({
+        tenantId,
+        targetVersion: AGENT_VERSION,
+        reason: reason.trim().slice(0, 2000),
+        requestedBy: (req as any).user?.id ?? null,
+        canarySize: canary,
+        waveSize: wave,
+        failureThreshold: threshold,
+        healthGraceSecs: grace,
+        actionTtlSecs: ttl,
+        currentWave: -1,
+        totalWaves,
+        status: "in_progress",
+      } as any, plan.map((p) => ({
+        tenantId, agentId: p.agentId, wave: p.wave, status: "pending",
+      })) as any);
+
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        control: "agent_rollout_created", rolloutId: rollout.id, targetVersion: AGENT_VERSION,
+        agents: plan.length, totalWaves, canary, wave, threshold,
+      }, req as any);
+
+      // Dispatch the canary now rather than waiting up to a minute for the
+      // sweep: an operator who clicks "start" and sees nothing happen for a
+      // minute reasonably concludes it did not work and clicks again.
+      rolloutTick({ storage: storage as any, log: (m) => routeLog.info(`[rollout] ${m}`) })
+        .catch((e: any) => routeLog.error(`[rollout] initial tick failed: ${e?.message ?? String(e)}`));
+
+      res.status(201).json({
+        ...rollout,
+        totalTargets: plan.length,
+        waveSizes: Array.from({ length: totalWaves }, (_, w) => plan.filter((p) => p.wave === w).length),
+      });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/rollouts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to start the rollout" });
+    }
+  });
+
+  app.get("/api/agents/rollouts", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "No tenant context" });
+      const rollouts = await storage.getAgentRollouts(tenantId, { limit: 50 });
+      // Roll the member counts up here so the list does not need N round trips
+      // in the browser to answer "how is it going".
+      const withCounts = await Promise.all(rollouts.map(async (r: any) => {
+        const members = await storage.getAgentRolloutMembers(r.id);
+        const counts: Record<string, number> = {};
+        for (const m of members) counts[m.status] = (counts[m.status] ?? 0) + 1;
+        return { ...r, totalTargets: members.length, counts };
+      }));
+      res.json(withCounts);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/rollouts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch rollouts" });
+    }
+  });
+
+  app.get("/api/agents/rollouts/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const rollout = await storage.getAgentRolloutById(req.params.id);
+      if (!rollout) return res.status(404).json({ message: "Rollout not found" });
+      if (!assertTenantAccess(req, res, (rollout as any).tenantId, "Rollout")) return;
+      const members = await storage.getAgentRolloutMembers(rollout.id);
+      const names = new Map((await storage.getAgents((rollout as any).tenantId)).map((a: any) => [a.id, a.name ?? a.hostname ?? a.id]));
+      const counts: Record<string, number> = {};
+      for (const m of members) counts[m.status] = (counts[m.status] ?? 0) + 1;
+      res.json({
+        ...rollout,
+        totalTargets: members.length,
+        counts,
+        members: members.map((m: any) => ({ ...m, agentName: names.get(m.agentId) ?? m.agentId })),
+      });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/rollouts/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch the rollout" });
+    }
+  });
+
+  // Stop a running rollout. Cancels the updates that have gone out but nobody
+  // has collected yet — without that, "stop" only stops the waves that had not
+  // started while the current one keeps landing for the rest of its TTL, which
+  // is exactly the moment an operator is trying to stop a bad build.
+  app.post("/api/agents/rollouts/:id/halt", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const rollout = await storage.getAgentRolloutById(req.params.id);
+      if (!rollout) return res.status(404).json({ message: "Rollout not found" });
+      if (!assertTenantAccess(req, res, (rollout as any).tenantId, "Rollout")) return;
+      if (rollout.status !== "in_progress") {
+        return res.status(409).json({ message: `This rollout is already ${rollout.status}.` });
+      }
+      const who = (req as any).user?.email ?? (req as any).user?.id ?? "an operator";
+      const note = typeof req.body?.reason === "string" && req.body.reason.trim().length >= 3
+        ? req.body.reason.trim().slice(0, 500) : "no reason given";
+      const outcome = await haltRollout(storage as any, rollout as any, `halted by ${who}: ${note}`);
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        control: "agent_rollout_halted", rolloutId: rollout.id, ...outcome,
+      }, req as any);
+      res.json({
+        message: outcome.cancelled
+          ? `Rollout halted. ${outcome.cancelled} update(s) were cancelled before the endpoint collected them; ${outcome.skipped} agent(s) were never dispatched. Any agent that already collected its update will still apply it.`
+          : `Rollout halted. ${outcome.skipped} agent(s) were never dispatched. Any agent that already collected its update will still apply it.`,
+        ...outcome,
+      });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/rollouts/:id/halt failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to halt the rollout" });
     }
   });
 
