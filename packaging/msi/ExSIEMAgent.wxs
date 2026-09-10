@@ -70,8 +70,29 @@
     <Launch Condition="NOT (EXSIEM_ENROLL_TOKEN AND EXSIEM_API_KEY)"
             Message="Supply EXSIEM_ENROLL_TOKEN or EXSIEM_API_KEY, not both." />
 
-    <StandardDirectory Id="TARGETDIR">
-      <Directory Id="INSTALLFOLDER" Name="ExSIEM-Agent">
+    <!-- Program Files, NOT the drive root, and that is a security decision before
+         it is a convention.
+         
+         The PowerShell installer targets C:\ExSIEM-Agent and had to grow a whole
+         Initialize-SecureInstallDir routine to survive it: a directory created
+         directly under C:\ inherits the drive-root DACL, which grants
+         BUILTIN\Users both read+execute AND create-folders. A standard user can
+         therefore pre-create C:\ExSIEM-Agent before any admin runs the installer,
+         become CREATOR OWNER with inherited Full Control, and then overwrite
+         exsiem-agent.js or node\node.exe — which the scheduled task runs as
+         SYSTEM at every boot. Program Files is admin-only by default, so the
+         entire class of attack does not arise and no defensive routine is needed.
+
+         WiX also refuses to auto-generate component GUIDs outside a standard
+         directory (WIX0231), which is the same judgement expressed as a build
+         error. Installing here satisfies both.
+
+         Consequence worth stating: the MSI and the PowerShell installer put the
+         agent in different places. Both work — the agent reads its config from
+         its working directory and the task sets WorkingDirectory — but an
+         operator who has used both will find two paths on their fleet. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ExSIEM Agent">
         <Directory Id="NodeDir" Name="node" />
         <Directory Id="ScaPoliciesDir" Name="sca-policies" />
       </Directory>

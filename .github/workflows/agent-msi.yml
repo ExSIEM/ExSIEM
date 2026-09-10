@@ -111,7 +111,11 @@ jobs:
           # directory, and passing a relative path made the harvest silently
           # match nothing rather than fail.
           $staging = (Resolve-Path staging).Path
+          # -arch x64: the package installs into ProgramFiles64Folder and ships an
+          # x64 node.exe, so a default (x86) build would redirect it to
+          # "Program Files (x86)" and mislabel the payload.
           wix build packaging/msi/ExSIEMAgent.wxs `
+            -arch x64 `
             -d AgentVersion="$ver" `
             -d StagingDir="$staging" `
             -ext WixToolset.Util.wixext `
