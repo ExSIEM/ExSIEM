@@ -3,6 +3,46 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1273.0] - 2026-09-10
+
+### Fixed — parsers: the verdict column saying what the record does not
+
+Two records were making `action` say the opposite of what they state, one in each
+direction. Found by testing an invariant the tree already states in
+`_extRiskLevel` — a product reporting it stopped something is reporting an
+incident — and then reading the exceptions rather than acting on the count.
+
+- **A session teardown was normalized to a blocking verdict.** No vendor uses the
+  word for a denial: a teardown is how a session ends, and `%ASA-6-302014:
+  Teardown TCP connection …` is typically the highest-volume message an ASA
+  emits. `parseCiscoASASyslog` had already drawn the line correctly — testing
+  deny/drop/reject/block first and only then emitting the literal `teardown` —
+  and the shared normaliser erased it. `close`/`closed` and
+  `terminate`/`terminated` stay blocks deliberately: an EDR reporting a process
+  terminated killed it. `teardown` is the one word that is unambiguous, and it is
+  returned lower-cased so the two parsers that produce it cannot split one
+  outcome across two buckets.
+- **A denied DNS query was reported as allowed.** The Infoblox/BIND parser decided
+  its verdict from DNS response codes (SERVFAIL, NXDOMAIN, REFUSED, FORMERR), and
+  BIND does not use one when access control stops a query — it writes
+  `query (cache) 'isc.org/A/IN' denied`. So the one shape that is a security
+  control firing reached the verdict column as `allow` at level `info`: invisible
+  to "what was blocked", and an analyst reading it concludes the lookup
+  succeeded.
+
+Each change was reverted individually and shown to fail — the first attempt at
+the teardown fix was **not** load-bearing (an explicit branch shadowed the
+alternation, so its revert left the gate green) and was reordered until both
+halves were exercised. Exactly four corpus rows change; no record changed parser
+or source, and rule firings are identical to control.
+
+Checked and left alone, with the evidence: 288 records whose action reports the
+event was stopped sit at info, but 275 are synthetic template boilerplate and most
+of the 13 real ones are correct — a firewall or ACL deny is routine traffic
+policy, and grading every one as a warning would flood alerting. The single
+shipped rule that keys `action` also requires an endpoint or malware category, so
+none of this was firing a false alert.
+
 ## [2.1272.0] - 2026-09-10
 
 ### The secret a web server actually handed over, and a redirect that was never phishing

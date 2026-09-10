@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1272.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1273.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,16 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1272.0)** — **The status is the claim, and a private address is not phishing.** A web server handing `/.env` to the internet is the most exploited misconfiguration there is — mass scanners harvest live AWS keys and database passwords from them continuously — and nothing in the library read it. The host-side sensitive-file rules are about a different thing entirely. A new rule reads `.env`, `.git/config`, `/actuator/env`, `.aws/credentials` and friends, and requires a **2xx**: every server on the internet is asked for `.env` many times a day, the 404 is the correct answer, and alerting on it would bury the one time the answer was 200. Separately, `?url=http://…` is how BOTH an open redirect and an SSRF are written and no request line can tell them apart — but the destination can, because nobody phishes a user to 169.254.169.254, so an IMDS credential theft was carrying a phishing verdict beside the three rules that had it right. Detection efficacy **1,246/1,246** at a **0.00%** false-positive rate.
+> **Latest (2.1273.0)** — **The verdict column saying what the record does not.** A Cisco
+> ASA connection *teardown* — how a session normally ends, and typically the
+> highest-volume message an ASA emits — was normalized to `block`, so "show me
+> what was blocked" was dominated by ordinary end-of-flow. And in the other
+> direction, a DNS query stopped by access control was reported as `allow`: the
+> parser decided its verdict from DNS response codes, and BIND writes an ACL
+> refusal as the word `denied`, so the one shape that is a control firing was
+> the one shape the test could not see.
+
+> **2.1272.0** — **The status is the claim, and a private address is not phishing.** A web server handing `/.env` to the internet is the most exploited misconfiguration there is — mass scanners harvest live AWS keys and database passwords from them continuously — and nothing in the library read it. The host-side sensitive-file rules are about a different thing entirely. A new rule reads `.env`, `.git/config`, `/actuator/env`, `.aws/credentials` and friends, and requires a **2xx**: every server on the internet is asked for `.env` many times a day, the 404 is the correct answer, and alerting on it would bury the one time the answer was 200. Separately, `?url=http://…` is how BOTH an open redirect and an SSRF are written and no request line can tell them apart — but the destination can, because nobody phishes a user to 169.254.169.254, so an IMDS credential theft was carrying a phishing verdict beside the three rules that had it right. Detection efficacy **1,246/1,246** at a **0.00%** false-positive rate.
 
 > **2.1271.0** — **`FileName=` is what an EDR calls the file it detected, not an upload.** `Malicious File Extension Uploaded` had already learned once that the extension must sit on a filename rather than in a URL; the half it had not learned is that the EVENT still has to be a transfer. CrowdStrike, SentinelOne and Defender all write `FileName=<x>.exe` on ordinary detections, so a credential-dumping detection on lsass.exe raised "Suspicious File Upload" at high severity — an alert about an upload that never happened, on one of the most common shapes an endpoint product emits. Also fixed: switching off Microsoft 365 mailbox auditing had no home anywhere in the library, and a new rule reads the macOS stealer family's signature move — an `osascript` dialog with `with hidden answer`, which is how they ask a user for the password that unlocks the keychain. Detection efficacy **1,241/1,241** at a **0.00%** false-positive rate.
 
