@@ -443,6 +443,37 @@ group's template (which bumps the group's `configUpdatedAt`) makes **every
 member** re-pull and re-apply on its next heartbeat. Deleting a group unassigns
 its members (sets their group to none); it never deletes agents.
 
+### Collecting and quarantining a file
+
+Three actions on the same audited channel as containment, gated by
+`enableActiveResponse`:
+
+| | |
+|---|---|
+| **collect_file** | reads the file, hashes it, uploads it. Changes nothing on the endpoint. Symlinks refused, 64 MB cap. |
+| **quarantine_file** | MOVES it into `<install dir>/quarantine`, named by its sha256, mode `0600`, with a sidecar recording where it came from. |
+| **restore_file** | puts it back — from the server's record, or from the sidecar alone if that record is lost. |
+
+Three rules the endpoint enforces itself, because the server cannot:
+
+- **It refuses to quarantine what the machine needs to boot** (`/usr/bin`,
+  `/boot`, `System32`, …) and **anything belonging to the agent** — an agent that
+  can be told to quarantine itself is a remote uninstall with no audit trail. The
+  server can check a path is well-formed; only the endpoint knows what is on it.
+- **Symlinks are refused.** `collect /tmp/innocent` pointing at `/etc/shadow` is
+  the oldest trick there is, and the endpoint is the only place that can see it.
+- **Restore never overwrites.** If something now occupies the original path the
+  restore is refused: recovery must not become destruction.
+
+A collected artifact downloads as an **opaque blob named by its sha256**, never
+under the name it had on the endpoint — it is frequently the malware itself, and
+"invoice.pdf.exe" is how a sample gets double-clicked by the person investigating
+it. Every download is audited.
+
+**collect_diagnostics** runs the agent's own support-bundle collector in-process
+(secrets redacted) and uploads the result, so support does not start by asking
+someone to email logs from a machine they cannot reach.
+
 ### Tamper resistance
 
 `enableSelfProtection` makes tampering tamper-**evident**. It cannot put anything

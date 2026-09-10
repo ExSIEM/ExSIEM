@@ -234,6 +234,15 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     os: ALL, module: "exsiem-actions.js", configKey: "enableActiveResponse", defaultOn: false,
   },
   {
+    id: "fileresponse", label: "File collection & quarantine", group: "Response",
+    what: "Collects a file for analysis, moves one out of harm's way, or puts a quarantined file back.",
+    sends: "The file itself (collection), or the hash and original path (quarantine).",
+    // Rides the active-response capability: these read or move files on the
+    // endpoint, which is exactly what that switch is for. The agent refuses
+    // anything the machine needs to boot and anything belonging to the agent.
+    os: ALL, module: "exsiem-files.js", configKey: "enableActiveResponse", defaultOn: false,
+  },
+  {
     id: "livequery", label: "Live query", group: "Response",
     what: "Answers on-demand questions about processes, files and directories during an investigation.",
     sends: "Only the answer to the specific question asked, with the reason it was asked recorded.",

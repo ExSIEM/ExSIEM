@@ -279,8 +279,8 @@ export default function AgentsPage() {
   const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
   const [responseForm, setResponseForm] = useState<{
     actionType: string; ip: string; pid: string; processName: string;
-    username: string; reason: string; ttlSecs: string;
-  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
+    username: string; filePath: string; reason: string; ttlSecs: string;
+  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900" });
   const [configForm, setConfigForm] = useState<{
     fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
     intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
@@ -783,13 +783,13 @@ export default function AgentsPage() {
   };
 
   const openResponseDialog = useCallback((agent: Agent) => {
-    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
+    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", filePath: "", reason: "", ttlSecs: "900" });
     setResponseAgent(agent);
   }, []);
 
   const submitAction = () => {
     if (!responseAgent) return;
-    const { actionType, ip, pid, processName, username, reason, ttlSecs } = responseForm;
+    const { actionType, ip, pid, processName, username, filePath, reason, ttlSecs } = responseForm;
     if (!reason.trim() || reason.trim().length < 3) {
       toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" });
       return;
@@ -801,6 +801,8 @@ export default function AgentsPage() {
       if (pid.trim()) (params as any).pid = parseInt(pid.trim(), 10);
       if (processName.trim()) (params as any).processName = processName.trim();
     } else if (actionType === "disable_user") params = { username: username.trim() };
+    else if (actionType === "collect_file" || actionType === "quarantine_file") params = { path: filePath.trim() };
+    else if (actionType === "restore_file") params = { path: filePath.trim() };
     createActionMutation.mutate({
       agentId: responseAgent.id,
       body: { actionType, params, reason: reason.trim(), ttlSecs: parseInt(ttlSecs, 10) || 900 },
@@ -1823,6 +1825,10 @@ export default function AgentsPage() {
                     <SelectItem value="isolate_host">Isolate Host</SelectItem>
                     <SelectItem value="unisolate_host">Un-isolate Host</SelectItem>
                     <SelectItem value="upgrade_agent">Update Agent</SelectItem>
+                    <SelectItem value="collect_file">Collect File (copy it here for analysis)</SelectItem>
+                    <SelectItem value="quarantine_file">Quarantine File (move it out of harm's way)</SelectItem>
+                    <SelectItem value="restore_file">Restore File (undo a quarantine)</SelectItem>
+                    <SelectItem value="collect_diagnostics">Collect Diagnostics Bundle</SelectItem>
                     <SelectItem value="uninstall_agent">Uninstall Agent (remove from endpoint)</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1860,6 +1866,49 @@ export default function AgentsPage() {
                   {responseForm.actionType === "isolate_host"
                     ? "Installs a default-drop firewall policy that permits only the SIEM link, DNS and DHCP. The prior ruleset is snapshotted so it can be restored."
                     : "Restores the firewall ruleset snapshotted when the host was isolated."}
+                </p>
+              )}
+
+              {(responseForm.actionType === "collect_file" || responseForm.actionType === "quarantine_file" ||
+                responseForm.actionType === "restore_file") && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">
+                    {responseForm.actionType === "restore_file"
+                      ? "Original path of the quarantined file"
+                      : "Absolute path on the endpoint"}
+                  </Label>
+                  <Input
+                    value={responseForm.filePath}
+                    onChange={(e) => setResponseForm({ ...responseForm, filePath: e.target.value })}
+                    placeholder="C:\Users\jane\Downloads\invoice.pdf.exe"
+                    data-testid="input-file-path"
+                  />
+                </div>
+              )}
+
+              {responseForm.actionType === "collect_file" && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50">
+                  Copies the file here for analysis and <strong>changes nothing</strong> on the endpoint. It arrives as
+                  an opaque blob named by its sha256 — never under the name it had on the machine, because a collected
+                  artifact is frequently the malware itself and "invoice.pdf.exe" is how a sample gets double-clicked by
+                  the person investigating it. Symlinks are refused; the limit is 64 MB.
+                </p>
+              )}
+
+              {responseForm.actionType === "quarantine_file" && (
+                <p className="text-xs rounded border border-amber-500/40 bg-amber-500/10 p-3" data-testid="text-quarantine-explainer">
+                  <span className="font-medium text-amber-700 dark:text-amber-400">Moves the file</span> into the
+                  agent's quarantine directory, where it cannot execute, keeping its hash and its original path so this
+                  is <strong>reversible</strong> with Restore File. The agent refuses anything the machine needs in
+                  order to boot, and anything belonging to the agent itself — an operator with a typo must not be able
+                  to make a fleet unbootable.
+                </p>
+              )}
+
+              {responseForm.actionType === "collect_diagnostics" && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50">
+                  Runs the agent's own support-bundle collector and sends the result here — secrets redacted — so a
+                  support conversation does not start by asking someone to email logs from a machine they cannot reach.
                 </p>
               )}
 
@@ -2294,7 +2343,10 @@ export default function AgentsPage() {
                     <strong> Uninstall &amp; remove</strong> for that. Use this for an endpoint that is already gone:
                     reimaged, scrapped, or a duplicate left by a re-enrolment.
                   </p>
-                  <p>The agents' <strong>logs are kept</strong>.</p>
+                  <p>
+                    The agents' <strong>logs are kept</strong>. Any files or diagnostics bundles collected FROM these
+                    endpoints are deleted with them — download anything worth keeping first.
+                  </p>
                 </div>
               </DialogDescription>
             </DialogHeader>

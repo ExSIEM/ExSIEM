@@ -252,7 +252,7 @@ import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
-import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
+import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
 import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { findGenericMsi, windowsMsiCapability, genericMsiFilename, MSI_CONTENT_TYPE, MSI_DOWNLOAD_FILENAME } from './agentMsi';
 import { fileURLToPath } from 'url';
@@ -4667,6 +4667,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
  * forwarder, which a credential-format change would.
  */
 /**
+ * Where artefacts collected from endpoints are stored.
+ *
+ * On DISK, not in the database: a collected binary or a diagnostics tarball is
+ * the wrong shape for a column, and a database that fills because someone
+ * collected a 200 MB core dump takes the whole SIEM down with it.
+ */
+function artifactDir(): string {
+  return process.env.EXSIEM_ARTIFACT_DIR || pathResolve(process.cwd(), "agent-artifacts");
+}
+
+/** Hard ceiling on one upload. Beyond this, an operator needs a plan, not a button. */
+function artifactMaxBytes(): number {
+  const v = Number(process.env.EXSIEM_ARTIFACT_MAX_BYTES);
+  return Number.isFinite(v) && v > 0 ? v : 64 * 1024 * 1024;
+}
+
+/**
  * Delete one agent record. Shared by the operator route and by the confirmation
  * an endpoint sends after removing itself, so both take the same path — a second
  * implementation is how one of them ends up forgetting the activity rows.
@@ -5722,6 +5739,151 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     } catch (error: any) {
       routeLog.error(`POST /api/agents/actions/:actionId/result failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to record action result" });
+    }
+  });
+
+  /**
+   * Machine endpoint: an agent uploads what an action asked it to collect.
+   *
+   * Raw body, not multipart: there is exactly one file, its metadata rides in
+   * headers, and a parser is a dependency and an attack surface this does not
+   * need. Streamed straight to disk under a cap, then hashed — a body that
+   * exceeds the cap is cut off mid-flight rather than buffered and rejected
+   * afterwards, because buffering it IS the attack.
+   */
+  app.post("/api/agents/artifacts", agentLimiter, async (req: any, res) => {
+    let tmpPath: string | null = null;
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const actionId = String(req.query?.actionId ?? "");
+      const action = actionId ? await storage.getAgentActionById(actionId) : null;
+      if (!action || action.agentId !== agent.id) {
+        return res.status(403).json({ message: "Unknown action, or it does not belong to this agent" });
+      }
+      // An agent may only upload for an action that ASKED for an upload. Without
+      // this, any agent could push arbitrary files at the server by naming any
+      // action it happened to receive.
+      if (!["collect_file", "collect_diagnostics"].includes(String(action.actionType))) {
+        return res.status(400).json({ message: `Action ${action.actionType} does not collect an artifact` });
+      }
+
+      const declared = String(req.headers["x-artifact-sha256"] ?? "").toLowerCase();
+      const filename = String(req.headers["x-artifact-filename"] ?? "artifact.bin")
+        .replace(/[\r\n]/g, "").slice(0, 255);
+      const sourcePath = String(req.headers["x-artifact-source-path"] ?? "").replace(/[\r\n]/g, "").slice(0, 4096);
+
+      const dir = pathResolve(artifactDir(), String((agent as any).tenantId));
+      mkdirSync(dir, { recursive: true });
+      // A server-chosen name. The endpoint does not get to pick where its bytes
+      // land, whatever it puts in the filename header.
+      const id = randomUUID();
+      tmpPath = pathResolve(dir, `${id}.part`);
+      const finalPath = pathResolve(dir, `${id}.bin`);
+
+      const cap = artifactMaxBytes();
+      const hash = createHash("sha256");
+      let total = 0;
+      let overflowed = false;
+      const out = createWriteStream(tmpPath, { mode: 0o600 });
+      await new Promise<void>((resolve, reject) => {
+        req.on("data", (c: Buffer) => {
+          total += c.length;
+          if (total > cap) { overflowed = true; req.destroy(); return; }
+          hash.update(c);
+          out.write(c);
+        });
+        req.on("end", () => out.end(() => resolve()));
+        req.on("error", (e: any) => { try { out.destroy(); } catch {} reject(e); });
+      });
+      if (overflowed) {
+        try { rmSync(tmpPath, { force: true }); } catch {}
+        return res.status(413).json({ message: `Artifact exceeds the ${cap} byte limit` });
+      }
+
+      const sha256 = hash.digest("hex");
+      if (declared && declared !== sha256) {
+        // The endpoint said one thing and sent another. Keep nothing.
+        try { rmSync(tmpPath, { force: true }); } catch {}
+        routeLog.warn(`Artifact from agent ${agent.id} failed its own checksum (declared ${declared}, got ${sha256})`);
+        return res.status(409).json({ message: "Artifact checksum does not match the one the agent declared" });
+      }
+      renameSync(tmpPath, finalPath);
+      tmpPath = null;
+
+      const row = await storage.createAgentArtifact({
+        tenantId: (agent as any).tenantId,
+        agentId: agent.id,
+        actionId: action.id,
+        kind: action.actionType === "collect_diagnostics" ? "diagnostics" : "file",
+        sourcePath: sourcePath || null,
+        filename,
+        sizeBytes: total,
+        sha256,
+        storagePath: finalPath,
+        status: "stored",
+        reason: action.reason ?? null,
+        requestedBy: (action as any).requestedBy ?? null,
+      } as any);
+      res.status(201).json({ id: row.id, sha256, size: total });
+    } catch (error: any) {
+      if (tmpPath) { try { rmSync(tmpPath, { force: true }); } catch {} }
+      routeLog.error(`POST /api/agents/artifacts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to store artifact" });
+    }
+  });
+
+  /** What has been collected from this agent. */
+  app.get("/api/agents/:id/artifacts", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const agent = await storage.getAgentById(req.params.id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+      const rows = await storage.getAgentArtifacts((agent as any).tenantId, { agentId: agent.id, limit: 200 });
+      // storagePath is a server filesystem path — never useful to a browser and
+      // exactly the kind of internal detail that ends up in a screenshot.
+      res.json(rows.map(({ storagePath, ...rest }: any) => rest));
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/:id/artifacts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list artifacts" });
+    }
+  });
+
+  /**
+   * Download a collected artefact.
+   *
+   * Served as an OPAQUE BLOB named by its hash, never under the name it had on
+   * the endpoint. A collected artefact is frequently the malware itself, and
+   * handing an analyst "invoice.pdf.exe" with its original name and extension is
+   * how a sample gets double-clicked on the machine of the person investigating
+   * it. The real name and path are in the listing, where they are information
+   * rather than an invitation.
+   */
+  app.get("/api/agents/artifacts/:artifactId/download", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const row = await storage.getAgentArtifactById(req.params.artifactId);
+      if (!row) return res.status(404).json({ message: "Artifact not found" });
+      if (!assertTenantAccess(req, res, (row as any).tenantId, "Artifact")) return;
+      const p = (row as any).storagePath;
+      if (!p || !existsSync(p)) return res.status(410).json({ message: "The stored bytes are no longer on this server" });
+
+      auditLog(SecurityEvents.DATA_EXPORT, {
+        action: "agent_artifact_downloaded",
+        agentId: (row as any).agentId, artifactId: (row as any).id,
+        sha256: (row as any).sha256, sourcePath: (row as any).sourcePath,
+        resourceType: "agent_artifact", resourceId: (row as any).id,
+        description: `Collected artifact downloaded: ${(row as any).filename}`,
+      }, req);
+
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `attachment; filename="${(row as any).sha256 || "artifact"}.bin"`);
+      res.setHeader("Cache-Control", "no-store");
+      res.sendFile(p);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/artifacts/:artifactId/download failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to download artifact" });
     }
   });
 

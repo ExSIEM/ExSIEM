@@ -152,7 +152,10 @@ console.log("\n4. the agent reports the outcome BEFORE it removes itself");
 
   // The uninstall must not be blocked by a capability toggle: an agent that
   // could refuse to be removed is the harder problem.
-  ok(/isUninstall \? true :/.test(tick),
+  // Whitespace-insensitive: the ternary legitimately wraps across lines as more
+  // action kinds are added, and an assertion that breaks on formatting gets
+  // "fixed" by reformatting rather than by thinking.
+  ok(/isUninstall\s*\?\s*true\s*:/.test(tick),
     "an uninstall is always accepted by the agent; it is rate-capped on the server instead");
 }
 
@@ -164,10 +167,33 @@ console.log("\n5. a confirmed removal deletes the record, and never the logs");
   ok(/deleteAgentRecord\(agent\.id\)/.test(routes), "…by deleting the record");
 
   const schema = readFileSync(join(ROOT, "shared", "schema.ts"), "utf8");
-  const fks = (schema.match(/=> agents\.id/g) || []).length;
-  ok(fks === 3, `only ${fks} tables reference agents.id — activity, actions and queries`);
+  // Assert the PROPERTY, not the count. Pinning "3" meant the next legitimate
+  // table referencing agents.id failed here and got "fixed" by bumping the
+  // number, which records what the code says rather than what it should say.
+  // What matters: every such table must cascade, or deleting an agent throws the
+  // foreign-key violation this whole section is about — and the ONE table that
+  // must not reference it at all is the security log.
+  const referencing = [...schema.matchAll(/references\(\(\) => agents\.id(,\s*\{[^}]*\})?\)/g)];
+  ok(referencing.length >= 3, `${referencing.length} table(s) reference agents.id`);
+  const nonCascading = referencing.filter((m) => !/onDelete:\s*"cascade"/.test(m[0]));
+  ok(nonCascading.length === 1,
+    `exactly one reference does not cascade — agent_activity, which deleteAgent clears by hand (${nonCascading.length} found)`);
+  ok(/agentArtifacts[\s\S]{0,900}references\(\(\) => agents\.id, \{ onDelete: "cascade" \}\)/.test(schema),
+    "the artifacts table cascades, so collecting a file does not make its agent undeletable");
   ok(!/agentId: varchar\("agent_id"\)\.references\(\(\) => agents\.id[^)]*\)[\s\S]{0,80}securityLogs/.test(schema),
     "security logs do NOT reference agents.id, so removing an endpoint never erases what it reported");
+
+  // And the bytes those rows index must not be left on disk with nothing
+  // pointing at them: no row, no listing, no way to find them, and they never
+  // shrink.
+  const del = storage.slice(storage.indexOf("  async deleteAgent(id: string): Promise<void> {"));
+  const delBody = del.slice(0, del.indexOf("\n  }\n") + 4);
+  ok(/agentArtifacts\.storagePath/.test(delBody) && /rmSync/.test(delBody),
+    "deleting an agent removes the artifact files it collected, rather than orphaning them");
+  ok(delBody.indexOf("db.select") < delBody.indexOf("db.transaction"),
+    "…reading the paths BEFORE the cascade takes the rows that name them");
+  ok(delBody.indexOf("db.transaction") < delBody.indexOf("rmSync"),
+    "…and unlinking them AFTER the transaction commits, so a rollback does not leave files already gone");
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} agent-removal: ${passed} passed, ${failed} failed`);

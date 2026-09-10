@@ -1,0 +1,204 @@
+/**
+ * ExSIEM Endpoint Agent — file collection, quarantine and restore.
+ *
+ * WHY. An analyst could kill a process and never obtain the binary that started
+ * it, and could not take a file out of harm's way from the console. Killing a
+ * process without touching what spawned it is a temporary result: the file is
+ * still there, and so is whatever runs it next.
+ *
+ * THREE OPERATIONS, and the third is not optional:
+ *   collect     read it, hash it, hand it to the caller to upload. Changes
+ *               nothing on the endpoint.
+ *   quarantine  MOVE it somewhere it cannot execute, remembering where it came
+ *               from and what it hashed to.
+ *   restore     put it back. Every quarantine engine ever built has eventually
+ *               quarantined something it should not have, so recovery is part of
+ *               the feature, not a follow-up.
+ *
+ * THE GUARDRAILS ARE HERE, not only on the server, and they are stricter here.
+ * The server can check that a path is well-formed; only the endpoint knows what
+ * is ON that path and what removing it would do. So this refuses to quarantine
+ * anything the operating system needs to boot, anything belonging to the agent
+ * itself, and anything that is not a regular file. An operator with a console
+ * and a typo must not be able to render a fleet unbootable.
+ *
+ * Every external effect is injected, so the whole thing is unit-testable with no
+ * live filesystem. Zero dependencies.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+"use strict";
+
+const nodeFs = require("fs");
+const nodePath = require("path");
+const crypto = require("crypto");
+
+/** Biggest file we will read into a collection. Bigger than this needs a plan. */
+const MAX_COLLECT_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Paths that must never be quarantined, whatever the console says.
+ *
+ * Not an anti-malware judgement — a bootability one. Everything here is
+ * something the machine needs to start, or something the agent needs to keep
+ * reporting after the operation. Prefix-matched case-insensitively on Windows.
+ */
+const PROTECTED_PREFIXES = {
+  win32: [
+    "c:\\windows\\system32", "c:\\windows\\syswow64", "c:\\windows\\winsxs",
+    "c:\\windows\\boot", "c:\\bootmgr", "c:\\program files\\exsiem agent",
+  ],
+  darwin: ["/system", "/usr/lib", "/usr/bin", "/bin", "/sbin", "/opt/exsiem-agent", "/library/launchdaemons"],
+  linux: ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/lib", "/lib64", "/boot", "/etc/systemd", "/opt/exsiem-agent"],
+};
+
+function normalizeForCompare(platform, p) {
+  const s = String(p || "");
+  return platform === "win32" ? s.replace(/\//g, "\\").toLowerCase() : s;
+}
+
+/**
+ * May this path be quarantined? Returns { ok } or { ok:false, reason }.
+ *
+ * `installDir` is the agent's own directory, refused explicitly: an agent that
+ * can be told to quarantine itself is a remote-uninstall with no audit trail.
+ */
+function quarantineAllowed(platform, filePath, installDir) {
+  const p = normalizeForCompare(platform, filePath);
+  if (!p) return { ok: false, reason: "no path given" };
+
+  const prefixes = (PROTECTED_PREFIXES[platform] || PROTECTED_PREFIXES.linux).slice();
+  if (installDir) prefixes.push(normalizeForCompare(platform, installDir));
+  for (const prefix of prefixes) {
+    if (p === prefix || p.startsWith(prefix.endsWith("/") || prefix.endsWith("\\") ? prefix : prefix + (platform === "win32" ? "\\" : "/"))) {
+      return { ok: false, reason: `${filePath} is inside ${prefix}, which this endpoint needs in order to boot or to keep reporting` };
+    }
+  }
+  return { ok: true };
+}
+
+/** Where quarantined files live, beside the agent, out of the way. */
+function quarantineDir(installDir) {
+  return nodePath.join(installDir, "quarantine");
+}
+
+function sha256Of(fs, filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+/**
+ * Read a file for upload. Never modifies anything.
+ *
+ * Refuses a directory, a symlink, and anything over the cap — a symlink because
+ * "collect /tmp/innocent" pointing at /etc/shadow is the oldest trick there is,
+ * and the endpoint is the only place that can tell.
+ */
+function collectFile(o) {
+  const fs = o.fs || nodeFs;
+  const filePath = String(o.path || "");
+  let st;
+  try { st = fs.lstatSync(filePath); } catch (e) { return { ok: false, reason: `cannot stat ${filePath}: ${e.message}` }; }
+  if (st.isSymbolicLink()) return { ok: false, reason: `${filePath} is a symlink — collect the file it points at by its real path` };
+  if (!st.isFile()) return { ok: false, reason: `${filePath} is not a regular file` };
+  if (st.size > (o.maxBytes || MAX_COLLECT_BYTES)) {
+    return { ok: false, reason: `${filePath} is ${st.size} bytes, over the ${(o.maxBytes || MAX_COLLECT_BYTES)} byte collection limit` };
+  }
+  let buf;
+  try { buf = fs.readFileSync(filePath); } catch (e) { return { ok: false, reason: `cannot read ${filePath}: ${e.message}` }; }
+  return {
+    ok: true,
+    filename: nodePath.basename(filePath),
+    sourcePath: filePath,
+    size: buf.length,
+    sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+    content: buf,
+  };
+}
+
+/**
+ * Move a file into quarantine. Reversible by construction: the original path and
+ * hash are returned so restore() can undo exactly this.
+ */
+function quarantineFile(o) {
+  const fs = o.fs || nodeFs;
+  const platform = o.platform || process.platform;
+  const filePath = String(o.path || "");
+
+  const allowed = quarantineAllowed(platform, filePath, o.installDir);
+  if (!allowed.ok) return { ok: false, reason: allowed.reason };
+
+  let st;
+  try { st = fs.lstatSync(filePath); } catch (e) { return { ok: false, reason: `cannot stat ${filePath}: ${e.message}` }; }
+  if (st.isSymbolicLink()) return { ok: false, reason: `${filePath} is a symlink — quarantining it would move the link, not the file` };
+  if (!st.isFile()) return { ok: false, reason: `${filePath} is not a regular file` };
+
+  const dir = quarantineDir(o.installDir);
+  try { if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch (e) {
+    return { ok: false, reason: `cannot create the quarantine directory: ${e.message}` };
+  }
+
+  let sha256;
+  try { sha256 = sha256Of(fs, filePath); } catch (e) { return { ok: false, reason: `cannot hash ${filePath}: ${e.message}` }; }
+
+  // Named by hash, so quarantining the same file twice does not collide and the
+  // name itself says what it is.
+  const dest = nodePath.join(dir, `${sha256}.quarantined`);
+  try {
+    fs.renameSync(filePath, dest);
+  } catch (e) {
+    // Cross-device (a file on another mount) — copy then remove, and if the
+    // remove fails put nothing in a half-state: report it, having left the copy.
+    try {
+      fs.writeFileSync(dest, fs.readFileSync(filePath));
+      fs.rmSync(filePath, { force: true });
+    } catch (e2) {
+      return { ok: false, reason: `cannot move ${filePath} into quarantine: ${e.message} / ${e2.message}` };
+    }
+  }
+  // Strip execute, and make it unreadable to ordinary users. On Windows the
+  // directory ACL is what matters and chmod is a no-op; that is why quarantine/
+  // is created 0700 inside the agent's own protected directory.
+  try { fs.chmodSync(dest, 0o600); } catch { /* best effort */ }
+
+  // A sidecar so a restore works even if the server's record is lost.
+  try {
+    fs.writeFileSync(`${dest}.json`, JSON.stringify({
+      originalPath: filePath, sha256, size: st.size, quarantinedAt: new Date().toISOString(),
+    }, null, 2), { mode: 0o600 });
+  } catch { /* the server's row is the primary record */ }
+
+  return { ok: true, sourcePath: filePath, quarantinePath: dest, sha256, size: st.size, filename: nodePath.basename(filePath) };
+}
+
+/** Put a quarantined file back where it came from. */
+function restoreFile(o) {
+  const fs = o.fs || nodeFs;
+  const qPath = String(o.quarantinePath || "");
+  let originalPath = String(o.originalPath || "");
+
+  if (!originalPath) {
+    // Fall back to the sidecar, which is why it is written.
+    try { originalPath = String(JSON.parse(fs.readFileSync(`${qPath}.json`, "utf8")).originalPath || ""); } catch { /* none */ }
+  }
+  if (!originalPath) return { ok: false, reason: "the original path is not known — nothing says where this file came from" };
+  if (!fs.existsSync(qPath)) return { ok: false, reason: `${qPath} is not in quarantine on this endpoint` };
+  if (fs.existsSync(originalPath)) {
+    return { ok: false, reason: `${originalPath} already exists — refusing to overwrite it with the quarantined copy` };
+  }
+
+  try {
+    if (!fs.existsSync(nodePath.dirname(originalPath))) fs.mkdirSync(nodePath.dirname(originalPath), { recursive: true });
+    fs.renameSync(qPath, originalPath);
+  } catch (e) {
+    try { fs.writeFileSync(originalPath, fs.readFileSync(qPath)); fs.rmSync(qPath, { force: true }); }
+    catch (e2) { return { ok: false, reason: `cannot restore ${originalPath}: ${e.message} / ${e2.message}` }; }
+  }
+  try { fs.rmSync(`${qPath}.json`, { force: true }); } catch { /* fine */ }
+  return { ok: true, restoredTo: originalPath };
+}
+
+module.exports = {
+  collectFile, quarantineFile, restoreFile, quarantineAllowed, quarantineDir,
+  PROTECTED_PREFIXES, MAX_COLLECT_BYTES,
+};

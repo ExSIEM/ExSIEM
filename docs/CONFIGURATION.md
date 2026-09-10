@@ -852,6 +852,35 @@ Give a token a `defaultGroupId` so enrolled agents inherit that group's config
 template. Without it they enroll with every capability off, which is valid but
 means a fleet arrives silent.
 
+## Collecting files from endpoints
+
+An analyst could kill a process and never obtain the binary that started it.
+Three actions on the Agents page close that, gated by the agent's
+`enableActiveResponse`: **Collect File** (copies it here, changes nothing),
+**Quarantine File** (moves it where it cannot execute, reversibly) and **Restore
+File**. **Collect Diagnostics Bundle** returns the agent's own support bundle,
+secrets redacted.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_ARTIFACT_DIR` | `./agent-artifacts` | Where collected bytes are stored, on disk rather than in the database — a 200 MB core dump in a column takes the SIEM down with it. Per-tenant subdirectories, server-chosen filenames. |
+| `EXSIEM_ARTIFACT_MAX_BYTES` | `67108864` (64 MB) | Hard ceiling on one upload. The body is cut off mid-flight when it exceeds this; buffering it and rejecting afterwards *is* the attack. |
+
+Four things worth knowing:
+
+- **A download is an opaque blob named by its sha256**, never the name it had on
+  the endpoint. A collected artifact is frequently the malware itself, and
+  `invoice.pdf.exe` is how a sample gets double-clicked by the person
+  investigating it. Every download is audited.
+- **The endpoint refuses to quarantine what the machine needs to boot**, and
+  anything belonging to the agent. The server can check a path is well-formed;
+  only the endpoint knows what is on it.
+- **Quarantine is reversible** — hash and original path are recorded, with a
+  sidecar on the endpoint so a restore works even if the server's record is lost.
+  Restore never overwrites a file that now occupies the original path.
+- **Deleting an agent deletes the artifacts it collected.** Download anything
+  worth keeping first.
+
 ## Agents behind a corporate proxy
 
 The agent had no proxy path at all: it connected straight to host and port. On a

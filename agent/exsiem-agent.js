@@ -38,6 +38,7 @@ const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate, isSupervised } = require("./exsiem-selfupdate");
 const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
+const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -3886,6 +3887,100 @@ function removeSelfFromEndpoint() {
   return { detail: steps.join("; "), exitSelf: PLATFORM === "win32" };
 }
 
+/**
+ * Upload an artifact this agent was asked to collect.
+ *
+ * The bytes go to the server keyed by the ACTION that asked for them, so the
+ * server can refuse an upload no action requested — an endpoint must not be able
+ * to push files at its manager just because it holds a credential.
+ */
+async function uploadArtifact(actionId, meta, content) {
+  const url = `${config.url}/api/agents/artifacts?actionId=${encodeURIComponent(actionId)}`;
+  return await new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const options = {
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": content.length,
+        "Authorization": `Bearer ${config.apiKey}`,
+        "X-Agent-Version": AGENT_VERSION,
+        "X-Artifact-Filename": String(meta.filename || "artifact.bin").replace(/[^\x20-\x7e]/g, "_"),
+        "X-Artifact-Sha256": String(meta.sha256 || ""),
+        "X-Artifact-Source-Path": String(meta.sourcePath || "").replace(/[^\x20-\x7e]/g, "_"),
+      },
+      timeout: 120000,
+    };
+    const pin = parsed.protocol === "https:" ? applyServerTls(options) : null;
+    applyProxy(options, url, proxyEnv(), config.proxyUrl);
+    const req = pickModule(url).request(options, (res) => {
+      let body = "";
+      res.on("data", (c) => { if (body.length < 4096) body += c; });
+      res.on("end", () => (res.statusCode >= 200 && res.statusCode < 300
+        ? resolve(JSON.parse(body || "{}"))
+        : reject(new Error(`HTTP ${res.statusCode}: ${body.slice(0, 200)}`))));
+    });
+    enforceFingerprintPin(req, pin);
+    req.on("timeout", () => { req.destroy(); reject(new Error("upload timed out")); });
+    req.on("error", reject);
+    req.end(content);
+  });
+}
+
+/** collect_file / quarantine_file / restore_file / collect_diagnostics. */
+async function runFileAction(action) {
+  const fail = (message) => ({ status: "failed", result: { message, stdout: "", stderr: "", exitCode: null, commands: [] } });
+  const done = (message, extra) => ({ status: "completed", result: { message, ...(extra || {}), stdout: "", stderr: "", exitCode: null, commands: [] } });
+  const p = (action && action.params) || {};
+
+  try {
+    if (action.actionType === "collect_file") {
+      const r = collectFile({ path: String(p.path || "") });
+      if (!r.ok) return fail(r.reason);
+      const up = await uploadArtifact(action.id, r, r.content);
+      return done(`collected ${r.sourcePath} (${r.size} bytes, sha256 ${r.sha256})`, { artifactId: up.id, sha256: r.sha256, size: r.size });
+    }
+
+    if (action.actionType === "quarantine_file") {
+      const r = quarantineFile({ path: String(p.path || ""), platform: PLATFORM, installDir: INSTALL_DIR });
+      if (!r.ok) return fail(r.reason);
+      return done(`quarantined ${r.sourcePath} (sha256 ${r.sha256})`, {
+        quarantinePath: r.quarantinePath, sourcePath: r.sourcePath, sha256: r.sha256, size: r.size, filename: r.filename,
+      });
+    }
+
+    if (action.actionType === "restore_file") {
+      // The console sends the quarantine path it recorded; the sidecar beside the
+      // file is the fallback, so a restore still works when the record is lost.
+      const qPath = String(p.quarantinePath || "") ||
+        (p.sha256 ? require("path").join(quarantineDir(INSTALL_DIR), `${p.sha256}.quarantined`) : "");
+      const r = restoreFile({ quarantinePath: qPath, originalPath: String(p.path || "") });
+      if (!r.ok) return fail(r.reason);
+      return done(`restored ${r.restoredTo}`, { restoredTo: r.restoredTo });
+    }
+
+    if (action.actionType === "collect_diagnostics") {
+      const os = require("os"), fsx = require("fs"), pathx = require("path");
+      const out = pathx.join(os.tmpdir(), `exsiem-diagnostics-${Date.now()}.tar`);
+      try {
+        // Redaction is ON (the default): the bundle is meant to be uploadable.
+        await require("./exsiem-agent-collect.js").main([`--install-dir=${INSTALL_DIR}`, `--out=${out}`]);
+        const buf = fsx.readFileSync(out);
+        const sha256 = require("crypto").createHash("sha256").update(buf).digest("hex");
+        const up = await uploadArtifact(action.id, { filename: pathx.basename(out), sha256, sourcePath: out }, buf);
+        return done(`diagnostics bundle uploaded (${buf.length} bytes)`, { artifactId: up.id, size: buf.length, sha256 });
+      } finally { try { fsx.rmSync(out, { force: true }); } catch {} }
+    }
+
+    return fail(`unhandled action ${action.actionType}`);
+  } catch (e) {
+    return fail(`${action.actionType} failed: ${e.message}`);
+  }
+}
+
 async function actionsTick() {
   // TWO capabilities feed this one queue, and they are not the same permission.
   // enableActiveResponse (default OFF) is "this agent may be commanded to block,
@@ -3905,6 +4000,8 @@ async function actionsTick() {
     for (const action of actions) {
       const isUpgrade = action && action.actionType === "upgrade_agent";
       const isUninstall = action && action.actionType === "uninstall_agent";
+      const isFileAction = action && ["collect_file", "quarantine_file", "restore_file", "collect_diagnostics"]
+        .includes(action.actionType);
       let outcome;
       // A command this agent is not permitted to run is REPORTED, not dropped.
       // Silence here looks identical to an offline agent in the console, and an
@@ -3914,7 +4011,13 @@ async function actionsTick() {
       // agent off their own machine, and an agent that could refuse to be
       // removed would be the harder problem. It is rate-capped server-side with
       // the containment actions instead.
-      const permitted = isUninstall ? true : (isUpgrade ? config.enableRemoteUpgrade : config.enableActiveResponse);
+      // collect/quarantine/restore/diagnostics ride the containment capability:
+      // they read or move files on the endpoint, which is what enableActiveResponse
+      // is the switch for. An update and an uninstall are their own questions.
+      const permitted = isUninstall ? true
+        : isUpgrade ? config.enableRemoteUpgrade
+        : config.enableActiveResponse;
+      void isFileAction;
       if (!permitted) {
         outcome = { status: "failed", result: {
           message: isUpgrade
@@ -3923,6 +4026,8 @@ async function actionsTick() {
           stdout: "", stderr: "", exitCode: null, commands: [] } };
       } else if (isUpgrade) {
         outcome = await runRemoteUpgrade();
+      } else if (isFileAction) {
+        outcome = await runFileAction(action);
       } else if (isUninstall) {
         // Describe what WILL happen, report it, and only then do it. See
         // removeSelfFromEndpoint(): reporting after the fact is impossible.

@@ -2280,6 +2280,21 @@ export const AGENT_ACTION_TYPES = [
   // an agent that vanished first would leave the console unable to tell
   // "uninstalled cleanly" from "went offline".
   "uninstall_agent",
+  // Forensics and containment for a FILE, which the channel could not touch at
+  // all: an analyst could kill the process and never get the binary that started
+  // it, and could not take it out of harm's way from the console.
+  //
+  // collect_file   copy it to the server for analysis. Reads, changes nothing.
+  // quarantine_file  move it somewhere it cannot execute, keeping its hash and
+  //                  its original path so the move is REVERSIBLE.
+  // restore_file   put a quarantined file back. Recovery must always exist:
+  //                every quarantine engine eventually quarantines something it
+  //                should not have.
+  "collect_file", "quarantine_file", "restore_file",
+  // Run the diagnostics the agent already knows how to assemble and send it
+  // back, so a support conversation does not start with "please email me the
+  // logs" to someone who cannot reach the machine either.
+  "collect_diagnostics",
 ] as const;
 export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
 
@@ -2385,6 +2400,46 @@ export const insertAgentQueryBatchSchema = createInsertSchema(agentQueryBatches)
 
 export type AgentQueryBatch = typeof agentQueryBatches.$inferSelect;
 export type InsertAgentQueryBatch = z.infer<typeof insertAgentQueryBatchSchema>;
+
+/**
+ * Something an endpoint sent BACK: a collected file, a diagnostics bundle, or the
+ * record of a quarantine.
+ *
+ * The bytes live on disk (EXSIEM_ARTIFACT_DIR), not in this row — a collected
+ * binary or a diagnostics tarball is the wrong shape for a column, and a
+ * database that fills up because someone collected a 200 MB core dump takes the
+ * SIEM down with it. The row is the index: who, what, from where, and the sha256
+ * to prove the bytes on disk are the bytes the endpoint sent.
+ */
+export const agentArtifacts = pgTable("agent_artifacts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  agentId: varchar("agent_id").references(() => agents.id, { onDelete: "cascade" }).notNull(),
+  // The action that asked for it. Nullable so a row survives action cleanup.
+  actionId: varchar("action_id"),
+  kind: text("kind").notNull(),            // file | diagnostics | quarantine
+  sourcePath: text("source_path"),          // where it came from on the endpoint
+  // Where a quarantined file now sits ON THE ENDPOINT, so restore_file can put
+  // it back without the console having to remember.
+  quarantinePath: text("quarantine_path"),
+  filename: text("filename").notNull(),
+  sizeBytes: integer("size_bytes").notNull().default(0),
+  sha256: text("sha256"),
+  // Path on the SERVER. Null for a quarantine record: nothing was uploaded, the
+  // file stayed on the endpoint where it can still be restored.
+  storagePath: text("storage_path"),
+  status: text("status").notNull().default("stored"), // stored | quarantined | restored | failed
+  reason: text("reason"),
+  requestedBy: varchar("requested_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_agent_artifacts_agent_created").on(table.agentId, table.createdAt),
+  index("idx_agent_artifacts_tenant_created").on(table.tenantId, table.createdAt),
+]);
+
+export const insertAgentArtifactSchema = createInsertSchema(agentArtifacts).omit({ id: true, createdAt: true });
+export type AgentArtifact = typeof agentArtifacts.$inferSelect;
+export type InsertAgentArtifact = z.infer<typeof insertAgentArtifactSchema>;
 
 export const agentQueries = pgTable("agent_queries", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

@@ -726,6 +726,9 @@ async function main(argv) {
 
 // Exported for tests; the file is still directly runnable.
 module.exports = {
+  // Exported so the agent can build a bundle IN-PROCESS for collect_diagnostics —
+  // a single executable has no separate node and no .js file on disk to spawn.
+  main,
   redact, redactDeep, safeUrl, SECRET_NAME_PATTERN, URL_NAME_PATTERN,
   buildTar, tarHeader, runCommand, commandRegistry,
   describeConfig, describeSpool, describeBaseline, buildIdentity,

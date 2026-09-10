@@ -1,4 +1,5 @@
 import { createChildLogger } from "./logger";
+import { rmSync } from "fs";
 import { invalidateIngestAuthCache } from "./ingestAuthCache";
 const dbLog = createChildLogger("db");
 
@@ -104,6 +105,9 @@ import {
   agentHealthPolicies,
   type AgentHealthPolicy, type InsertAgentHealthPolicy,
   agentActivity,
+  agentArtifacts,
+  type AgentArtifact,
+  type InsertAgentArtifact,
   agentActions,
   agentQueries,
   type AgentQuery, type InsertAgentQuery,
@@ -593,6 +597,12 @@ export interface IStorage {
 
   // Active Response (server-commanded agent actions)
   createAgentAction(action: InsertAgentAction): Promise<AgentAction>;
+  // Artefacts an endpoint sent back — a collected file, a diagnostics bundle, or
+  // the record of a quarantine. The bytes live on disk; these rows are the index.
+  createAgentArtifact(a: InsertAgentArtifact): Promise<AgentArtifact>;
+  getAgentArtifactById(id: string): Promise<AgentArtifact | undefined>;
+  getAgentArtifacts(tenantId: string, filters?: { agentId?: string; limit?: number }): Promise<AgentArtifact[]>;
+  updateAgentArtifactStatus(id: string, status: string): Promise<AgentArtifact | undefined>;
   countRecentAgentActions(tenantId: string, actionTypes: string[], windowMinutes: number): Promise<number>;
   getAgentActionById(id: string): Promise<AgentAction | undefined>;
   getPendingAgentActions(agentId: string): Promise<AgentAction[]>;
@@ -3622,10 +3632,27 @@ export class DatabaseStorage implements IStorage {
    * what it reported — which is the whole point of keeping them.
    */
   async deleteAgent(id: string): Promise<void> {
+    // The artifact ROWS cascade with the agent, but the BYTES they index sit on
+    // disk and would be orphaned there forever — no row, no listing, no way to
+    // find them again, and they never shrink. Read the paths before the cascade
+    // takes the rows away, then remove the files after the transaction commits:
+    // deleting files inside it would leave them gone if the transaction rolled
+    // back. Anything worth keeping should be downloaded before an agent is
+    // removed, which is what the console says.
+    let storagePaths: string[] = [];
+    try {
+      const rows = await db.select({ p: agentArtifacts.storagePath }).from(agentArtifacts).where(eq(agentArtifacts.agentId, id));
+      storagePaths = rows.map((r: any) => r.p).filter((x: any): x is string => typeof x === "string" && x.length > 0);
+    } catch { /* no artifacts, or the table is not there yet on an older install */ }
+
     await db.transaction(async (tx: any) => {
       await tx.delete(agentActivity).where(eq(agentActivity.agentId, id));
       await tx.delete(agents).where(eq(agents.id, id));
     });
+
+    for (const p of storagePaths) {
+      try { rmSync(p, { force: true }); } catch { /* already gone, or not ours to remove */ }
+    }
   }
 
   // ── Agent enrollment tokens ─────────────────────────────────────────────────
@@ -3941,6 +3968,29 @@ export class DatabaseStorage implements IStorage {
   async createAgentAction(action: InsertAgentAction): Promise<AgentAction> {
     const [result] = await db.insert(agentActions).values(action as any).returning();
     return result;
+  }
+
+  async createAgentArtifact(a: InsertAgentArtifact): Promise<AgentArtifact> {
+    const [row] = await db.insert(agentArtifacts).values(a as any).returning();
+    return row;
+  }
+
+  async getAgentArtifactById(id: string): Promise<AgentArtifact | undefined> {
+    const [row] = await db.select().from(agentArtifacts).where(eq(agentArtifacts.id, id)).limit(1);
+    return row;
+  }
+
+  async getAgentArtifacts(tenantId: string, filters: { agentId?: string; limit?: number } = {}): Promise<AgentArtifact[]> {
+    const where = filters.agentId
+      ? and(eq(agentArtifacts.tenantId, tenantId), eq(agentArtifacts.agentId, filters.agentId))
+      : eq(agentArtifacts.tenantId, tenantId);
+    return await db.select().from(agentArtifacts).where(where)
+      .orderBy(desc(agentArtifacts.createdAt)).limit(Math.min(filters.limit ?? 200, 1000));
+  }
+
+  async updateAgentArtifactStatus(id: string, status: string): Promise<AgentArtifact | undefined> {
+    const [row] = await db.update(agentArtifacts).set({ status }).where(eq(agentArtifacts.id, id)).returning();
+    return row;
   }
 
   async getAgentActionById(id: string): Promise<AgentAction | undefined> {
@@ -6668,6 +6718,28 @@ export class MemStorage implements IStorage {
     } as any;
     this.agentActionsMap.set(record.id, record);
     return record;
+  }
+
+  agentArtifactRows: Map<string, any> = new Map();
+
+  async createAgentArtifact(a: any): Promise<any> {
+    const row = { id: `art-${this.agentArtifactRows.size + 1}`, createdAt: new Date(), status: "stored", ...a };
+    this.agentArtifactRows.set(row.id, row);
+    return row;
+  }
+
+  async getAgentArtifactById(id: string): Promise<any> { return this.agentArtifactRows.get(id); }
+
+  async getAgentArtifacts(tenantId: string, filters: { agentId?: string; limit?: number } = {}): Promise<any[]> {
+    return [...this.agentArtifactRows.values()]
+      .filter((r) => r.tenantId === tenantId && (!filters.agentId || r.agentId === filters.agentId))
+      .slice(0, filters.limit ?? 200);
+  }
+
+  async updateAgentArtifactStatus(id: string, status: string): Promise<any> {
+    const row = this.agentArtifactRows.get(id);
+    if (row) row.status = status;
+    return row;
   }
 
   async getAgentActionById(id: string): Promise<AgentAction | undefined> {

@@ -640,6 +640,8 @@ jobs:
         run: npx tsx tests/agent-removal.test.ts
       - name: Agent proxy egress (a real agent reaches a real manager through a real proxy — "a proxy setting exists" would pass on code that reads it and ignores it)
         run: npx tsx tests/agent-proxy.test.ts
+      - name: Agent file actions (collect, quarantine, restore — a quarantine that cannot be undone is one typo away from an unbootable fleet, and a collected artifact is frequently the malware)
+        run: npx tsx tests/agent-file-actions.test.ts
       - name: Agent tamper resistance (deleting the scheduled task or disabling the unit was a one-liner that left the agent running until the next reboot — the watchdog restores it, and an unknown probe result never triggers a "repair")
         run: npx tsx tests/agent-tamper-resistance.test.ts
       - name: Installed agent starts (agent built from the shipping manifest registers with a mock manager — the gate that proves a customer's agent runs)
