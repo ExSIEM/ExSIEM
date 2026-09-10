@@ -3,6 +3,58 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1272.0] - 2026-09-10
+
+### The secret a web server actually handed over, and a redirect that was never phishing
+
+**Nothing read an exposed `.env`.** A web server serving `/.env` to the internet
+is the most exploited misconfiguration there is; scanners harvest live AWS keys
+and database passwords from them around the clock. The library's sensitive-file
+rules are host-side — a Windows 4663 audit, MySQL's `LOAD_FILE` — and none of
+them sees an HTTP response. `/.env`, `/.git/config` and `/actuator/env` all
+replayed as a MISS.
+
+The new rule reads those paths plus `.aws/credentials`, `.ssh/id_*`,
+`.svn/entries`, Actuator's `heapdump`/`configprops`/`threaddump`, `debug/pprof`
+and backed-up config files — and requires a **2xx status**. That requirement is
+the rule, not a refinement of it: the 404 is the correct answer to a `.env` scan
+and it arrives many times a day on every public host, so alerting on the request
+would bury the one time the answer was 200. Both log renderings are handled,
+because the ingest path decides which one you get: a syslog-framed nginx line
+keeps the quoted request, a bare combined log is parsed to `GET <path> <status>`.
+
+`.env.example` is excluded by name. It is the placeholder template committed to
+the repository on purpose, with `changeme` values in it, and a bare `\.env\b`
+matches it because the dot that follows is itself a word boundary. Caught on the
+first probe of the new rule, at 200.
+
+**A redirect to a private address was never phishing.** `?url=http://…` is how an
+open redirect and an SSRF are both written, and no request line can say whether
+the server redirected the browser or fetched the URL itself. The DESTINATION can:
+an open redirect exists to send a person somewhere convincing, and nobody phishes
+a user to `169.254.169.254`. So a request for
+`?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/` carried
+an "Open Redirect Exploitation" verdict beside the three SSRF and IMDS rules that
+had it right — a phishing label on a cloud-credential theft. Link-local, loopback
+and RFC1918 destinations are now excluded and owned by those rules, which the gate
+verifies do fire on the line this one declines.
+
+**An audit that found nothing, reported as such.** A negation audit was written for
+this batch: for every enabled rule with a `not_regex`, does the exclusion suppress
+an attack line whose positive conditions all matched? Forty rules carry one, nine
+suppressions exist, and **all nine have another owner** — they are the deliberate
+lane splits the library uses to keep rules disjoint. No defect found. Recorded
+because a clean result on a check nobody had run is worth knowing, and because the
+sharpened form of the question (a suppression with no owner) is the one worth
+asking again later.
+
+Verification ledger: PROVEN 710 → **711**, UNTESTED **616** held. Detection
+efficacy **1,246/1,246**. False-positive rate **0.00%**. Alert multiplicity
+**1.40** across **1,139** detected scenarios. Gate 876 pins both changes; all
+three mutations were shown to fail — one of them only after a first attempt
+whose string escaping silently matched nothing, which made its green result
+meaningless until it was redone by line number.
+
 ## [2.1271.0] - 2026-09-10
 
 ### The field an EDR names its file in, and a Mac dialog that asks for a password

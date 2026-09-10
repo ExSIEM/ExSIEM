@@ -1969,6 +1969,45 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
+  {
+    name: "Secret File Served by a Web Server",
+    description: "A request for a credential-bearing file or a framework debug endpoint that the server ANSWERED — .env, .git/config, /actuator/env, .aws/credentials. The 2xx is the whole point: these paths are scanned continuously, and only a success means the secret actually left the building.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Nothing in the library read this. `Sensitive File Access or Modification`
+      // and the 4663 rule are host-side audit events; MySQL's is about LOAD_FILE.
+      // None of them see a web server handing `/.env` to the internet, which is
+      // the single most exploited misconfiguration there is — mass scanners
+      // harvest live AWS keys and database passwords from exposed .env files
+      // continuously. Replayed `GET /.env HTTP/1.1" 200 1204` through the live
+      // pipeline: MISS, and the same for /.git/config and /actuator/env.
+      //
+      // Two renderings have to work, because the ingest path decides which one
+      // you get: a syslog-framed nginx line keeps the quoted request
+      // (`"GET /.env HTTP/1.1" 200 1204`) while a bare combined log is parsed to
+      // `GET /.aws/credentials 200 289`. Hence a short gap between the path and
+      // the status rather than an assumption about what sits between them.
+      // `.env.example` IS NOT A SECRET. It is the placeholder template committed
+      // to the repository on purpose, with `DB_PASSWORD=changeme` in it, and
+      // serving it is both harmless and common. A bare `\.env\b` matches it,
+      // because the dot that follows is itself a word boundary — so the
+      // documentation file has to be excluded by name rather than by anchoring.
+      // Caught on the first probe of this rule, at 200.
+      { field: "message", operator: "regex", value: "(?i)/(\\.env(?!\\.(example|sample|template|dist|defaults|md))(\\.[a-z]{1,12})?\\b|\\.git/(config|HEAD|index)\\b|\\.svn/entries\\b|\\.aws/credentials\\b|\\.ssh/id_(rsa|dsa|ecdsa|ed25519)\\b|actuator/(env|heapdump|configprops|threaddump)\\b|debug/pprof\\b|(wp-)?config\\.php[.~](bak|old|save|swp|orig)\\b)" },
+      // THE STATUS IS THE CLAIM. Every web server on the internet is asked for
+      // /.env many times a day; a 404 is the correct answer and alerting on it
+      // would bury the one time the answer was 200. A 2xx within a short distance
+      // of the path is what says the file was actually served.
+      { field: "message", operator: "regex", value: "(?i)(\\bHTTP/[\\d.]{1,3}\"?\\s{0,3}2\\d\\d\\b|\\s2\\d\\d\\s+\\d{1,12}\\b|status[\"'\\s:=]{1,4}2\\d\\d\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Credential Access",
+    alertTitle: "Secret File Served by a Web Server",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1552.001"],
+  },
 
   // ── Identity and Access ───────────────────────────────────────────────────────
   {

@@ -2110,6 +2110,26 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "macos-admin-privileges-prompt", bucket: "clean", why: "AppleScript's own documented elevation prompt. `with administrator privileges` draws a system dialog rather than one the script painted, which is the opposite of the technique.",
     line: `<86>Aug 12 09:0{i}:14 mac0{i} syslog: osascript -e 'do shell script "installer -pkg update{i}.pkg" with administrator privileges'` },
 
+  // ── 2.1272.0 — the scan that got a 404, and the file that is not a secret ──
+  // Every web server on the internet is asked for /.env many times a day. The
+  // 404 is the correct answer, and alerting on it would bury the one time the
+  // answer was 200.
+  { id: "web-env-scan-404", bucket: "clean", why: "A scanner asking for /.env and being told no. The status is the whole claim in the secret-file rule — a 404 means nothing left the building.",
+    line: `<86>Aug 13 10:0{i}:15 web0{i} nginx: {ip} - - "GET /.env HTTP/1.1" 404 162` },
+  { id: "web-git-config-scan-403", bucket: "clean", why: "The same scan against /.git/config, refused. 403 is a correctly configured server, not an exposure.",
+    line: `<86>Aug 13 10:0{i}:16 web0{i} nginx: {ip} - - "GET /.git/config HTTP/1.1" 403 153` },
+  { id: "web-env-example-served", bucket: "clean", why: "`.env.example` is the placeholder template committed to the repository on purpose, with changeme values in it. A bare \\.env\\b matches it because the following dot is itself a word boundary, so the documentation file is excluded by name.",
+    line: `<86>Aug 13 10:0{i}:19 web0{i} nginx: 10.0.4.{i} - - "GET /.env.example HTTP/1.1" 200 512` },
+  { id: "web-environment-map-asset", bucket: "clean", why: "A static asset whose name begins with 'environment'. The path token requires a literal dot after the slash, so /environment-map.svg is not /.env.",
+    line: `<86>Aug 13 10:0{i}:18 web0{i} nginx: 10.0.4.{i} - - "GET /environment-map-{i}.svg HTTP/1.1" 200 5120` },
+  // NOT PUT HERE, and it was drafted here first: a redirect to a routable
+  // external host. That is a real open redirect, the rule fires on it, and it
+  // belongs on the OTHER side of the private-address exclusion — narrowing that
+  // rule must not silence the attack it is named for. Which makes it a gate
+  // assertion (876), not a clean template. Fifth release running that this
+  // distinction had to be caught; writing it down again because writing it down
+  // has not yet been enough.
+
   { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
     line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
 

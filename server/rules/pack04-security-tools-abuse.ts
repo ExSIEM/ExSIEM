@@ -1383,6 +1383,22 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // observable is a redirect parameter carrying an ABSOLUTE off-site URL —
       // `?next=/dashboard` is the normal case and stays quiet.
       { field: "message", operator: "regex", value: "(?i)(open[\\s_-]?redirect|unvalidated[\\s_-]?redirect|[?&](redirect(_?uri|_?url|_?to)?|return(_?url|_?to)?|next|dest(ination)?|continue|url|u|goto|target)=(https?(%3A|:)|//)[^\\n\\s\"]{0,120}|redirect[\\s_-]?(uri|url)[^\\n]{0,40}(\\bexternal|off[\\s_-]?site|\\battacker))" },
+      // A REDIRECT TO A PRIVATE ADDRESS IS NOT AN OPEN REDIRECT. The request
+      // shapes are genuinely identical — `?url=http://…` is how both an open
+      // redirect and an SSRF are written, and no request line can tell you
+      // whether the server redirected the browser or fetched the URL itself. What
+      // CAN be told apart is the destination: an open redirect exists to send a
+      // person somewhere attacker-controlled and convincing, and nobody phishes a
+      // user to 169.254.169.254. So `?url=http://169.254.169.254/latest/
+      // meta-data/iam/security-credentials/` raised "Open Redirect Exploitation"
+      // beside the three SSRF and IMDS rules that had it right, and the analyst
+      // got a phishing verdict on a cloud-credential theft.
+      //
+      // Link-local, loopback and RFC1918 targets are excluded here and owned by
+      // `Server-Side Request Forgery (SSRF)` and `Cloud Instance Metadata Service
+      // (IMDS) Abuse`, both of which fired on this line already. Nothing is lost:
+      // a redirect a phishing campaign could use has a routable destination.
+      { field: "message", operator: "not_regex", value: "(?i)(169\\.254\\.|metadata\\.google\\.internal|\\blocalhost\\b|127\\.0\\.0\\.|\\[::1\\]|10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.|172\\.(1[6-9]|2\\d|3[01])\\.)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

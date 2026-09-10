@@ -1788,4 +1788,17 @@ export const SCENARIOS: Scenario[] = [
   // three others of.
   { technique: "T1562.008", desc: "Microsoft 365 tenant-wide mailbox auditing switched off", line: "{\"Operation\":\"Set-OrganizationConfig\",\"UserId\":\"mallory@corp.com\",\"Parameters\":[{\"Name\":\"AuditDisabled\",\"Value\":\"True\"}]}" },
   { technique: "T1562.008", desc: "One mailbox exempted from auditing via a bypass association", line: "{\"Operation\":\"Set-MailboxAuditBypassAssociation\",\"UserId\":\"mallory@corp.com\",\"Parameters\":[{\"Name\":\"AuditBypassEnabled\",\"Value\":\"True\"},{\"Name\":\"Identity\",\"Value\":\"ceo@corp.com\"}]}" },
+
+  // ── 2.1272.0 — the secret the web server actually handed over ──────────
+  // The most exploited misconfiguration there is, and nothing read it. Both
+  // renderings are covered because the ingest path decides which one you get:
+  // a syslog-framed nginx line keeps the quoted request, a bare combined log is
+  // parsed to `GET <path> <status>`.
+  { technique: "T1552.001", desc: "Web server serving /.env with a 200", line: "<86>Sep 13 10:00:13 web01 nginx: 45.9.148.99 - - \"GET /.env HTTP/1.1\" 200 1204" },
+  { technique: "T1552.001", desc: "Exposed .git/config answered with a 200", line: "<86>Sep 13 10:00:12 web01 nginx: 45.9.148.99 - - \"GET /.git/config HTTP/1.1\" 200 421" },
+  { technique: "T1552.001", desc: "Spring Boot Actuator /env dumping configuration", line: "<86>Sep 13 10:00:14 web01 nginx: 45.9.148.99 - - \"GET /actuator/env HTTP/1.1\" 200 88213" },
+  { technique: "T1552.001", desc: "AWS credentials file served, in a bare combined log", line: "45.9.148.99 - - [13/Sep/2026:10:00:17 +0000] \"GET /.aws/credentials HTTP/1.1\" 200 289 \"-\" \"curl/8.0\"" },
+  // The other side of the open-redirect narrowing: a routable destination is
+  // still the attack the rule is named for.
+  { technique: "T1566.002", desc: "Open redirect sending a user to an attacker-controlled host", line: "<86>Sep 13 10:00:20 web01 nginx: 45.9.148.99 - - \"GET /login?next=https://evil.tld/harvest HTTP/1.1\" 302 0" },
 ];

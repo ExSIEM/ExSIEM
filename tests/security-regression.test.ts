@@ -20107,6 +20107,79 @@ function goCaseWords(src: string, probe: string): string[] {
     "875: …while the file-creation evidence it does read is still there");
 }
 
+// ── 876. The status is the claim, and a private address is not phishing ────
+{
+  const ruleFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)));
+  const fires = (name: string, line: string): boolean => {
+    for (const f of ruleFiles) {
+      const src = read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+      const at = src.indexOf(`name: "${name}"`);
+      if (at < 0) continue;
+      const blk = src.slice(at, src.indexOf("ruleLogic", at));
+      const pos: RegExp[] = [], neg: RegExp[] = [];
+      for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+        ok(cleaned.length <= 500, `876: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+        (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+      }
+      ok(pos.length > 0, `876: "${name}" has a positive regex condition`);
+      return pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+    }
+    ok(false, `876: could not find the rule "${name}"`);
+    return false;
+  };
+
+  // A web server handing `/.env` to the internet is the most exploited
+  // misconfiguration there is — mass scanners harvest live AWS keys and database
+  // passwords from them continuously — and nothing in the library read it. The
+  // host-side rules (`Sensitive File Access or Modification`, the 4663 audit,
+  // MySQL's LOAD_FILE one) are about a different thing entirely.
+  //
+  // THE STATUS IS THE CLAIM. Every server on the internet is asked for /.env many
+  // times a day; the 404 is the correct answer, and alerting on it would bury the
+  // one time the answer was 200.
+  for (const [line, want, why] of [
+    ['nginx: 45.9.148.99 - - "GET /.env HTTP/1.1" 200 1204', true, "a served .env, syslog-framed"],
+    ['GET /.aws/credentials 200 289 ua="curl/8.0"', true, "a served credentials file, parsed from a combined log"],
+    ['nginx: 45.9.148.99 - - "GET /.git/config HTTP/1.1" 200 421', true, "an exposed git config"],
+    ['nginx: 45.9.148.99 - - "GET /actuator/env HTTP/1.1" 200 88213', true, "Spring Boot Actuator dumping configuration"],
+    ['nginx: 45.9.148.99 - - "GET /.env.production HTTP/1.1" 200 1811', true, "a real per-environment file"],
+    ['nginx: 45.9.148.99 - - "GET /.env HTTP/1.1" 404 162', false, "the same scan answered with a 404"],
+    ['nginx: 45.9.148.99 - - "GET /.git/config HTTP/1.1" 403 153', false, "…or refused with a 403"],
+    ['nginx: 10.0.4.12 - - "GET /.env.example HTTP/1.1" 200 512', false,
+      "`.env.example`, the placeholder template committed on purpose — a bare \\.env\\b matches it because the following dot is itself a boundary"],
+    ['nginx: 10.0.4.12 - - "GET /environment-map.svg HTTP/1.1" 200 5120', false,
+      "a static asset merely beginning with 'environment'"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Secret File Served by a Web Server", line) === want,
+      `876: secret-file exposure ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // An open redirect and an SSRF are written identically — `?url=http://…` — and
+  // no request line can say whether the server redirected the browser or fetched
+  // the URL itself. The DESTINATION can: an open redirect exists to send a person
+  // somewhere convincing, and nobody phishes a user to 169.254.169.254. So an
+  // IMDS credential theft was carrying a phishing verdict beside the three rules
+  // that had it right.
+  for (const [line, want, why] of [
+    ['nginx: - - "GET /login?next=https://evil.tld/harvest HTTP/1.1" 302 0', true,
+      "a routable destination — the attack this rule is named for"],
+    ['nginx: - - "GET /api/fetch?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/ HTTP/1.1" 200 512', false,
+      "the cloud metadata address, which is SSRF and is owned by the SSRF and IMDS rules"],
+    ['nginx: - - "GET /go?url=http://127.0.0.1:8080/admin HTTP/1.1" 200 12', false, "loopback"],
+    ['nginx: - - "GET /go?url=http://10.0.0.5/internal HTTP/1.1" 200 12', false, "an RFC1918 address"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires("Open Redirect Exploitation", line) === want,
+      `876: open redirect ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+  // The exclusion is only safe because those rules do own it.
+  ok(fires("Server-Side Request Forgery (SSRF)",
+    'nginx: - - "GET /api/fetch?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/ HTTP/1.1" 200 512'),
+    "876: …and the SSRF rule does fire on the line the open-redirect rule now declines");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
