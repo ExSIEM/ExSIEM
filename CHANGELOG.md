@@ -3,6 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1275.0] - 2026-09-10
+
+### Fixed — parsers: one concept, one bucket
+
+`category` is a filter and grouping dimension, and the house convention for it is
+not only declared but already implemented: `_houseCategory` folds case and
+separators so that "Account Management" and "account-management" cannot become two
+more buckets, and `_HOUSE_CATEGORIES` is underscored throughout. Its comment says
+why — each vendor inventing its own bucket "fragments the taxonomy permanently,
+one unclaimed record at a time."
+
+Most parsers set the field directly and never reach that helper. Measured over the
+corpus, **15 concepts were split across two spellings apiece** — `cloud_security`
+beside `cloud-security` (20 records against 4), plus `ot_security`,
+`email_security`, `container_security`, `threat_intel`,
+`vulnerability_management`, `network_security`, `privileged_access` and others,
+and `malware` beside `Malware`. Of 198 distinct values, 60 used a hyphen and 37 an
+underscore for the same job.
+
+Folded at the choke point — only the folding half of `_houseCategory`, not its
+pass-list, which would have erased ~150 legitimate vendor-specific buckets already
+in use. 198 values become 183, with no concept split and no hyphen left.
+
+**A rule had been written around the inconsistency.** The one shipped rule that
+scopes by category listed `endpoint-security` beside `endpoint_protection` — the
+two spellings of one bucket — and matching the hyphen literally cost it four of
+its sixty firings the moment the column was folded. Caught by the rule-firing
+measurement, traced to that rule, and fixed there so it accepts either separator.
+
+Four existing assertions were updated rather than patched around; one was
+reworked, because it pinned the rule's alternation verbatim while its own note
+says it is about *which tokens the rule keys on*. It now runs the rule's regex
+against each token, verified by dropping two and watching it go red. Sixteen
+corpus expectations were updated where the stored value genuinely changed.
+
+Clean negative recorded: the invariant the CEF parser states — a per-event value
+would give category unbounded cardinality — holds. None of the 198 values is
+per-event.
+
 ## [2.1274.0] - 2026-09-10
 
 ### The backup window, and a flag spelled two ways

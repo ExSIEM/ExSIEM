@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1274.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1275.0** | Free & Open Source | Enterprise-Grade Security | **3,885 Log Parsers · 1,343 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -201,7 +201,16 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1274.0)** — **Nobody deletes an immutability policy; they shorten it.** `Backup System Destruction` could only see immutability being `disabled`, `removed` or `turned off` — and that is not the move. An operator shortens the window: `Repository "Immutable-S3" immutability period changed from 30 days to 0` and `Snapshot retention policy for share finance set to 0` both replayed as a MISS. A retention window of zero is a deleted backup that has not been deleted yet, and it is quieter than destruction precisely because nothing is destroyed — which is why it is the step before the encryption, not after it. Also fixed: the ADCS rule carried the msPKI CONSTANT `ENROLLEE_SUPPLIES_SUBJECT` while the Certification Authority console, certutil and event 4899 all write it CamelCase, so it read the flag's name in documentation and not in the event that turns the flag on. Detection efficacy **1,250/1,250** at a **0.00%** false-positive rate.
+> **Latest (2.1275.0)** — **One concept, one bucket.** `category` is a filter and grouping
+> dimension, and the house convention for it was already declared and already
+> implemented — most parsers just never reached the helper. Fifteen concepts were
+> split across two spellings apiece: `cloud_security` beside `cloud-security`,
+> `ot_security` beside `ot-security`, `malware` beside `Malware`. Each spelling
+> is its own bucket, and a query for one silently missed the other. A shipped
+> rule had been written around the inconsistency — it listed both spellings — and
+> that showed up as four lost firings the moment the column was folded.
+
+> **2.1274.0** — **Nobody deletes an immutability policy; they shorten it.** `Backup System Destruction` could only see immutability being `disabled`, `removed` or `turned off` — and that is not the move. An operator shortens the window: `Repository "Immutable-S3" immutability period changed from 30 days to 0` and `Snapshot retention policy for share finance set to 0` both replayed as a MISS. A retention window of zero is a deleted backup that has not been deleted yet, and it is quieter than destruction precisely because nothing is destroyed — which is why it is the step before the encryption, not after it. Also fixed: the ADCS rule carried the msPKI CONSTANT `ENROLLEE_SUPPLIES_SUBJECT` while the Certification Authority console, certutil and event 4899 all write it CamelCase, so it read the flag's name in documentation and not in the event that turns the flag on. Detection efficacy **1,250/1,250** at a **0.00%** false-positive rate.
 
 > **2.1273.0** — **The verdict column saying what the record does not.** A Cisco
 > ASA connection *teardown* — how a session normally ends, and typically the
