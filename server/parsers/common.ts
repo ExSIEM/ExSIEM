@@ -580,7 +580,34 @@ export function normalizeAction(action: unknown): string | undefined {
   // considered the event and took no action, which is an outcome.
   if (/^(?:unknown|unspecified|undefined|null|nil|n\/?a|not.?applicable|-{1,3}|\?+)$/.test(a)) return undefined;
   if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
-  if (/^(block|blocked|deny|denied|drop|dropped|reject|rejected|reset|reset-client|reset-server|reset-both|reset-both|discard|discarded|prevent|prevented|close|closed|kill|killed|abort|aborted|terminate|terminated|refuse|refused|teardown|blacklist|blacklisted|sinkhole|sinkhol)$/.test(a)) return "block";
+  // `teardown` is NOT here, and that is the same distinction the note below
+  // draws for Alert_Erase: calling it a block claims the request was stopped
+  // when it was not. A teardown is how a session normally ENDS — no vendor uses
+  // the word for a denial — and `%ASA-6-302014: Teardown TCP connection …` is
+  // typically the single highest-volume message an ASA emits. Mapping it to
+  // `block` meant the verdict column, and every "show me what was blocked"
+  // query over it, was dominated by ordinary end-of-flow.
+  //
+  // parseCiscoASASyslog already drew this line correctly — it tests for
+  // deny/drop/reject/block first and only then emits the literal `teardown` —
+  // so the distinction was made in the parser and erased here. Unrecognised
+  // values pass through unchanged (see the header note), which is the honest
+  // answer: a teardown is not one of allow/block/detect/quarantine/fail/
+  // challenge, and saying so beats picking the wrong one.
+  //
+  // `close`/`closed` and `terminate`/`terminated` ARE still blocks and are
+  // deliberately left alone: an EDR that reports a process terminated is
+  // reporting that it killed it, and a proxy that closes a connection on policy
+  // is reporting enforcement. Those words are genuinely ambiguous; `teardown`
+  // is not, which is why only it moves.
+  //
+  // Returned lower-cased rather than left to the raw pass-through, because the
+  // two parsers that produce it do not agree on case — parseCiscoASASyslog
+  // lifts `Teardown` out of the message text while the `cisco` parser emits the
+  // literal `teardown` — and a column used for grouping must not split one
+  // outcome into two buckets over a capital letter.
+  if (/^(block|blocked|deny|denied|drop|dropped|reject|rejected|reset|reset-client|reset-server|reset-both|reset-both|discard|discarded|prevent|prevented|close|closed|kill|killed|abort|aborted|terminate|terminated|refuse|refused|blacklist|blacklisted|sinkhole|sinkhol)$/.test(a)) return "block";
+  if (a === "teardown") return "teardown";
   // Two vendors spell a block with a compound word, and both fell straight
   // through as-is — so a rule keying the canonical `block` could not see them:
   //   • FortiWeb: `Alert_Deny` is the WAF's ordinary enforcement verdict (alert

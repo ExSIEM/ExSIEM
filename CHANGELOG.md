@@ -3,51 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1274.0] - 2026-09-10
+## [2.1273.0] - 2026-09-10
 
-### The backup window, and a flag spelled two ways
+### Fixed — parsers: the verdict column saying what the record does not
 
-**Nobody deletes an immutability policy.** `Backup System Destruction` carried an
-immutability branch, and it wanted `disabl|remov|turned off` beside it — verbs
-for destroying the policy. That is not what happens. An operator preparing to
-encrypt shortens the window instead: `Repository "Immutable-S3" immutability
-period changed from 30 days to 0` and `Snapshot retention policy for share
-finance set to 0` both replayed through the live pipeline as a MISS. A retention
-window of zero is a deleted backup that has not been deleted yet, and it is
-quieter than destruction precisely because nothing is destroyed — which is why it
-comes before the encryption rather than after it. S3's
-`BypassGovernanceRetention` is named alongside, because that is how Object Lock is
-stepped around rather than reduced.
+Two records were making `action` say the opposite of what they state, one in each
+direction. Found by testing an invariant the tree already states in
+`_extRiskLevel` — a product reporting it stopped something is reporting an
+incident — and then reading the exceptions rather than acting on the count.
 
-The branch requires a noun — `retention polic/period/days`, not a bare
-`retention` — so that a job summary reporting `retention: 0 errors` is not read
-as an attack.
+- **A session teardown was normalized to a blocking verdict.** No vendor uses the
+  word for a denial: a teardown is how a session ends, and `%ASA-6-302014:
+  Teardown TCP connection …` is typically the highest-volume message an ASA
+  emits. `parseCiscoASASyslog` had already drawn the line correctly — testing
+  deny/drop/reject/block first and only then emitting the literal `teardown` —
+  and the shared normaliser erased it. `close`/`closed` and
+  `terminate`/`terminated` stay blocks deliberately: an EDR reporting a process
+  terminated killed it. `teardown` is the one word that is unambiguous, and it is
+  returned lower-cased so the two parsers that produce it cannot split one
+  outcome across two buckets.
+- **A denied DNS query was reported as allowed.** The Infoblox/BIND parser decided
+  its verdict from DNS response codes (SERVFAIL, NXDOMAIN, REFUSED, FORMERR), and
+  BIND does not use one when access control stops a query — it writes
+  `query (cache) 'isc.org/A/IN' denied`. So the one shape that is a security
+  control firing reached the verdict column as `allow` at level `info`: invisible
+  to "what was blocked", and an analyst reading it concludes the lookup
+  succeeded.
 
-**A flag spelled two ways, and the rule had the wrong one.**
-`Active Directory Certificate Services (ADCS) ESC1-8 Abuse` carried
-`ENROLLEE_SUPPLIES_SUBJECT` and `EDITF_ATTRIBUTESUBJECTALTNAME2` — the msPKI
-constants, as they appear in documentation. The Certification Authority console,
-certutil and Windows event 4899 ("a Certificate Services template was updated")
-all write the first of those CamelCase, without underscores. So the rule matched
-the flag's name where it is discussed and not in the event that turns it on —
-which is the ESC1 SETUP, the step before every certificate request the rule
-already catches. The separators are optional now; the underscored form still
-works, and the tooling branches were never the problem.
+Each change was reverted individually and shown to fail — the first attempt at
+the teardown fix was **not** load-bearing (an explicit branch shadowed the
+alternation, so its revert left the gate green) and was reordered until both
+halves were exercised. Exactly four corpus rows change; no record changed parser
+or source, and rule firings are identical to control.
 
-**A mutation that stayed green, and what it meant.** Gate 877 asserted the noun
-requirement using a line — `retention policy 30 days, 0 errors` — that turns out
-to be protected by a different part of the pattern entirely (the `to|=|:`
-requirement), so removing the noun left the gate passing. The discriminating case
-is `retention: 0 errors`, where bare `retention` reaches the colon and the zero
-and the noun form does not, a colon not being in the separator class. The
-assertion and the benign template were both rewritten to that line, and the
-mutation then failed as it should. A mutation that stays green means the property
-is untested, not that it holds.
-
-Verification ledger: PROVEN **711**, UNTESTED **616**, NOISY 0, DEAD 0 — all held
-while two rules changed shape. Detection efficacy **1,250/1,250**. False-positive
-rate **0.00%**. Alert multiplicity **1.40** across **1,143** detected scenarios.
-Gate 877 pins both fixes and all three mutations were shown to fail.
+Checked and left alone, with the evidence: 288 records whose action reports the
+event was stopped sit at info, but 275 are synthetic template boilerplate and most
+of the 13 real ones are correct — a firewall or ACL deny is routine traffic
+policy, and grading every one as a warning would flood alerting. The single
+shipped rule that keys `action` also requires an endpoint or malware category, so
+none of this was firing a false alert.
 
 ## [2.1272.0] - 2026-09-10
 
