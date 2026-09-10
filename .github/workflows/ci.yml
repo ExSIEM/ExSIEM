@@ -628,6 +628,8 @@ jobs:
         run: npx tsx tests/agent-runtime-closure.test.ts
       - name: Installer apt refresh (a failed package-index refresh never reads as "System up to date")
         run: npx tsx tests/installer-apt-refresh.test.ts
+      - name: exsiem-update carries THIS version's update steps (it never replaced itself, so every improvement to the update path was dead code on existing installs)
+        run: npx tsx tests/installer-update-helpers-refresh.test.ts
       - name: Agent installer artifacts (all five formats generate; the .deb payload is unpacked and inspected for every manifest file)
         run: npx tsx tests/agent-installer-artifacts.test.ts
       - name: Windows agent executable (the SEA pipeline is built with this runner's own node AND RUN — installs itself, writes a 0600 config; a bytes-only check cannot see the version mismatch that segfaults on launch)
