@@ -191,6 +191,52 @@ async function preflight(config) {
   return { ok: true, reached: true, serverVersion, credentialChecked: true };
 }
 
+/**
+ * Directories a PREVIOUS Windows installer used, which this one does not.
+ *
+ * All three Windows installers register the SAME scheduled task name, so a later
+ * install cleanly replaces the earlier one's task and only one agent ever runs.
+ * But the PowerShell installer installs to C:\ExSIEM-Agent while the MSI and
+ * this executable use %ProgramFiles%\ExSIEM Agent — so its files are simply
+ * orphaned, and one of them is agent-config.json, which holds a LIVE AGENT KEY.
+ * Nothing points at it, nothing rotates it, and nobody is told it is there.
+ */
+const LEGACY_INSTALL_DIRS = ["C:\\ExSIEM-Agent"];
+
+function findLegacyInstalls(currentDir) {
+  if (process.platform !== "win32") return [];
+  const current = path.resolve(currentDir || "");
+  const out = [];
+  for (const d of LEGACY_INSTALL_DIRS) {
+    if (path.resolve(d) === current) continue;
+    // An install is "there" if it left either the agent or its config behind.
+    const cfg = path.join(d, "agent-config.json");
+    const js = path.join(d, "exsiem-agent.js");
+    let hasCfg = false, hasJs = false;
+    try { hasCfg = fs.existsSync(cfg); } catch { /* unreadable is not present */ }
+    try { hasJs = fs.existsSync(js); } catch { /* same */ }
+    if (hasCfg || hasJs) out.push({ dir: d, hasCredential: hasCfg });
+  }
+  return out;
+}
+
+/** Say what was found, in the terms that matter: a live credential on disk. */
+function reportLegacyInstalls(currentDir) {
+  const found = findLegacyInstalls(currentDir);
+  for (const l of found) {
+    warn(`  previous   a PowerShell/MSI install is still at ${l.dir}`);
+    if (l.hasCredential) {
+      warn(`             it contains agent-config.json, which holds a LIVE agent key. Its scheduled task`);
+      warn(`             has been replaced, so nothing runs from it — but the key is still on this disk.`);
+      warn(`             Remove it:  Remove-Item -Recurse -Force "${l.dir}"`);
+      warn(`             Then revoke that agent on the ExSIEM Agents page if it is still listed.`);
+    } else {
+      warn(`             leftover files only (no credential). Remove it: Remove-Item -Recurse -Force "${l.dir}"`);
+    }
+  }
+  return found;
+}
+
 function defaultInstallDir() {
   if (process.platform === "win32") {
     const pf = process.env["ProgramFiles"] || "C:\\Program Files";
@@ -412,6 +458,8 @@ async function status() {
     } catch (e) { healthy = false; warn(`  server       could not be checked: ${e.message}`); }
   }
 
+  reportLegacyInstalls(dir);
+
   say("");
   say(healthy
     ? `Installed. The endpoint should appear on the ExSIEM Agents page within a minute or two of the task running.`
@@ -501,6 +549,11 @@ async function install(opts) {
     // used to be printed unconditionally, including when it had not.
     say(`  task       "${TASK_NAME}" (SYSTEM, at startup) — verified present, state ${taskState}`);
   }
+  // A previous install by a different route leaves a live credential behind.
+  // Nobody would ever find that on their own — which is the entire complaint
+  // this executable exists to answer.
+  reportLegacyInstalls(dir);
+
   // And finally: did it stay up? This is the difference between "the scheduler
   // accepted the task" and "the agent is running".
   let live = null;
@@ -532,7 +585,8 @@ function uninstall() {
         `Unregister-ScheduledTask -TaskName '${TASK_NAME}' -Confirm:$false`], { stdio: "ignore" });
     } catch { /* not registered */ }
   }
-  console.log(`ExSIEM agent task removed. Delete ${dir} to remove the files.`);
+  say(`ExSIEM agent task removed. Delete ${dir} to remove the files.`);
+  reportLegacyInstalls(dir);
 }
 
 function run() {
@@ -638,6 +692,6 @@ if (require.main === module || typeof __EXSIEM_SEA_CONFIG__ !== "undefined") {
 }
 
 module.exports = {
-  buildAgentConfig, defaultInstallDir, install, uninstall, status,
+  buildAgentConfig, defaultInstallDir, install, uninstall, status, findLegacyInstalls,
   writeInstallLog, TASK_NAME, EXE_NAME,
 };

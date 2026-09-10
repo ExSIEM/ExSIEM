@@ -453,6 +453,15 @@ the installer and the thing the scheduled task runs:
 | `ExSIEMAgent.exe --silent` | no window held open (`/S`, `/quiet`, `/qn` too) — for GPO / Intune / SCCM |
 | `ExSIEMAgent.exe --run` | the agent itself; what the task invokes, not for hand use |
 
+**It finds a previous install that used a different directory.** All three
+Windows installers register the same scheduled task, so a later install replaces
+the earlier one's task and only one agent ever runs — but the PowerShell
+installer uses `C:\\ExSIEM-Agent` while the MSI and the executable use
+`%ProgramFiles%\\ExSIEM Agent`. Its files are therefore orphaned, and one of them
+is `agent-config.json` holding a **live agent key** that nothing rotates. Install
+and `--status` both report it, name the folder, and say to revoke that agent on
+the Agents page if it is still listed.
+
 **It verifies the endpoint can reach ExSIEM before it changes anything.** The
 install calls `GET /api/health` and then `GET /api/agents/config` with this
 agent's own key — a real authenticated round trip from that machine, over that

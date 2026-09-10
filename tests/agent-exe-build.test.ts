@@ -134,6 +134,41 @@ console.log("\n1c. the cached executable is named after its CONTENT, not a promi
   ok(agentSourceFingerprint() === first, "and restoring the source restores the fingerprint");
 }
 
+// ───────────────────────── 1d. a previous install by another route
+console.log("\n1d. a PowerShell install left where this one does not look is FOUND, not ignored");
+{
+  // All three Windows installers register the same task name, so a later
+  // install replaces the earlier one's task and only one agent ever runs. But
+  // the PowerShell installer uses C:\ExSIEM-Agent while the MSI and the .exe use
+  // %ProgramFiles%\ExSIEM Agent, so its files are orphaned — and one of them
+  // holds a live agent key that nothing rotates and nobody is told about.
+  const sea = req(join(agentSourceDir()!, "exsiem-agent-sea.js"));
+  ok(typeof sea.findLegacyInstalls === "function", "the installer can look for a previous install");
+
+  const psInstaller = readFileSync(join(ROOT, "server", "agentInstaller.ts"), "utf8");
+  const psDir = /\$InstallDir = "([^"]+)"/.exec(psInstaller)?.[1]?.replace(/\\\\/g, "\\");
+  ok(psDir === "C:\\ExSIEM-Agent",
+    `the PowerShell installer's directory is read from the generator, not guessed (${psDir})`);
+  const seaSrc = readFileSync(join(agentSourceDir()!, "exsiem-agent-sea.js"), "utf8");
+  ok(seaSrc.includes(JSON.stringify(psDir!).slice(1, -1)) || seaSrc.includes("C:\\\\ExSIEM-Agent"),
+    "…and it is the directory the executable looks in — a second guess here would drift from it");
+
+  // The three installers must keep agreeing on the task NAME, because that is
+  // what makes a later install replace the earlier one instead of running two
+  // agents against the same endpoint.
+  const psTask = /Register-ScheduledTask -TaskName "([^"]+)"/.exec(psInstaller)?.[1];
+  ok(psTask === sea.TASK_NAME,
+    `the PowerShell installer and the executable register the SAME task (${psTask} vs ${sea.TASK_NAME})`);
+  const wxs = readFileSync(join(ROOT, "packaging", "msi", "ExSIEMAgent.wxs"), "utf8");
+  ok(wxs.includes(`&quot;${sea.TASK_NAME}&quot;`) || wxs.includes(sea.TASK_NAME),
+    "and so does the MSI — otherwise two installers leave two agents running on one host");
+
+  // On a non-Windows runner the lookup must answer "nothing", not throw: this
+  // path runs inside every install.
+  ok(Array.isArray(sea.findLegacyInstalls("/tmp/whatever")),
+    "the lookup returns a list rather than throwing on a platform with no such directory");
+}
+
 // ───────────────────────── 2. what gets baked in
 console.log("\n2. the credential baked into the executable");
 {
