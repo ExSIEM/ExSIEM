@@ -112,14 +112,14 @@
                  Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --url &quot;[EXSIEM_URL]&quot; --enroll-token &quot;[EXSIEM_ENROLL_TOKEN]&quot; --api-key &quot;[EXSIEM_API_KEY]&quot;"
                  Before="WriteAgentConfig"
                  Sequence="execute" />
-    <CustomAction Id="WriteAgentConfig" BinaryKey="WixCA" DllEntry="WixQuietExec64"
+    <CustomAction Id="WriteAgentConfig" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
                   Execute="deferred" Impersonate="no" Return="check" />
 
     <SetProperty Id="RegisterAgentTask"
                  Value="&quot;[INSTALLFOLDER]node\node.exe&quot; &quot;[INSTALLFOLDER]msi-configure.js&quot; --install-dir &quot;[INSTALLFOLDER]&quot; --register-task"
                  Before="RegisterAgentTask"
                  Sequence="execute" />
-    <CustomAction Id="RegisterAgentTask" BinaryKey="WixCA" DllEntry="WixQuietExec64"
+    <CustomAction Id="RegisterAgentTask" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
                   Execute="deferred" Impersonate="no" Return="check" />
 
     <!-- Removing the scheduled task must happen BEFORE files are deleted, or the
@@ -130,7 +130,7 @@
                  Value="schtasks.exe /Delete /TN &quot;ExSIEM Agent&quot; /F"
                  Before="UnregisterAgentTask"
                  Sequence="execute" />
-    <CustomAction Id="UnregisterAgentTask" BinaryKey="WixCA" DllEntry="WixQuietExec64"
+    <CustomAction Id="UnregisterAgentTask" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
     <InstallExecuteSequence>
