@@ -114,6 +114,54 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTechniqueIds: ["T1098.003"],
   },
   {
+    name: "Azure Subscription Owner or Role-Granting Role Assigned",
+    description:
+      "An Azure RESOURCE MANAGER role that carries the power to grant further access was assigned — Owner, User Access Administrator, or Role Based Access Control Administrator. Every other Azure rule in this library reads Entra ID: directory roles, sign-ins, consent grants, conditional access. None of them read the subscription plane, where an attacker who has compromised one identity makes the access permanent. Assigning Owner over a subscription is the Azure equivalent of attaching an AdministratorAccess policy in AWS, and it was not detected at all.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Condition one is the operation, which is what makes the GUIDs below safe
+      // to match on: a bare role GUID could appear in any ARM document, but a
+      // roleAssignments WRITE naming one is the grant itself.
+      { field: "message", operator: "regex", value: "(?i)Microsoft\\.Authorization\\/roleAssignments\\/write" },
+      // The three built-in roles that can hand out access, by their stable
+      // GUIDs — a display name is localised and renameable, the GUID is neither.
+      // Contributor (b24988ac-…) is deliberately ABSENT. It is the most-assigned
+      // role in any estate, given to every engineer who manages resources, and
+      // including it would make this fire on routine onboarding — the same
+      // failure as a container-registry rule that alerts on every internal
+      // deploy. Contributor also cannot grant roles, which is the specific
+      // power this rule is about.
+      { field: "message", operator: "regex", value: "(?i)(8e3af657-a8ff-443c-a75c-2fe8c4bcb635|18d7d88d-d35e-4fb5-a5c3-7773c20a72d9|f58310d9-a9f6-439a-9e8d-f62e7b41a168|\\bUser Access Administrator\\b|\\bRole Based Access Control Administrator\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Azure Subscription Owner or Role-Granting Role Assigned",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098.003"],
+  },
+  // WITHDRAWN: "Azure Network Security Rules Deleted in Bulk" (T1562.007).
+  //
+  // The direction is real — the existing "Security Group Rule Allows All
+  // Traffic" detects a permissive rule being ADDED and explicitly excludes
+  // Delete, so taking the deny away achieves the same thing and is seen by
+  // nothing. A rule for it was written, and the threshold false-positive bench
+  // rejected it: `Microsoft.Network/.../securityRules/delete Succeeded` is
+  // byte-identical whether it came from an attacker clearing a path or from a
+  // `terraform destroy`, so any volumetric formulation is a slow false positive
+  // waiting for an estate busy enough to trip it. Three-in-ten-minutes fired on
+  // benign volume; raising the number only tunes the rule to the bench, and a
+  // real destroy deletes dozens.
+  //
+  // Recorded rather than shipped, because the next reader will have the same
+  // idea. The formulation that WOULD discriminate is a sequence, not a
+  // threshold: a security rule deleted and then an inbound allow from Internet
+  // or 0.0.0.0/0 written to the same NSG inside a short window. That is the
+  // attack; either half alone is maintenance. It needs `ruleType: "sequence"`
+  // and a corpus that can exercise the window, neither of which this batch
+  // could verify honestly.
+  {
     name: "Azure AD Conditional Access Policy Disabled",
     description: "Detects modification or disabling of Azure AD Conditional Access policies, which could weaken MFA and access controls.",
     ruleType: "pattern_match",

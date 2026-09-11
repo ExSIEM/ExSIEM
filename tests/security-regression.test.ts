@@ -20418,6 +20418,94 @@ function goCaseWords(src: string, probe: string): string[] {
   }
 }
 
+
+// ── 881. Azure states its own field types two different ways ───────────────
+//
+// The Activity Log is exported two ways that disagree about the type of their
+// own fields. The diagnostic stream (Event Hub / Log Analytics) writes plain
+// strings; the Azure Monitor REST API and `az monitor activity-log list` — the
+// path an estate without an Event Hub actually uses — wrap `operationName`,
+// `category` and `status` each as `{value, localizedValue}`.
+//
+// Nothing knew that. parseAzureBlobJson called `.startsWith` on the object and
+// THREW, which is not a quiet mis-parse: the throw unwound the whole Azure
+// chain from inside parseAzureLog's deferral, the dispatcher's catch fell back
+// to the generic JSON reader, and every Activity Log record collected that way
+// arrived as category `application` with no user, no action, and the raw
+// document as its message.
+//
+// Asserted end-to-end through the real parser, because the defect was a thrown
+// exception rather than a wrong string — a unit test on azureText alone would
+// have passed while the chain was still on the floor.
+{
+  const { parseLogLine } = await import("../server/logParsers");
+  const act = (op: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+    eventTimestamp: "2026-09-16T09:10:00Z",
+    operationName: { value: op, localizedValue: "localised display text" },
+    category: { value: "Administrative", localizedValue: "Administrative" },
+    status: { value: "Succeeded", localizedValue: "Succeeded" },
+    resourceId: "/subscriptions/aaaa/resourceGroups/rg/providers/Microsoft.Network/networkSecurityGroups/nsg",
+    caller: "attacker@corp.com", claims: { ipaddr: "203.0.113.7" }, ...extra,
+  });
+
+  const p1: any = parseLogLine(act("Microsoft.Authorization/roleAssignments/write"));
+  ok(p1?.parserUsed === "azure",
+    `881: an Activity Log record in the REST/CLI shape reaches the Azure parser  [${p1?.parserUsed}]`);
+  ok(typeof p1?.message === "string" && p1.message.startsWith("Microsoft.Authorization/roleAssignments/write"),
+    `881: …and its operation is the machine name, not "[object Object]" and not the raw document  [${String(p1?.message).slice(0, 60)}]`);
+  ok(p1?.action === "Microsoft.Authorization/roleAssignments/write",
+    "881: …and `action` carries it too, which is what the cloud rules were migrated onto");
+  ok(String(p1?.category).toLowerCase() === "administrative",
+    `881: …and `+"`category`"+` is the value, not the wrapper  [${p1?.category}]`);
+  // localizedValue is display text that changes with the caller's locale.
+  // Matching on it would make detection depend on the language of whoever
+  // pulled the logs, so `value` must win.
+  ok(!String(p1?.message).includes("localised display text"),
+    "881: …and the LOCALISED spelling is not what a rule is matched against");
+
+  // The string shape must keep working — it is the other half of the join.
+  const p2: any = parseLogLine(JSON.stringify({
+    time: "2026-09-16T09:10:00Z", operationName: "Microsoft.Authorization/roleAssignments/write",
+    resultType: "Success", callerIpAddress: "203.0.113.7",
+    identity: { claims: { upn: "a@corp.com" } }, resourceId: "/subscriptions/aaaa/rg",
+  }));
+  ok(String(p2?.message).startsWith("Microsoft.Authorization/roleAssignments/write"),
+    "881: the diagnostic export's plain-string shape still parses — the fix adds a shape, it does not swap one for the other");
+
+  // The request body is the caller's payload and for some operations it carries
+  // secret material outright. The facts are allow-listed, never dumped.
+  const secret: any = parseLogLine(act("Microsoft.KeyVault/vaults/secrets/write", {
+    properties: { requestbody: JSON.stringify({ properties: { value: "hunter2-SUPER-SECRET", contentType: "password" } }) },
+  }));
+  ok(!String(secret?.message).includes("hunter2-SUPER-SECRET"),
+    "881: a Key Vault secret write does NOT put the secret value into the message, the alert, or any downstream copy of either");
+
+  const grant: any = parseLogLine(act("Microsoft.Authorization/roleAssignments/write", {
+    properties: { requestbody: JSON.stringify({ Properties: { PrincipalType: "User", Scope: "/subscriptions/aaaa",
+      RoleDefinitionId: "/subscriptions/aaaa/providers/Microsoft.Authorization/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635" } }) },
+  }));
+  ok(/roleDefinitionId=8e3af657-a8ff-443c-a75c-2fe8c4bcb635/.test(String(grant?.message)),
+    "881: …while the role being granted DOES reach the message — without it every assignment in the tenant is the identical string");
+  ok(/scope=\/subscriptions\/aaaa/.test(String(grant?.message)),
+    "881: …and so does the scope, which is the blast radius an analyst triages on");
+
+  // And the two rules that read all of it.
+  const src881 = read("server/rules/pack02-cloud-security-rules.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const compile = (name: string) => {
+    const at = src881.indexOf(`name: "${name}"`);
+    ok(at >= 0, `881: the rule "${name}" is in the library`);
+    const blk = src881.slice(at, src881.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `881: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+  const firesRole = compile("Azure Subscription Owner or Role-Granting Role Assigned");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

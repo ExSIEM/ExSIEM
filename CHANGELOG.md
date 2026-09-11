@@ -3,6 +3,154 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1281.0] - 2026-09-11
+
+### Fixed — the Azure Activity Log's REST/CLI export threw inside the parser chain
+
+The Activity Log is exported two ways, and they do not agree about the type of
+their own fields:
+
+- The **diagnostic stream** (Event Hub / Log Analytics) writes `operationName`,
+  `category` and `status` as plain strings.
+- The **Azure Monitor REST API** and `az monitor activity-log list` — the
+  collection path an estate without an Event Hub actually uses — wrap each of
+  them as `{ value, localizedValue }`.
+
+Nothing in the parser layer knew that, and the failure mode was not a quiet
+mis-parse. `parseAzureBlobJson` called `.startsWith` on the object and **threw**,
+unwinding the whole Azure chain from inside `parseAzureLog`'s deferral. The
+dispatcher's catch fell back to the generic JSON reader, so every Activity Log
+record collected that way arrived with category `application`, no user, no
+action, and the raw document as its message. Every Azure rule written against
+that feed matched nothing on it.
+
+One shared `azureText()` in `server/parsers/common.ts` unwraps the shape.
+It prefers `value` over `localizedValue`: `value` is the invariant machine name
+the rules are written against, while `localizedValue` is display text that
+changes with the caller's locale — matching on it would make detection depend on
+the language of whoever pulled the logs. Applied at the two call sites that
+threw (`parseAzureBlobJson`, and an APIM guard doing `.includes` on the same
+field) and in `parseAzureLog` for the operation, the category and the outcome —
+that export carries no `resultType`, so a failed role assignment and a
+successful one had been the same `info` record.
+
+The plain-string shape keeps working; the fix adds a shape rather than swapping
+one for the other, and a gate pins both halves.
+
+### Fixed — an ARM write that never said what it wrote
+
+An administrative Activity Log record states which operation ran and whether it
+succeeded, and puts what actually matters — which role, to whom, at what scope —
+in `properties.requestbody`, a JSON string nothing read. A grant of **Owner over
+the whole subscription** and a grant of Reader on one storage account produced
+the identical message, and no rule could tell them apart. Same defect, and same
+fix, as the AAD `modifiedProperties` work.
+
+The facts are **allow-listed, not dumped**. The request body is the caller's
+payload and for some operations it carries secret material outright —
+`Microsoft.KeyVault/vaults/secrets/write` puts the secret VALUE in it — so the
+parser names the fields it wants (role definition, principal type, scope) rather
+than rendering the body. A field added to ARM next year is silently ignored
+instead of silently exfiltrated into the message, the alert, and every
+downstream copy of both. Gate 881 pins that a Key Vault secret write leaks
+nothing.
+
+### Added — Azure subscription-plane privilege escalation
+
+Every Azure rule in the library reads Entra ID: sign-ins, consent grants,
+directory roles, conditional access. None read the **subscription plane**, where
+an attacker who has compromised one identity makes the access permanent.
+Assigning Owner over a subscription is the Azure equivalent of attaching
+`AdministratorAccess` in AWS, and it was not detected at all.
+
+`Azure Subscription Owner or Role-Granting Role Assigned` matches the three
+built-in roles that carry the power to grant further access — Owner, User Access
+Administrator, Role Based Access Control Administrator — by their stable GUIDs
+rather than renameable, localisable display names, and only on a
+`roleAssignments/write`, so a role GUID appearing in any other ARM document
+cannot trip it.
+
+**Contributor is deliberately absent.** It is the most-assigned role in any
+estate, given to every engineer who manages resources, and it cannot grant
+roles — which is the specific power this rule is about. Including it would make
+this fire on routine onboarding, the same failure as a container-registry rule
+that alerts on every internal deploy.
+
+### Withdrawn — a bulk NSG-deletion rule, and why
+
+Taking a deny away opens a path exactly as adding an allow does, and the
+existing `Security Group Rule Allows All Traffic` excludes Delete by design — so
+this looked like a clean gap. A rule was written, and the **threshold
+false-positive bench rejected it**:
+`Microsoft.Network/…/securityRules/delete Succeeded` is byte-identical whether
+an attacker cleared a path or a `terraform destroy` ran. Any volumetric
+formulation is a slow false positive waiting for a busy enough estate, and
+raising the number only tunes the rule to the bench — a real destroy deletes
+dozens.
+
+It is recorded in `server/rules/pack02-cloud-security-rules.ts` rather than
+silently dropped, with the formulation that would discriminate: a **sequence**,
+not a threshold — a security rule deleted and then an inbound allow from
+Internet or `0.0.0.0/0` written to the same NSG inside a short window. Either
+half alone is maintenance. That needs `ruleType: "sequence"` and a corpus that
+can exercise the window, neither of which this batch could verify honestly.
+
+### Fixed — `parser-universe` attributed a helper's code to the parser above it
+
+Adding the two Azure helpers turned `parser-universe` red on
+`parseRoute53QueryLog`, a text parser neither helper touches. The sweep slices
+each parser's body up to the **next parser**, so a helper declared between two
+parsers is swallowed into the preceding one — and `_azureArmFacts`'s
+`JSON.parse` then read as `parseRoute53QueryLog` decoding the very line it had
+just declined with `_isJsonDoc(line)`, which is the dead-code shape the sweep
+exists to find.
+
+This is the surviving half of a defect this file already fixed once: bodies were
+bounded at the next parser rather than at the next function. They are now
+bounded at the next top-level function of any kind. The failure direction is
+what makes it worth being strict about — it points at a parser that is fine, and
+the obvious way to make the gate green is to change that parser.
+
+The helper's own variable was renamed `bodyText` in the same pass. It holds an
+ARM request body, not the raw log line, and calling it `raw` was misleading
+before any gate read it.
+
+Verified by mutation in both directions: with the boundary tightened, a text
+parser made to genuinely decode the line it declined is still caught
+(1694/1, naming the parser), and the sweep's assertion count is unchanged at
+1,695 — the fix removes a false positive without removing coverage.
+
+### Not reproducing — three findings from this batch, with evidence
+
+Reported rather than quietly fixed:
+
+- **`[object Object]` in the generic Azure parser's message.** Seen on a probe
+  line that paired the REST export's `{value}` `operationName` with the
+  diagnostic export's `resultType`. No real record carries both. On genuine
+  records of either shape the message is correct.
+- **`[object Object]` in the Key Vault parser.** Same cause. A genuine Key Vault
+  diagnostic record (`operationName: "SecretDelete"`) parses to
+  `[Azure Key Vault] operation=SecretDelete result=Success/OK … vault=prod-kv
+  secret=db-password`, with the user read correctly.
+- **An Entra ID AuditLogs record misattributed to the Intune parser.** My probe
+  line put `initiatedBy` and `targetResources` at the top level; the real
+  diagnostic export nests both under `properties`. The genuine shape is claimed
+  by `parseAzureLog` with the user, the action and the modified property all
+  read.
+
+### Measured
+
+Detection efficacy 1260 → **1262/1262**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity 1.40 → **1.39** with
+coverage 1153 → **1155**. PROVEN 714 → **715**; UNTESTED flat at 615.
+Security-regression gate 11,398 assertions. `tsc` clean.
+
+Six mutations were reintroduced and shown to turn the suite red, then restored.
+One of them stayed **green** on the first attempt: the anchor it replaced
+occurred four times in the file and the edit landed in a different function.
+Checking that rather than recording the pass is the only reason the
+secret-leak assertion is known to discriminate.
+
 ## [2.1280.0] - 2026-09-11
 
 ### Fixed

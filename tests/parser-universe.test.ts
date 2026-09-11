@@ -1831,16 +1831,31 @@ const covered = new Set<string>();
   // Scanned PER FILE so a body can never leak across a pack-file boundary and
   // swallow the next file's imports (which name _parseJsonMemo / _isJsonDoc).
   const anyFnRe = /^(?:export )?function (parse\w+)\((line|obj): [\w ]+\): NormalizedLog \| null \{$/gm;
+  // A body ends at the next TOP-LEVEL FUNCTION OF ANY KIND, not at the next
+  // parser. Bounding it at the next parser was the surviving half of a defect
+  // this file already fixed once: a HELPER declared between two parsers — say
+  // an `_azureArmFacts(obj: any): string` sitting after a text parser — is not
+  // a parser, so it was swallowed into the preceding parser's body. Its
+  // `JSON.parse` then read as that parser decoding the line it had just
+  // declined, and the sweep reported a healthy parser as dead code. The failure
+  // direction is what makes it worth bounding tightly: it points at a parser
+  // that is fine, and the obvious way to make the gate green is to change that
+  // parser.
+  const anyTopLevelFnRe = /^(?:export )?(?:async )?function \w+\(/gm;
   const bodies: [string, string][] = [];
   for (const lpSrc of srcFiles) {
     const all: [number, string, string][] = [];
     let fm: RegExpExecArray | null;
     anyFnRe.lastIndex = 0;
     while ((fm = anyFnRe.exec(lpSrc)) !== null) all.push([fm.index, fm[1], fm[2]]);
+    const fnStarts: number[] = [];
+    anyTopLevelFnRe.lastIndex = 0;
+    while ((fm = anyTopLevelFnRe.exec(lpSrc)) !== null) fnStarts.push(fm.index);
     for (let i = 0; i < all.length; i++) {
       if (all[i][2] !== "line") continue;                  // text parsers only
-      const end = i + 1 < all.length ? all[i + 1][0] : lpSrc.length;
-      bodies.push([all[i][1], lpSrc.slice(all[i][0], end)]);
+      const nextParser = i + 1 < all.length ? all[i + 1][0] : lpSrc.length;
+      const nextAnyFn = fnStarts.find((x) => x > all[i][0]) ?? lpSrc.length;
+      bodies.push([all[i][1], lpSrc.slice(all[i][0], Math.min(nextParser, nextAnyFn))]);
     }
   }
   let textParsers = 0, guarded = 0;

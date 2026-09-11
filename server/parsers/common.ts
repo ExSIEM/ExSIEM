@@ -276,6 +276,42 @@ export function _str(v: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Azure's localizable-string shape, flattened to the value a rule can match.
+ *
+ * The Activity Log is exported two ways and they do not agree on the type of
+ * their own fields. The diagnostic stream (Event Hub / Log Analytics) writes
+ * plain strings; the Azure Monitor REST API and `az monitor activity-log list`
+ * — the collection path an estate without an Event Hub actually uses — wrap
+ * `operationName`, `category`, `status`, `subStatus` and `resourceProviderName`
+ * each as `{ value, localizedValue }`.
+ *
+ * Nothing in the parser layer knew that. `parseAzureBlobJson` called
+ * `category.startsWith("Storage")` on the object and THREW, which is not a
+ * quiet mis-parse: the throw unwound the whole Azure chain, the dispatcher's
+ * catch fell back to the generic JSON reader, and every Activity Log record
+ * collected that way arrived with `category: "application"`, no user, no
+ * action, and the raw document as its message. The Azure control-plane rules —
+ * role assignment written, NSG rule deleted, Key Vault updated — matched
+ * nothing on it.
+ *
+ * Prefer `value` over `localizedValue`: `value` is the invariant machine name
+ * the rules are written against (`Microsoft.Authorization/roleAssignments/write`),
+ * while `localizedValue` is display text that changes with the caller's locale
+ * — matching on it would make detection depend on the language of whoever
+ * pulled the logs.
+ */
+export function azureText(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    if (typeof o.value === "string") return o.value;
+    if (typeof o.localizedValue === "string") return o.localizedValue;
+  }
+  return "";
+}
+
 export function normalizeLevel(level: unknown): "error" | "warn" | "info" | "debug" {
   // Coerce first, exactly as normalizeAction does. The parameter was typed
   // `string` and callers pass `obj.severity` straight through — but severity is

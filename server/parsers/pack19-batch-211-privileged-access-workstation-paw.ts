@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, extractHostname, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser, worstLevel } from "./common";
+import { NormalizedLog, azureText, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, extractHostname, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser, worstLevel } from "./common";
 
 
 // ── Batch 211: Privileged Access Workstation / PAW — BeyondTrust EPM (extended), CyberArk EPM (extended), Ivanti Application Control, Thycotic Secret Server (extended), Centrify Privilege Service (extended) ──
@@ -2562,7 +2562,10 @@ export function parseAzureApimSyslog(line: string): NormalizedLog | null {
 export function parseAzureApimJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.apiName && !obj.subscriptionId && !obj.operationName?.includes("APIM")) return null;
+    // azureText: `operationName` is `{value, localizedValue}` in the Activity
+    // Log's REST/CLI export, and `.includes` on that object throws — taking
+    // down the whole parser chain for a record this parser does not even want.
+    if (!obj.apiName && !obj.subscriptionId && !azureText(obj.operationName).includes("APIM")) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Azure API Management",

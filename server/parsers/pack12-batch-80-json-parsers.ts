@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { _kvq, NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel, _flexibleEventTime } from "./common";
+import { _kvq, azureText, NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel, _flexibleEventTime } from "./common";
 
 
 // ── Batch 80 JSON parsers ─────────────────────────────────────────────────────────────────────────
@@ -2613,8 +2613,13 @@ export function parseAWSS3Json(obj: any): NormalizedLog | null {
 export function parseAzureBlobJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Azure Blob Storage diagnostic JSON: category=StorageRead/Write/Delete + operationName + callerIpAddress
-  const category = obj.category ?? "";
-  const operationName = obj.operationName ?? obj.operation_name ?? "";
+  // azureText, not `?? ""`. The Activity Log's REST/CLI export wraps `category`
+  // as `{value, localizedValue}`, and `.startsWith` on that object THREW —
+  // unwinding the whole Azure parser chain from inside parseAzureLog's
+  // deferral, so every such record fell to the generic JSON reader with no
+  // user, no action and the raw document as its message.
+  const category = azureText(obj.category);
+  const operationName = azureText(obj.operationName ?? obj.operation_name);
   if (!category.startsWith("Storage") && !/^(GetBlob|PutBlob|DeleteBlob|ListBlobs)/i.test(operationName)) return null;
   if (!operationName) return null;
   const container = obj.properties?.containerName ?? obj.container ?? "";

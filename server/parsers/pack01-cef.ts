@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import {
   NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _iocUrl, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, decodeXmlEntities, extractHashIocs, extractIPs,
-  extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
+  azureText, extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser, unescapeCefValue,
   USER_PROSE_STOPWORDS,
   worstLevel,
 } from "./common";
@@ -4004,6 +4004,75 @@ export function parseRoute53QueryLog(line: string): NormalizedLog | null {
 
 // Azure Monitor diagnostic categories that carry a SIGN-IN record. Each has its
 // own shape but all are handled by parseAzureADSignIn.
+/**
+ * The Azure operation this record names, in whichever shape it arrived.
+ *
+ * `operationName` is a plain string in the diagnostic (Event Hub / Log
+ * Analytics) export and a `{value, localizedValue}` in the Azure Monitor REST
+ * API and `az monitor activity-log list`. `authorization.action` is the same
+ * verb on records that carry the authorization block instead. Rules key on this
+ * string, so getting it wrong is not a cosmetic loss — it is the difference
+ * between "roleAssignments/write" and "[object Object]".
+ */
+/**
+ * The discriminating facts of an ARM write, from the Activity Log request body.
+ *
+ * An administrative Activity Log record states WHAT operation ran and whether
+ * it succeeded, and puts the thing that actually matters — which role, to whom,
+ * at what scope — in `properties.requestbody`, a JSON string nothing read. So
+ * every role assignment in the tenant produced the identical message
+ * `Microsoft.Authorization/roleAssignments/write Succeeded`: a grant of Owner
+ * over the whole subscription and a grant of Reader on one storage account were
+ * the same string, and no rule could tell them apart. That is the same defect,
+ * and the same fix, as the AAD `modifiedProperties` work above.
+ *
+ * ALLOW-LISTED, NOT DUMPED. The request body is the caller's payload, and for
+ * some operations it carries secret material outright —
+ * `Microsoft.KeyVault/vaults/secrets/write` puts the secret VALUE in it. So
+ * this names the fields it wants rather than rendering the body, and a field
+ * added to ARM next year is silently ignored instead of silently exfiltrated
+ * into the message, the alert, and every downstream copy of both.
+ */
+export function _azureArmFacts(obj: any): string {
+  const bodyText = obj?.properties?.requestbody ?? obj?.properties?.requestBody;
+  let body: any = bodyText;
+  if (typeof bodyText === "string") {
+    if (bodyText.length > 20_000) return "";
+    try { body = JSON.parse(bodyText); } catch { return ""; }
+  }
+  if (!body || typeof body !== "object") return "";
+  const props = (body as any).Properties ?? (body as any).properties ?? body;
+  const pick = (k: string): string => {
+    for (const src of [props, body] as any[]) {
+      if (!src || typeof src !== "object") continue;
+      for (const key of Object.keys(src)) {
+        if (key.toLowerCase() === k.toLowerCase()) {
+          const v = (src as any)[key];
+          if (typeof v === "string" || typeof v === "number") return String(v);
+        }
+      }
+    }
+    return "";
+  };
+  const out: string[] = [];
+  // The role is identified by a GUID in an ARM path; the GUID is the stable
+  // part and the part the built-in roles are documented by.
+  const role = pick("RoleDefinitionId");
+  if (role) out.push(`roleDefinitionId=${(role.split("/").pop() || role).slice(0, 64)}`);
+  const pt = pick("PrincipalType");
+  if (pt) out.push(`principalType=${pt.slice(0, 32)}`);
+  // Scope is the blast radius: `/subscriptions/x` is the whole subscription,
+  // `/providers/Microsoft.Management/managementGroups/y` is every subscription
+  // under it. An analyst cannot triage the grant without it.
+  const scope = pick("Scope") || (typeof obj?.authorization?.scope === "string" ? obj.authorization.scope : "");
+  if (scope) out.push(`scope=${scope.slice(0, 200)}`);
+  return out.join(" ");
+}
+
+export function _azureOp(obj: any): string {
+  return azureText(obj?.operationName) || azureText(obj?.authorization?.action) || "";
+}
+
 export function _azureFailed(obj: any): boolean {
   const rt = obj?.resultType;
   if (typeof rt === "number") return rt !== 0;
@@ -4015,6 +4084,12 @@ export function _azureFailed(obj: any): boolean {
   const ec = obj?.properties?.status?.errorCode;
   if (typeof ec === "number") return ec !== 0;
   if (typeof ec === "string" && /^\d+$/.test(ec)) return ec !== "0";
+  // The Activity Log's REST/CLI export carries no resultType at all — the
+  // outcome is `status` (and `subStatus`), each a {value, localizedValue}. With
+  // only resultType consulted, a "Failed" role-assignment write and a
+  // successful one were the same `info` record.
+  const st = azureText(obj?.status);
+  if (/^(?:fail|error|denied)/i.test(st)) return true;
   return String(obj?.properties?.result ?? "").toLowerCase() === "failure";
 }
 
@@ -4148,7 +4223,10 @@ export function parseAzureLog(obj: any): NormalizedLog | null {
     // the same trap in numeric form — and 0 being falsy makes a naive truthiness
     // check call a SUCCESS a failure, so it is compared explicitly.
     level: normalizeLevel(obj.level || (_azureFailed(obj) ? "warn" : "info")),
-    category: obj.category || "cloud",
+    // azureText, because `category` is ALSO a {value, localizedValue} in the
+    // REST/CLI export. Left raw it became the object, which the house fold then
+    // rendered as a category no filter could ever name.
+    category: azureText(obj.category) || "cloud",
     // Surface AAD audit `modifiedProperties` (the changed values — consent scopes,
     // conditional-access state, role names, etc.) into the message. They carry the
     // actual security signal (e.g. which OAuth permissions were granted, whether a CA
@@ -4163,7 +4241,14 @@ export function parseAzureLog(obj: any): NormalizedLog | null {
     // already surfaced `Role.DisplayName="Global Administrator"`, so the record
     // said someone had become Global Administrator without saying who. Same
     // reasoning the Okta parser already applies to its own `target` array.
-    message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""} ${
+    // `_azureOp`, not `obj.operationName` — see azureText. Interpolating the
+    // REST/CLI export's object into this template produced the literal string
+    // "[object Object]" as the operation, which is the whole security content
+    // of an Activity Log record. And the outcome falls back to `status` for the
+    // same reason _azureFailed does: that export has no resultType.
+    message: `${_azureOp(obj)} ${obj.resultDescription || obj.resultType || obj.properties?.result || azureText(obj.status) || ""} ${
+      _azureArmFacts(obj) ? `${_azureArmFacts(obj)} ` : ""
+    }${
       _aadTargets(obj).length ? `target=${_aadTargets(obj).join(",")} ` : ""
     }${
       (Array.isArray(obj.properties?.targetResources) ? obj.properties.targetResources : [])
@@ -4188,7 +4273,7 @@ export function parseAzureLog(obj: any): NormalizedLog | null {
         || safeUser(obj.UserPrincipalName || obj.userPrincipalName),
     // operationName is the canonical Azure verb (Add user / Delete role /
     // Microsoft.Compute/virtualMachines/write) — surface it for rules.
-    action: obj.operationName || obj.properties?.activityDisplayName || undefined,
+    action: _azureOp(obj) || obj.properties?.activityDisplayName || undefined,
     // The affected resource — the trailing segment of the ARM id (…/VIRTUALMACHINES/WEB01
     // → WEB01). Skipped when the id ends at a provider namespace
     // (/tenants/<id>/providers/Microsoft.aadiam), which names a service, not a resource.
