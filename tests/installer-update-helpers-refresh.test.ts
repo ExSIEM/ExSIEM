@@ -171,6 +171,38 @@ try {
       "…and a failed rename puts the original back rather than leaving nothing");
   }
 
+  console.log("\n3d. restoring a config file never leaves the file missing");
+  {
+    // A rollback was interrupted and .env was simply GONE — no DATABASE_URL, no
+    // SESSION_SECRET, a server that cannot start. The only trace was
+    // "`.env not found. Continuing without it.`" buried in a later build's
+    // output. `rm -f "$dst"` then `cp` is two steps, and Ctrl-C between them is
+    // the whole failure.
+    for (const [name, body] of [["exsiem-update", update], ["exsiem-rollback", rollback]] as const) {
+      const at = body.indexOf("_safe_restore() {");
+      ok(at > 0, `${name} has the config-restore helper`);
+      const fn = body.slice(at, at + 1800);
+
+      ok(!/rm -f -- "\$dst"/.test(fn),
+        `${name} no longer deletes the destination before it has the replacement`);
+      ok(/tmp="\$\{dst\}\.restoring-\$\$"/.test(fn),
+        `${name} stages the new file beside the destination`);
+      ok(/mv -f -- "\$tmp" "\$dst"/.test(fn),
+        `${name} swaps it in with a rename, which is atomic — the file is the old one or the new one, never absent`);
+      ok(fn.indexOf('cp --no-dereference') < fn.indexOf('mv -f -- "$tmp" "$dst"'),
+        `${name} copies before it renames, so a failed copy leaves the original in place`);
+
+      // The property the delete-first version existed to provide, which the
+      // rewrite must not lose: INSTALL_DIR is owned by the service user, so the
+      // destination — and the staging name — can be a symlink to a root-owned
+      // file, and a plain cp would follow it.
+      ok(/rm -f -- "\$tmp"/.test(fn) && /--remove-destination/.test(fn),
+        `${name} still refuses to write through a symlink planted at the staging name`);
+      ok(/\|\| \{ rm -f -- "\$tmp"; return 1; \}/.test(fn),
+        `${name} cleans up its staging file when the copy or the rename fails`);
+    }
+  }
+
   console.log("\n4. and it replaces ITSELF, so the next improvement is not dead code again");
   ok(/create_update_script/.test(update),
     "the update regenerates the helpers from the source it just pulled");

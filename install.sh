@@ -3741,10 +3741,30 @@ _assert_root_only_dir() {
 # destination symlink and preserves its target's mode, so the plain `cp` here was
 # an arbitrary-root-file-write for the sandboxed exsiem account.
 _safe_restore() {
-    local src="$1" dst="$2"
+    local src="$1" dst="$2" tmp
     [[ -e "$src" ]] || return 0
-    rm -f -- "$dst"
-    cp --no-dereference --remove-destination -- "$src" "$dst"
+    # DELETE-THEN-COPY LEAVES A WINDOW WITH NO FILE AT ALL.
+    #
+    # `rm -f "$dst"` then `cp` is two steps, and an operator who interrupts
+    # between them is left with no .env — which is not a degraded install, it is
+    # a server that cannot start, with no DATABASE_URL and no SESSION_SECRET.
+    # That happened: a rollback was Ctrl-C'd and the .env was simply gone, and
+    # the only sign was "`.env not found. Continuing without it.`" buried in a
+    # later build's output.
+    #
+    # Stage beside the destination and rename over it instead. rename(2) is
+    # atomic: the file is either the old one or the new one, never absent.
+    #
+    # The symlink property the original had is kept. The concern is that
+    # INSTALL_DIR is owned by the service user, so $dst — and the staging name —
+    # can be a symlink to any root-owned file, and plain `cp` would follow it and
+    # write through. `rm -f` on the staging name plus --remove-destination stops
+    # that on the way in, and `mv` replaces the destination ENTRY rather than
+    # following it on the way out.
+    tmp="${dst}.restoring-$$"
+    rm -f -- "$tmp"
+    cp --no-dereference --remove-destination -- "$src" "$tmp" || { rm -f -- "$tmp"; return 1; }
+    mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; return 1; }
 }
 
 _assert_root_only_dir "$BACKUP_ROOT"
@@ -4261,10 +4281,30 @@ _assert_root_only_dir() {
 # the service user, so $INSTALL_DIR/.env can be a symlink to any root-owned file
 # and GNU cp would follow it, preserving the target's mode.
 _safe_restore() {
-    local src="$1" dst="$2"
+    local src="$1" dst="$2" tmp
     [[ -e "$src" ]] || return 0
-    rm -f -- "$dst"
-    cp --no-dereference --remove-destination -- "$src" "$dst"
+    # DELETE-THEN-COPY LEAVES A WINDOW WITH NO FILE AT ALL.
+    #
+    # `rm -f "$dst"` then `cp` is two steps, and an operator who interrupts
+    # between them is left with no .env — which is not a degraded install, it is
+    # a server that cannot start, with no DATABASE_URL and no SESSION_SECRET.
+    # That happened: a rollback was Ctrl-C'd and the .env was simply gone, and
+    # the only sign was "`.env not found. Continuing without it.`" buried in a
+    # later build's output.
+    #
+    # Stage beside the destination and rename over it instead. rename(2) is
+    # atomic: the file is either the old one or the new one, never absent.
+    #
+    # The symlink property the original had is kept. The concern is that
+    # INSTALL_DIR is owned by the service user, so $dst — and the staging name —
+    # can be a symlink to any root-owned file, and plain `cp` would follow it and
+    # write through. `rm -f` on the staging name plus --remove-destination stops
+    # that on the way in, and `mv` replaces the destination ENTRY rather than
+    # following it on the way out.
+    tmp="${dst}.restoring-$$"
+    rm -f -- "$tmp"
+    cp --no-dereference --remove-destination -- "$src" "$tmp" || { rm -f -- "$tmp"; return 1; }
+    mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; return 1; }
 }
 
 _assert_root_only_dir "$BACKUP_ROOT"
