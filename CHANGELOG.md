@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1282.0] - 2026-09-11
+
+### Fixed
+
+- **HIGH — every Palo Alto THREAT record was graded `error`, including the ones the firewall calls informational.** PAN-OS states its own severity on each threat log; `parsePaloAlto` parsed it, validated it, wrote it to `fields.statedSeverity`, then graded the record from the log type alone. url-filtering and WildFire verdicts are THREAT records and are the highest-volume logs a PAN firewall produces, so routine web browsing was indistinguishable from a blocked Struts OGNL injection. Four of the seven PAN-OS threat records in the corpus are informational. The firewall's grade now decides the level.
+- **RSA Archer read the severity and used it for nothing.** `parseArcherRSA` matched `severity=` into a local that reached neither the level, nor the message, nor any field, so a `critical` finding and a `low` one both arrived as `info` and the grade was lost on ingest. It now sets the level and survives in `fields.statedSeverity`.
+- **The mapping is deliberately not the shared `normalizeLevel`,** which maps `high` to `warn` — applying it here would have demoted a serious exploit attempt below where it already sat. Nothing PAN-OS grades high or worse can fall below `error`, and a severity column that fails to parse keeps the previous grading rather than being assumed benign; both floors are pinned by the new gate.
+
 ## [2.1281.0] - 2026-09-11
 
 ### Fixed — the Azure Activity Log's REST/CLI export threw inside the parser chain
