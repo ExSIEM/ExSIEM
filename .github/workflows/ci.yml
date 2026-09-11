@@ -1207,6 +1207,8 @@ jobs:
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Shipped rules stay cheap on their OWN anchors (the probe's homogeneous fills cannot make a.*b.*c backtrack; 6.8 s worst case closed)
         run: npx tsx tests/correlation-rule-anchor-redos.test.ts
+      - name: Products that only observe invent no verdict (a succeeded delete read "block"; a benign reputation lookup read "allow")
+        run: npx tsx tests/observer-parsers-invent-no-verdict.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

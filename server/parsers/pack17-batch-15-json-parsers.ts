@@ -448,7 +448,9 @@ export function parsePrometheusAlert(line: string): NormalizedLog | null {
     category: "monitoring",
     message: `[Prometheus] ${alertName || "alert"} state=${state || ""} sev=${sev || ""} instance=${inst || ""}`,
     hostname: inst,
-    action: isFiring ? "deny" : "allow",
+    // NO action. This is an alerting rule firing; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "prometheus-alert",
   };
@@ -470,7 +472,9 @@ export function parseTripwireSyslog(line: string): NormalizedLog | null {
     level: isChange ? "warn" : "info",
     category: "fim",
     message: `[Tripwire] ${action || "event"} object=${obj || ""} elem=${elem || ""} sev=${sev || ""}`,
-    action: isChange ? "deny" : "allow",
+    // NO action. This is file-integrity monitoring — it detects change, it does not prevent it; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "tripwire-syslog",
   };
@@ -715,7 +719,9 @@ export function parseNetBox(line: string): NormalizedLog | null {
     category: "cmdb",
     message: `[NetBox] ${action || "event"} type=${objType || ""} object=${obj || ""} user=${user || ""}`,
     user: safeUser(user),
-    action: isDel ? "deny" : "allow",
+    // NO action. This is an IPAM/DCIM change record; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "netbox",
   };
@@ -757,7 +763,9 @@ export function parseMetasploit(line: string): NormalizedLog | null {
     category: "pentest",
     message: `[Metasploit] ${module || "module"} target=${target || ""} result=${result || ""}`,
     sourceIp: safeIp(target),
-    action: isSuccess ? "deny" : "allow",
+    // NO action. This is offensive tooling — and inverted: a SUCCESSFUL exploit read `deny`; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "metasploit",
   };
@@ -928,7 +936,9 @@ export function parseTelos(line: string): NormalizedLog | null {
     level: isNonCompliant ? "warn" : "info",
     category: "compliance",
     message: `[Telos] control=${control || ""} status=${status || ""} system=${system || ""}`,
-    action: isNonCompliant ? "deny" : "allow",
+    // NO action. This is a compliance report; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "telos",
   };
@@ -1136,7 +1146,9 @@ export function parseAWSConfig(line: string): NormalizedLog | null {
     level: isNonCompliant ? "warn" : "info",
     category: "compliance",
     message: `[AWS Config] rule=${rule || ""} compliance=${compliance || ""} resource=${resource || ""}`,
-    action: isNonCompliant ? "deny" : "allow",
+    // NO action. This is a posture check; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "aws-config",
   };

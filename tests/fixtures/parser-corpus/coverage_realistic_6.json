@@ -106,8 +106,7 @@
     "wantFields": {
       "parserUsed": "digitalocean",
       "category": "*",
-      "user": "*",
-      "action": "*"
+      "user": "*"
     }
   },
   {

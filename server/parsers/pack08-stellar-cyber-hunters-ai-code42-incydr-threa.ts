@@ -169,7 +169,9 @@ export function parseThreatConnectSyslog(line: string): NormalizedLog | null {
     category: "threat-intel",
     message: `[ThreatConnect] ${indType || "indicator"} id=${indicatorId || ""} value=${value || ""} rating=${rating || ""} threat=${threat || ""}`,
     sourceIp: safeIp(/address|ip/i.test(indType || "") ? value : undefined),
-    action: r >= 3 ? "deny" : "allow",
+    // NO action. This is an intel-platform rating; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "threatconnect-syslog",
   };

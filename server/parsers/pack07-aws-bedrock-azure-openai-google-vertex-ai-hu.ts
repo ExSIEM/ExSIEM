@@ -2851,7 +2851,16 @@ export function parseCiscoAnyConnectSyslog(line: string): NormalizedLog | null {
   const srcIp = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1] || line.match(/\bClientAddress=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const duration = line.match(/\bduration=(\d+)/i)?.[1];
-  const isStart = /start|login|connect/i.test(action || line);
+  // Both arms of the old `isStart ? "allow" : "allow"` said the same thing, so a
+  // session ENDING was reported as access granted and the predicate was computed
+  // and thrown away. It was also unsound on its own terms: the fallback tested the
+  // WHOLE LINE, and "disconnect" contains "connect", so `VPN_session_ended
+  // action=disconnect` matched the start branch. Read the session verb instead,
+  // anchored, with the ending checked first for exactly that reason.
+  const ended = /\bVPN_session_ended\b|\banyconnect_logout\b/i.test(line)
+    || /(?:^|[.\-_])(?:end|ended|logout|disconnect|down)\b/i.test(action || "");
+  const started = /\bVPN_session_started\b|\banyconnect_login\b/i.test(line)
+    || /(?:^|[.\-_])(?:start|started|login|connect|up)\b/i.test(action || "");
   return {
     timestamp: new Date(),
     source: "cisco-anyconnect",
@@ -2861,7 +2870,7 @@ export function parseCiscoAnyConnectSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     user: safeUser(user),
     protocol: "ssl/tls",
-    action: isStart ? "allow" : "allow",
+    action: ended ? "teardown" : started ? "allow" : undefined,
     rawLine: line,
     parserUsed: "cisco-anyconnect-syslog",
   };
@@ -2878,7 +2887,11 @@ export function parseFortiClientVPNSyslog(line: string): NormalizedLog | null {
   const tunnelType = line.match(/\b(?:tunnel_type|vpntype)=([^\s,]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const group = _kvq(line, "group");
-  const isConnected = /up|login|connected/i.test(action || "");
+  // Was `isConnected ? "allow" : "allow"` — the predicate was discarded and a
+  // tunnel going DOWN reported as access granted. Tunnel-down is checked first
+  // because the vendor spells these `tunnel-up` / `tunnel-down` / `ssl-login`.
+  const wentDown = /(?:^|[.\-_])(?:down|logout|disconnect)\b/i.test(action || "");
+  const cameUp = /(?:^|[.\-_])(?:up|login|connect|connected)\b/i.test(action || "");
   return {
     timestamp: new Date(),
     source: "forticlient-vpn",
@@ -2888,7 +2901,7 @@ export function parseFortiClientVPNSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     user: safeUser(user),
     protocol: safeProto(tunnelType?.toLowerCase()),
-    action: isConnected ? "allow" : "allow",
+    action: wentDown ? "teardown" : cameUp ? "allow" : undefined,
     rawLine: line,
     parserUsed: "forticlient-vpn-syslog",
   };
@@ -3238,7 +3251,9 @@ export function parseCuckooSyslog(line: string): NormalizedLog | null {
     level: isMalicious ? "error" : /suspicious/i.test(verdict || "") ? "warn" : "info",
     category: "sandbox",
     message: `[Cuckoo] task=${taskId || ""} verdict=${verdict || ""} family=${family || ""} score=${score || ""} target=${target || ""}`,
-    action: isMalicious ? "deny" : "allow",
+    // NO action. This is a sandbox detonation — it analyses a sample, it blocks nothing in the estate; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "cuckoo-syslog",
   };
@@ -3286,7 +3301,9 @@ export function parseAnyRunSyslog(line: string): NormalizedLog | null {
     level: isMalicious ? "error" : /suspicious/i.test(verdict || "") ? "warn" : "info",
     category: "sandbox",
     message: `[ANY.RUN] task=${taskId || ""} verdict=${verdict || ""} threat=${threat || ""} score=${score || ""}`,
-    action: isMalicious ? "deny" : "allow",
+    // NO action. This is a sandbox detonation; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "anyrun-syslog",
   };
@@ -3366,7 +3383,9 @@ export function parseCowrieSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     user: safeUser(username),
     hostname: sensor,
-    action: isLogin ? "deny" : "allow",
+    // NO action. This is a honeypot — and inverted: a login to the honeypot read `deny`; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "cowrie-syslog",
   };

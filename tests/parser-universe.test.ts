@@ -3733,16 +3733,30 @@ const covered = new Set<string>();
   const failing: any = parseLogLine(scan({ fail: 41, pass: 92, error: 2, severity_of_highest_failure: "high" }));
   ok(failing?.level === "error",
     `3aj: 41 failed rules with a high-severity failure is not info (got ${failing?.level})`);
-  ok(failing?.action != null && /deny|block/i.test(String(failing.action)),
-    `3aj: a failing benchmark run carries a failing verdict (got ${failing?.action})`);
+  // REVERSED, for the same reason as blocks 3u and 3ai above, and stated here
+  // because this is the third time the same trade has been made. This block used
+  // to require `deny` on a failing run. But OpenSCAP EVALUATES a benchmark; it
+  // permits and refuses nothing, so `deny` on a failing scan and `allow` on a
+  // clean one both assert an outcome the product never issued — and the `allow`
+  // reads as "this was permitted" to any rule checking for the absence of a
+  // block. The header defect of this block is about LEVEL and stays fixed; the
+  // verdict clause was incidental to it.
+  ok(failing?.action == null || failing?.action === "",
+    `3aj: a benchmark evaluation states no verdict (got ${failing?.action})`);
   ok(failing?.fields?.rulesFailed === "41",
     `3aj: the failure count survives (got ${failing?.fields?.rulesFailed})`);
 
   const clean: any = parseLogLine(scan({ fail: 0, pass: 133, error: 0, score: 100 }));
   ok(clean?.level === "info", `3aj: a clean scan stays info (got ${clean?.level})`);
-  ok(String(clean?.action) !== String(failing?.action),
-    `3aj: clean and failing scans do not present the same verdict ` +
-    `(clean=${clean?.action} failing=${failing?.action})`);
+  // The distinction that matters — a failing run must not read like a clean one —
+  // is carried by the severity and the counts, which the product DID state, not
+  // by a verdict it did not. Same remedy as 3ai's `findingState`.
+  ok(clean?.level !== failing?.level,
+    `3aj: clean and failing scans do not present the same severity ` +
+    `(clean=${clean?.level} failing=${failing?.level})`);
+  ok(String(clean?.fields?.rulesFailed ?? "0") !== String(failing?.fields?.rulesFailed),
+    `3aj: clean and failing scans do not present the same failure count ` +
+    `(clean=${clean?.fields?.rulesFailed} failing=${failing?.fields?.rulesFailed})`);
 }
 
 // ── 3ak. Critical detections outrank warnings, and containment is a verdict ─
@@ -4718,7 +4732,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 476;    // may only grow
+  const FIXED_FLOOR = 477;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

@@ -2765,7 +2765,9 @@ export function parseInsightVM(obj: any): NormalizedLog | null {
     level: crit > 0 ? "error" : severe > 0 ? "warn" : "info",
     category: "vulnerability",
     message: `[InsightVM] type=${obj.type} assets=${obj.assets || 0} critical=${crit} severe=${severe} moderate=${mod} status=${obj.status}`,
-    action: crit > 0 ? "deny" : "allow",
+    // NO action. This is a vulnerability scanner — the same product class as the Qualys parser above, which already states this; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "insightvm",
   };
@@ -2887,7 +2889,9 @@ export function parseNessusScanJson(obj: any): NormalizedLog | null {
     level: crit > 0 ? "error" : high > 0 ? "warn" : "info",
     category: "vulnerability",
     message: `[Nessus] scanId=${obj.scan_id} hosts=${hostCount} critical=${crit} high=${high} medium=${medium}`,
-    action: crit > 0 ? "deny" : "allow",
+    // NO action. This is a vulnerability scanner; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     // The scan NAME ("Weekly - Prod DB subnet") is what a trend query groups
     // by — scan_id changes every run, so keying on it makes every scan look
     // like a new thing. `hostname` stays unset: this record summarises 24
@@ -2993,7 +2997,9 @@ export function parseShodanHost(obj: any): NormalizedLog | null {
     category: "vulnerability",
     message: `[Shodan] ip=${obj.ip_str} ports=[${obj.ports.slice(0, 10).join(",")}] org="${obj.org || ""}" vulns=${vulnCount} critCVEs=${critCVEs} os="${obj.os || ""}"`,
     destinationIp: safeIp(obj.ip_str),
-    action: critCVEs > 0 || vulnCount > 0 ? "deny" : "allow",
+    // NO action. This is external recon data about a host; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "shodan",
   };
@@ -3055,7 +3061,9 @@ export function parsePulsedive(obj: any): NormalizedLog | null {
     category: "threat",
     message: `[Pulsedive] indicator=${obj.indicator} type=${obj.type} risk=${obj.risk} threats="${threatNames}"`,
     sourceIp: safeIp(/ip/i.test(obj.type) ? obj.indicator : undefined),
-    action: isHigh ? "deny" : "allow",
+    // NO action. This is a reputation lookup; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "pulsedive",
   };
@@ -3105,7 +3113,9 @@ export function parseAbuseIPDB(obj: any): NormalizedLog | null {
     category: "threat",
     message: `[AbuseIPDB] ip=${d.ipAddress} confidence=${score}% country=${d.countryCode || ""} isp="${d.isp || ""}" usage=${d.usageType || ""}`,
     sourceIp: safeIp(d.ipAddress),
-    action: score >= 40 ? "deny" : "allow",
+    // NO action. This is a reputation lookup; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "abuseipdb",
   };
@@ -3125,7 +3135,9 @@ export function parseGreyNoise(obj: any): NormalizedLog | null {
     category: "threat",
     message: `[GreyNoise] ip=${obj.ip} classification=${obj.classification} noise=${obj.noise} name="${obj.name || ""}"`,
     sourceIp: safeIp(obj.ip),
-    action: isMalicious ? "deny" : "allow",
+    // NO action. This is a reputation lookup — a BENIGN verdict on 8.8.8.8 was reported as `allow`; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "greynoise",
   };
@@ -3148,7 +3160,9 @@ export function parseVirusTotal(obj: any): NormalizedLog | null {
     level: malicious > 5 ? "error" : malicious > 0 || suspicious > 0 ? "warn" : "info",
     category: "threat",
     message: `[VirusTotal] type=${obj.data.type} name="${name}" malicious=${malicious}/${(stats.harmless || 0) + malicious + suspicious} suspicious=${suspicious}`,
-    action: malicious > 0 ? "deny" : "allow",
+    // NO action. This is a multi-engine reputation lookup; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     iocs: extractHashIocs(JSON.stringify(obj)),
     parserUsed: "virustotal",
@@ -3177,7 +3191,9 @@ export function parseAlienVaultOTX(obj: any): NormalizedLog | null {
     category: "threat",
     message: `[OTX] indicator=${obj.indicator} type=${obj.type} pulses=${pulseCount} reputation=${reputation}`,
     sourceIp: safeIp(/IPv4|IPv6/i.test(obj.type) ? obj.indicator : undefined),
-    action: isThreat ? "deny" : "allow",
+    // NO action. This is a reputation lookup; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "alienvault-otx",
   };
@@ -3318,7 +3334,9 @@ export function parseZabbixJson(obj: any): NormalizedLog | null {
     message: `[Zabbix] ${isProblem ? "PROBLEM" : "RECOVERY"} trigger="${obj.triggerName}" host=${obj.hostName} sev=${obj.severity}`,
     hostname: obj.hostName,
     sourceIp: safeIp(obj.hostIP),
-    action: isProblem ? "deny" : "allow",
+    // NO action. This is a monitoring alert; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "zabbix-json",
   };
@@ -3422,7 +3440,9 @@ export function parseDigitalOcean(obj: any): NormalizedLog | null {
     category: "cloud-audit",
     message: `[DigitalOcean] ${obj.action.type} ${obj.action.resource_type}=${obj.action.resource_id || ""} actor=${obj.actor.name || obj.actor.email}`,
     user: safeUser(obj.actor.name || obj.actor.email),
-    action: isDangerous ? "deny" : "allow",
+    // NO action. This is an audit record — the droplet destroy COMPLETED, nothing was blocked; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "digitalocean",
   };
@@ -3442,7 +3462,9 @@ export function parseLinode(obj: any): NormalizedLog | null {
     category: "cloud-audit",
     message: `[Linode] ${obj.action} ${obj.entity?.type || "resource"}=${obj.entity?.label || obj.entity?.id || ""} user=${obj.username}`,
     user: safeUser(obj.username),
-    action: isDangerous ? "deny" : "allow",
+    // NO action. This is an audit record — `linode_delete` of prod-db-replica-02 finished, nothing was blocked; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "linode",
   };
@@ -3462,7 +3484,9 @@ export function parseSumoInfra(obj: any): NormalizedLog | null {
     level: isCritical ? "error" : /Warning/i.test(obj.alertType) ? "warn" : "info",
     category: "monitoring",
     message: `[SumoInfra] ${obj.alertType} monitor="${obj.name}" type=${obj.monitorType} trigger=${obj.triggerType || ""}`,
-    action: isCritical ? "deny" : "allow",
+    // NO action. This is a metrics monitor; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sumo-infra",
   };
@@ -3563,7 +3587,9 @@ export function parseOpenCTI(obj: any): NormalizedLog | null {
     level: score >= 75 ? "error" : score >= 50 ? "warn" : "info",
     category: "threat-intel",
     message: `[OpenCTI] ${obj.type}: ${obj.name} score=${score} tlp=${obj.object_marking_refs?.[0]?.split("--")[0] || ""}`,
-    action: score >= 75 ? "deny" : "allow",
+    // NO action. This is a threat-intelligence store being queried; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "opencti",
   };
@@ -3605,7 +3631,9 @@ export function parseRecordedFuture(obj: any): NormalizedLog | null {
     category: "threat-intel",
     message: `[RF] ${obj.entity.type}=${obj.entity.name} risk=${score} rule=${topRule?.rule || ""}`,
     sourceIp: safeIp(obj.entity.type === "ip" ? obj.entity.name : undefined),
-    action: score >= 50 ? "deny" : "allow",
+    // NO action. This is a risk-score lookup; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "recorded-future",
   };
@@ -3806,7 +3834,9 @@ export function parseAWSConfigJson(obj: any): NormalizedLog | null {
     level: isNonCompliant ? "warn" : "info",
     category: "compliance",
     message: `[AWS Config] rule=${obj.configRuleName} ${obj.complianceType} resource=${ci.resourceType || ""}/${ci.resourceId || ""}`,
-    action: isNonCompliant ? "deny" : "allow",
+    // NO action. This is a posture check — the NON_COMPLIANT bucket is still unencrypted and still serving; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "aws-config",
   };
@@ -3967,7 +3997,9 @@ export function parseIaCScan(obj: any): NormalizedLog | null {
     level: isFail ? "warn" : "info",
     category: "compliance",
     message: `[IaCScan] ${obj.check_id} ${result} resource=${obj.resource || ""} file=${obj.file_path}:${obj.file_line_range?.[0] || "?"}`,
-    action: isFail ? "deny" : "allow",
+    // NO action. This is a scanner; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "iac-scan",
   };

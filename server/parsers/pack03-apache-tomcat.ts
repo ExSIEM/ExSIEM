@@ -3955,7 +3955,9 @@ export function parseNikto(line: string): NormalizedLog | null {
     category: "vulnerability",
     message: `[Nikto] ${line.replace(/^\+\s+/, "").substring(0, 300)}`,
     destinationIp: safeIp(targetIp),
-    action: isVuln ? "deny" : "allow",
+    // NO action. This is a web scanner; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: line,
     parserUsed: "nikto",
   };

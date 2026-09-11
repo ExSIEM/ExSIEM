@@ -68,8 +68,7 @@
     "label": "aws-config-json",
     "line": "{\"configRuleName\":\"s3-bucket-server-side-encryption-enabled\",\"complianceType\":\"NON_COMPLIANT\",\"configurationItem\":{\"resourceType\":\"AWS::S3::Bucket\",\"resourceId\":\"unencrypted-bucket\",\"configurationItemCaptureTime\":\"2026-07-17T12:00:00.000Z\"}}",
     "wantFields": {
-      "category": "compliance",
-      "action": "block"
+      "category": "compliance"
     }
   },
   {

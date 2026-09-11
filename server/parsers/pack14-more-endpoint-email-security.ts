@@ -1471,7 +1471,9 @@ export function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     level: obj.threatLevel >= 8 ? "error" : obj.threatLevel >= 4 ? "warn" : "info",
     category: "vulnerability",
     message: `[Sonatype Nexus IQ] app="${obj.applicationName || obj.applicationId}" policy="${obj.policyName}" threat=${obj.threatLevel} component=${obj.componentName || ""} stage=${obj.stage || ""}`,
-    action: obj.threatLevel >= 4 ? "deny" : "allow",
+    // NO action. This is a dependency-risk report; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
   };

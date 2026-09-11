@@ -2226,7 +2226,9 @@ export function parseOpenSCAPJson(obj: any): NormalizedLog | null {
     hostname: hostname,
     // A benchmark run either passed the host or it did not. Without a verdict no
     // outcome filter could separate a clean scan from a failing one.
-    action: (nFail ?? 0) > 0 ? "deny" : "allow",
+    // NO action. This is a compliance scan; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseOpenSCAPJson",

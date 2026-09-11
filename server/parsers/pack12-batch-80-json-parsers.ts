@@ -150,7 +150,11 @@ export function parseFortiClientVPNJson(obj: any): NormalizedLog | null {
   if (!obj?.vpntype && !obj?.tunnel_type && !obj?.forticlient_vpn) return null;
   if (!obj?.action && !obj?.srcip) return null;
   if (!/ssl|ipsec|l2tp|pptp/i.test(obj.vpntype || obj.tunnel_type || "")) return null;
-  const isConnected = /up|login|connected/i.test(obj.action || "");
+  // Was `isConnected ? "allow" : "allow"` — see the syslog sibling. A tunnel
+  // going down reported as access granted; down is tested first because the
+  // vendor spells these `tunnel-up` / `tunnel-down` / `ssl-login`.
+  const wentDown = /(?:^|[.\-_])(?:down|logout|disconnect)\b/i.test(obj.action || "");
+  const cameUp = /(?:^|[.\-_])(?:up|login|connect|connected)\b/i.test(obj.action || "");
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "forticlient-vpn",
@@ -160,7 +164,7 @@ export function parseFortiClientVPNJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.srcip),
     user: safeUser(obj.user),
     protocol: safeProto((obj.vpntype || obj.tunnel_type || "").toLowerCase()),
-    action: isConnected ? "allow" : "allow",
+    action: wentDown ? "teardown" : cameUp ? "allow" : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "forticlient-vpn-json",
   };
@@ -498,7 +502,9 @@ export function parseCuckooJson(obj: any): NormalizedLog | null {
     level: isMalicious ? "error" : score >= 4 ? "warn" : "info",
     category: "sandbox",
     message: `[Cuckoo] task=${obj.task_id || ""} verdict=${verdict} family=${family || ""} score=${score} target=${target || ""}`,
-    action: isMalicious ? "deny" : "allow",
+    // NO action. This is a sandbox detonation; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cuckoo-json",
   };
@@ -559,7 +565,9 @@ export function parseAnyRunJson(obj: any): NormalizedLog | null {
     level: isMalicious ? "error" : score >= 50 ? "warn" : "info",
     category: "sandbox",
     message: `[ANY.RUN] task=${obj.taskId || ""} verdict=${obj.verdict || ""} threat=${obj.threatName || ""} score=${score}`,
-    action: isMalicious ? "deny" : "allow",
+    // NO action. This is a sandbox detonation; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "anyrun-json",
   };
@@ -633,7 +641,9 @@ export function parseCowrieJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.src_ip),
     user: safeUser(obj.username),
     hostname: obj.sensor,
-    action: isLogin ? "deny" : "allow",
+    // NO action. This is a honeypot — and inverted: a login to the honeypot read `deny`; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cowrie-json",
   };
@@ -966,7 +976,9 @@ export function parseThreatConnectJson(obj: any): NormalizedLog | null {
     category: "threat-intel",
     message: `[ThreatConnect] ${obj.type || "indicator"} id=${obj.id || ""} value=${obj.summary || ""} rating=${obj.rating || ""} confidence=${confidence}`,
     sourceIp: safeIp(/address|ip/i.test(obj.type || "") ? obj.summary : undefined),
-    action: rating >= 3 ? "deny" : "allow",
+    // NO action. This is an intel-platform rating; it permits and refuses nothing, so a verdict
+    // here asserted a fact the record never made. `allow` is the dangerous
+    // direction — a rule reading "not blocked" treated it as a permitted event.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "threatconnect-json",
   };
