@@ -1824,4 +1824,17 @@ export const SCENARIOS: Scenario[] = [
   // The events the word-boundary fix would otherwise have made silent.
   { technique: "T1562.001", desc: "S3 bucket encryption deleted", line: "{\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"DeleteBucketEncryption\",\"requestParameters\":{\"bucketName\":\"corp-invoices\"},\"userIdentity\":{\"userName\":\"mallory\"}}" },
   { technique: "T1562.001", desc: "S3 versioning suspended, removing overwrite recovery", line: "{\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"PutBucketVersioning\",\"requestParameters\":{\"bucketName\":\"corp-invoices\",\"VersioningConfiguration\":{\"Status\":\"Suspended\"}},\"userIdentity\":{\"userName\":\"mallory\"}}" },
+
+  // ── 2.1278.0 — the physical process ───────────────────────────────────
+  // Stopping a PLC halts the plant. The rule had a mode branch and it wanted the
+  // change verb LAST, while a controller writes it in the middle.
+  { technique: "T0858", desc: "PLC operating mode driven from RUN to STOP", line: "<86>Sep 16 09:10:05 plc01 siemens: PLC operating mode changed from RUN to STOP by 10.9.0.55" },
+  // Modbus codes 5, 6 and 8 are single digits and most sensors render them that
+  // way; the pattern required a leading zero, so the same event hit or missed on
+  // the sensor's formatting.
+  { technique: "T0855", desc: "Modbus write from a rogue master, function code unpadded", line: "<86>Sep 16 09:10:01 hist01 zeek: modbus function_code=6 from rogue master 10.9.0.55 to 10.9.1.10 register=40001" },
+  { technique: "T0855", desc: "Modbus coil write in the short fc= spelling", line: "<86>Sep 16 09:10:03 hist01 zeek: modbus fc=5 unauthorized write from 10.9.0.55 coil=17" },
+  // Alarm suppression — the step that makes a dangerous setpoint change silent.
+  { technique: "T0878", desc: "Alarm limit raised so the process change will not trip it", line: "<86>Sep 16 09:10:07 hmi01 wincc: alarm limit for tank level raised from 80 to 100 by user eng01" },
+  { technique: "T0878", desc: "High-high alarm disabled on a reactor", line: "<86>Sep 16 09:10:08 hmi01 wincc: high-high alarm for reactor pressure disabled by operator jdoe" },
 ];

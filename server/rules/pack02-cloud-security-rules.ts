@@ -805,6 +805,19 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects anomalous usage of industrial control system protocols (Modbus, DNP3, IEC 61850, EtherNet/IP) from unexpected sources.",
     ruleType: "pattern_match",
     conditions: [
+      // (The PLC mode branch above had the same shape of bug in the other rule:
+      // it wanted the change verb AFTER the mode value, and a PLC writes
+      // "operating mode changed from RUN to STOP" with the verb in the middle.)
+      //
+      // THE FUNCTION CODES REQUIRED A LEADING ZERO AND HALF THE WORLD DOES NOT
+      // WRITE ONE. Modbus codes 5, 6 and 8 are single digits, and Zeek, tcpdump
+      // and most historians render them that way — `function_code=6` — while the
+      // pattern wanted `06`. So `function_code=6 from rogue master 10.9.0.55`
+      // missed and `function_code=06` on the same event hit, which is a coin
+      // toss decided by the sensor's formatting rather than by anything about
+      // the traffic. Confirmed by replaying both. `fc=` is added for the same
+      // reason: it is the short spelling those tools use.
+      //
       // Split into two conditions, and absorbs "Modbus Coil / Register Write from
       // Unexpected Host". The single-condition form alerted on ANY Modbus write --
       // WRITE_SINGLE_COIL, function code 0x06 -- and a write is what an ICS protocol
@@ -813,7 +826,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // protocol vocabulary is now the first condition and the monitor's own verdict
       // is the second, so the rule only speaks when the ICS monitor says the source
       // or the command was outside the approved set.
-      { field: "message", operator: "regex", value: "(?i)(modbus[^\\n]{0,40}(func(tion)?[\\s_-]?code[\\s\"':=]{0,3}(0x)?(05|06|0F|10|15|16|08|43)\\b|write[\\s_-]?(single|multiple)?[\\s_-]?(coil|register|holding))|WRITE_(SINGLE|MULTIPLE)_(COIL|REGISTER|HOLDING)S?|dnp3[^\\n]{0,30}(0x0[56]\\b|direct[\\s_-]?operate|cold[\\s_-]?restart)|iec[\\s_-]?61850[^\\n]{0,20}\\bGOOSE\\b|s7comm[^\\n]{0,24}(write[\\s_-]?var|\\bplc[\\s_-]?stop)|\\bprofinet\\b|\\bIEC[\\s_-]?104\\b[^\\n]{0,20}(C_SC|C_DC|C_RC)_NA)" },
+      { field: "message", operator: "regex", value: "(?i)(modbus[^\\n]{0,40}((func(tion)?[\\s_-]?code|\\bfc)[\\s\"':=]{0,3}(0x)?(0?[568]|0F|10|15|16|43)\\b|write[\\s_-]?(single|multiple)?[\\s_-]?(coil|register|holding))|WRITE_(SINGLE|MULTIPLE)_(COIL|REGISTER|HOLDING)S?|dnp3[^\\n]{0,30}(0x0[56]\\b|direct[\\s_-]?operate|cold[\\s_-]?restart)|iec[\\s_-]?61850[^\\n]{0,20}\\bGOOSE\\b|s7comm[^\\n]{0,24}(write[\\s_-]?var|\\bplc[\\s_-]?stop)|\\bprofinet\\b|\\bIEC[\\s_-]?104\\b[^\\n]{0,20}(C_SC|C_DC|C_RC)_NA)" },
       { field: "message", operator: "regex", value: "(?i)(unauthori[sz]|unapproved|unexpected[\\s_-]?(host|source|master|client|address)|not[\\s_-]in[\\s_-](the[\\s_-])?(baseline|allow[\\s_-]?list|whitelist|approved)|outside[\\s_-](the[\\s_-])?(baseline|approved|allow)|rogue[\\s_-]?(master|client|device)|policy[\\s_-]?violation|baseline[\\s_-]?deviation|\\banomal|forged|inject|manipulat|stNum)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -829,6 +842,18 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects unauthori[sz]ed modifications to Programmable Logic Controller configurations, which could cause equipment damage or safety hazards.",
     ruleType: "pattern_match",
     conditions: [
+      // THE MODE BRANCH WANTED THE VERB LAST AND A PLC PUTS IT IN THE MIDDLE.
+      // It read `mode … (RUN|STOP) … (chang|switch|forced)`, so it needed a line
+      // shaped "mode RUN changed" — but what a controller writes is "operating
+      // mode changed from RUN to STOP", and that missed. Stopping a PLC halts
+      // the physical process (ICS ATT&CK T0858), so this was the rule's most
+      // consequential branch and it could not fire on the ordinary rendering.
+      // Replayed before and after. The verb now sits between the noun and the
+      // mode, which is where controllers put it, and `CPU`/`controller` join
+      // `PLC` because Siemens and Rockwell name the device rather than the type.
+      // `keyswitch` left with it: the physical key positions are already covered
+      // by `Safety Instrumented System Bypass`, confirmed by replay.
+      //
       // Absorbs "PLC Program Modification Detected", a critical prose chain
       // over ground this rule already held on the real artifact -- s7comm
       // download-block, the engineering suites by name, ladder logic being
@@ -845,7 +870,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // Folding cost one engineering suite against the shape gate's
       // 500-character cap: GX Works, Mitsubishi's, which is the least common of
       // the six in the estates this ships to.
-      { field: "message", operator: "regex", value: "(?i)(s7comm[^\\n]{0,60}(request[\\s_-]?download|download[\\s_-]?block|plc[\\s_-]?(control|stop|start))|(TIA[\\s_-]?Portal|STEP\\s?7|Studio\\s?5000|RSLogix|Unity[\\s_-]?Pro|CODESYS|Allen[\\s_-]?Bradley)[^\\n]{0,60}(download|program[\\s_-]?(chang|updat|writ)|online[\\s_-]?edit)|(ladder[\\s_-]?logic|function[\\s_-]?block|\\bOB1\\b|PLC[\\s_-]?(program|code))[^\\n]{0,50}(download|modif|overwrit|chang|writ)|PLC[^\\n]{0,29}(key[\\s_-]?switch|mode)[^\\n]{0,30}(RUN|PROG|STOP|REMOTE)[^\\n]{0,30}(chang|switch|forced))" },
+      { field: "message", operator: "regex", value: "(?i)(s7comm[^\\n]{0,60}(request[\\s_-]?download|download[\\s_-]?block|plc[\\s_-]?(control|stop|start))|(TIA[\\s_-]?Portal|STEP\\s?7|Studio\\s?5000|RSLogix|Unity[\\s_-]?Pro|CODESYS|Allen[\\s_-]?Bradley)[^\\n]{0,60}(download|program[\\s_-]?(chang|updat|writ)|online[\\s_-]?edit)|(ladder[\\s_-]?logic|function[\\s_-]?block|\\bOB1\\b|PLC[\\s_-]?(program|code))[^\\n]{0,50}(download|modif|overwrit|chang|writ)|(PLC|CPU|controller)[^\\n]{0,34}mode[^\\n]{0,24}(chang|switch|set|forc)\\w{0,4}[^\\n]{0,24}(RUN|PROG|STOP))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

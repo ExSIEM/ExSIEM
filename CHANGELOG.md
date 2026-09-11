@@ -3,6 +3,118 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1279.0] - 2026-09-11
+
+### Fixed — `seedAiSecurityRules` had no way to update a rule it had already seeded
+
+2.1279.0 follows 2.1278.0, which found that the parser layer's separator fold
+had left thirty of the 31 AI/MCP rules anchored on `^ai-platform$` while every
+stored row holds `ai_platform`, and corrected the anchors in source. Its release
+note recorded the part it could not reach:
+
+> Not exercised here: the seeded rules already in an existing deployment's
+> database — changing the source fixes fresh seeds and reseeds, and an operator
+> on an older install should re-seed the AI rule pack to pick the corrected
+> patterns up.
+
+Seeding is INSERT-only, keyed on `sigmaId`. There is no re-seed that updates an
+existing row, so the correction reached fresh installs and nothing else: every
+deployment already holding the pack stayed dark, waiting on an operator who
+would have had to know to go and do it by hand.
+
+This is the same defect already found and repaired for the main library
+(`seedOutOfBoxRules`) and the cloud pack (`seedCloudDetectionRules`). The AI
+pack now carries the same refresh pass — updating only rows untouched since
+creation (`updated_at` within 2s of `created_at`) so a customer-tuned rule keeps
+its own logic, with the guard covering every column the update writes and
+comparing `conditions` as JSONB rather than as text. (Comparing Postgres's own
+rendering against `JSON.stringify` always differs, which turns the guard into a
+no-op and re-UPDATEs the whole pack on every boot — the trap both siblings hit.)
+
+### Fixed — `tests/category-fidelity.test.ts` was red on `main`, twice over
+
+The gate was written against exactly this risk; its header argued that folding
+separators estate-wide "would have silently disabled thirty-two shipped
+detections". It was not among the gates 2.1278.0 ran, and it is red on `main`
+for two reasons at once:
+
+- The original fold broke `a real corpus record still produces "ai-platform"`.
+- **2.1278.0's own fix broke the other one.** The gate counted the literal
+  `^ai-platform$` in the AI pack; the corrected anchors read `^ai[-_]platform$`,
+  so it reported 1 rule where there are 31.
+
+Pinning a *spelling* is what made it fragile in both directions. It now pins the
+**join**: the rules' own anchor, read out of source and compiled, run against a
+real corpus record's parsed category — plus the same join through
+`sameLogCategory` for the readers that compare in TypeScript rather than through
+a rule condition. That holds under either spelling and fails the moment the two
+drift apart again.
+
+The file's header prose, which still argued that the fold had been declined, is
+rewritten to record what actually happened.
+
+### Fixed — a rule that anchored the AI category on the wrong field
+
+`Prompt Injection Pattern in Captured Prompt Text` tested `field: "source"`
+against the AI control-plane category. No emitter has ever written that value to
+`source` — `_aiRecord` writes the provider (`aws-bedrock`, `mcp`, `openai`) and
+`agentIdentityService` writes `agent-identity-service`. The rule ships disabled
+for an unrelated and honest reason (it needs a gateway configured to log prompt
+bodies), so nothing was being missed; it simply could not have fired on the day
+a customer enabled it, and the `disabledReason` would have taken the blame.
+
+### Fixed — OT/ICS: the spellings controllers actually write
+
+- **Modbus function codes** were read only in their zero-padded form
+  (`05|06|0F|10|15|16`). `function_code=6` and `fc=5` — what most gateways emit
+  — matched nothing. Read codes 3 and 4 stay excluded.
+- **PLC mode changes** required the verb last (`mode … RUN … changed`);
+  controllers write it in the middle (`controller mode changed to STOP`).
+- **T0878, alarm threshold suppression, had no rule at all.** Widening a trip
+  limit or shelving a high-high alarm is how a process attack is made invisible
+  before it is made dangerous. New rule `OT Alarm Threshold Widened or
+  Suppressed`, with acknowledgement, clearing, tightening, commissioning tests
+  and management-of-change work suppressed.
+
+### Fixed — "Container Image from Untrusted Registry" fired on every internal deploy
+
+The rule allowed self-hosted registries by **product** name — harbor, nexus,
+artifactory — under a comment warning that it "would otherwise fire on every
+internal deploy". It did, because estates name the host after themselves:
+`Successfully pulled image "registry.corp/app:1.4"` from kubelet, at threshold 3
+in 10 minutes **tenant-wide**, made three routine deploys anywhere in the
+cluster a HIGH "untrusted registry" alert. Found by the threshold
+false-positive bench.
+
+Private-namespace suffixes are now allowed alongside the product names — `corp`,
+`home` and `internal` are permanently undelegated by ICANN, `local` is RFC
+6762's mDNS namespace, `svc` is Kubernetes' own in-cluster service domain. A
+host that merely contains the word "registry" is still untrusted, so
+`evil-registry.ru/miner` fires exactly as before.
+
+### Changed — gate 842 was pinning a copy of the source
+
+It asserted the literal Modbus alternation `05|06|0F|10|15|16`, so it went red
+on a correct widening and could not have gone red on an incorrect one. It now
+compiles the rule's protocol condition and runs real Modbus phrasings through
+it, including the read codes that must stay quiet.
+
+### Added — gate 880
+
+Pins the untrusted-registry pair: the internal spellings stay quiet *and* a
+hostile host containing the word "registry" still fires. The second half is the
+one a careless widening would take out.
+
+Five mutations were reintroduced and shown to turn the suite red, then restored.
+
+### Measured
+
+Detection efficacy 1255 → **1260/1260**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.4** with coverage
+1148 → **1153**. PROVEN 713 → **714**; UNTESTED flat at 615.
+`category-fidelity` 28/0 and `log-category-canonical` 49/0, both green.
+`tsc` clean.
+
 ## [2.1278.0] - 2026-09-11
 
 ### Fixed

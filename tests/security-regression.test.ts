@@ -17941,8 +17941,33 @@ function goCaseWords(src: string, probe: string): string[] {
   // conclusion ("suspicious activity detected") and a product reporting an
   // observation the log alone cannot supply.
   const otBody = bodyOf("OT Protocol Anomaly Detected");
-  ok(/05\|06\|0F\|10\|15\|16/.test(otBody) || /05\|06\|15\|16/.test(otBody),
-    "842: the OT rule still reads the Modbus WRITE function codes (5/6/15/16)");
+  // Asserted by BEHAVIOUR, not by spelling. This used to pin the literal
+  // alternation `05|06|0F|10|15|16`, which pins a copy of the source rather than
+  // what the source does — and it went red the moment the codes were widened to
+  // accept the unpadded spellings controllers actually write. A gate that fails
+  // on a correct change and cannot fail on an incorrect one is backwards, so it
+  // now compiles the rule's protocol condition and runs real Modbus phrasings
+  // through it. The padded forms below are the ones the old assertion covered;
+  // the unpadded ones are what an Allen-Bradley or a Schneider gateway writes.
+  {
+    const m = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(otBody);
+    ok(m !== null, "842: the OT protocol rule still has a protocol-evidence regex");
+    const proto = new RegExp(JSON.parse('"' + (m?.[1] ?? "") + '"').replace(/^\(\?[imsx]+\)/i, ""), "i");
+    for (const [line, want, why] of [
+      ["modbus function_code=05 from 10.0.0.9", true, "write single coil, zero-padded"],
+      ["modbus function_code=06 from 10.0.0.9", true, "write single register, zero-padded"],
+      ["modbus function_code=6 target=40001", true, "write single register, unpadded — the spelling most gateways use"],
+      ["modbus fc=5 coil=12 value=1", true, "the short `fc=` form"],
+      ["modbus function code: 16 registers=10", true, "write multiple registers"],
+      ["modbus function_code=0F count=8", true, "write multiple coils in hex"],
+      ["modbus write single coil addr=12", true, "the same command written out in words"],
+      ["modbus function_code=03 addr=40001", false, "READ holding registers — the protocol's ordinary traffic"],
+      ["modbus function_code=4 addr=30001", false, "read input registers, unpadded"],
+    ] as Array<[string, boolean, string]>) {
+      ok(proto.test(line) === want,
+        `842: the OT rule's protocol evidence ${want ? "reads" : "ignores"} ${why}`);
+    }
+  }
   ok(/not\[\\s_-\]in|baseline|allow\[\\s_-\]\?list|rogue/.test(otBody),
     "842: …and qualifies them with a fact about the source, so an ordinary in-baseline plant write does not raise a critical");
   ok(/4d\|53/.test(bodyOf("EtherNet\/IP Unauthorized Tag Write")),
@@ -20347,6 +20372,49 @@ function goCaseWords(src: string, probe: string): string[] {
   ] as Array<[string, boolean, string]>) {
     ok(fires("AWS S3 Bucket Protection Removed", line) === want,
       `878: bucket protection removal ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+}
+
+
+// ── 880. Most estates do not name the registry after the software ──────────
+//
+// "Container Image from Untrusted Registry" allowed self-hosted registries by
+// PRODUCT name — harbor, nexus, artifactory — with a comment saying the rule
+// "would otherwise fire on every internal deploy". It fired on every internal
+// deploy anyway, because the common convention is to name the host after the
+// estate, not the software: `registry.corp/app:1.4` in an ordinary kubelet
+// "Successfully pulled image" line. At threshold 3 in 10 minutes TENANT-WIDE,
+// three routine deploys anywhere in the cluster were a HIGH alert. The
+// threshold false-positive bench is what surfaced it.
+//
+// The private-namespace suffixes are now allowed alongside the product names.
+// What this gate protects is the pair: the internal spellings stay quiet AND a
+// hostile registry that merely contains the word "registry" still fires — the
+// second half is the one a careless widening would take out.
+{
+  const src880 = read("server/rules/pack05-saas-cloud-application-security.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const at880 = src880.indexOf('name: "Container Image from Untrusted Registry"');
+  ok(at880 >= 0, "880: the untrusted-registry rule is still in the library");
+  const blk880 = src880.slice(at880, src880.indexOf("ruleLogic", at880));
+  const m880 = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(blk880);
+  ok(m880 !== null, "880: …and still carries a registry-host regex");
+  const raw880 = JSON.parse('"' + (m880?.[1] ?? "") + '"').replace(/^\(\?[imsx]+\)/i, "");
+  ok(raw880.length <= 500, `880: the registry pattern stays inside the 500-char shape cap  [${raw880.length}]`);
+  const reg = new RegExp(raw880, "i");
+  const pulled = (image: string) =>
+    `<14>Aug  3 12:00:00 k8s-master kubelet: Successfully pulled image "${image}" in 2.1s, pod default/app-5`;
+  for (const [image, want, why] of [
+    ["registry.corp/app:1.4.5", false, "the estate's own registry under ICANN's permanently undelegated `corp`"],
+    ["registry.internal/app:1.4.5", false, "`internal`, reserved by ICANN in 2024 for exactly this"],
+    ["docker-registry.default.svc:5000/app:1.4", false, "Kubernetes' own in-cluster registry service"],
+    ["harbor.example.com/team/app:2", false, "a self-hosted product still allowed by name"],
+    ["ghcr.io/acme/app:1.4.5", false, "a public registry on the allow-list"],
+    ["evil-registry.ru/miner:latest", true, "a hostile host that merely CONTAINS the word registry"],
+    ["185-registry.xyz/cryptominer:v2", true, "…and the same shape one TLD over"],
+  ] as Array<[string, boolean, string]>) {
+    ok(reg.test(pulled(image)) === want,
+      `880: an image pull ${want ? "fires on" : "stays quiet on"} ${why}`);
   }
 }
 

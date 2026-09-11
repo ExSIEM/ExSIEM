@@ -1111,7 +1111,24 @@ export const RULES_PACK05: SeedRule[] = [
       // allowed by name because most estates run one and the rule would
       // otherwise fire on every internal deploy -- narrow that list to the real
       // hostnames when tuning.
-      { field: "message", operator: "regex", value: "(?i)((?:pull\\w{0,3}|image|from)[\\s:=\"\\']{1,6}(?!(?:docker\\.io|index\\.docker\\.io|[a-z0-9.-]{0,40}\\.dkr\\.ecr\\.|gcr\\.io|[a-z0-9-]{0,20}\\.pkg\\.dev|[a-z0-9-]{0,30}\\.azurecr\\.io|quay\\.io|registry\\.k8s\\.io|ghcr\\.io|public\\.ecr\\.aws|mcr\\.microsoft\\.com|harbor|nexus|artifactory|localhost))[a-z0-9][a-z0-9.-]{2,50}\\.[a-z]{2,10}(?::[0-9]{2,5})?/[a-z0-9])" },
+      //
+      // Naming the three PRODUCTS was not enough, and the threshold bench found
+      // why: most estates do not name the host after the software. An ordinary
+      // kubelet line -- `Successfully pulled image "registry.corp/app:1.4"` --
+      // matched, and at threshold 3 in 10 minutes TENANT-WIDE three routine
+      // deploys anywhere in the cluster raised a HIGH "untrusted registry"
+      // alert. That is the failure the comment above warns about, arriving
+      // through the gap the comment left.
+      //
+      // So the allow-list also covers the private-namespace SUFFIXES, which is
+      // the convention estates actually follow. These are not a guess at what
+      // looks internal: ICANN permanently reserved `corp`, `home` and `mail`
+      // from delegation and reserved `internal` in 2024, `local` is RFC 6762's
+      // mDNS namespace, and `svc` is Kubernetes' own in-cluster service domain
+      // -- none of them can be a public registry. A host that merely CONTAINS
+      // the word registry is still untrusted, so `evil-registry.ru/miner`
+      // fires exactly as before.
+      { field: "message", operator: "regex", value: "(?i)((?:pull\\w{0,3}|image|from)[\\s:=\"\\']{1,6}(?!(?:docker\\.io|index\\.docker\\.io|[a-z0-9.-]{0,40}\\.dkr\\.ecr\\.|gcr\\.io|[a-z0-9-]{0,20}\\.pkg\\.dev|[a-z0-9-]{0,30}\\.azurecr\\.io|quay\\.io|registry\\.k8s\\.io|ghcr\\.io|public\\.ecr\\.aws|mcr\\.microsoft\\.com|harbor|nexus|artifactory|localhost|[a-z0-9.-]{0,40}\\.(?:internal|intranet|corp|lan|local|home|svc)(?:[:/]|\\b)))[a-z0-9][a-z0-9.-]{2,50}\\.[a-z]{2,10}(?::[0-9]{2,5})?/[a-z0-9])" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,

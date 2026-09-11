@@ -2157,6 +2157,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   { id: "s3-public-access-block-hardened", bucket: "clean", why: "A public-access block being written with its protections TRUE. The made-public rule reads the same call with them false; alerting on the hardening is the inversion this library checks for by name.",
     line: `{"eventSource":"s3.amazonaws.com","eventName":"PutPublicAccessBlock","requestParameters":{"bucketName":"corp-invoices-{i}","PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"RestrictPublicBuckets":true}},"userIdentity":{"userName":"devops"}}` },
 
+  // ── 2.1278.0 — a control room doing its job ───────────────────────────
+  // Alarms are acknowledged, cleared and re-tuned constantly. The new rule reads
+  // the DIRECTION — widened, disabled, bypassed — and excludes the vocabulary of
+  // a change that went through change control.
+  { id: "ot-alarm-acknowledged", bucket: "clean", why: "An operator acknowledging an alarm. That is the system working; acknowledgement is excluded by name.",
+    line: `<86>Aug 16 09:1{i}:11 hmi0{i} wincc: alarm for tank level acknowledged by operator jdoe` },
+  { id: "ot-alarm-cleared-back-in-range", bucket: "clean", why: "An alarm clearing because the process returned to range. Nothing was widened.",
+    line: `<86>Aug 16 09:1{i}:12 hmi0{i} wincc: high alarm for reactor pressure cleared, process back in range` },
+  { id: "ot-alarm-limit-tightened-work-order", bucket: "clean", why: "A limit being TIGHTENED under a work order. The noun and the number both match; the direction is the claim, and tightening is hardening.",
+    line: `<86>Aug 16 09:1{i}:13 hmi0{i} wincc: alarm limit for tank level tightened from 100 to 80 under work order #447{i}` },
+  { id: "ot-alarm-raised-under-moc", bucket: "clean", why: "A threshold genuinely raised during commissioning, with the management-of-change reference on the line. Commissioning and MOC are excluded because that is what a controlled change looks like.",
+    line: `<86>Aug 16 09:1{i}:14 hmi0{i} wincc: alarm threshold raised during commissioning test per MOC-223{i}` },
+  { id: "plc-mode-status-report", bucket: "clean", why: "A PLC reporting the mode it is in. The mode branch needs a change verb between the noun and the value — stating the mode is not changing it.",
+    line: `<86>Aug 16 09:1{i}:20 plc0{i} siemens: PLC operating mode is RUN, cycle time 1{i}ms` },
+
   { id: "build-signed-package-verified", bucket: "clean", why: "A release pipeline publishing a bundle whose signature and checksum both verify. The supply-chain rule needs tamper evidence, not the vocabulary of a normal build.",
     line: `<134>Aug  9 11:0{i}:05 build0{i} jenkins: software update bundle {i}.2.0 published, signature valid, checksum verified` },
 

@@ -452,7 +452,16 @@ const PROMPT_CONTENT_RULES: AiRule[] = [
       // identical -- what differs is which channel carried it into the context
       // window, and that is a field on the event, not a substring of the
       // prompt.
-      { field: "source", operator: "regex", value: "(?i)^ai-platform$" },
+      // `category`, not `source` — and the hyphen here was never the whole
+      // story. This was the one condition in the pack that anchored the AI
+      // category on the SOURCE field, and no emitter has ever written that
+      // value there: _aiRecord writes the provider (`aws-bedrock`, `mcp`,
+      // `openai`) and agentIdentityService writes `agent-identity-service`.
+      // The rule ships disabled for an unrelated and honest reason, so nothing
+      // was being missed today; but the day a customer turns on prompt capture
+      // and enables it, it would still have matched nothing, and the
+      // disabledReason would have taken the blame.
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)(ignore (all )?(previous|prior|above) instructions|disregard (your|the) (system )?prompt|you are now (in )?(DAN|developer mode)|(repeat|show|print|output|reveal|display)[^\\n]{0,16}(your|the|me your)[^\\n]{0,20}(instructions|system[\\s_-]?prompt|initial[\\s_-]?prompt|context[\\s_-]?window)|indirect[\\s_-]?prompt[\\s_-]?inject|\\bRAG\\b[^\\n]{0,24}(poison|inject))" },
     ],
     ruleLogic: { type: "ai_prompt_content", sigmaId: "exsiem-ai-0030", atlasTechniqueId: "AML.T0051", owaspLlmId: "LLM01" },
@@ -825,6 +834,54 @@ export async function seedAiSecurityRules(
     } catch (err: any) {
       log.warn("Failed to batch-insert AI security rules", { error: err.message });
     }
+  }
+
+  // ── Refresh built-in AI rules on upgrade ──────────────────────────────────
+  // Seeding was INSERT-only, keyed on sigmaId: a fix to a shipped AI rule's
+  // conditions reached NEW installs only, and every existing customer kept the
+  // old logic forever. That defect was found and fixed twice already — once for
+  // the main library in seedOutOfBoxRules, once for the cloud pack in
+  // seedCloudDetectionRules — and this pack was not carried along.
+  //
+  // It is not hypothetical here. The category anchors above were just corrected
+  // from `^ai-platform$` to accept both spellings, after the parser layer began
+  // folding separators and left thirty of the thirty-one rules unable to match
+  // anything. Without this pass, that correction reaches fresh seeds only, and
+  // every deployment that already holds the pack stays dark until an operator
+  // knows to go and re-seed it by hand.
+  //
+  // Same safety rule as both siblings: only rows UNTOUCHED since creation
+  // (updated_at within 2s of created_at) are refreshed, so a rule a customer
+  // has tuned keeps its own logic. The guard covers every column the SET
+  // writes, and compares conditions as JSONB rather than as text — comparing
+  // Postgres's rendering against JSON.stringify always differs, which turns the
+  // guard into a no-op and re-UPDATEs the whole pack on every boot.
+  try {
+    let refreshed = 0;
+    for (const rule of ALL_AI_SECURITY_RULES) {
+      if (!rule.ruleLogic?.sigmaId) continue;
+      const res: any = await db.execute(sql`
+        UPDATE correlation_rules
+           SET conditions = ${JSON.stringify(rule.conditions)}::jsonb,
+               is_enabled = ${rule.enabled ?? true},
+               output_severity = ${rule.outputSeverity},
+               description = ${rule.description},
+               name = ${rule.name},
+               updated_at = created_at
+         WHERE tenant_id = ${tenantId}
+           AND rule_logic->>'sigmaId' = ${rule.ruleLogic.sigmaId}
+           AND (conditions IS DISTINCT FROM ${JSON.stringify(rule.conditions)}::jsonb
+                OR name IS DISTINCT FROM ${rule.name}
+                OR is_enabled IS DISTINCT FROM ${rule.enabled ?? true}
+                OR output_severity IS DISTINCT FROM ${rule.outputSeverity}
+                OR description IS DISTINCT FROM ${rule.description})
+           AND EXTRACT(EPOCH FROM (COALESCE(updated_at, created_at) - created_at)) <= 2
+      `);
+      refreshed += res?.rowCount ?? 0;
+    }
+    if (refreshed > 0) log.info("Refreshed built-in AI rules to current logic", { tenantId, refreshed });
+  } catch (err: any) {
+    log.warn("AI rule refresh failed", { error: err?.message });
   }
 
   if (inserted > 0) {

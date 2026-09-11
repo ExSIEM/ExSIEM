@@ -912,6 +912,40 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T0855"],
   },
   {
+    name: "OT Alarm Threshold Widened or Suppressed",
+    description: "An alarm limit being raised, widened, disabled, inhibited or shelved on a control system — the step that stops the process alarm from firing when the process is driven out of range.",
+    ruleType: "pattern_match",
+    conditions: [
+      // ICS ATT&CK calls this T0878, Alarm Suppression, and nothing in the
+      // library read it. It is a separate act from changing a setpoint: the
+      // setpoint is what the process is told to do, the alarm limit is what
+      // notices when it does something else. Widening the limit first is what
+      // turns a dangerous setpoint change into a silent one — the Oldsmar shape,
+      // where the operator saw the change only because he happened to be
+      // watching the screen.
+      //
+      // `Process Control Setpoint Changed` sits beside this and does not cover
+      // it: its qualifier list is about the setpoint being out of range, and an
+      // alarm limit being raised is IN range by construction — raising it is
+      // what makes it so. Replayed `alarm limit for tank level raised from 80 to
+      // 100` and `high-high alarm for reactor pressure disabled`: both MISS.
+      { field: "message", operator: "regex", value: "(?i)((alarm|trip|interlock)[\\s_-]?(limit|threshold|setpoint|point|band)|(high|low)[\\s_-]?(high|low)?[\\s_-]?alarm|alarm[\\s_-]?(config|setting)s?)" },
+      // The direction is the claim. An alarm being acknowledged, cleared or
+      // tightened is the system working; raised, widened, disabled, inhibited,
+      // masked or shelved is the protection going away.
+      { field: "message", operator: "regex", value: "(?i)\\b(rais|widen|increas|loosen|relax|disabl|suppress|inhibit|mask|shelv|bypass|overrid|remov|defeat)\\w{0,4}\\b" },
+      // Commissioning and test work does this legitimately and says so.
+      { field: "message", operator: "not_regex", value: "(?i)(\\backnowledg|\\bcleared\\b|\\brestored\\b|\\btighten|work[\\s_-]?order\\s?#?\\d|change[\\s_-]?request|\\bMOC\\b|commission\\w{0,4}[\\s_-]?test|factory[\\s_-]?acceptance)" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "host" },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Impact",
+    alertTitle: "OT Alarm Threshold Widened or Suppressed",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T0878"],
+  },
+  {
     name: "OT Remote Access Session from IT Network",
     description: "Detects remote access sessions to OT systems originating from corporate IT network segments, violating network segmentation policies.",
     ruleType: "pattern_match",

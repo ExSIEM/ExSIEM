@@ -11,16 +11,31 @@
  * vendor's taxonomy to ours — while dedicated parsers deliberately emit richer
  * buckets, and the shipped rule library is written against those exact values:
  *
- *   • 30+ rules in `server/aiSecurityRules.ts` gate on
- *     `category regex (?i)^ai-platform$` — a hyphenated value the sweep flags.
+ *   • 30+ rules in `server/aiSecurityRules.ts` gate on the AI control-plane
+ *     category — a hyphenated value the sweep flags.
  *   • Two rules in `server/outOfBoxRules.ts` gate on
  *     `category contains "AuditLogs"`, the raw Azure value, with a comment
  *     recording that a previous attempt to tidy this made both rules inert.
  *
  * So a central "normalise every category" pass — which the raw sweep number
- * argues for — would have silently disabled thirty-two shipped detections.
- * That option is deliberately NOT taken, and the last block below pins the
- * decision so a future sweep does not re-derive it and act on it.
+ * argues for — silently disables shipped detections unless the content is
+ * carried with it.
+ *
+ * IT WAS TAKEN ANYWAY, AND THE COST WAS EXACTLY THE ONE PREDICTED HERE.
+ * parseLogLine now folds separators estate-wide (`ai-platform` →
+ * `ai_platform`), which is defensible on its own terms: 15 concepts were split
+ * across two buckets apiece. What made it a defect was landing the fold without
+ * the 30 rules, the three UEBA agent detectors and the auto-investigation scope
+ * gate that read the old spelling. The AI pack went dark; nothing logged a
+ * warning; the only visible trace was seven detection-efficacy scenarios and
+ * the last assertion in this file.
+ *
+ * The fix is on the consuming side, not by reverting the fold: the anchor now
+ * accepts both spellings, permanently, because both are genuinely live — the
+ * parsers fold and agentIdentityService, complianceApiIngest and
+ * complianceApiPoller build their events by hand and do not. The last block
+ * below no longer pins a SPELLING (that is what broke); it pins the JOIN, by
+ * running the rules' own anchor against a real record's parsed category.
  *
  * What IS indefensible is a category that changes per event. Four parsers wrote
  * a vendor's per-event IDENTIFIER into it:
@@ -64,6 +79,7 @@ const ROOT = join(here, "..");
 
 async function main() {
   const { parseLogLine } = await import("../server/logParsers.ts");
+  const { sameLogCategory } = await import("../shared/logCategory.ts");
 
   const dir = join(here, "fixtures", "parser-corpus");
   const byLabel = new Map<string, string>();
@@ -176,18 +192,51 @@ async function main() {
       ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
         .map((f) => join(ROOT, "server", "rules", f))]
       .map((p) => readFileSync(p, "utf8")).join("\n");
-    const aiRules = (ai.match(/\^ai-platform\$/g) ?? []).length;
+    // THIS BLOCK LOST ITS ARGUMENT ONCE, AND THE WAY IT LOST IT IS THE LESSON.
+    //
+    // It used to count the literal `^ai-platform$` in the AI pack and then
+    // require a corpus record to parse to that exact string. The fold shipped
+    // anyway — parseLogLine now ends every parse with
+    // `.toLowerCase().replace(/[\s-]+/g, "_")` — and BOTH assertions went red
+    // while 30 of 31 AI rules went dark, three UEBA agent detectors stopped
+    // seeing any record, and auto-investigation's default scope stopped
+    // matching. The gate did its job; the spelling it pinned was the wrong
+    // thing to pin, and pinning it is why the gate could not survive the fix
+    // either — the anchors are `^ai[-_]platform$` now, which the old count
+    // regex does not see.
+    //
+    // What is actually load-bearing is not a spelling but a JOIN: whatever the
+    // parser emits must satisfy the anchor the shipped rules carry. So that is
+    // what is asserted now — the rule's own regex, read out of source and
+    // compiled, run against a real corpus record's parsed category. It holds
+    // under either spelling and fails the moment the two drift apart again,
+    // which is the property the old form only approximated.
+    const anchor = /field: "category", operator: "regex", value: "((?:[^"\\]|\\.)*ai[^"\\]*platform[^"\\]*)"/.exec(ai)?.[1];
+    ok(anchor !== undefined,
+      "the AI pack still gates its rules on a category regex naming the AI control plane");
+    const anchorRe = new RegExp(anchor!.replace(/^\(\?i\)/, ""), "i");
+    const aiRules = ai.split(`value: "${anchor}"`).length - 1;
     ok(aiRules >= 20,
-      `the AI rule library gates on the hyphenated category \`ai-platform\` in ${aiRules} places — folding separators to underscores estate-wide would make every one of them inert`);
+      `the AI rule library gates on that anchor in ${aiRules} places — whatever it resolves to has to be what the parsers actually emit`);
     ok(/category"?,?\s*operator:\s*"contains",\s*value:\s*"AuditLogs"/.test(oob),
       "and two Azure rules gate on the RAW vendor value `AuditLogs`, with a comment recording that a previous tidy-up already made them inert once");
 
     const aiRec = all.find((r) => {
       let p: any; try { p = (parseLogLine as any)(r.line); } catch { return false; }
-      return p?.category === "ai-platform";
+      return typeof p?.category === "string" && /^ai[-_]platform$/i.test(p.category);
     });
     ok(aiRec !== undefined,
-      "…and a real corpus record still produces `ai-platform` exactly as those rules spell it — the sweep flagged it as off-vocabulary, and acting on that flag would have been the bug");
+      "a real corpus record still parses to the AI control-plane category at all — without one, nothing downstream of the AI parsers can be reached");
+    const parsedCat = (parseLogLine as any)(aiRec!.line)?.category;
+    ok(anchorRe.test(String(parsedCat)),
+      `…and the category that record actually produces (\`${parsedCat}\`) satisfies the anchor the shipped AI rules gate on (\`${anchor}\`) — the join that broke when the parser layer folded separators and the rule pack did not`);
+
+    // The same join, on the readers that compare in TypeScript rather than
+    // through a rule condition. They were the silent half: a rule that stops
+    // matching shows up in detection-efficacy, a `!==` in a detector shows up
+    // nowhere.
+    ok(sameLogCategory(parsedCat, "ai-platform") && sameLogCategory(parsedCat, "ai_platform"),
+      "…and sameLogCategory — what the UEBA agent detectors and auto-investigation's default scope gate now use — joins the parsed value to BOTH spellings, because agentIdentityService and the compliance pollers build their events without the fold");
   }
 
   console.log("\n=== corpus-wide: no category is a bare number or a compound identifier ===");
