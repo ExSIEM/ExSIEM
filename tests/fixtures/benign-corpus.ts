@@ -2181,6 +2181,23 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: "{\"eventTimestamp\": \"2026-09-16T09:10:00Z\", \"operationName\": {\"value\": \"Microsoft.Authorization/roleAssignments/write\", \"localizedValue\": \"Create role assignment\"}, \"category\": {\"value\": \"Administrative\", \"localizedValue\": \"Administrative\"}, \"status\": {\"value\": \"Succeeded\", \"localizedValue\": \"Succeeded\"}, \"resourceId\": \"/subscriptions/aaaa/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/7c1f\", \"caller\": \"hr-automation@corp.com\", \"claims\": {\"ipaddr\": \"203.0.113.7\"}, \"authorization\": {\"action\": \"Microsoft.Authorization/roleAssignments/write\", \"scope\": \"/subscriptions/aaaa/resourceGroups/rg-app\"}, \"properties\": {\"requestbody\": \"{\\\"Properties\\\": {\\\"PrincipalType\\\": \\\"User\\\", \\\"RoleDefinitionId\\\": \\\"/subscriptions/aaaa/resourceGroups/rg-app/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c\\\", \\\"Scope\\\": \\\"/subscriptions/aaaa/resourceGroups/rg-app\\\"}}\"}}" },
   { id: "azure-reader-assigned-storage", bucket: "clean", why: "Reader granted on one storage account for an auditor.",
     line: "{\"eventTimestamp\": \"2026-09-16T09:10:00Z\", \"operationName\": {\"value\": \"Microsoft.Authorization/roleAssignments/write\", \"localizedValue\": \"Create role assignment\"}, \"category\": {\"value\": \"Administrative\", \"localizedValue\": \"Administrative\"}, \"status\": {\"value\": \"Succeeded\", \"localizedValue\": \"Succeeded\"}, \"resourceId\": \"/subscriptions/aaaa/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa1/providers/Microsoft.Authorization/roleAssignments/7c1f\", \"caller\": \"ops@corp.com\", \"claims\": {\"ipaddr\": \"203.0.113.7\"}, \"authorization\": {\"action\": \"Microsoft.Authorization/roleAssignments/write\", \"scope\": \"/subscriptions/aaaa/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa1\"}, \"properties\": {\"requestbody\": \"{\\\"Properties\\\": {\\\"PrincipalType\\\": \\\"User\\\", \\\"RoleDefinitionId\\\": \\\"/subscriptions/aaaa/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa1/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7\\\", \\\"Scope\\\": \\\"/subscriptions/aaaa/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa1\\\"}}\"}}" },
+
+  // Default-credential decoys. Each one contains the vocabulary and must stay
+  // quiet for a different reason: a default-looking ACCOUNT with a real
+  // credential, a default CREDENTIAL named rather than used, and a policy that
+  // talks about defaults.
+  { id: "ssh-admin-publickey", bucket: "clean", why: "An administrator logging in by key. The account is named admin because most are; nothing about the credential is default.",
+    line: `<38>Sep 17 09:11:01 srv-0{i} sshd: Accepted publickey for admin from 10.1.0.4 port 5199{i} ssh2` },
+  { id: "ssh-admin-real-password", bucket: "clean", why: "The same account with a real password. A username alone must never be the signal.",
+    line: `<38>Sep 17 09:11:02 srv-0{i} sshd: Accepted password for admin from 10.1.0.4 port 5200{i} ssh2` },
+  { id: "nvr-login-strong-password", bucket: "clean", why: "A recorder login by an account that is NOT default, with a password that is not either.",
+    line: `<38>Sep 17 09:11:03 nvr-0{i} hikvision: Login successful user=operator password=Wm3!kq9Zx from 10.2.3.99 channel=1` },
+  { id: "router-config-backup-contains-default", bucket: "clean", why: "A config archive whose text contains `password admin`. Naming a credential is not using one \u2014 there is no authentication here to succeed.",
+    line: `<38>Sep 17 09:11:04 rtr-0{i} tftp: config backup written, line 'username admin password admin' archived to 10.1.0.2` },
+  { id: "wiki-documents-factory-default", bucket: "clean", why: "Documentation telling an operator to change the factory default. The words are all present and no login happened.",
+    line: `<38>Sep 17 09:11:05 doc-0{i} wiki: page updated 'Router setup: factory default is admin/admin, change it immediately'` },
+  { id: "password-policy-default-change-required", bucket: "clean", why: "A policy requiring the default password to be changed at first login.",
+    line: `<38>Sep 17 09:11:06 sec-0{i} policy: password policy updated, default password change required at first login` },
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

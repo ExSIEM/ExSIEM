@@ -20506,6 +20506,107 @@ function goCaseWords(src: string, probe: string): string[] {
   const firesRole = compile("Azure Subscription Owner or Role-Granting Role Assigned");
 }
 
+
+// ── 882. The attacker who got in raised nothing; the one who failed raised three ─
+//
+// Two rules claimed T1078.001. Measured against nine real, SUCCESSFUL
+// default-credential logins — admin/admin on a recorder, admin123 on a camera,
+// root/root over telnet, ubnt over SSH, cisco on a router — the library raised
+// NOTHING. The one line that did raise alerts, three of them, was the FAILED
+// attempt. That inversion is what this gate pins closed.
+//
+//   "IoT Device Default Credential Access" wanted the word IOT or DEVICE in the
+//   log line — `admin.*admin.*login.*iot`, `root.*root.*device.*login`. No
+//   camera, NVR, thermostat or MQTT broker writes that about itself; "IoT" is a
+//   word people use about a product category, not one a product logs. It stood
+//   UNTESTED against a corpus of 1,200+ scenarios. Withdrawn, and declared in
+//   RETIRED_RULE_NAMES so installs that already have it delete the row instead
+//   of running it forever.
+//
+//   "Default Credentials Used on Network Device" was NOT dead — it is worth
+//   being exact about this. It was PROVEN, by a scenario carrying Cisco's
+//   `%AAA-5-LOGIN: User cisco logged in … using default credentials` form,
+//   which satisfies both its verdict branch and its username-then-success
+//   ordering. What it could not read was the same event written any other way:
+//   its second condition required the success token to come AFTER the username
+//   (`user=cisco …[0,60]… logged in`), and IOS's other login message is
+//   `%SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: cisco]` while SSH writes
+//   `Accepted password for ubnt`. One proving scenario had made a
+//   half-functioning rule look finished.
+//
+// The credential is what fires now, and the account name alone never is.
+{
+  const src882 = read("server/rules/pack03-powershell-advanced-attacks.ts").replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const at882 = src882.indexOf('name: "Default Credentials Used on Network Device"');
+  ok(at882 >= 0, "882: the default-credentials rule is still in the library");
+  const blk882 = src882.slice(at882, src882.indexOf("ruleLogic", at882));
+  const pos: RegExp[] = [], neg: RegExp[] = [];
+  for (const m of blk882.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+    const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+    ok(cleaned.length <= 500, `882: the default-credentials rule stays inside the 500-char shape cap  [${cleaned.length}]`);
+    (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+  }
+  ok(pos.length >= 2,
+    "882: the success context and the credential evidence are SEPARATE conditions — folding them into one is what made the order matter");
+  const fires = (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+
+  for (const [line, want, why] of [
+    ["nvr-01 hikvision: Login successful user=admin password=admin from 10.2.3.99 channel=1", true,
+      "admin/admin accepted on a recorder — the most-used credential pair in the world, and the old rule excluded `admin` outright"],
+    ["cam-04 dahua: [Login] user:admin pwd:admin123 result:success addr:10.2.3.5", true,
+      "the vendor's admin123 default, in the pwd: spelling"],
+    ["sw-01 telnetd: login succeeded for user 'root' password 'root' from 10.2.3.44", true, "root/root over telnet"],
+    ["ap-02 sshd: Accepted password for ubnt from 10.2.3.8 port 51022 ssh2", true,
+      "Ubiquiti's factory account, with the success token BEFORE the name"],
+    ["rtr-01 cisco: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: cisco] [Source: 10.2.3.9]", true,
+      "Cisco AAA, which states the verdict before the user — the exact record the old rule named and could not match"],
+    ["iot-gw mosquitto: New client connected from 10.2.3.77 as thermostat-3 (username=admin, password=admin)", true,
+      "an MQTT broker accepting admin/admin"],
+
+    // The other end. A username is not a credential.
+    ["srv-01 sshd: Accepted publickey for admin from 10.1.0.4 port 51999 ssh2", false,
+      "an administrator logging in by KEY — the account is called admin because most are"],
+    ["srv-01 sshd: Accepted password for admin from 10.1.0.4 port 52000 ssh2", false,
+      "…and the same account with a real password, which is why the username alone can never be the signal"],
+    ["nvr-01 hikvision: Login successful user=operator password=Wm3!kq9Zx from 10.2.3.99", false,
+      "a non-default account with a strong password"],
+    ["rtr-01 tftp: config backup written, line 'username admin password admin' archived to 10.1.0.2", false,
+      "a config archive that CONTAINS the credential — naming one is not using one, and no authentication happened"],
+    ["doc-01 wiki: page updated 'Router setup: factory default is admin/admin, change it immediately'", false,
+      "documentation telling an operator to change it"],
+    ["sec-01 policy: password policy updated, default password change required at first login", false,
+      "a policy about defaults"],
+    ["nvr-01 hikvision: Login failed user=admin password=admin from 203.0.113.9 channel=1", false,
+      "the attempt that FAILED — that is the attacker not getting in, and the brute-force rules own it"],
+
+    // These two are what the not_regex actually earns its place on. Most
+    // failures carry no success token at all, so condition one already rejects
+    // them; what it does NOT reject is a line that genuinely succeeded at
+    // something else while naming a default credential. A helpdesk setting a
+    // device back to its factory password is the realistic case, and it says
+    // "successfully" in the same breath.
+    ["helpdesk: Password changed successfully for user admin on nvr-01, temporary password admin set", false,
+      "a credential being SET to a default — nobody has authenticated with it yet, and the line says `successfully`"],
+    ["nvr-01: factory reset completed, admin password reset to admin, console login granted", false,
+      "a factory reset naming the password it restored, with `granted` in the same line"],
+  ] as Array<[string, boolean, string]>) {
+    ok(fires(line) === want, `882: a default credential ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The withdrawal has to be DECLARED, or the seeder identifies rules by name,
+  // cannot match the row it no longer ships, and every existing install keeps
+  // running the dead definition forever.
+  const oob882 = read("server/outOfBoxRules.ts");
+  ok(/"IoT Device Default Credential Access":\s*null/.test(oob882),
+    "882: the dead IoT rule is declared withdrawn in RETIRED_RULE_NAMES, so installs that have it delete the row");
+  const lib882 = ["server/outOfBoxRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)].filter((f) => existsSync(join(ROOT, f)))
+    .map((f) => read(f).replace(/^[ \t]*\/\/[^\n]*$/gm, "")).join("\n");
+  ok(!/name: "IoT Device Default Credential Access"/.test(lib882),
+    "882: …and it is gone from the library, so a fresh install never seeds it");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

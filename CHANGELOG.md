@@ -3,6 +3,105 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1283.0] - 2026-09-11
+
+### Fixed — default credentials that were accepted raised nothing
+
+Nine real, successful default-credential logins were replayed through the live
+pipeline:
+
+```
+hikvision: Login successful user=admin password=admin from 10.2.3.99
+dahua: [Login] user:admin pwd:admin123 result:success addr:10.2.3.5
+telnetd: login succeeded for user 'root' password 'root' from 10.2.3.44
+sshd: Accepted password for ubnt from 10.2.3.8 port 51022 ssh2
+cisco: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: cisco] [Source: …]
+mosquitto: New client connected … as thermostat-3 (username=admin, password=admin)
+```
+
+**The library raised nothing on any of them.** The one line in the set that did
+raise alerts — three of them — was the *failed* attempt, which fired the
+password-spray and admin-login-failure rules. The attacker who got in was
+invisible; the one who did not was reported three times.
+
+Two rules claimed T1078.001.
+
+**`IoT Device Default Credential Access` — withdrawn.** Every branch required
+the word *IoT* or *device* in the log line itself:
+`admin.*admin.*login.*iot`, `root.*root.*device.*login`,
+`default.*credential.*iot.*success`, `telnet.*iot.*default.*pass`,
+`IoT.*default.*auth.*success`. No camera, NVR, thermostat or MQTT broker writes
+that about itself — "IoT" is a word people use about a product category, not one
+a product logs. It stood UNTESTED against a corpus of 1,200+ scenarios.
+
+The withdrawal is **declared in `RETIRED_RULE_NAMES`**, not merely deleted from
+the library. The seeder identifies a rule by name, so a rule removed from source
+without that declaration is orphaned: the refresh can no longer match the row,
+and every existing install keeps running the dead definition forever.
+
+**`Default Credentials Used on Network Device` — rewritten, and it was not
+dead.** Worth being exact about, because the distinction is the lesson: the rule
+was **PROVEN**, by a scenario carrying Cisco's
+`%AAA-5-LOGIN: User cisco logged in … using default credentials`, a line that
+happens to satisfy both its verdict branch and its username-then-success
+ordering. One proving scenario had made a half-functioning rule look finished.
+
+What it could not read was the same event written any other way:
+
+- Its condition required the success token to come **after** the username
+  (`user=cisco …[0,60]… logged in`). IOS's other login message is
+  `%SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: cisco]`, and SSH writes
+  `Accepted password for ubnt` — success first, both times. The success context
+  is now its own condition, so order cannot matter.
+- **Neither rule ever read a password.** The original excluded `admin` and
+  `root` as usernames on correct grounds — they are the commonest defaults *and*
+  the commonest legitimate accounts, and an alert on every admin login is an
+  alert nobody reads — but that left `admin/admin`, the most-used credential
+  pair in the world, with no coverage at all. A visible default *password*
+  resolves the ambiguity the username cannot: an administrator logging in with a
+  real password never produces `password=admin`, and the devices that log the
+  pair are exactly the ones that ship with defaults.
+- Four vendor default accounts the original named were kept and more added
+  (`ubnt`, `cisco`, `netgear`, `tplink`, `zyxel`, `dahua`, `hikvision`,
+  `supervisor`, and the numeric Hikvision accounts). `admin` and `root` stay out
+  of that half, deliberately, for the original's reason.
+- The vendor's own verdict branch is kept. A device that genuinely says "default
+  password accepted" is real evidence, not a prose chain.
+
+### Added — six decoys for the other end
+
+Each stays quiet for a different reason, and the distinction they pin is that
+**naming a credential is not using one**:
+
+- an administrator logging in by **key** — the account is called admin because
+  most are;
+- the same account with a **real password**, which is why a username alone can
+  never be the signal;
+- a recorder login by a non-default account with a strong password;
+- a **config archive** whose text contains `username admin password admin` —
+  there is no authentication in that line to succeed;
+- a **wiki page** telling an operator to change the factory default;
+- a **password policy** about defaults.
+
+A seventh case lives in the gate rather than the corpus: a helpdesk *setting* a
+device back to `admin` and saying "successfully" in the same breath. That one is
+the only thing the rule's negation actually guards — most failures carry no
+success token at all, so the success condition already rejects them.
+
+### Measured
+
+Detection efficacy 1262 → **1268/1268**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.39** with coverage
+1155 → **1161**. PROVEN flat at **715** with one rule retired; UNTESTED
+615 → **614**. Dead-branch, reachability and token-collision sweeps clean.
+Security-regression gate 11,414 assertions. `tsc` clean.
+
+Four mutations were reintroduced and shown to turn the suite red, then restored.
+One stayed **green** on the first attempt: the failed-login assertion written to
+pin the negation was already rejected by the success condition, so the negation
+was guarded by nothing. It is pinned now by a line that genuinely succeeds at
+something else while naming a default.
+
 ## [2.1282.0] - 2026-09-11
 
 ### Fixed

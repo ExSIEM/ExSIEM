@@ -1278,21 +1278,17 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
   },
-  {
-    name: "IoT Device Default Credential Access",
-    description: "Detects login to IoT devices using default credentials indicating potential compromise.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*admin.*login.*iot|root.*root.*device.*login|default.*credential.*iot.*success|telnet.*iot.*default.*pass|IoT.*default.*auth.*success)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "IoT Device Default Credential Login Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.001"],
-  },
+  // RETIRED into "Default Credentials Used on Network Device" (see
+  // RETIRED_RULE_NAMES). Every branch of this rule required the LOG LINE to
+  // contain the word "iot" or "device" — `admin.*admin.*login.*iot`,
+  // `root.*root.*device.*login`, `telnet.*iot.*default.*pass`. No camera, NVR,
+  // thermostat or MQTT broker calls itself IoT in its own logs; that is a word
+  // people use about a product category, not a word a product writes. The rule
+  // stood UNTESTED against a corpus of 1,200+ scenarios, and a rule nothing
+  // reaches is worse than a missing one because the coverage is on the board
+  // and the detection is not. The survivor covers the same technique
+  // (T1078.001) on the same devices, reading the credential rather than the
+  // category noun.
   {
     name: "MQTT Broker Unauthorized Topic Subscription",
     description: "Detects unauthorized broad-scope MQTT topic subscriptions used for IoT espionage.",

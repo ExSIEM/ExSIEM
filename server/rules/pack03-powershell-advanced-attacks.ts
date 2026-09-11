@@ -1707,20 +1707,43 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
   // ── Security Misconfiguration ──────────────────────────────────────────────
   {
     name: "Default Credentials Used on Network Device",
-    description: "Detects authentication using well-known default credentials on routers, switches, firewalls, or management interfaces.",
+    description: "Authentication that SUCCEEDED using a well-known default credential — on a router, switch, camera, NVR, MQTT broker or any other management interface. Requires the log to show a default password being accepted, or a factory account name that nobody deploys deliberately. A username alone is not enough: `admin` is both the commonest default and the commonest legitimate account, and alerting on every admin login is an alert nobody reads.",
     ruleType: "pattern_match",
     conditions: [
-      // A device never says "default credential login". What it says is
-      // `%AAA-5-LOGIN: User cisco logged in`. The detection is that the USERNAME is
-      // a vendor default — a membership test, not a phrase — so that is what this
-      // matches. Measured SILENT on a real Cisco AAA login as `cisco`.
+      // ORDER-INDEPENDENT, and that is the fix. The previous single condition
+      // required the success token to appear AFTER the username
+      // (`user=cisco …[0,60]… logged in`), and real devices write it the other
+      // way round or not in that shape at all:
+      //   Cisco   %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: cisco]
+      //   SSH     Accepted password for ubnt from 10.2.3.8 port 51022 ssh2
+      // Both were measured SILENT against the rule written for exactly them.
+      // The success context is its own condition now, so it can sit anywhere.
+      { field: "message", operator: "regex", value: "(?i)(\\baccepted\\b|\\bsucceed|\\bsuccess|logged[\\s_-]?in|\\bgranted\\b|\\bauthenticated\\b|result[\\s\"':=]{1,3}(ok|success)|\\bconnected\\b)" },
+      // The evidence, in the two forms a log can actually carry it.
       //
-      // `admin` and `root` are deliberately EXCLUDED from the username list even
-      // though they are defaults: they are also the most common legitimate
-      // accounts in a small business, and an alert on every admin login is an
-      // alert nobody reads. They are still covered by the explicit
-      // "default password/credentials" wording some devices do emit.
-      { field: "message", operator: "regex", value: "(?i)(default[ _-]?(credential|password)s?[^\\n]{0,40}(\\baccepted|\\bsuccess|\\blogged|\\blogin)|\\buser(name)?[ =:]+\\\"?(cisco|ubnt|netgear|tplink|zyxel)\\b[^\\n]{0,60}(logged in|login success|authentication success|\\baccepted))" },
+      // (a) A DEFAULT PASSWORD, visibly accepted. This is what makes `admin`
+      //     and `root` safe to cover at last — the old rule excluded both on the
+      //     correct grounds that the username alone is ambiguous, which left
+      //     admin/admin, the most-used credential pair in the world,
+      //     undetected. The password resolves the ambiguity: an administrator
+      //     logging in with a real password produces no `password=admin`.
+      //     Devices that log the pair are exactly the ones that ship with
+      //     defaults — Hikvision and Dahua recorders, MQTT brokers, telnet
+      //     daemons.
+      //
+      // (b) A FACTORY ACCOUNT NAME. `ubnt`, `cisco`, `dahua`, `supervisor` and
+      //     the numeric Hikvision accounts are not names anyone chooses; a
+      //     deployment that has been set up renames or removes them. `admin`
+      //     and `root` stay OUT of this half, deliberately, for the reason the
+      //     original comment gave.
+      //
+      // (c) The vendor's own verdict, kept — a device that genuinely says
+      //     "default password accepted" is real evidence, not a prose chain.
+      { field: "message", operator: "regex", value: "(?i)(default[\\s_-]?(credential|password)s?|(pass(word|wd)?|pwd|\\bpw)[\\s\"':=]{1,4}'?\"?(admin123|admin|password|passwd|1234|12345|123456|12345678|root|toor|ubnt|default|public|guest|changeme|letmein|abc123|000000|888888)\\b|\\b(user(name)?|login|account|for)[\\s\"':=]{1,4}'?\"?(ubnt|cisco|netgear|tplink|zyxel|dahua|hikvision|supervisor|888888|666666)\\b)" },
+      // A failure showing the same pair is the attacker NOT getting in, and the
+      // brute-force rules own it. A password being reset or expiring names a
+      // default without one being used.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bfail|\\bdenied\\b|\\binvalid\\b|\\bincorrect\\b|\\brejected\\b|\\brefused\\b|\\blocked[\\s_-]?out\\b|password[\\s_-]?(reset|change|expir|polic|complexity)|\\bnot logged\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

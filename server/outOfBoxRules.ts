@@ -136,6 +136,19 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1282.0 ─────────────────────────────────────────────────────────────
+  // "IoT Device Default Credential Access" — withdrawn, not renamed.
+  //
+  // Every branch demanded the word "iot" or "device" in the log line itself
+  // (`admin.*admin.*login.*iot`), and no camera, NVR, thermostat or MQTT broker
+  // writes that about itself. Measured silent against nine real
+  // default-credential logins. The technique it claimed (T1078.001) is covered
+  // by "Default Credentials Used on Network Device", which was rewritten in the
+  // same release to read the credential instead of the category noun — so this
+  // is withdrawn rather than renamed into it: the survivor already exists under
+  // its own name, and mapping onto an existing name would leave the tenant with
+  // two rows for one detection.
+  "IoT Device Default Credential Access": null,
   // ── 2.1224.0 ─────────────────────────────────────────────────────────────
   // The lateral-movement cluster, three pairs.
   //
