@@ -205,11 +205,28 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Google Workspace Security ──────────────────────────────────────────────
   {
-    name: "Google Workspace Super Admin Activity",
-    description: "Detects super admin actions in Google Workspace that could affect all users.",
+    name: "Google Workspace Super Admin Granted",
+    description: "A Google Workspace super administrator privilege or admin role was granted to an account. Super admin is the Workspace equivalent of Entra ID's Global Administrator or an AWS AdministratorAccess policy — it can read any mailbox, reset any password and disable the audit trail — and the library detected the Azure and AWS forms of this and not the Google one.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Google.*Workspace.*super.*admin.*action|GSuite.*super.*admin.*login|Google.*Admin.*Console.*super.*admin|GWS.*super.*admin.*critical.*change|google.*workspace.*admin.*bulk.*change)" },
+      // Reads the operation Google actually writes. The rule this replaces was
+      // five prose chains — `Google.*Workspace.*super.*admin.*action`,
+      // `GSuite.*super.*admin.*login`, `GWS.*super.*admin.*critical.*change` —
+      // each requiring the log line to contain the PRODUCT'S MARKETING NAME. A
+      // Reports API record contains `"kind":"admin#reports#activity"` and
+      // `GRANT_ADMIN_PRIVILEGE`; the words "Google Workspace" appear nowhere in
+      // it, and the rule stood UNTESTED against the whole scenario corpus.
+      { field: "message", operator: "regex", value: "(?i)\\b(GRANT_ADMIN_PRIVILEGE|ASSIGN_ROLE|GRANT_DELEGATED_ADMIN_PRIVILEGES|ADD_PRIVILEGE)\\b" },
+      // …and which privilege. Without this, a super-admin grant and a helpdesk
+      // role grant are the same alert — which is why the parser now surfaces
+      // the event's PRIVILEGE_NAME and ROLE_NAME parameters at all. Delegated
+      // admin roles that carry user management or security settings are
+      // included: they are the ones that can reset another person's
+      // credentials.
+      { field: "message", operator: "regex", value: "(?i)(SUPER_ADMIN|_SUPER_ADMIN|\\bsuper[\\s_-]?admin|ROOT_ADMIN|USER_MANAGEMENT_ADMIN|SERVICES_ADMIN|SECURITY_SETTINGS|GROUPS_ADMIN|HELP_DESK_ADMIN)" },
+      // A privilege being taken away is the opposite event, and the Workspace
+      // audit log spells both with the same parameter names.
+      { field: "message", operator: "not_regex", value: "(?i)\\b(REVOKE_ADMIN_PRIVILEGE|UNASSIGN_ROLE|REMOVE_PRIVILEGE|DELETE_ROLE)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

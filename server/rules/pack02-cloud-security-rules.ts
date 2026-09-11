@@ -12,6 +12,55 @@ import type { SeedRule } from "./types";
 export const RULES_PACK02: SeedRule[] = [
   // ── Cloud Security Rules ───────────────────────────────────────────────────
   {
+    name: "AWS Role Trust Policy Opened to an External Principal",
+    description: "A role's trust policy was rewritten to let a principal outside this account assume it — another AWS account, or `Principal: \"*\"`. This is the durable form of AWS persistence: it survives every credential rotation on this side, because the attacker never needed a credential here. The library detected policies being ATTACHED to identities and never the door being opened to an outside one.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "contains", value: "amazonaws.com" },
+      // `trustsExternalAccount` and `trustsPrincipal=*` are computed by the
+      // CloudTrail parser, which compares the trust document's principal
+      // against the caller's own account id. Matching the raw policyDocument
+      // instead is what an earlier attempt did, and it raised a critical on
+      // every `assumeRolePolicyDocument` in a Terraform plan — the document
+      // names an account on every call, including the routine ones. The
+      // comparison is the detection, and it belongs where the account id is
+      // known.
+      { field: "message", operator: "regex", value: "(?i)(trustsExternalAccount=\\d{12}|trustsPrincipal=\\*)" },
+      // A failed call did not open anything.
+      { field: "message", operator: "not_regex", value: "(?i)(errorCode|AccessDenied|UnauthorizedOperation|\\bfailed\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "AWS Role Trust Policy Opened to an External Principal",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1098.001"],
+  },
+  {
+    name: "AWS Federated Session Minted from Long-Lived Keys",
+    description: "`sts:GetFederationToken` exchanges a long-lived IAM access key for a temporary federated session, and that session is also what an AWS console sign-in URL is built from — so a stolen API key becomes an interactive console login. The resulting principal is an `arn:aws:sts::…:federated-user/…`, a DIFFERENT identity from the key that minted it, so every later action is attributed to a name that appears nowhere in the account's IAM. Detected by nothing; only AssumeRoleWithWebIdentity and AssumeRoleWithSAML were read.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "contains", value: "amazonaws.com" },
+      { field: "message", operator: "regex", value: "(?i)\\bGetFederationToken\\b" },
+      // The call is legitimate in one shape: a service handing a scoped,
+      // short-lived session to an application it fronts. What makes it worth an
+      // alert is the CALLER — a long-lived IAM user key rather than a role. A
+      // role-based caller already holds a temporary credential and gains
+      // nothing by federating it, so an `assumed-role` or `AWSService` caller
+      // is left alone.
+      { field: "message", operator: "not_regex", value: "(?i)(:assumed-role\\/|AWSServiceRoleFor|\\.amazonaws\\.com\\b[^\\n]{0,20}invokedBy|errorCode|AccessDenied)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "AWS Federated Session Minted from Long-Lived Keys",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1550.001"],
+  },
+  {
     name: "AWS IAM Policy Privilege Escalation",
     description: "Detects IAM policy modifications that could grant excessive permissions, including attaching admin policies or creating new admin users.",
     ruleType: "pattern_match",

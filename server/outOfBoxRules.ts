@@ -136,6 +136,16 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1284.0 ─────────────────────────────────────────────────────────────
+  // "Google Workspace Super Admin Activity" — RENAMED, not withdrawn. Its five
+  // branches each required the log line to contain the product's marketing name
+  // (`Google.*Workspace.*super.*admin.*action`, `GSuite.*super.*admin.*login`,
+  // `GWS.*super.*admin.*critical.*change`), and a Reports API record says
+  // `admin#reports#activity` and `GRANT_ADMIN_PRIVILEGE` — never "Google
+  // Workspace". It stood UNTESTED. The rewrite reads the operation and the
+  // granted privilege, so the name now says what it detects: a grant, not
+  // "activity".
+  "Google Workspace Super Admin Activity": "Google Workspace Super Admin Granted",
   // ── 2.1282.0 ─────────────────────────────────────────────────────────────
   // "IoT Device Default Credential Access" — withdrawn, not renamed.
   //

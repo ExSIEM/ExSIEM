@@ -2547,6 +2547,49 @@ export function parseS3AccessLog(line: string): NormalizedLog | null {
 // 56. Google Workspace Audit (JSON)
 // ══════════════════════════════════════════════════════════════════════════════
 
+/**
+ * The Workspace event's own parameters, flattened into the message.
+ *
+ * A Reports API record states the operation and the actor and puts everything
+ * that distinguishes one instance from another in `events[].parameters`. None
+ * of it was read, so every admin action in a tenant collapsed to the same
+ * string: `GRANT_ADMIN_PRIVILEGE by admin@corp.com` said somebody had been made
+ * an administrator without saying who, or of what — a super-admin grant and a
+ * helpdesk-role grant were byte-identical. `CREATE_USER by admin@corp.com` was
+ * every account creation in the domain, so "which accounts were created last
+ * week" could not be answered from the data at all.
+ *
+ * This is the same defect, and the same fix, that the Azure AD parser's
+ * `targetResources` work and the Okta parser's `target` array already applied.
+ * Workspace simply never got it.
+ *
+ * ALLOW-LISTED rather than rendered whole, on the same reasoning as the ARM
+ * request body: Google's audit parameters are a curated schema today, and a
+ * field added to it next year should be ignored rather than copied into the
+ * message, the alert, and every downstream record of both. Values are bounded —
+ * an OAuth `scope` parameter alone can run to hundreds of characters.
+ */
+export function _gwParams(event: any): string {
+  const params = event?.parameters;
+  if (!Array.isArray(params)) return "";
+  const WANTED: Record<string, string> = {
+    USER_EMAIL: "target", PRIVILEGE_NAME: "privilege", ROLE_NAME: "role",
+    GROUP_EMAIL: "group", ORG_UNIT_NAME: "orgUnit", DOMAIN_NAME: "domain",
+    SERVICE_NAME: "service", SETTING_NAME: "setting",
+    NEW_VALUE: "newValue", OLD_VALUE: "oldValue",
+    APP_NAME: "app", app_name: "app", client_id: "clientId", scope: "scope",
+  };
+  const out: string[] = [];
+  for (const p of params) {
+    const key = WANTED[String(p?.name ?? "")];
+    if (!key) continue;
+    const v = p?.value ?? p?.boolValue ?? (Array.isArray(p?.multiValue) ? p.multiValue.join(",") : undefined);
+    if (v === undefined || v === null || v === "") continue;
+    out.push(`${key}=${String(v).slice(0, 200)}`);
+  }
+  return out.join(" ");
+}
+
 export function parseGoogleWorkspace(obj: any): NormalizedLog | null {
   // Bare obj.events steals any '{events:[...]}' shape, and a bare actor.email
   // steals OTHER vendors' alert JSON (documented collision: MCAS records carry
@@ -2561,7 +2604,8 @@ export function parseGoogleWorkspace(obj: any): NormalizedLog | null {
     source: `gworkspace-${obj.id?.applicationName || "admin"}`,
     level: /login_failure|suspicious|account_disabled|2sv/i.test(event?.name || "") ? "warn" : "info",
     category: /login|sign_in|2sv/i.test(event?.name || "") ? "authentication" : "cloud",
-    message: `${event?.name || ""} by ${obj.actor?.email || "unknown"}`,
+    message: `${event?.name || ""} by ${obj.actor?.email || "unknown"}${
+      _gwParams(event) ? ` ${_gwParams(event)}` : ""}`,
     sourceIp: safeIp(obj.ipAddress), user: safeUser(obj.actor?.email),
     // events[].name is the canonical Workspace operation (CHANGE_PASSWORD /
     // login_success / download) — the pivot value for detection rules.

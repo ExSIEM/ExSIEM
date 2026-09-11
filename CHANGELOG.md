@@ -3,6 +3,126 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1285.0] - 2026-09-11
+
+### The sweep
+
+Eleven attack techniques were replayed through the live pipeline. Seven were
+caught cleanly and are recorded here as working, not fixed: LLMNR poisoning,
+Kerberoasting (4769 with RC4), AS-REP roasting (4768 with no pre-auth), DCSync
+(4662 on the replication GUID), an Okta MFA factor reset against an executive, a
+BEC inbox rule forwarding externally, and an access key minted for a different
+user. Three of the four misses were the same shape — the library read what was
+attached to an identity and never who the resource itself trusts.
+
+### Added — AWS role trust policies
+
+`UpdateAssumeRolePolicy` rendered identically whether it opened a role to an
+unrelated AWS account, to `Principal: "*"`, or attached
+`lambda.amazonaws.com` to an application role. The policy document never reached
+the message at all, so the three were one string.
+
+Opening a role to an outside account is the durable form of AWS persistence: it
+survives every credential rotation on this side, because the attacker never
+needed a credential here.
+
+The CloudTrail parser now reads the trust document's principal and compares it
+against the caller's own account id, emitting `trustsExternalAccount=`,
+`trustsPrincipal=*` or `trustsService=`. **That comparison is the detection**,
+and it belongs where the account id is known — matching the raw
+`policyDocument` in a rule instead is what an earlier attempt did, and it raised
+a critical on every `assumeRolePolicyDocument` in a Terraform plan, because the
+document names an account on every call including the routine ones.
+
+Only the principal is surfaced, never the document. A trust policy is small but
+it is still attacker-supplied text, and rendering it whole would let a crafted
+`Sid` or `Condition` write arbitrary content into the message, the alert, and
+every downstream copy of both. CloudTrail delivers the document URL-encoded on
+some paths and raw on others; both are handled, and a gate pins it.
+
+New rule: `AWS Role Trust Policy Opened to an External Principal` (T1098.001).
+
+### Added — `sts:GetFederationToken`
+
+Read by nothing. Only `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML` were.
+
+Federation from a long-lived IAM key is what turns a stolen access key into an
+interactive console session — the federated session is exactly what an AWS
+console sign-in URL is built from. It also renames the actor: every later action
+is attributed to an `arn:aws:sts::…:federated-user/…`, a principal that appears
+nowhere in the account's IAM.
+
+The call is legitimate in one shape — a service handing a scoped, short-lived
+session to an application it fronts — so the discriminator is the caller. A
+role-based caller already holds a temporary credential and gains nothing by
+federating it, and `assumed-role` and service callers are left alone.
+
+New rule: `AWS Federated Session Minted from Long-Lived Keys` (T1550.001).
+
+### Fixed — Google Workspace super admin, rule and parser
+
+**The rule** was five prose chains, each requiring the *product's marketing
+name* in the log line: `Google.*Workspace.*super.*admin.*action`,
+`GSuite.*super.*admin.*login`, `Google.*Admin.*Console.*super.*admin`,
+`GWS.*super.*admin.*critical.*change`,
+`google.*workspace.*admin.*bulk.*change`. A Reports API record contains
+`"kind":"admin#reports#activity"` and `GRANT_ADMIN_PRIVILEGE`; the words "Google
+Workspace" appear nowhere in it. The rule stood UNTESTED against the whole
+scenario corpus. Super admin is the Workspace equivalent of Entra ID's Global
+Administrator — the library detected the Azure and AWS forms of this and not the
+Google one.
+
+It now reads the operation Google actually writes, and which privilege was
+granted. It is **renamed** to `Google Workspace Super Admin Granted`, because
+the rewrite detects a grant rather than "activity", and the rename is declared
+in `RETIRED_RULE_NAMES` so an existing install carries its row across instead of
+running the dead definition beside the repaired one.
+
+**The parser underneath had the same class of defect.** `parseGoogleWorkspace`
+rendered `${event.name} by ${actor}` and dropped every entry in
+`events[].parameters`. So a super-admin grant and a helpdesk-role grant were
+byte-identical, `GRANT_ADMIN_PRIVILEGE by admin@corp.com` said somebody had
+become an administrator without saying who or of what, and `CREATE_USER by
+admin@corp.com` was every account creation in the domain — "which accounts were
+created last week" could not be answered from the data.
+
+This is the same defect, and the same fix, that the Azure AD parser's
+`targetResources` work and the Okta parser's `target` array already applied;
+Workspace never got it. The parameters are **allow-listed** rather than rendered
+whole, on the same reasoning as the trust policy, and values are bounded — an
+OAuth `scope` parameter alone can run to hundreds of characters.
+
+A purpose-built `parseGoogleWorkspaceAdminJson` exists in another pack and is
+unreachable for these records, which the generic parser claims first. That is
+left alone in this release: the generic parser now reads the same fields, and
+changing dispatch order is the kind of widening that needs its own batch — the
+repo has twice found that a gate widened without reading the body it unlocks is
+not a fix.
+
+### Not a gap — the WPAD DNS query
+
+A query for `wpad.corp.local` was on the candidate list as a hijack precursor.
+It is nothing of the kind: every Windows machine with the default proxy setting
+emits it, and alerting on it would fire on every workstation in every estate.
+What is malicious is WPAD being *answered* by a host with no authority to, and
+the poisoning line in the same sweep already raised three rules — Multicast DNS
+Poisoning, NetBIOS/LLMNR Poisoning, and NTLM Relay. Reported as covered, with
+the evidence, rather than turned into a rule.
+
+### Measured
+
+Detection efficacy 1268 → **1273/1273**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.39** with coverage
+1161 → **1166**. PROVEN 715 → **718**; UNTESTED 614 → **613**.
+Security-regression gate 11,458 assertions. Parser-universe, parser mis-claim
+and dead-branch sweeps clean. `tsc` clean.
+
+Six mutations were reintroduced and shown to turn the suite red, then restored:
+dropping the caller-account comparison, dropping the URL-decode fallback,
+rendering the trust document whole, dropping the Workspace parameter
+allow-list, widening the Workspace rule to any privilege, and undeclaring the
+rename.
+
 ## [2.1284.0] - 2026-09-11
 
 ### Fixed

@@ -20607,6 +20607,135 @@ function goCaseWords(src: string, probe: string): string[] {
     "882: …and it is gone from the library, so a fresh install never seeds it");
 }
 
+
+// ── 883. The door, as opposed to the keys hung beside it ───────────────────
+//
+// Three control-plane gaps, one shape: the library read what was attached to an
+// identity and never who the resource itself trusts.
+//
+//   AWS role TRUST policies. `UpdateAssumeRolePolicy` renders identically
+//   whether it opened a role to an unrelated AWS account, to `Principal: "*"`,
+//   or attached lambda.amazonaws.com — the policy document is not in the
+//   message at all. Opening a role to an outside account is the durable form of
+//   AWS persistence: it survives every credential rotation on this side,
+//   because the attacker never needed a credential here.
+//
+//   `sts:GetFederationToken`. Only AssumeRoleWithWebIdentity and
+//   AssumeRoleWithSAML were read. Federation from a long-lived key is what
+//   turns a stolen access key into an interactive console session, and it
+//   renames the actor: every later action is attributed to an
+//   `arn:aws:sts::…:federated-user/…` that appears nowhere in the account's IAM.
+//
+//   Google Workspace super admin. The rule for it was five prose chains each
+//   requiring the PRODUCT'S MARKETING NAME in the log line
+//   (`Google.*Workspace.*super.*admin.*action`). A Reports API record says
+//   `admin#reports#activity` and `GRANT_ADMIN_PRIVILEGE`; "Google Workspace"
+//   appears nowhere in it. UNTESTED against the whole corpus.
+//
+// The parser half is asserted end-to-end, because in each case the fix is that
+// a discriminating value reaches the message at all.
+{
+  const { parseLogLine } = await import("../server/logParsers");
+  const A = (princ: any) => ({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: princ, Action: "sts:AssumeRole" }] });
+  const trust = (princ: any, acct = "111122223333", encode = false) => {
+    const doc = JSON.stringify(A(princ));
+    return JSON.stringify({
+      eventSource: "iam.amazonaws.com", eventName: "UpdateAssumeRolePolicy",
+      userIdentity: { accountId: acct, type: "IAMUser", arn: `arn:aws:iam::${acct}:user/dev1` },
+      recipientAccountId: acct,
+      requestParameters: { roleName: "prod-admin", policyDocument: encode ? encodeURIComponent(doc) : doc },
+      sourceIPAddress: "203.0.113.7",
+    });
+  };
+  const msgOf = (line: string) => String((parseLogLine as any)(line)?.message ?? "");
+
+  ok(/trustsExternalAccount=999988887777/.test(msgOf(trust({ AWS: "arn:aws:iam::999988887777:root" }))),
+    "883: a trust opened to another account is marked external — the parser compares the principal against the CALLER's account id, which is where that comparison can be made");
+  ok(/trustsExternalAccount/.test(msgOf(trust({ AWS: "arn:aws:iam::999988887777:root" }, "111122223333", true))),
+    "883: …and it survives CloudTrail's URL-encoded delivery of the same document");
+  ok(!/trustsExternalAccount/.test(msgOf(trust({ AWS: "arn:aws:iam::111122223333:role/ci" }))),
+    "883: a SAME-account role is not external — this is the whole discrimination, and matching the raw policyDocument instead once raised a critical on every Terraform plan");
+  ok(/trustsPrincipal=\*/.test(msgOf(trust({ AWS: "*" }))), "883: a wildcard principal is called out as itself");
+  ok(/trustsService=lambda\.amazonaws\.com/.test(msgOf(trust({ Service: "lambda.amazonaws.com" }))),
+    "883: …and a service principal is named rather than counted as a principal");
+  // The document is attacker-supplied text. Only the principal is surfaced.
+  ok(!/EvilSidValue/.test(msgOf(trust({ AWS: "arn:aws:iam::999988887777:root", Sid: "EvilSidValue" } as any))),
+    "883: the trust DOCUMENT is never rendered into the message — only the principal is read out of it");
+
+  // Google Workspace: the target and the privilege, which no parser surfaced.
+  const gw = (name: string, params: Record<string, string>) => JSON.stringify({
+    kind: "admin#reports#activity", id: { applicationName: "admin" },
+    actor: { email: "attacker@corp.com" }, ipAddress: "203.0.113.7",
+    events: [{ type: "DELEGATED_ADMIN_SETTINGS", name, parameters: Object.entries(params).map(([k, v]) => ({ name: k, value: v })) }],
+  });
+  const grant = msgOf(gw("GRANT_ADMIN_PRIVILEGE", { USER_EMAIL: "newadmin@corp.com", PRIVILEGE_NAME: "SUPER_ADMIN" }));
+  ok(/target=newadmin@corp\.com/.test(grant) && /privilege=SUPER_ADMIN/.test(grant),
+    `883: a Workspace admin grant names WHO and WHAT — without them every admin action in a tenant is the identical string  [${grant}]`);
+  ok(!/UNLISTED_PARAM/.test(msgOf(gw("GRANT_ADMIN_PRIVILEGE", { UNLISTED_PARAM: "x", PRIVILEGE_NAME: "SUPER_ADMIN" }))),
+    "883: …and the parameters are allow-listed, so a field Google adds next year is ignored rather than copied into every downstream record");
+
+  // The three rules.
+  const compile883 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `883: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `883: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+  const P02 = "server/rules/pack02-cloud-security-rules.ts";
+  const firesTrust = compile883(P02, "AWS Role Trust Policy Opened to an External Principal");
+  const firesFed = compile883(P02, "AWS Federated Session Minted from Long-Lived Keys");
+  const firesGw = compile883("server/rules/pack07-mobile-security-advanced.ts", "Google Workspace Super Admin Granted");
+
+  const base = "UpdateAssumeRolePolicy by arn:aws:iam::111122223333:user/dev1 service=iam.amazonaws.com targetRole=prod-admin";
+  for (const [tail, want, why] of [
+    [" trustsAccount=999988887777 trustsExternalAccount=999988887777", true, "a role opened to an unrelated account"],
+    [" trustsPrincipal=*", true, "a role opened to every principal on the internet"],
+    [" trustsAccount=111122223333", false, "a role trusted by its OWN account"],
+    [" trustsService=lambda.amazonaws.com", false, "a Lambda service principal — what this API is for"],
+    [" trustsExternalAccount=999988887777 errorCode=AccessDenied", false, "a call the platform refused, which opened nothing"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesTrust(base + tail) === want, `883: the trust rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  for (const [line, want, why] of [
+    ["GetFederationToken by arn:aws:iam::111122223333:user/svc-deploy service=sts.amazonaws.com resource=tmpfed", true,
+      "a long-lived IAM USER key federating itself into a session"],
+    ["GetFederationToken by arn:aws:sts::111122223333:assumed-role/app-role/s1 service=sts.amazonaws.com", false,
+      "a caller that already holds a temporary credential and gains nothing by federating it"],
+    ["GetSessionToken by arn:aws:iam::111122223333:user/svc-deploy service=sts.amazonaws.com", false,
+      "a different STS call — GetSessionToken does not rename the principal"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesFed(line) === want, `883: the federation rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  for (const [line, want, why] of [
+    ["GRANT_ADMIN_PRIVILEGE by attacker@corp.com target=newadmin@corp.com privilege=SUPER_ADMIN", true,
+      "super admin granted — the Workspace equivalent of Global Administrator"],
+    ["ASSIGN_ROLE by admin@corp.com target=contractor@corp.com role=USER_MANAGEMENT_ADMIN", true,
+      "a delegated role that can reset another person's credentials"],
+    ["REVOKE_ADMIN_PRIVILEGE by admin@corp.com target=exemployee@corp.com privilege=SUPER_ADMIN", false,
+      "the privilege being REMOVED — same vocabulary, opposite direction"],
+    ["CHANGE_USER_LANGUAGE by admin@corp.com target=jdoe@corp.com newValue=en-GB", false,
+      "an admin changing somebody's interface language"],
+    ["GRANT_ADMIN_PRIVILEGE by admin@corp.com target=x@corp.com privilege=REPORTS_ADMIN", false,
+      "a read-only reporting role, which grants no power over accounts"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesGw(line) === want, `883: the Workspace rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The rename has to be declared, or the seeder cannot match the old row and
+  // every existing install runs the dead definition beside the repaired one.
+  ok(/"Google Workspace Super Admin Activity":\s*"Google Workspace Super Admin Granted"/.test(read("server/outOfBoxRules.ts")),
+    "883: the Workspace rule's rename is declared in RETIRED_RULE_NAMES, so an existing row is carried across rather than orphaned");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

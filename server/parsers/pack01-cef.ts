@@ -3775,6 +3775,50 @@ export function cloudTrailTargetMarkers(obj: any): string {
     if (target && caller && target !== caller) bits.push(`crossAccount=${caller}->${target}`);
   }
   if (typeof rp.roleSessionName === "string" && rp.roleSessionName) bits.push(`session=${rp.roleSessionName}`);
+  // WHO THE ROLE NOW TRUSTS. A trust policy is the door; `targetRole=` above
+  // names the door and says nothing about who was handed a key. On the message
+  // alone, three very different UpdateAssumeRolePolicy calls were identical:
+  // a role opened to an unrelated AWS account (a durable backdoor that survives
+  // every credential rotation on this side), a role opened to `Principal: "*"`
+  // (opened to the entire internet), and Terraform attaching lambda.amazonaws.com
+  // to an application role (what the API is for, thousands of times a year).
+  //
+  // Only the PRINCIPAL is surfaced, never the document. A trust policy is small
+  // but it is still attacker-supplied text, and rendering it whole would let a
+  // crafted Condition or Sid write arbitrary content into the message, the
+  // alert, and every downstream copy of both.
+  if (/^(UpdateAssumeRolePolicy|CreateRole)$/.test(String(obj?.eventName ?? ""))) {
+    const rawDoc = rp.policyDocument ?? rp.assumeRolePolicyDocument;
+    if (typeof rawDoc === "string" && rawDoc.length <= 20_000) {
+      // CloudTrail delivers this URL-encoded on some paths and raw on others.
+      let doc: any = null;
+      for (const candidate of [rawDoc, (() => { try { return decodeURIComponent(rawDoc); } catch { return rawDoc; } })()]) {
+        try { doc = JSON.parse(candidate); break; } catch { /* try the next form */ }
+      }
+      const stmts = Array.isArray(doc?.Statement) ? doc.Statement : doc?.Statement ? [doc.Statement] : [];
+      const caller = String(obj?.userIdentity?.accountId ?? obj?.recipientAccountId ?? "");
+      const seen = new Set<string>();
+      for (const st of stmts) {
+        if (String(st?.Effect ?? "") !== "Allow") continue;
+        const princ = st?.Principal;
+        const aws = princ?.AWS ?? princ?.aws;
+        for (const v of (Array.isArray(aws) ? aws : aws !== undefined ? [aws] : [])) {
+          const val = String(v);
+          if (val === "*") { seen.add("trustsPrincipal=*"); continue; }
+          const acct = val.split(":")[4];
+          if (!acct) continue;
+          seen.add(`trustsAccount=${acct}`);
+          if (caller && acct !== caller) seen.add(`trustsExternalAccount=${acct}`);
+        }
+        const svc = princ?.Service ?? princ?.service;
+        for (const v of (Array.isArray(svc) ? svc : svc !== undefined ? [svc] : [])) {
+          seen.add(`trustsService=${String(v).slice(0, 80)}`);
+        }
+        if (princ === "*") seen.add("trustsPrincipal=*");
+      }
+      for (const b of seen) bits.push(b);
+    }
+  }
   // S3 data events are the primary telemetry for cloud data exfiltration (T1530),
   // and the bucket and object key appeared in no normalized field: no rule or hunt
   // could scope to a sensitive bucket, no per-bucket threshold was possible, and
