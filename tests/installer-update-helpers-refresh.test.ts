@@ -252,6 +252,41 @@ try {
       "…checked BEFORE the build runs, so the message names the real cause");
   }
 
+  console.log("\n3g. the update verifies the new process, not a field the server withholds");
+  {
+    // The banner ended a real update with "Version: ?". The health poll was
+    // waiting for a `version` field that server/routes/health.ts deliberately
+    // stopped sending — F-013 made /api/health unauthenticated-and-minimal
+    // because an exact version is recon detail — so the condition could never
+    // be true, the loop burned its full 120-second deadline, and the update's
+    // last word was that it did not know what it had done.
+    ok(!/get\('version','\?'\)/.test(update),
+      "the health poll no longer reads a version field the public endpoint does not send");
+    ok(!/still serving \$\{VERSION\}/.test(update),
+      "…and no longer warns about a served version it cannot observe");
+
+    // The answerable question: is this the process we started, or the old one
+    // still draining? systemd knows, and answering it discloses nothing.
+    ok(/_OLD_MAIN_PID="\$\(systemctl show -p MainPID/.test(update),
+      "it records the MainPID it is replacing, before the restart");
+    ok(update.indexOf("_OLD_MAIN_PID=\"$(systemctl show") < update.indexOf("systemctl restart"),
+      "…captured BEFORE the restart, which is the only moment it means anything");
+    ok(/"\$_new_pid" != "\$_OLD_MAIN_PID"/.test(update),
+      "…and waits for a different one, which is what 'the new code is live' actually means");
+    ok(/_new_pid" != "0"/.test(update),
+      "…treating systemd's 0 (no main process) as not-yet, rather than as a change");
+
+    // A claim the script cannot stand behind is worse than a quiet one.
+    ok(/_ver_line="\$\{TARGET_VERSION:-unknown\}"/.test(update),
+      "the banner reports the version that was INSTALLED, which is what it can actually know");
+    ok(/new process live/.test(update),
+      "…and says so only when the pid change confirmed it");
+    ok(/Could not read \$INSTALL_DIR\/VERSION/.test(update),
+      "an unreadable VERSION file is reported, not silently turned into '?'");
+    ok(/still the process that was running before the update/.test(update),
+      "a healthy service on the OLD pid is called out rather than reported as success");
+  }
+
   console.log("\n4. and it replaces ITSELF, so the next improvement is not dead code again");
   ok(/create_update_script/.test(update),
     "the update regenerates the helpers from the source it just pulled");
@@ -262,7 +297,7 @@ try {
   ok(/will not run until you re-run install\.sh/.test(update),
     "…and saying so plainly when the refresh fails, instead of leaving a silently stale updater");
 
-  console.log("\n5b. the version it prints is the one the server actually served");
+  console.log("\n5b. the version it prints is one it can actually stand behind");
   // The server reads VERSION at module load, so /api/health reports the version
   // the RUNNING process booted with — and during a systemd restart the OLD
   // process is still draining and still answering. Reading it once after a fixed
@@ -273,10 +308,22 @@ try {
     "the updater reads the version it just installed from disk");
   ok(/while :; do/.test(update) && /_health_deadline/.test(update),
     "…and POLLS for the new process instead of sleeping a fixed time");
-  ok(/"\$VERSION" == "\$TARGET_VERSION"/.test(update),
-    "…waiting until the SERVED version matches the installed one");
-  ok(/still serving \$\{VERSION\}/.test(update),
-    "…and saying so plainly if it never does, rather than printing a number that is wrong");
+  // These two used to require the poll to compare the SERVED version against the
+  // installed one. That was right when written and is not any more, and the
+  // reason is the point: server/routes/health.ts (F-013) stopped putting
+  // `version` in the public /api/health body, because the endpoint is
+  // unauthenticated and an exact version is recon detail. Nothing connected the
+  // two changes, so the comparison silently became unsatisfiable — the poll ran
+  // out its 120-second deadline every time and the banner printed "Version: ?".
+  //
+  // The replacement asserts the same PROPERTY — do not report success until the
+  // new process is the one answering — against a signal that still exists.
+  ok(/"\$_new_pid" != "\$_OLD_MAIN_PID"/.test(update),
+    "…waiting until systemd reports a different MainPID, which is what 'the new code is live' means");
+  ok(/still the process that was running before the update/.test(update),
+    "…and saying so plainly if it never changes, rather than reporting success anyway");
+  ok(!/\bversion','\?'\)/.test(update),
+    "…and not reading a version field the public health endpoint deliberately withholds");
   ok(!/^sleep 3\nHEALTH=/m.test(update),
     "the single fixed-sleep health read is gone");
   {

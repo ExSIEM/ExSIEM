@@ -4156,7 +4156,13 @@ log "Restarting ExSIEM service..."
 # returns non-zero on 'degraded' state (a single failed unrelated unit),
 # which made the update fall back to /etc/init.d on perfectly functional
 # systemd hosts. The directory check is reliable across all states.
+_HAS_SYSTEMD=false
+_OLD_MAIN_PID=""
 if command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; then
+    _HAS_SYSTEMD=true
+    # The pid we are about to replace. Step 7 waits for a DIFFERENT one, which
+    # is how it tells the new process from the old one still draining.
+    _OLD_MAIN_PID="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
     systemctl restart "$SERVICE"
     sleep 8
     systemctl is-active --quiet "$SERVICE" && \
@@ -4171,42 +4177,74 @@ fi
 # ── Step 7: Health check ──────────────────────────────────────────────────────
 # WAIT FOR THE NEW PROCESS, not for a fixed number of seconds.
 #
-# This used to `sleep 3` and read /api/health once. The server reads VERSION at
-# module load, so the number it reports is the version the RUNNING process
-# booted with — and during a systemd restart the OLD process can still be
-# draining and answering. The summary below therefore printed the version the
-# operator had just upgraded AWAY from, which reads as "the update did nothing".
+# This used to `sleep 3` and read /api/health once, and during a systemd restart
+# the OLD process can still be draining and answering — so the summary printed
+# the version the operator had just upgraded AWAY from, which reads as "the
+# update did nothing". The fix polled until the SERVED version matched the
+# VERSION on disk.
 #
-# So poll until the served version matches the VERSION now on disk, and if it
-# never does, say that instead of printing a number that is wrong.
+# That fix is now dead code, and was, silently. F-013 removed `version` from the
+# public /api/health body on purpose: the endpoint is unauthenticated, so an
+# exact version is recon detail (see server/routes/health.ts — the number moved
+# to the admin-gated /api/health/detailed, which this script has no session
+# for). The body is now {status, timestamp} and nothing else, so the poll waited
+# out its entire 120-second deadline on a condition that could never be true and
+# printed:
+#
+#   ║   Version: ?                                     ║
+#
+# An update whose last word is "?" is an update telling you it does not know
+# what it did.
+#
+# Ask the question that is actually answerable. "Is the process answering the
+# one we just started, or the old one draining?" is a question systemd can
+# settle exactly — MainPID — and it does not require the server to disclose
+# anything. The version is then reported from the VERSION file as what was
+# INSTALLED, labelled as such, because that is the honest claim: we verified the
+# new process is up and healthy, not what number it reports about itself.
 log "Verifying health..."
 TARGET_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo "")"
-STATUS="unknown"; VERSION="?"
+if [[ -z "$TARGET_VERSION" ]]; then
+    warn "Could not read $INSTALL_DIR/VERSION — the update cannot say which version it installed."
+    warn "That file is part of the source tree; a missing one means the sync did not bring it."
+fi
+STATUS="unknown"
+_new_pid=""
+_pid_confirmed=false
 _health_deadline=$(( $(date +%s) + 120 ))
 while :; do
     HEALTH=$(curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
     STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
-    VERSION=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null || echo "?")
-    # Healthy AND serving the version we just installed = the new process is up.
-    if [[ "$STATUS" == "healthy" ]] && { [[ -z "$TARGET_VERSION" ]] || [[ "$VERSION" == "$TARGET_VERSION" ]]; }; then
+    if [[ "$_HAS_SYSTEMD" == true ]]; then
+        _new_pid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
+        # A different, non-zero MainPID is the new process, positively.
+        if [[ -n "$_new_pid" && "$_new_pid" != "0" && "$_new_pid" != "$_OLD_MAIN_PID" ]]; then
+            _pid_confirmed=true
+        fi
+    fi
+    if [[ "$STATUS" == "healthy" ]] && { [[ "$_HAS_SYSTEMD" != true ]] || [[ "$_pid_confirmed" == true ]]; }; then
         break
     fi
     [[ $(date +%s) -ge $_health_deadline ]] && break
     sleep 3
 done
-if [[ "$STATUS" == "healthy" && -n "$TARGET_VERSION" && "$VERSION" != "$TARGET_VERSION" ]]; then
-    warn "The service is healthy but still serving ${VERSION}; ${TARGET_VERSION} is what was installed."
-    warn "It may still be restarting — check: systemctl status $SERVICE  and  curl -s http://127.0.0.1:${APP_PORT}/api/health"
+if [[ "$STATUS" == "healthy" && "$_HAS_SYSTEMD" == true && "$_pid_confirmed" != true ]]; then
+    warn "The service is healthy, but it is still the process that was running before the update"
+    warn "(MainPID ${_OLD_MAIN_PID:-unknown} did not change). The new code may not be live yet."
+    warn "Check: systemctl status $SERVICE"
 fi
 
 if [[ "$STATUS" == "healthy" ]]; then
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}${BOLD}║   ExSIEM updated successfully!                   ║${NC}"
-    # The version the server ACTUALLY SERVED, with the installed one beside it
-    # when they differ — never a number this script assumed.
-    _ver_line="${VERSION}"
-    [[ -n "$TARGET_VERSION" && "$VERSION" != "$TARGET_VERSION" ]] && _ver_line="${VERSION} (installed ${TARGET_VERSION})"
+    # What was INSTALLED, said as that. The served version is no longer
+    # observable from here (see Step 7), so claiming it would be an invention;
+    # printing "?" was the other failure — say the number and what it means.
+    # Just "unknown" when the file could not be read — the warning printed in
+    # Step 7 says why, and a longer string here overflows the box border.
+    _ver_line="${TARGET_VERSION:-unknown}"
+    [[ "$_HAS_SYSTEMD" == true && "$_pid_confirmed" == true ]] && _ver_line="${_ver_line} (new process live)"
     echo -e "${GREEN}${BOLD}║   Version: ${_ver_line}$(printf '%*s' $(( 38 - ${#_ver_line} < 0 ? 0 : 38 - ${#_ver_line} )) '')║${NC}"
     echo -e "${GREEN}${BOLD}║   All configurations preserved.                  ║${NC}"
     echo -e "${GREEN}${BOLD}║   Rollback point: ${TIMESTAMP}     ║${NC}"
