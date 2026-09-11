@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { _kvqLoose, NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine } from "./common";
+import { _kvqLoose, NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
 
 
@@ -3027,13 +3027,18 @@ export function parseArcherRSA(line: string): NormalizedLog | null {
   const fieldName = line.match(/\bfield_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
   const modifiedBy = line.match(/\b(?:modified_by|owner|user)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  // `severity` was read into this variable and then used for NOTHING — not the
+  // level, not the message, not a field. So a `critical` Archer finding and a
+  // `low` one both arrived as `info` and the grade the record carried was
+  // dropped on the way in, with nothing downstream able to recover it.
   return {
     timestamp: new Date(),
     source: "rsa-archer",
-    level: "info",
+    level: severity ? mapSeverity(severity) : "info",
     category: "audit",
-    message: `RSA Archer GRC: ${application ?? "?"} record=${recordId ?? "?"}${fieldName ? ` field=${fieldName}` : ""}${modifiedBy ? ` by=${modifiedBy}` : ""}`,
+    message: `RSA Archer GRC: ${application ?? "?"} record=${recordId ?? "?"}${fieldName ? ` field=${fieldName}` : ""}${modifiedBy ? ` by=${modifiedBy}` : ""}${severity ? ` severity=${severity}` : ""}`,
     user: safeUser(modifiedBy),
+    ...(severity ? { fields: { statedSeverity: severity.slice(0, 32) } } : {}),
     rawLine: line,
     parserUsed: "rsa-archer",
   };

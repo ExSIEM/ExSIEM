@@ -2370,7 +2370,24 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   switch (logType) {
     case "TRAFFIC":
     case "THREAT": {
-      const level = logType === "THREAT" ? "error" : "info";
+      // PAN-OS grades every THREAT record itself — critical / high / medium /
+      // low / informational — and that grade was already being parsed, validated
+      // against the vendor's own vocabulary and written to `fields.statedSeverity`
+      // a few lines above. It was then ignored here: EVERY threat log came out
+      // `error`. url-filtering and benign WildFire verdicts are THREAT records and
+      // are the highest-volume thing a Palo Alto firewall emits, so a user reading
+      // a news site was graded identically to a blocked Struts RCE. Four of the
+      // seven PAN-OS THREAT records in the corpus are marked `informational`.
+      //
+      // Deliberately NOT normalizeLevel(): that maps `high` to warn, which would
+      // DEMOTE a serious exploit attempt below where it sits today. The vendor's
+      // five levels are folded onto the product's four so that nothing PAN-OS
+      // calls high or worse can drop below `error`, and an unreadable or absent
+      // severity column keeps the old behaviour rather than being assumed benign.
+      const level = logType !== "THREAT" ? "info"
+        : panSev === "informational" ? "info"
+        : panSev === "low" || panSev === "medium" ? "warn"
+        : "error";
       const category = logType === "THREAT" ? "threat" : "firewall";
       // Real PAN-OS TRAFFIC/THREAT records have 50+ fields; the fixed-column
       // reads below index up to fields[30]. A shorter record (custom HTTP

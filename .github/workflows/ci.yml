@@ -1209,6 +1209,8 @@ jobs:
         run: npx tsx tests/correlation-rule-anchor-redos.test.ts
       - name: Products that only observe invent no verdict (a succeeded delete read "block"; a benign reputation lookup read "allow")
         run: npx tsx tests/observer-parsers-invent-no-verdict.test.ts
+      - name: A product's stated severity decides the level (every PAN-OS THREAT log read "error", url-filtering included)
+        run: npx tsx tests/stated-severity-reaches-level.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)
