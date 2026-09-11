@@ -1315,7 +1315,8 @@ jobs:
           for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE exsiem_ci LOGIN PASSWORD 'exsiem_ci_pw';" \
-            -c "CREATE DATABASE exsiem_ci OWNER exsiem_ci;"
+            -c "CREATE DATABASE exsiem_ci OWNER exsiem_ci;" \
+            -c "ALTER ROLE exsiem_ci CREATEDB;"
       - run: npm ci
       - name: Enable pg_trgm before the schema push (same ordering as install.sh)
         # drizzle-kit push creates GIN trigram indexes; without pg_trgm they
@@ -1324,6 +1325,19 @@ jobs:
         run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
       - name: Apply schema (same path the installer uses)
         run: npx drizzle-kit push --force
+      # Runs FIRST among the live-DB gates: it is the one that decides whether an
+      # operator can upgrade at all, and it builds its own throwaway database so
+      # it cannot disturb the ones below.
+      #
+      # A column the server adds at boot and shared/schema.ts does not declare is,
+      # to drizzle-kit push, a column that has been removed. With rows it raises a
+      # data-loss prompt that needs a TTY — unattended, NOTHING is applied and the
+      # service restarts on the old schema (seen on a production install). With an
+      # EMPTY table it is dropped silently, exit 0, and the server re-adds it at
+      # the next boot. So the check is on what survived in the database, not on
+      # whether a warning was printed: the silent half prints nothing.
+      - name: db:migrate deletes no column the server creates at boot (real drizzle-kit, real Postgres)
+        run: npx tsx tests/db-push-drops-no-runtime-column.test.ts
       - name: Full install simulation (enterprise GPU scenario)
         run: npx tsx tests/full-install-simulation.ts
       - name: Cold-start DDL race (concurrent lazy-init of /api/backups + /api/community/stats tables — no boot 500)
