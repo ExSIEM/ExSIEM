@@ -384,11 +384,39 @@ export const RULES_PACK14: SeedRule[] = [
       // "Scattered Spider" alert. Measured at 300/300 on routine traffic by
       // tools/bench-false-positives.ts. An MSP or a small business's IT
       // contractor runs these daily; their presence is not evidence of anything.
-      { field: "message", operator: "regex", value: "(?i)(\\banydesk\\b|\\bteamviewer\\b|\\bscreenconnect\\b|\\bconnectwise\\s*control\\b|\\batera\\b|\\bsplashtop\\b|\\bngrok\\b|\\brclone\\b|\\bfrpc?\\.exe\\b)" },
+      //
+      // The trailing \\b was the defect. `TeamViewer_Setup.exe` is the official
+      // installer's own filename, and `\\bteamviewer\\b` cannot match it: the next
+      // character is `_`, which is a word character, so the boundary fails. The
+      // rule named the tool and could not see the tool arriving. Same for
+      // `TeamViewer_Host_Setup.exe` and `Splashtop_Streamer_Windows.exe`.
+      // A bounded run of word characters is allowed after each name instead. The
+      // LEADING boundary is what stops the token firing inside an unrelated word,
+      // which is what rules:collide checks; the trailing bound only keeps the
+      // match from running off into the rest of the line. 24 characters, because
+      // `Splashtop_Streamer_Windows.exe` needs 17 of them.
+      { field: "message", operator: "regex", value: "(?i)(\\b(anydesk|teamviewer|screenconnect|splashtop|simplehelp|action1|ninjarmm|pulseway|logmein|gotoassist)\\w{0,24}\\b|\\bconnectwise\\s*control\\b|\\batera\\b|\\bngrok\\b|\\brclone\\b|\\bfrpc?\\.exe\\b)" },
       // What makes it suspicious is HOW it arrived: run from Temp/AppData/
       // Downloads, installed unattended, or pulled down by a LOLBin. A licensed
       // deployment lands in Program Files through the org's own installer.
-      { field: "message", operator: "regex", value: "(?i)(\\\\temp\\\\|/tmp/|\\\\appdata\\\\|\\\\downloads\\\\|%temp%|\\bsilent\\b|/verysilent|/qn\\b|--unattended|\\bunattended\\b|msiexec[^\\n]{0,40}/q|\\bdownload(ed|ing)?\\b|\\bcertutil|\\bbitsadmin|Invoke-WebRequest|curl\\s|wget\\s)" },
+      //
+      // `\\Users\\Public\\` was missing, and it is the drop directory an intruder
+      // reaches for first: world-writable, no per-user path to guess, and it
+      // survives a switch of account. `\\PerfLogs\\` and `\\Windows\\Tasks\\` are
+      // the same idea. `C:\\ProgramData\\` is deliberately NOT here — AnyDesk
+      // installs itself there legitimately, so it would fire on the licensed
+      // deployment this rule exists to ignore.
+      //
+      // `/s` and `/e=` join the silent-install flags: ScreenConnect's client
+      // installer takes `/s` and carries its relay host in `/e=`, and neither
+      // the word "silent" nor `/qn` appears anywhere on that command line.
+      //
+      // `/s` is anchored to a preceding SPACE, because the bare form was a
+      // false positive the moment it shipped: rclone's own progress line reads
+      // `21.4 MiB/s,` and `/s\\b` matches the throughput unit. The nightly
+      // backup decoy caught it — rclone is on the tool list above, so both
+      // conditions were satisfied by a backup doing its job.
+      { field: "message", operator: "regex", value: "(?i)(\\\\temp\\\\|/tmp/|\\\\appdata\\\\|\\\\downloads\\\\|\\\\users\\\\public\\\\|\\\\perflogs\\\\|\\\\windows\\\\tasks\\\\|%temp%|\\bsilent\\b|/verysilent|/qn\\b|\\s/s\\b|/e=|--unattended|\\bunattended\\b|msiexec[^\\n]{0,40}/q|\\bdownload(ed|ing)?\\b|\\bcertutil|\\bbitsadmin|Invoke-WebRequest|curl\\s|wget\\s)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

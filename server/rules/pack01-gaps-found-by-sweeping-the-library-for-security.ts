@@ -83,7 +83,21 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // victim's machine: an Exchange admin can export the CEO's mailbox to a
       // share and read it offline. Legitimate uses exist — legal hold, migration —
       // which is why this is a detection to triage rather than to suppress.
-      { field: "message", operator: "regex", value: "(?i)(New-MailboxExportRequest|MailboxExportRequest|Export-Mailbox\\b|New-ComplianceSearchAction[^\\n]{0,60}Export|eDiscovery[^\\n]{0,30}export[^\\n]{0,30}mailbox|\\.pst\\b[^\\n]{0,60}(\\bexport|\\bcreated|\\bwritten)|(\\bexport|\\bdump)[^\\n]{0,40}mailbox[^\\n]{0,40}\\.pst)" },
+      // `SearchExported` and `SearchExportDownloaded` are what the Microsoft 365
+      // unified audit log actually writes when an eDiscovery or Content Search
+      // export runs and when somebody collects the result. The rule named the
+      // PowerShell cmdlet that creates the export action
+      // (`New-ComplianceSearchAction … Export`) and the phrase "eDiscovery
+      // export mailbox", and neither appears in the audit record — so the
+      // portal route, which is the one an attacker with a compliance role uses,
+      // was silent. Measured MISS on all three: SearchExported,
+      // SearchExportDownloaded and New-ComplianceSearch scoped to every mailbox.
+      //
+      // A search being CREATED is included only when it is scoped to the whole
+      // tenant (`ExchangeLocation=All`): creating a narrow search is ordinary
+      // legal-hold work, while pointing one at every mailbox is the collection
+      // step whatever the intent.
+      { field: "message", operator: "regex", value: "(?i)(New-MailboxExportRequest|MailboxExportRequest|Export-Mailbox\\b|New-ComplianceSearchAction[^\\n]{0,60}Export|\\bSearchExport(ed|Downloaded)\\b|New-ComplianceSearch\\b[^\\n]{0,80}ExchangeLocation=All\\b|eDiscovery[^\\n]{0,30}export[^\\n]{0,30}mailbox|\\.pst\\b[^\\n]{0,60}(\\bexport|\\bcreated|\\bwritten)|(\\bexport|\\bdump)[^\\n]{0,40}mailbox[^\\n]{0,40}\\.pst)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

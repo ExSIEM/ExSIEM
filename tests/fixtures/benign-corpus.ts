@@ -2211,6 +2211,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: "{\"kind\": \"admin#reports#activity\", \"id\": {\"applicationName\": \"admin\", \"time\": \"2026-09-18T09:14:04Z\"}, \"actor\": {\"email\": \"admin@corp.com\"}, \"ipAddress\": \"203.0.113.7\", \"events\": [{\"type\": \"DELEGATED_ADMIN_SETTINGS\", \"name\": \"REVOKE_ADMIN_PRIVILEGE\", \"parameters\": [{\"name\": \"USER_EMAIL\", \"value\": \"exemployee@corp.com\"}, {\"name\": \"PRIVILEGE_NAME\", \"value\": \"SUPER_ADMIN\"}]}]}" },
   { id: "gworkspace-routine-user-setting", bucket: "clean", why: "An admin changing somebody's interface language. The parser now surfaces the target and the new value, so the line carries admin vocabulary and must still stay quiet.",
     line: "{\"kind\": \"admin#reports#activity\", \"id\": {\"applicationName\": \"admin\", \"time\": \"2026-09-18T09:14:04Z\"}, \"actor\": {\"email\": \"admin@corp.com\"}, \"ipAddress\": \"203.0.113.7\", \"events\": [{\"type\": \"DELEGATED_ADMIN_SETTINGS\", \"name\": \"CHANGE_USER_LANGUAGE\", \"parameters\": [{\"name\": \"USER_EMAIL\", \"value\": \"jdoe@corp.com\"}, {\"name\": \"NEW_VALUE\", \"value\": \"en-GB\"}]}]}" },
+
+  // Remote-access tooling in the shape a business actually runs it.
+  { id: "teamviewer-licensed-program-files", bucket: "clean", why: "A licensed TeamViewer running from Program Files. The tool is dual-use; its presence is not evidence, and this is the deployment the rule exists to ignore.",
+    line: `<13>Sep 19 09:13:0{i} WS0{i} Sysmon: Process Create: Image: C:\\Program Files (x86)\\TeamViewer\\TeamViewer.exe CommandLine: \"C:\\Program Files (x86)\\TeamViewer\\TeamViewer.exe\" User: CORP\\helpdesk` },
+  { id: "anydesk-service-program-files", bucket: "clean", why: "AnyDesk's own service, from its own install directory. ProgramData is deliberately absent from the suspicious-path list because AnyDesk legitimately installs there.",
+    line: `<13>Sep 19 09:13:1{i} WS0{i} Sysmon: Process Create: Image: C:\\Program Files\\AnyDesk\\AnyDesk.exe CommandLine: AnyDesk.exe --service User: NT AUTHORITY\\SYSTEM` },
+  { id: "robocopy-recursive-copy", bucket: "clean", why: "A backup job using /s and /e. Those flags are on the silent-install list, and condition one is what keeps this quiet \u2014 there is no remote-access tool here.",
+    line: `<13>Sep 19 09:13:2{i} WS0{i} Sysmon: Process Create: Image: C:\\Windows\\System32\\robocopy.exe CommandLine: robocopy C:\\data D:\\backup /s /e User: CORP\\svc_backup` },
+  { id: "m365-compliance-search-single-mailbox", bucket: "clean", why: "A legal hold scoped to ONE mailbox. Creating a narrow search is ordinary; the rule only reads a search pointed at every mailbox in the tenant.",
+    line: "{\"CreationTime\": \"2026-09-19T09:13:30\", \"Operation\": \"New-ComplianceSearch\", \"UserId\": \"legal@corp.com\", \"Workload\": \"SecurityComplianceCenter\", \"Parameters\": [{\"Name\": \"ExchangeLocation\", \"Value\": \"jdoe@corp.com\"}], \"ClientIP\": \"10.0.0.9\"}" },
+  { id: "m365-compliance-search-started", bucket: "clean", why: "A search being RUN. Running a search collects nothing off the tenant; the export is the step that does.",
+    line: "{\"CreationTime\": \"2026-09-19T09:13:31\", \"Operation\": \"SearchStarted\", \"UserId\": \"legal@corp.com\", \"Workload\": \"SecurityComplianceCenter\", \"ObjectId\": \"case-1\", \"ClientIP\": \"10.0.0.9\"}" },
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

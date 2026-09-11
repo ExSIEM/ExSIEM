@@ -3,6 +3,115 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1287.0] - 2026-09-11
+
+### The sweep
+
+Twelve techniques replayed through the live pipeline. **Eight were caught
+cleanly** and are recorded as working rather than fixed: shadow-copy deletion,
+rclone exfiltration, `bcdedit` recovery disabled, an `authorized_keys` append,
+LD_PRELOAD injection, crontab persistence, mailbox delegation to an attacker,
+and a tampered GitHub Actions workflow. Two of the four misses were real; the
+other two are reported below as not gaps.
+
+### Fixed — a word boundary the vendor's own filename breaks
+
+`Remote-Access Tool Deployed From an Unusual Location` named TeamViewer and
+matched `\bteamviewer\b`. The file a TeamViewer deployment actually writes is
+`TeamViewer_Setup.exe`, and that boundary **cannot** match it: the next
+character is `_`, which is a word character. The rule named the tool and was
+blind to the tool arriving. `TeamViewer_Host_Setup.exe`,
+`Splashtop_Streamer_Windows.exe` and `AnyDeskMSI.exe` all failed the same way.
+
+The **leading** boundary is the one that earns its place — it is what stops a
+token firing inside an unrelated word, which is what `rules:collide` checks. The
+trailing one was excluding nothing but the real filenames. A bounded run of word
+characters is allowed after each name instead (24 of them, because
+`Splashtop_Streamer_Windows.exe` needs 17), and the gate asserts both
+directions: the installers match, and `myteamviewerclone.exe` still does not.
+
+The tool list also gains the RMM products the *post-install* rule already names
+— SimpleHelp, Action1, NinjaRMM, Pulseway, LogMeIn, GoToAssist — so the
+installation lane and the behaviour lane cover the same set.
+
+### Fixed — `\Users\Public\` was not a suspicious path
+
+The same rule's user-writable-path list carried Temp, AppData, Downloads and
+`%temp%` and not `\Users\Public\` — the drop directory an intruder reaches for
+first: world-writable, no per-user path to guess, and it survives a switch of
+account. A ScreenConnect client installed from there, with its relay host in
+`/e=`, matched neither of the rule's two conditions. `\PerfLogs\` and
+`\Windows\Tasks\` are added on the same reasoning.
+
+`C:\ProgramData\` is deliberately **still absent**. AnyDesk installs itself
+there, so listing it would fire on the licensed deployment this rule exists to
+ignore — and a mutation that adds it turns the gate red.
+
+### Fixed — my own false positive, shipped and caught inside the same edit
+
+Adding `/s` to the silent-install flags made the rule fire on a nightly rclone
+backup. rclone's progress line reads `21.4 MiB/s,`, a bare `/s\b` matches the
+throughput unit, and rclone is on the tool list — so a backup doing its job
+satisfied both conditions. `tools/bench-false-positives.ts` measured it at
+**0.12%** and `rules:verify` marked the rule NOISY.
+
+The flag is anchored to a preceding space, and that exact rclone line is now an
+assertion in gate 884, so the bare form cannot come back.
+
+### Fixed — the cmdlet, not the audit record
+
+`Mailbox Exported to PST or eDiscovery Export` read
+`New-ComplianceSearchAction … Export` and the phrase "eDiscovery export
+mailbox". Microsoft 365's unified audit log writes neither. What it writes when
+an export runs is **`SearchExported`**, and **`SearchExportDownloaded`** when
+somebody collects the result — so the portal route, the one an attacker with a
+compliance role uses and which needs no PowerShell at all, was silent.
+
+A compliance search scoped to the whole tenant (`ExchangeLocation=All`) is
+included too: creating a narrow search is ordinary legal-hold work, while
+pointing one at every mailbox is the collection step whatever the intent. A
+single-mailbox search and a search merely being *run* (`SearchStarted`, which
+collects nothing off the tenant) both stay quiet.
+
+The PowerShell route the rule already read keeps working; a gate pins that half
+as well.
+
+### Not a gap — a self-hosted GitHub runner registration
+
+`repo.self_hosted_runner_registered` and its org-level twin raise nothing, and
+that is a **recorded decision, not an oversight**. `RETIRED_RULE_NAMES` in
+`server/outOfBoxRules.ts` already carries the reasoning: registering a runner is
+exactly what an administrator does on a normal Tuesday, the audit event looks
+identical either way, and a critical on every registration would be worse than
+the gap it closed. The note exists to stop precisely the re-derivation this
+sweep was about to attempt, and it worked.
+
+The discriminating variant would be registration against a **public** repo,
+where any fork's pull request can then execute on your infrastructure — but the
+audit event does not carry repository visibility, so there is nothing to read.
+
+### Not reproducing — systemd service persistence
+
+A `systemd: Started update-check.service ExecStart=/bin/bash -c 'curl …|bash'`
+line missed, and the line was mine: systemd does not print `ExecStart` in a
+"Started" message. The two realistic forms both fire — an auditd `CREATE` on
+`/etc/systemd/system/*.service`, and `systemctl enable` under sudo. The genuine
+`Started update-check.service.` journal line missing is *correct*: every service
+start looks like that.
+
+### Measured
+
+Detection efficacy 1273 → **1279/1279**. False positives back to **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.39** with coverage
+1166 → **1172**. PROVEN and UNTESTED flat at **718** and **613** — no rule was
+added, four were repaired. Token-collision, dead-branch and parser-universe
+sweeps clean. Security-regression gate 11,490 assertions. `tsc` clean.
+
+Seven mutations were reintroduced and shown to turn the suite red, then
+restored: restoring the trailing `\b`, dropping the leading `\b`, removing
+`\Users\Public\`, adding `\ProgramData\`, un-anchoring `/s`, removing the
+`SearchExported` operations, and dropping the `ExchangeLocation=All` scoping.
+
 ## [2.1286.0] - 2026-09-11
 
 ### Fixed
