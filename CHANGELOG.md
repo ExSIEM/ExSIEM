@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1278.0] - 2026-09-11
+
+### Fixed
+
+- **HIGH — a single crafted log line could stall correlation for every tenant.** 53 shipped rule conditions were super-linear on input containing their own literal anchors, the worst at 6.8 seconds inside the 4 KB cap ingest applies; one line cost the whole library 24.4 s. Cost grew cleanly with length (605 B: 2 ms → 3.0 KB: 4.0 s), so a long path, URL, filename or user-agent was enough. Every gap is now bounded at the tightest width that loses no corpus match — 48 at `{0,100}`, a few kept wider where a real MongoDB, Kubernetes or CrowdStrike record spans further — and two were hand-tuned where the unbounded run was not a gap at all. Worst condition now 16.6 ms, library total 0.40 s.
+- **The ReDoS probe could not see the class it was written for.** Its battery was six homogeneous fills (`"a".repeat(n)`, `"0".repeat(n)`, …), none carrying a rule's literals, so a multi-anchor `a.*b.*c` pattern — the shape the shape gate deliberately permits and defers to the probe — failed at its first literal and measured ~0 ms. The probe now also builds inputs from the pattern's own literals. Each battery is budgeted separately: summing them charged every pattern for the battery's size and pushed the worst benign rule to 77% of budget, the margin a GC pause eats on a busy node.
+- **No rule went dark to pay for it.** An over-budget regex compiles to `undefined` and `rx?.test() ?? false`, so a stricter probe can silently disable rules that still list as enabled. The new gate asserts zero shipped conditions are refused, and rule firings over the corpus are unchanged against a control build.
+
 ## [2.1277.0] - 2026-09-10
 
 ### Eleven API names start with DeleteBucket; one is a deletion
