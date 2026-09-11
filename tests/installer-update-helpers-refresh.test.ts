@@ -203,6 +203,55 @@ try {
     }
   }
 
+  console.log("\n3e. a browser download cannot decide whether the SIEM installs");
+  {
+    // This is what actually took a production install down. puppeteer is a
+    // devDependency used only by the QA tools in tools/; the server never loads
+    // it. Its postinstall downloads Chrome, the download arrived truncated
+    // ("end of central directory record signature not found"), the postinstall
+    // exited non-zero, and npm stopped — so vite was never installed, the build
+    // died with "vite: not found", and the ROLLBACK died at the same step,
+    // leaving no way back.
+    for (const [name, body] of [["exsiem-update", update], ["exsiem-rollback", rollback]] as const) {
+      // Count RUN lines only. A first pass counted `warn "… npm ci …"` and a
+      // comment as invocations and reported a real fix as broken — a gate that
+      // cries wolf gets deleted, which is worse than not having one.
+      const lines = body.split("\n");
+      const isRun = (l: string) =>
+        /\bnpm (ci|install)\b/.test(l) &&
+        !/^\s*#/.test(l) &&
+        !/(warn|echo|print_[a-z]+|die)\s/.test(l.split(/\bnpm\b/)[0]);
+      const runLines = lines.map((l, i) => [l, i] as const).filter(([l]) => isRun(l));
+      ok(runLines.length > 0, `${name} installs dependencies`);
+      // The guard sits on the continued line above the npm word, so look at the
+      // logical command: this line plus the two before it.
+      const guarded = runLines.filter(([, i]) =>
+        lines.slice(Math.max(0, i - 2), i + 1).join(" ").includes("PUPPETEER_SKIP_DOWNLOAD=1"));
+      ok(guarded.length === runLines.length,
+        `${name} skips the browser download on EVERY npm attempt (${guarded.length}/${runLines.length}) — the retry is where it bit`);
+    }
+
+    const sh = readFileSync(INSTALL_SH, "utf8");
+    ok(/PUPPETEER_SKIP_DOWNLOAD=1/.test(sh), "install.sh skips it too, so a fresh install cannot fail this way either");
+  }
+
+  console.log("\n3f. a rollback that fails says why — it is the last thing left to try");
+  {
+    // Both npm attempts in the rollback ran 2>/dev/null. An operator reaching
+    // for exsiem-rollback has already had something go wrong; telling them only
+    // "Build failed" discards the one piece of information they need.
+    ok(!/npm ci --prefer-offline 2>\/dev\/null/.test(rollback),
+      "the rollback no longer discards npm's output");
+    ok(!/npm install 2>\/dev\/null \|\| true/.test(rollback), "…nor the retry's");
+    ok(/npm-rollback\.log/.test(rollback), "it keeps a log and names the path");
+    ok(/tail -n 20 "\$_roll_npm_log"/.test(rollback),
+      "…and prints the tail of it on failure, where the operator is looking");
+    ok(/vite is missing, so the build cannot run/.test(rollback),
+      "…and says when dependencies are the problem, instead of blaming the build");
+    ok(rollback.indexOf("vite is missing") < rollback.indexOf("Build failed during rollback"),
+      "…checked BEFORE the build runs, so the message names the real cause");
+  }
+
   console.log("\n4. and it replaces ITSELF, so the next improvement is not dead code again");
   ok(/create_update_script/.test(update),
     "the update regenerates the helpers from the source it just pulled");

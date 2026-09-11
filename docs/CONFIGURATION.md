@@ -450,6 +450,20 @@ Two consequences worth knowing:
 
 On a multi-homed host — several NICs, a VPN, an overlay — steps 4 and 5 can only pick the address that *looks* best from inside the machine. Set `PUBLIC_BASE_URL` and the question does not arise.
 
+### Installs and updates never hinge on a browser download
+
+`install.sh`, `exsiem-update` and `exsiem-rollback` all run npm with
+`PUPPETEER_SKIP_DOWNLOAD=1`. Puppeteer is a **devDependency** used only by the QA
+scan tools in `tools/`; the server never loads it. Its postinstall downloads
+Chrome, and when that download arrives truncated — a flaky link, or a proxy that
+mangles it — the postinstall exits non-zero, **npm treats the whole install as
+failed and stops**, so `vite` is never installed, the build dies with
+`vite: not found`, and a rollback dies at the identical step. A production SIEM
+must not be taken down by a package production does not load.
+
+If you do want the browser on a machine (to run `tools/ui-smoke.mjs` and
+friends): `cd /opt/exsiem && npx puppeteer browsers install chrome`.
+
 ### Checking it actually works
 
 **System Health → Reachability** (also `GET /api/system/reachability`, admin only) reports three things, kept separate because they are not equally provable:

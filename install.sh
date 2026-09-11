@@ -2214,18 +2214,33 @@ setup_application() {
         # invocation and the test (even shell internals) clobbers $?. Use the
         # `|| _npm_rc=$?` idiom and check the explicit variable.
         local _npm_rc=0
+        # A SERVER INSTALL MUST NOT DEPEND ON A BROWSER DOWNLOAD.
+        # puppeteer is a devDependency, used only by the QA scan tools in tools/ — the
+        # server never loads it. Its postinstall downloads Chrome and chrome-headless-
+        # shell, and when that download is truncated or a proxy mangles it, the
+        # postinstall exits non-zero, npm treats the whole install as failed and STOPS:
+        #
+        #   npm error path .../node_modules/puppeteer
+        #   npm error Error: Failed to set up chrome-headless-shell v148...
+        #     - DefaultProvider: end of central directory record signature not found
+        #
+        # vite is then never installed, the build dies with "vite: not found", and the
+        # rollback dies at the same step. That took a production SIEM down for a
+        # package production does not load. Skip the browser here; a developer who
+        # wants it runs `npx puppeteer browsers install chrome` themselves.
+        local _npm_no_browser="PUPPETEER_SKIP_DOWNLOAD=1"
         # Redirect is performed by this (root) shell, not the dropped-privilege
         # npm, so the root-writable log path is fine — intentional.
         if [[ -f "$INSTALL_DIR/package-lock.json" ]]; then
             # shellcheck disable=SC2024
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
-                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" $_npm_no_browser \
                 npm ci --no-audit --no-fund $_npm_offline \
                 >"$_npm_log" 2>&1 || _npm_rc=$?
         else
             # shellcheck disable=SC2024
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
-                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" $_npm_no_browser \
                 npm install --no-audit --no-fund $_npm_offline \
                 >"$_npm_log" 2>&1 || _npm_rc=$?
         fi
@@ -4023,9 +4038,16 @@ _node_extra_ca=""
 # keep the evidence.
 _npm_log="$BACKUP_DIR/npm-update.log"
 log "Installing dependencies (log: $_npm_log)..."
-if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm ci --prefer-offline >>"$_npm_log" 2>&1; then
+# PUPPETEER_SKIP_DOWNLOAD: puppeteer is a devDependency the server never loads,
+# but its postinstall downloads a browser, and a truncated download makes npm
+# treat the whole install as failed and stop — leaving vite uninstalled, the
+# build dead, and the rollback dead at the same step. A server update must not
+# hinge on that.
+if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+        PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefer-offline >>"$_npm_log" 2>&1; then
     warn "npm ci failed — retrying with npm install (see $_npm_log)"
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm install >>"$_npm_log" 2>&1 || \
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+        PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_npm_log" 2>&1 || \
         warn "npm install also failed — see $_npm_log"
 fi
 
@@ -4370,10 +4392,31 @@ _safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 _node_extra_ca=""
 [[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
 [[ -z "$_node_extra_ca" && -f /etc/pki/tls/certs/ca-bundle.crt ]] && _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm ci --prefer-offline 2>/dev/null || \
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm install 2>/dev/null || true
-if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build 2>/dev/null; then
+# Both npm attempts used to run 2>/dev/null, so a rollback whose dependency
+# install failed reported only "Build failed" — the actual cause (a browser
+# download, a proxy, a full disk) was discarded, on the command an operator
+# reaches for when everything else has already gone wrong. Keep the evidence,
+# and skip the browser download for the same reason the update does.
+_roll_npm_log="$BACKUP_DIR/npm-rollback.log"
+echo "Reinstalling dependencies (log: $_roll_npm_log)..."
+if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+        PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefer-offline >>"$_roll_npm_log" 2>&1; then
+    echo -e "${YELLOW}npm ci failed during rollback — retrying with npm install${NC}"
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+        PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_roll_npm_log" 2>&1 || \
+        echo -e "${YELLOW}npm install also failed — see $_roll_npm_log${NC}"
+fi
+if [[ ! -x "$INSTALL_DIR/node_modules/.bin/vite" && ! -f "$INSTALL_DIR/node_modules/vite/bin/vite.js" ]]; then
+    echo -e "${RED}Dependencies are incomplete — vite is missing, so the build cannot run.${NC}"
+    echo "Last 20 lines of $_roll_npm_log:"
+    tail -n 20 "$_roll_npm_log" 2>/dev/null | sed 's/^/    /'
+    echo "Fix the cause above, then re-run: sudo exsiem-rollback $TIMESTAMP"
+    exit 1
+fi
+if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build >>"$_roll_npm_log" 2>&1; then
     echo -e "${RED}Build failed during rollback — service NOT restarted.${NC}"
+    echo "Last 20 lines of $_roll_npm_log:"
+    tail -n 20 "$_roll_npm_log" 2>/dev/null | sed 's/^/    /'
     echo "Inspect: $INSTALL_DIR and re-run sudo exsiem-rollback $TIMESTAMP"
     exit 1
 fi
