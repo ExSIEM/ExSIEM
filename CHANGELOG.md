@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1280.0] - 2026-09-11
+
+### Fixed
+
+- **HIGH — a delete that succeeded was recorded as a block, and a clean reputation lookup as an allow.** 33 parsers set the `action` verdict from a severity judgement rather than from anything the product said about permitting or refusing. `linode_delete` of a production database replica (status `finished`) and a DigitalOcean droplet `destroy` (status `completed`) both came back `block`; GreyNoise on 8.8.8.8, AbuseIPDB on a clean address and AWS Config on a compliant bucket all came back `allow`. Reputation lookups, sandbox detonations, vulnerability scanners, posture checks, monitoring alerts and cloud audit records now state no verdict, the treatment the Qualys, Inspector, Macie, SCC, Sumo and Panther parsers already had. The finding itself is unchanged — it lives in `level`, `category` and `message`.
+- **A VPN session ending reported as access granted.** Three parsers had `action: isConnected ? "allow" : "allow"`, computing a predicate and discarding it. Cisco AnyConnect's was also unsound on its own terms: the fallback tested the whole line, and "disconnect" contains "connect". All three now read the session verb — a tunnel coming up is `allow`, one going down is `teardown`.
+- **Ten corpus fixtures asserted the old verdicts** — one of them labelled `cisco-anyconnect-end` while expecting `allow` — and have been corrected to match what the products actually state.
+
 ## [2.1279.0] - 2026-09-11
 
 ### Fixed — `seedAiSecurityRules` had no way to update a rule it had already seeded
