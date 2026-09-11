@@ -3750,6 +3750,46 @@ _safe_restore() {
 _assert_root_only_dir "$BACKUP_ROOT"
 mkdir -p "$BACKUP_ROOT"; chown root:root "$BACKUP_ROOT"; chmod 700 "$BACKUP_ROOT"
 
+# ── One update at a time ──────────────────────────────────────────────────────
+#
+# There was no lock, and that is not a theoretical gap: an operator whose first
+# update looked hung during the node_modules snapshot started a SECOND one in
+# another terminal. Both then owned the same tree — one rsyncing source over it
+# while the other ran npm in it, each about to `rm -rf node_modules` under the
+# other's feet — and the interleaved output ("Updating from local source…"
+# twice) was the only sign anything was wrong.
+#
+# A second run now refuses and says what the first one is doing, which is also
+# the answer to the question that made them start it.
+exec 9>"$BACKUP_ROOT/.update.lock" || die "Cannot open the update lock at $BACKUP_ROOT/.update.lock"
+if ! flock -n 9; then
+    # fuser lists every fd the holder has open on the file; one pid is the
+    # useful part of that, and six is noise an operator has to parse.
+    _holder=$(fuser "$BACKUP_ROOT/.update.lock" 2>/dev/null | tr -s ' ' '\n' | grep -m1 '^[0-9]\+$' || true)
+    warn "Another exsiem-update is already running${_holder:+ (pid $_holder)}."
+    warn "Updates are not safe to run concurrently — both would rewrite $INSTALL_DIR at once."
+    warn "Watch the first one instead; the dependency step can take several minutes on a slow disk."
+    die "Refusing to start a second update."
+fi
+
+# Say what an interrupt leaves behind, rather than dropping the operator back at
+# a prompt mid-surgery. Ctrl-C during the dependency phase is how a half-restored
+# node_modules happens, and nothing used to mention it.
+_interrupted() {
+    echo ""
+    warn "Interrupted."
+    if [[ -d "$INSTALL_DIR/node_modules" && ! -x "$INSTALL_DIR/node_modules/.bin/vite" ]]; then
+        warn "node_modules is incomplete — the application will NOT build or start until it is repaired:"
+        warn "  sudo exsiem-rollback $TIMESTAMP        # back to the previous version, rebuilt"
+        warn "  # or, to repair in place:"
+        warn "  cd $INSTALL_DIR && sudo -u $SVC_USER npm ci && sudo -u $SVC_USER npm run build"
+    fi
+    [[ -d "$BACKUP_DIR/node_modules.bak" ]] && \
+        warn "A snapshot is still on disk: rm -rf '$BACKUP_DIR/node_modules.bak' once you no longer need it."
+    exit 130
+}
+trap _interrupted INT TERM
+
 # Update from a locally-downloaded source tree instead of GitHub. Required when
 # the repository is private/unreachable: download the new release, extract it,
 # and run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main
@@ -3978,7 +4018,26 @@ if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
         # and a rename is instant where a second full copy is another few
         # minutes. Falls back to a copy across filesystems, which is where a
         # hardlink snapshot could not have been made either.
-        rm -rf "$_nm" && { mv "$_nm_bak" "$_nm" 2>/dev/null || cp -a "$_nm_bak" "$_nm"; }
+        #
+        # The broken tree is renamed ASIDE rather than deleted first. `rm -rf`
+        # followed by `mv` leaves a window — seconds on a big tree — in which
+        # there is no node_modules at all, and an interrupt inside it takes the
+        # install from "broken" to "empty". Renaming aside makes that window a
+        # single atomic rename; the leftover is removed afterwards, when losing
+        # it costs nothing.
+        _nm_old="${_nm}.replacing-$$"
+        rm -rf "$_nm_old"
+        if mv "$_nm" "$_nm_old" 2>/dev/null && mv "$_nm_bak" "$_nm" 2>/dev/null; then
+            rm -rf "$_nm_old"
+        else
+            # Cross-filesystem, or the rename lost a race: fall back to copying,
+            # and put the original back if even that fails rather than leaving
+            # the install with nothing.
+            [[ -d "$_nm_old" && ! -d "$_nm" ]] && mv "$_nm_old" "$_nm" 2>/dev/null
+            rm -rf "$_nm" && cp -a "$_nm_bak" "$_nm"
+            rm -rf "$_nm_old"
+        fi
+        unset _nm_old
         chown -R "$SVC_USER":"$SVC_USER" "$_nm" 2>/dev/null || true
     else
         warn "npm left build tools missing and there is no snapshot to restore — see $_npm_log"
