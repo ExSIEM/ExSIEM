@@ -481,7 +481,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects installation of new Windows services which may indicate malware persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b.*new.*service|event.*7045.*service.*install|windows.*service.*install.*7045|7045.*service.*suspicious.*path|new.*service.*installed.*7045)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b[^\\n]{0,100}new[^\\n]{0,100}service|event[^\\n]{0,100}7045[^\\n]{0,100}service[^\\n]{0,100}install|windows[^\\n]{0,100}service[^\\n]{0,100}install[^\\n]{0,100}7045|7045[^\\n]{0,100}service[^\\n]{0,100}suspicious[^\\n]{0,100}path|new[^\\n]{0,100}service[^\\n]{0,100}installed[^\\n]{0,100}7045)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -579,7 +579,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects access to sensitive files where SACL auditing is enabled (EventID 4663).",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b4663\\b.*sensitive|event.*4663.*object.*access|4663.*file.*access.*audit|windows.*file.*access.*4663)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4663\\b[^\\n]{0,150}sensitive|event[^\\n]{0,150}4663[^\\n]{0,150}object[^\\n]{0,150}access|4663[^\\n]{0,150}file[^\\n]{0,150}access[^\\n]{0,150}audit|windows[^\\n]{0,150}file[^\\n]{0,150}access[^\\n]{0,150}4663)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user", uniqueField: "object_name" },
     timeWindowMinutes: 10,

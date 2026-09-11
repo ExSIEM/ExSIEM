@@ -103,7 +103,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects sensitive environment variables (API keys, passwords) appearing in container logs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*log.*API_KEY|container.*log.*DATABASE_PASSWORD|docker.*log.*secret.*env|container.*stdout.*password.*leak|pod.*log.*credential.*leak)" },
+      { field: "message", operator: "regex", value: "(?i)(container[^\\n]{0,100}log[^\\n]{0,100}API_KEY|container[^\\n]{0,100}log[^\\n]{0,100}DATABASE_PASSWORD|docker[^\\n]{0,100}log[^\\n]{0,100}secret[^\\n]{0,100}env|container[^\\n]{0,100}stdout[^\\n]{0,100}password[^\\n]{0,100}leak|pod[^\\n]{0,100}log[^\\n]{0,100}credential[^\\n]{0,100}leak)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -745,7 +745,7 @@ export const RULES_PACK09: SeedRule[] = [
       // so neither this rule nor its sibling ("Systemd Service Unit File Backdoor",
       // which needs "malicious"/"backdoor"/"malware") fired on a unit file being
       // written. The prose forms are kept for products that pre-label the finding.
-      { field: "message", operator: "regex", value: "(?i)((?:/etc|/run|/usr/lib|/lib)/systemd/system[^\\n]{0,80}\\.(?:\\bservice|\\btimer|\\bsocket|\\bpath)|systemctl[^\\n]{0,60}(?:\\benable|\\blink|--now)|/etc/systemd/system.*new.*service|systemd.*service.*persistence)" },
+      { field: "message", operator: "regex", value: "(?i)((?:/etc|/run|/usr/lib|/lib)/systemd/system[^\\n]{0,80}\\.(?:\\bservice|\\btimer|\\bsocket|\\bpath)|systemctl[^\\n]{0,60}(?:\\benable|\\blink|--now)|/etc/systemd/system[^\\n]{0,100}new[^\\n]{0,100}service|systemd[^\\n]{0,100}service[^\\n]{0,100}persistence)" },
       { field: "message", operator: "regex", value: "(?i)(syscall=(?:82|87|263|316|257)|\\btee\\b|\\bsed\\s|>>|\\btruncat|\\bchmod|\\bchown|\\bcreat|\\brename|\\bwrite\\b|\\bsystemctl|daemon-reload|\\benable)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1414,7 +1414,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects modification of /etc/modules or modprobe.d for kernel module autoloading.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/modules.*modify.*unauth|/etc/modprobe\\.d.*new.*file|modprobe.*conf.*malicious.*add|kernel.*module.*autoload.*persist|modules-load\\.d.*new.*entry)" },
+      { field: "message", operator: "regex", value: "(?i)(/etc/modules[^\\n]{0,100}modify[^\\n]{0,100}unauth|/etc/modprobe\\.d[^\\n]{0,100}new[^\\n]{0,100}file|modprobe[^\\n]{0,100}conf[^\\n]{0,100}malicious[^\\n]{0,100}add|kernel[^\\n]{0,100}module[^\\n]{0,100}autoload[^\\n]{0,100}persist|modules-load\\.d[^\\n]{0,100}new[^\\n]{0,100}entry)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1542,7 +1542,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects PowerShell downgrade to version 2 to bypass Script Block Logging.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell.*-version.*2|powershell.*downgrade.*version.*2|PS.*v2.*bypass.*logging|PowerShell.*2\\.0.*scriptblock.*bypass|powershell.*-v.*2.*bypass)" },
+      { field: "message", operator: "regex", value: "(?i)(powershell[^\\n]{0,100}-version[^\\n]{0,100}2|powershell[^\\n]{0,100}downgrade[^\\n]{0,100}version[^\\n]{0,100}2|PS[^\\n]{0,100}v2[^\\n]{0,100}bypass[^\\n]{0,100}logging|PowerShell[^\\n]{0,100}2\\.0[^\\n]{0,100}scriptblock[^\\n]{0,100}bypass|powershell[^\\n]{0,100}-v[^\\n]{0,100}2[^\\n]{0,100}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

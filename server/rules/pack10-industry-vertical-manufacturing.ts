@@ -159,7 +159,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects reading of process credentials via /proc filesystem for privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/proc.*mem.*credential.*read|/proc.*[0-9]+.*mem.*access.*unauth|/proc.*environ.*credential.*steal|proc.*mem.*read.*privesc|/proc.*credential.*exfil)" },
+      { field: "message", operator: "regex", value: "(?i)(/proc[^\\n]{0,100}mem[^\\n]{0,100}credential[^\\n]{0,100}read|/proc[^\\n]{0,100}[0-9]+[^\\n]{0,100}mem[^\\n]{0,100}access[^\\n]{0,100}unauth|/proc[^\\n]{0,100}environ[^\\n]{0,100}credential[^\\n]{0,100}steal|proc[^\\n]{0,100}mem[^\\n]{0,100}read[^\\n]{0,100}privesc|/proc[^\\n]{0,100}credential[^\\n]{0,100}exfil)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -975,7 +975,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects IAM users authenticating without MFA, violating CIS AWS Benchmark 1.2.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(iam.*user.*no.*MFA.*login|aws.*console.*access.*without.*MFA|mfaAuthenticated.*false.*ConsoleLogin|IAM.*user.*MFA.*disabled.*login|aws.*signin.*mfaAuthenticated.*false)" },
+      { field: "message", operator: "regex", value: "(?i)(iam[^\\n]{0,100}user[^\\n]{0,100}no[^\\n]{0,100}MFA[^\\n]{0,100}login|aws[^\\n]{0,100}console[^\\n]{0,100}access[^\\n]{0,100}without[^\\n]{0,100}MFA|mfaAuthenticated[^\\n]{0,100}false[^\\n]{0,100}ConsoleLogin|IAM[^\\n]{0,100}user[^\\n]{0,100}MFA[^\\n]{0,100}disabled[^\\n]{0,100}login|aws[^\\n]{0,100}signin[^\\n]{0,100}mfaAuthenticated[^\\n]{0,100}false)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -990,7 +990,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects creation of GCP service account keys by non-administrator accounts, which can enable persistent access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(gcp.*serviceAccountKey.*create.*non-admin|google.*cloud.*SA.*key.*created.*user|iam.admin.serviceAccountKeys.create.*non-admin|gcp.*service.*account.*key.*generated.*unauthori[sz]ed|GCP.*SA.*JSON.*key.*download)" },
+      { field: "message", operator: "regex", value: "(?i)(gcp[^\\n]{0,100}serviceAccountKey[^\\n]{0,100}create[^\\n]{0,100}non-admin|google[^\\n]{0,100}cloud[^\\n]{0,100}SA[^\\n]{0,100}key[^\\n]{0,100}created[^\\n]{0,100}user|iam.admin.serviceAccountKeys.create[^\\n]{0,100}non-admin|gcp[^\\n]{0,100}service[^\\n]{0,100}account[^\\n]{0,100}key[^\\n]{0,100}generated[^\\n]{0,100}unauthori[sz]ed|GCP[^\\n]{0,100}SA[^\\n]{0,100}JSON[^\\n]{0,100}key[^\\n]{0,100}download)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

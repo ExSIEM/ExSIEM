@@ -642,7 +642,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects sustained abnormally high CPU utilization on servers, which may indicate cryptojacking or resource abuse.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cpu.*usage.*(9[0-9]|100)%|cpu_percent.*9[5-9]|load.*average.*(1[5-9]|[2-9][0-9]))" },
+      { field: "message", operator: "regex", value: "(?i)(cpu[^\\n]{0,100}usage[^\\n]{0,100}(9[0-9]|100)%|cpu_percent[^\\n]{0,100}9[5-9]|load[^\\n]{0,100}average[^\\n]{0,100}(1[5-9]|[2-9][0-9]))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "host" },
     timeWindowMinutes: 15,
@@ -726,7 +726,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects npm, pip, or gem package installs from untrusted or typosquatted registries that may indicate supply chain attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(npm.*install.*--registry(?!.*npmjs\\.com)|pip.*install.*--index-url(?!.*pypi\\.org)|gem.*install.*--source(?!.*rubygems\\.org))" },
+      { field: "message", operator: "regex", value: "(?i)(npm[^\\n]{0,100}install[^\\n]{0,100}--registry(?![^\\n]{0,100}npmjs\\.com)|pip[^\\n]{0,100}install[^\\n]{0,100}--index-url(?![^\\n]{0,100}pypi\\.org)|gem[^\\n]{0,100}install[^\\n]{0,100}--source(?![^\\n]{0,100}rubygems\\.org))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -961,7 +961,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects suspicious OAuth token usage from unexpected IP addresses or user agents indicating token theft and replay attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(oauth.*token.*reuse.*different.*ip|token.*replay.*detected|access.*token.*anomalous.*location|refresh.*token.*unexpected.*client)" },
+      { field: "message", operator: "regex", value: "(?i)(oauth[^\\n]{0,100}token[^\\n]{0,100}reuse[^\\n]{0,100}different[^\\n]{0,100}ip|token[^\\n]{0,100}replay[^\\n]{0,100}detected|access[^\\n]{0,100}token[^\\n]{0,100}anomalous[^\\n]{0,100}location|refresh[^\\n]{0,100}token[^\\n]{0,100}unexpected[^\\n]{0,100}client)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1142,7 +1142,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // Rogue DHCP Server", retired in the same release. A server announcing
       // POOL_EXHAUSTED in its own message id is the same fact as the English
       // sentence beside it, and IOS writes the id and not the sentence.
-      { field: "message", operator: "regex", value: "(?i)(no free leases|dhcp.*pool.*(\\bexhaust|\\bdeplet)|scope.*is\\s*100%\\s*full|no ip addresses (are )?available|address pool.*(\\bexhaust|\\bempty)|%DHCPD?[\\s_-]?\\d?-\\d-(?:POOL_EXHAUSTED|OUT_OF_ADDRESSES|NO_FREE_LEASES))" },
+      { field: "message", operator: "regex", value: "(?i)(no free leases|dhcp[^\\n]{0,100}pool[^\\n]{0,100}(\\bexhaust|\\bdeplet)|scope[^\\n]{0,100}is\\s*100%\\s*full|no ip addresses (are )?available|address pool[^\\n]{0,100}(\\bexhaust|\\bempty)|%DHCPD?[\\s_-]?\\d?-\\d-(?:POOL_EXHAUSTED|OUT_OF_ADDRESSES|NO_FREE_LEASES))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

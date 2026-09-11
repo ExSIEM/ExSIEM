@@ -442,7 +442,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects Heaven's Gate technique where 32-bit code directly calls 64-bit system calls to evade EDR hooks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(heaven.*gate.*wow64|WoW64.*direct.*syscall|32bit.*64bit.*syscall.*bypass|WoW64.*evasion.*detect|heaven.*gate.*evasion.*EDR|wow64.*jmp.*64bit.*direct)" },
+      { field: "message", operator: "regex", value: "(?i)(heaven[^\\n]{0,100}gate[^\\n]{0,100}wow64|WoW64[^\\n]{0,100}direct[^\\n]{0,100}syscall|32bit[^\\n]{0,100}64bit[^\\n]{0,100}syscall[^\\n]{0,100}bypass|WoW64[^\\n]{0,100}evasion[^\\n]{0,100}detect|heaven[^\\n]{0,100}gate[^\\n]{0,100}evasion[^\\n]{0,100}EDR|wow64[^\\n]{0,100}jmp[^\\n]{0,100}64bit[^\\n]{0,100}direct)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

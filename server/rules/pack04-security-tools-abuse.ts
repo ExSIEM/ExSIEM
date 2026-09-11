@@ -63,7 +63,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects unauthorized access to healthcare interoperability APIs (HL7, FHIR) which expose patient health records.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FHIR.*unauthori[sz]ed|HL7.*access.*denied|patient.*record.*api.*unauthori[sz]ed|FHIR.*bulk.*export.*unauthori[sz]ed|EHR.*api.*anomal)" },
+      { field: "message", operator: "regex", value: "(?i)(FHIR[^\\n]{0,100}unauthori[sz]ed|HL7[^\\n]{0,100}access[^\\n]{0,100}denied|patient[^\\n]{0,100}record[^\\n]{0,100}api[^\\n]{0,100}unauthori[sz]ed|FHIR[^\\n]{0,100}bulk[^\\n]{0,100}export[^\\n]{0,100}unauthori[sz]ed|EHR[^\\n]{0,100}api[^\\n]{0,100}anomal)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -803,7 +803,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects privileged accounts (admin, service accounts with broad access) authenticating successfully without MFA.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*login.*no.*mfa|privileged.*user.*single.*factor|mfa.*bypass.*admin.*account|admin.*auth.*without.*second.*factor)" },
+      { field: "message", operator: "regex", value: "(?i)(admin[^\\n]{0,100}login[^\\n]{0,100}no[^\\n]{0,100}mfa|privileged[^\\n]{0,100}user[^\\n]{0,100}single[^\\n]{0,100}factor|mfa[^\\n]{0,100}bypass[^\\n]{0,100}admin[^\\n]{0,100}account|admin[^\\n]{0,100}auth[^\\n]{0,100}without[^\\n]{0,100}second[^\\n]{0,100}factor)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -916,7 +916,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects remote access sessions to OT systems originating from corporate IT network segments, violating network segmentation policies.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ot.*rdp.*from.*corporate|vnc.*ot.*it.*network|jump.*server.*bypass.*ot|ot.*ssh.*corporate.*ip|ics.*access.*it.*vlan)" },
+      { field: "message", operator: "regex", value: "(?i)(ot[^\\n]{0,100}rdp[^\\n]{0,100}from[^\\n]{0,100}corporate|vnc[^\\n]{0,100}ot[^\\n]{0,100}it[^\\n]{0,100}network|jump[^\\n]{0,100}server[^\\n]{0,100}bypass[^\\n]{0,100}ot|ot[^\\n]{0,100}ssh[^\\n]{0,100}corporate[^\\n]{0,100}ip|ics[^\\n]{0,100}access[^\\n]{0,100}it[^\\n]{0,100}vlan)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -933,7 +933,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects API key usage from IP addresses or user agents inconsistent with the key's normal usage pattern.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(api.*key.*new.*ip|api.*key.*anomalous.*source|leaked.*api.*key.*used|api.*credential.*unexpected.*origin|api.*token.*geo.*anomaly)" },
+      { field: "message", operator: "regex", value: "(?i)(api[^\\n]{0,100}key[^\\n]{0,100}new[^\\n]{0,100}ip|api[^\\n]{0,100}key[^\\n]{0,100}anomalous[^\\n]{0,100}source|leaked[^\\n]{0,100}api[^\\n]{0,100}key[^\\n]{0,100}used|api[^\\n]{0,100}credential[^\\n]{0,100}unexpected[^\\n]{0,100}origin|api[^\\n]{0,100}token[^\\n]{0,100}geo[^\\n]{0,100}anomaly)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1521,8 +1521,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects executables downloaded and run from the Downloads folder within seconds, a common malware delivery pattern.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file.*created.*Downloads.*\\.exe|file.*written.*Downloads.*\\.exe)" },
-      { field: "message", operator: "regex", value: "(?i)(process.*start.*Downloads.*\\.exe|execution.*Downloads.*\\.exe)" },
+      { field: "message", operator: "regex", value: "(?i)(file[^\\n]{0,100}created[^\\n]{0,100}Downloads[^\\n]{0,100}\\.exe|file[^\\n]{0,100}written[^\\n]{0,100}Downloads[^\\n]{0,100}\\.exe)" },
+      // `process` and `start` are adjacent in the identifier this fires on
+      // (CrowdStrike's `ProcessStartTime`), so that gap needs no room; the two
+      // after it span a whole JSON record and do.
+      { field: "message", operator: "regex", value: "(?i)(process[^\\n]{0,40}start[^\\n]{0,400}Downloads[^\\n]{0,80}\\.exe|execution[^\\n]{0,400}Downloads[^\\n]{0,80}\\.exe)" },
     ],
     ruleLogic: { threshold: 1, sequenceMaxGapMinutes: 2 },
     timeWindowMinutes: 5,
@@ -1913,7 +1916,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects large numbers of files moved to the Recycle Bin in bulk, potentially as part of data destruction or evidence elimination.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$Recycle\\.Bin.*bulk.*move|RECYCLER.*mass.*delete|recycle.*bin.*large.*count|SHFileOperation.*DELETE.*bulk)" },
+      { field: "message", operator: "regex", value: "(?i)(\\$Recycle\\.Bin[^\\n]{0,100}bulk[^\\n]{0,100}move|RECYCLER[^\\n]{0,100}mass[^\\n]{0,100}delete|recycle[^\\n]{0,100}bin[^\\n]{0,100}large[^\\n]{0,100}count|SHFileOperation[^\\n]{0,100}DELETE[^\\n]{0,100}bulk)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user" },
     timeWindowMinutes: 10,

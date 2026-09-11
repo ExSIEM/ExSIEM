@@ -16,7 +16,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects bulk data exports from Salesforce by users not authorized for data export operations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Salesforce.*bulk.*export.*non-admin|Salesforce.*report.*download.*large|SFDC.*data.*export.*unauthori[sz]ed|Salesforce.*API.*bulk.*query.*suspicious)" },
+      { field: "message", operator: "regex", value: "(?i)(Salesforce[^\\n]{0,100}bulk[^\\n]{0,100}export[^\\n]{0,100}non-admin|Salesforce[^\\n]{0,100}report[^\\n]{0,100}download[^\\n]{0,100}large|SFDC[^\\n]{0,100}data[^\\n]{0,100}export[^\\n]{0,100}unauthori[sz]ed|Salesforce[^\\n]{0,100}API[^\\n]{0,100}bulk[^\\n]{0,100}query[^\\n]{0,100}suspicious)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -74,7 +74,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects access to high-sensitivity tickets (incident, security, HR) in ITSM platforms by users outside the expected group.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ServiceNow.*sensitive.*ticket.*unauthori[sz]ed|JIRA.*security.*issue.*unauthori[sz]ed.*access|ITSM.*ticket.*classification.*sensitive.*wrong.*user)" },
+      { field: "message", operator: "regex", value: "(?i)(ServiceNow[^\\n]{0,100}sensitive[^\\n]{0,100}ticket[^\\n]{0,100}unauthori[sz]ed|JIRA[^\\n]{0,100}security[^\\n]{0,100}issue[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}access|ITSM[^\\n]{0,100}ticket[^\\n]{0,100}classification[^\\n]{0,100}sensitive[^\\n]{0,100}wrong[^\\n]{0,100}user)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -293,7 +293,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects Python or Perl interpreters executing network operations, downloads, or privilege escalation on Windows endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bpython|\\bpython3|python\\.exe|perl\\.exe).*(socket\\.connect|urllib.*open.*http|subprocess.*shell|os\\.system.*cmd|pty\\.spawn|reverse.*shell))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bpython|\\bpython3|python\\.exe|perl\\.exe)[^\\n]{0,100}(socket\\.connect|urllib[^\\n]{0,100}open[^\\n]{0,100}http|subprocess[^\\n]{0,100}shell|os\\.system[^\\n]{0,100}cmd|pty\\.spawn|reverse[^\\n]{0,100}shell))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1281,7 +1281,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects unauthorized broad-scope MQTT topic subscriptions used for IoT espionage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MQTT.*subscribe.*#.*wildcard|MQTT.*unauthori[sz]ed.*topic.*all|mqtt.*\\+\\/\\+.*subscribe.*anon|IoT.*MQTT.*espionage.*subscription)" },
+      { field: "message", operator: "regex", value: "(?i)(MQTT[^\\n]{0,100}subscribe[^\\n]{0,100}#[^\\n]{0,100}wildcard|MQTT[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}topic[^\\n]{0,100}all|mqtt[^\\n]{0,100}\\+\\/\\+[^\\n]{0,100}subscribe[^\\n]{0,100}anon|IoT[^\\n]{0,100}MQTT[^\\n]{0,100}espionage[^\\n]{0,100}subscription)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,

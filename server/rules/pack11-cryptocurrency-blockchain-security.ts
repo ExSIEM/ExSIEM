@@ -289,7 +289,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects exploitation of Linux shared memory (shmem/tmpfs) for inter-process communication in malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/dev/shm.*execute|/run/shm.*malicious|shared.*memory.*exploit.*linux|shmem.*shellcode.*exec|tmpfs.*exec.*payload|/dev/shm.*elf.*execute|memfd.*create.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(/dev/shm[^\\n]{0,100}execute|/run/shm[^\\n]{0,100}malicious|shared[^\\n]{0,100}memory[^\\n]{0,100}exploit[^\\n]{0,100}linux|shmem[^\\n]{0,100}shellcode[^\\n]{0,100}exec|tmpfs[^\\n]{0,100}exec[^\\n]{0,100}payload|/dev/shm[^\\n]{0,100}elf[^\\n]{0,100}execute|memfd[^\\n]{0,100}create[^\\n]{0,100}exec)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -391,7 +391,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects network connections to IP addresses identified as active C2 infrastructure in threat intelligence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(known.*C2.*IP.*connect|threat.*intel.*C2.*IP.*match|IOC.*IP.*C2.*connection|C2.*infrastructure.*IP.*threat.*feed|command.*control.*IP.*blacklist.*match|threat.*feed.*C2.*IP.*traffic)" },
+      { field: "message", operator: "regex", value: "(?i)(known[^\\n]{0,100}C2[^\\n]{0,100}IP[^\\n]{0,100}connect|threat[^\\n]{0,100}intel[^\\n]{0,100}C2[^\\n]{0,100}IP[^\\n]{0,100}match|IOC[^\\n]{0,100}IP[^\\n]{0,100}C2[^\\n]{0,100}connection|C2[^\\n]{0,100}infrastructure[^\\n]{0,100}IP[^\\n]{0,100}threat[^\\n]{0,100}feed|command[^\\n]{0,100}control[^\\n]{0,100}IP[^\\n]{0,100}blacklist[^\\n]{0,100}match|threat[^\\n]{0,100}feed[^\\n]{0,100}C2[^\\n]{0,100}IP[^\\n]{0,100}traffic)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -455,7 +455,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects use of P2P protocols (BitTorrent DHT, IPFS, Freenet) for command and control communications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(P2P.*C2.*detect|bittorrent.*C2.*channel|DHT.*C2.*command|IPFS.*C2.*malware|peer.*to.*peer.*C2|torrent.*protocol.*C2.*detect|P2P.*botnet.*command)" },
+      { field: "message", operator: "regex", value: "(?i)(P2P[^\\n]{0,100}C2[^\\n]{0,100}detect|bittorrent[^\\n]{0,100}C2[^\\n]{0,100}channel|DHT[^\\n]{0,100}C2[^\\n]{0,100}command|IPFS[^\\n]{0,100}C2[^\\n]{0,100}malware|peer[^\\n]{0,100}to[^\\n]{0,100}peer[^\\n]{0,100}C2|torrent[^\\n]{0,100}protocol[^\\n]{0,100}C2[^\\n]{0,100}detect|P2P[^\\n]{0,100}botnet[^\\n]{0,100}command)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -875,7 +875,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects unusual logon types in Event ID 4624 including network clear-text (type 8) and cached interactive (type 11) logons.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b4624\\b.*LogonType.*8|\\b4624\\b.*LogonType.*11|event.*4624.*network.*cleartext|logon.*type.*8.*cleartext.*network|event.*4624.*cached.*interactive|windows.*logon.*type.*8.*anomaly)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4624\\b[^\\n]{0,100}LogonType[^\\n]{0,100}8|\\b4624\\b[^\\n]{0,100}LogonType[^\\n]{0,100}11|event[^\\n]{0,100}4624[^\\n]{0,100}network[^\\n]{0,100}cleartext|logon[^\\n]{0,100}type[^\\n]{0,100}8[^\\n]{0,100}cleartext[^\\n]{0,100}network|event[^\\n]{0,100}4624[^\\n]{0,100}cached[^\\n]{0,100}interactive|windows[^\\n]{0,100}logon[^\\n]{0,100}type[^\\n]{0,100}8[^\\n]{0,100}anomaly)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -924,7 +924,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects suspicious patterns in RDP session disconnect events (EventID 4779) indicating session hijacking.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b4779\\b.*session.*disconnect|event.*4779.*RDP.*disconnect.*anomaly|terminal.*server.*session.*4779.*hijack|RDP.*session.*disconnect.*4779.*suspicious|4779.*reconnect.*different.*user)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4779\\b[^\\n]{0,100}session[^\\n]{0,100}disconnect|event[^\\n]{0,100}4779[^\\n]{0,100}RDP[^\\n]{0,100}disconnect[^\\n]{0,100}anomaly|terminal[^\\n]{0,100}server[^\\n]{0,100}session[^\\n]{0,100}4779[^\\n]{0,100}hijack|RDP[^\\n]{0,100}session[^\\n]{0,100}disconnect[^\\n]{0,100}4779[^\\n]{0,100}suspicious|4779[^\\n]{0,100}reconnect[^\\n]{0,100}different[^\\n]{0,100}user)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -939,7 +939,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects mass network share access events (EventID 5145) indicating lateral movement or data collection.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b5145\\b.*share.*access|event.*5145.*network.*share|file.*share.*access.*5145.*bulk|5145.*share.*object.*access.*anomaly|network.*share.*access.*5145.*rapid)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b5145\\b[^\\n]{0,100}share[^\\n]{0,100}access|event[^\\n]{0,100}5145[^\\n]{0,100}network[^\\n]{0,100}share|file[^\\n]{0,100}share[^\\n]{0,100}access[^\\n]{0,100}5145[^\\n]{0,100}bulk|5145[^\\n]{0,100}share[^\\n]{0,100}object[^\\n]{0,100}access[^\\n]{0,100}anomaly|network[^\\n]{0,100}share[^\\n]{0,100}access[^\\n]{0,100}5145[^\\n]{0,100}rapid)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -1446,7 +1446,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects multi-hop HTTP proxy chains used to obscure attacker origin or bypass network controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(proxy.*chain.*multi-hop|X-Forwarded-For.*multiple.*proxy|HTTP.*proxy.*chain.*detect|Via.*header.*multiple.*proxy|multi.*hop.*proxy.*C2|proxy.*chain.*anonymize)" },
+      { field: "message", operator: "regex", value: "(?i)(proxy[^\\n]{0,100}chain[^\\n]{0,100}multi-hop|X-Forwarded-For[^\\n]{0,100}multiple[^\\n]{0,100}proxy|HTTP[^\\n]{0,100}proxy[^\\n]{0,100}chain[^\\n]{0,100}detect|Via[^\\n]{0,100}header[^\\n]{0,100}multiple[^\\n]{0,100}proxy|multi[^\\n]{0,100}hop[^\\n]{0,100}proxy[^\\n]{0,100}C2|proxy[^\\n]{0,100}chain[^\\n]{0,100}anonymize)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

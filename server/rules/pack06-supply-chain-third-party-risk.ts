@@ -78,7 +78,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects attempts to bypass API rate limiting through IP rotation or header manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rate.*limit.*bypass.*X-Forwarded-For|API.*throttle.*bypass.*header|rate.*limit.*evade.*IP.*rotate|X-Real-IP.*spoof.*rate.*limit|API.*abuse.*rate.*limit.*defeat)" },
+      { field: "message", operator: "regex", value: "(?i)(rate[^\\n]{0,100}limit[^\\n]{0,100}bypass[^\\n]{0,100}X-Forwarded-For|API[^\\n]{0,100}throttle[^\\n]{0,100}bypass[^\\n]{0,100}header|rate[^\\n]{0,100}limit[^\\n]{0,100}evade[^\\n]{0,100}IP[^\\n]{0,100}rotate|X-Real-IP[^\\n]{0,100}spoof[^\\n]{0,100}rate[^\\n]{0,100}limit|API[^\\n]{0,100}abuse[^\\n]{0,100}rate[^\\n]{0,100}limit[^\\n]{0,100}defeat)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -430,7 +430,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects OAuth applications being granted excessive permissions (read all mail, full access).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OAuth.*consent.*mail\\.read.*all|OAuth.*app.*full.*access.*grant|OAuth.*delegation.*excessive.*scope|MS.*Graph.*full.*access.*consent|OAuth.*phishing.*consent.*grant)" },
+      { field: "message", operator: "regex", value: "(?i)(OAuth[^\\n]{0,100}consent[^\\n]{0,100}mail\\.read[^\\n]{0,100}all|OAuth[^\\n]{0,100}app[^\\n]{0,100}full[^\\n]{0,100}access[^\\n]{0,100}grant|OAuth[^\\n]{0,100}delegation[^\\n]{0,100}excessive[^\\n]{0,100}scope|MS[^\\n]{0,100}Graph[^\\n]{0,100}full[^\\n]{0,100}access[^\\n]{0,100}consent|OAuth[^\\n]{0,100}phishing[^\\n]{0,100}consent[^\\n]{0,100}grant)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

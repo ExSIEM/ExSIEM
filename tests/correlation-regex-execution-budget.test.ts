@@ -30,7 +30,8 @@ import { dirname, join } from "path";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 
-const { withinExecutionBudget, REDOS_PROBE_LEN, REDOS_PROBE_BUDGET_MS } =
+const { withinExecutionBudget, REDOS_PROBE_LEN, REDOS_PROBE_BUDGET_MS,
+        REDOS_PROBE_INPUTS, REDOS_LITERAL_BUDGET_MS, literalDerivedInputs } =
   await import("../server/realtimePipeline");
 const { isSafeRegexShape } = await import("../server/customParserEngine");
 
@@ -176,34 +177,50 @@ ok(rejected.length === 0,
 // sampling put four different patterns in "worst" place across four consecutive
 // runs of the same corpus, three of which are provably cheap.)
 const HEADROOM_FRACTION = 0.16;
-const HEADROOM_MS = REDOS_PROBE_BUDGET_MS * HEADROOM_FRACTION;
 const HEADROOM_TRIALS = 3;
-console.log(`\nEvery shipped pattern clears the budget with margin (< ${HEADROOM_MS.toFixed(1)}ms, ${(HEADROOM_FRACTION * 100).toFixed(0)}% of ${REDOS_PROBE_BUDGET_MS}ms):`);
+// Measured PER BATTERY, because that is what the runtime decides on. The probe
+// runs two independent batteries — the static fills, and inputs built from the
+// pattern's own literals (added because the static fills cannot make a
+// multi-anchor `a.*b.*c` pattern backtrack at all) — and each is compared against
+// its own budget, not their sum. Timing one `withinExecutionBudget` call and
+// dividing by a single budget would charge every pattern for the number of
+// batteries rather than for its own cost: it reported the worst shipped pattern at
+// 74% of budget when no battery was above 66%, and would keep drifting with any
+// future battery. Fractions below are of each battery's OWN budget.
+console.log(`\nEvery shipped pattern clears its battery budget with margin (${(HEADROOM_FRACTION * 100).toFixed(0)}%):`);
 {
-  const costs: Array<{ ms: number; pat: string }> = [];
+  const costs: Array<{ frac: number; ms: number; which: string; pat: string }> = [];
+  const batteries: Array<[string, (p: string) => readonly string[], number]> = [
+    ["static", () => REDOS_PROBE_INPUTS, REDOS_PROBE_BUDGET_MS],
+    ["literal", (p) => literalDerivedInputs(p), REDOS_LITERAL_BUDGET_MS],
+  ];
   for (const p of corpus) {
     const cleaned = p.replace(/^\(\?[imsx]+\)/i, "");
     if (!isSafeRegexShape(cleaned)) continue;
     let re: RegExp;
     try { re = new RegExp(cleaned, "i"); } catch { continue; }
-    let minCpu = Infinity;
-    for (let t = 0; t < HEADROOM_TRIALS; t++) {
-      const c0 = process.cpuUsage();
-      withinExecutionBudget(re, `${cleaned}|headroom-${t}`); // suffix busts the probe cache
-      const c1 = process.cpuUsage(c0);
-      minCpu = Math.min(minCpu, (c1.user + c1.system) / 1000);
+    for (const [which, inputsOf, budget] of batteries) {
+      const inputs = inputsOf(cleaned);
+      if (!inputs.length) continue;
+      let minCpu = Infinity;
+      for (let t = 0; t < HEADROOM_TRIALS; t++) {
+        const c0 = process.cpuUsage();
+        for (const input of inputs) { try { re.test(input); } catch { /* correctness, not timing */ } }
+        const c1 = process.cpuUsage(c0);
+        minCpu = Math.min(minCpu, (c1.user + c1.system) / 1000);
+      }
+      costs.push({ frac: minCpu / budget, ms: minCpu, which, pat: cleaned });
     }
-    costs.push({ ms: minCpu, pat: cleaned });
   }
-  costs.sort((a, b) => b.ms - a.ms);
-  const over = costs.filter((c) => c.ms >= HEADROOM_MS);
-  for (const c of over) {
-    console.log(`     ✗ ${c.ms.toFixed(2)}ms (${((c.ms / REDOS_PROBE_BUDGET_MS) * 100).toFixed(0)}% of budget): ${c.pat.slice(0, 90)}`);
+  costs.sort((a, b) => b.frac - a.frac);
+  const over = costs.filter((c) => c.frac >= HEADROOM_FRACTION);
+  for (const c of over.slice(0, 8)) {
+    console.log(`     ✗ ${c.ms.toFixed(2)}ms = ${(c.frac * 100).toFixed(0)}% of the ${c.which} budget: ${c.pat.slice(0, 80)}`);
   }
   const worst = costs[0];
   ok(over.length === 0,
-    `no shipped pattern is within ${(HEADROOM_FRACTION * 100).toFixed(0)}% of the budget — worst is ` +
-    `${worst ? `${worst.ms.toFixed(2)}ms (${((worst.ms / REDOS_PROBE_BUDGET_MS) * 100).toFixed(0)}%)` : "n/a"}, ` +
+    `no shipped pattern is within ${(HEADROOM_FRACTION * 100).toFixed(0)}% of its battery budget — worst is ` +
+    `${worst ? `${worst.ms.toFixed(2)}ms, ${(worst.frac * 100).toFixed(0)}% of the ${worst.which} budget` : "n/a"}, ` +
     `${over.length} over the line`);
 }
 // The whole point of doing this at compile time: it must be cheap enough to run on every

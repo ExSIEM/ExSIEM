@@ -805,7 +805,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects MongoDB authentication failures indicating unauthorized access attempts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(atype.*authenticate.*result.*18|mongodb.*auth.*fail|authenticate.*result.*18|MongoDB.*auth.*reject|result.*18.*authenticate|\"atype\":\"authenticate\".*\"result\":18)" },
+      { field: "message", operator: "regex", value: "(?i)(atype[^\\n]{0,300}authenticate[^\\n]{0,300}result[^\\n]{0,300}18|mongodb[^\\n]{0,300}auth[^\\n]{0,300}fail|authenticate[^\\n]{0,300}result[^\\n]{0,300}18|MongoDB[^\\n]{0,300}auth[^\\n]{0,300}reject|result[^\\n]{0,300}18[^\\n]{0,300}authenticate|\"atype\":\"authenticate\"[^\\n]{0,300}\"result\":18)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1019,7 +1019,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Docker containers started with host filesystem mounts or privileged mode.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(docker.*\\/:\\s*\\/host|container.*host.*filesystem.*mount|docker.*host.*mount.*\\/host|docker.*run.*-v.*\\/:\\/host|host.*filesystem.*mount.*docker|docker.*privileged.*host)" },
+      { field: "message", operator: "regex", value: "(?i)(docker[^\\n]{0,100}\\/:\\s*\\/host|container[^\\n]{0,100}host[^\\n]{0,100}filesystem[^\\n]{0,100}mount|docker[^\\n]{0,100}host[^\\n]{0,100}mount[^\\n]{0,100}\\/host|docker[^\\n]{0,100}run[^\\n]{0,100}-v[^\\n]{0,100}\\/:\\/host|host[^\\n]{0,100}filesystem[^\\n]{0,100}mount[^\\n]{0,100}docker|docker[^\\n]{0,100}privileged[^\\n]{0,100}host)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1160,7 +1160,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Kerberos pre-authentication failures (EventID 4771) indicating password spray or brute force.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4771\\b|4771.*Kerberos.*pre.*auth|TargetUserName.*FailureCode.*0x18|4771.*KDC_ERR_PREAUTH|EventID=4771)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4771\\b|4771[^\\n]{0,100}Kerberos[^\\n]{0,100}pre[^\\n]{0,100}auth|TargetUserName[^\\n]{0,100}FailureCode[^\\n]{0,100}0x18|4771[^\\n]{0,100}KDC_ERR_PREAUTH|EventID=4771)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1228,7 +1228,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects account lockout events (EventID 4740) indicating brute force attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4740\\b|EventID=4740|CallerComputerName.*TargetUserName.*4740|account.*lockout.*4740)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4740\\b|EventID=4740|CallerComputerName[^\\n]{0,100}TargetUserName[^\\n]{0,100}4740|account[^\\n]{0,100}lockout[^\\n]{0,100}4740)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1797,7 +1797,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects very long-lived outbound TCP connections typical of C2 beacon keep-alive.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\t8[5-9][0-9]{3}\\.[0-9]+\\t|\\t[0-9]{5,}\\.[0-9]+\\t.*tcp|c2.*beacon.*long|long.*duration.*C2|86400.*tcp\\t)" },
+      { field: "message", operator: "regex", value: "(?i)(\\t8[5-9][0-9]{3}\\.[0-9]+\\t|\\t[0-9]{5,}\\.[0-9]+\\t[^\\n]{0,100}tcp|c2[^\\n]{0,100}beacon[^\\n]{0,100}long|long[^\\n]{0,100}duration[^\\n]{0,100}C2|86400[^\\n]{0,100}tcp\\t)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -2103,7 +2103,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects automated bot traffic identified by Cloudflare Bot Management.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Action.*challenge.*Source.*bm|Source.*bm.*challenge|cloudflare.*bot.*challenge|Bot.*Management.*challenge|Go-http-client.*cloudflare|cloudflare.*bm.*block)" },
+      { field: "message", operator: "regex", value: "(?i)(Action[^\\n]{0,100}challenge[^\\n]{0,100}Source[^\\n]{0,100}bm|Source[^\\n]{0,100}bm[^\\n]{0,100}challenge|cloudflare[^\\n]{0,100}bot[^\\n]{0,100}challenge|Bot[^\\n]{0,100}Management[^\\n]{0,100}challenge|Go-http-client[^\\n]{0,100}cloudflare|cloudflare[^\\n]{0,100}bm[^\\n]{0,100}block)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

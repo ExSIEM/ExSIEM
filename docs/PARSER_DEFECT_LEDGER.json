@@ -2992,6 +2992,12 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "shipped-rule-regexes-stalled-ingest-on-input-built-from-their-own-anchors",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

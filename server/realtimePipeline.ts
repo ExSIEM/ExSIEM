@@ -1501,9 +1501,69 @@ const REDOS_PROBE_FILLS: Array<(n: number) => string> = [
 // and the added lengths form a geometric series (<50% more work) on a path that
 // runs at rule-compile time and is cached per pattern.
 const REDOS_PROBE_LENGTHS: number[] = [16, 24, 32, 48, 64, 128, 256, 512, 1024, REDOS_PROBE_LEN];
-const REDOS_PROBE_INPUTS: string[] = REDOS_PROBE_LENGTHS.flatMap((n) =>
+// Exported alongside literalDerivedInputs so tests can measure each battery
+// against ITS OWN budget, which is what the runtime now decides on.
+export const REDOS_PROBE_INPUTS: string[] = REDOS_PROBE_LENGTHS.flatMap((n) =>
   REDOS_PROBE_FILLS.map((f) => f(n)),
 );
+
+// ── Literal-derived fills ────────────────────────────────────────────────────
+// The static battery above cannot make a MULTI-ANCHOR greedy pattern (`a.*b.*c`)
+// backtrack AT ALL. Every fill is homogeneous or a fixed mix, so it fails at the
+// pattern's FIRST literal and the engine returns immediately — measuring ~0 ms
+// and passing the budget. That is the exact shape the comment above says the
+// shape gate "deliberately permits" and leaves to this probe to catch, so the
+// probe was blind to its own charter: 53 shipped conditions measured over budget
+// on crafted input while passing here, the worst at 6.8 SECONDS on a line inside
+// the 4 KB match cap. The one pathological rule this battery did catch
+// (`[0-9]+.*ports.*scanned.*version`) was caught only because its first anchor is
+// `[0-9]+`, which the "0".repeat fill happens to satisfy.
+//
+// What that shape needs in order to backtrack is the pattern's OWN anchors,
+// repeated, with the ordering never quite satisfied — then each `.*` has many
+// viable split points and the engine tries the product of them. Build exactly
+// that from the pattern's literal runs. Digits and runs shorter than three chars
+// are excluded, which also tends to leave a numeric anchor (`14`, `4663`, `7045`)
+// unsatisfiable so the search runs to exhaustion rather than matching early.
+const LITERAL_FILL_SEPARATORS = ["/", " ", ".", "-"];
+const LITERAL_FILL_MAX_TOKENS = 8;
+const LITERAL_FILL_LENGTHS = [64, 128, 256, 512, 1024, REDOS_PROBE_LEN];
+
+/**
+ * Budget for the literal-derived battery, held separately from the static one.
+ *
+ * A battery's budget is compared against the SUM over its inputs, so a battery
+ * that does more work needs proportionately more room or it starts condemning
+ * benign patterns for its own size. Measured over the shipped library: the static
+ * battery costs at most 1.37 ms for ANY pattern — it never makes a multi-anchor
+ * rule backtrack, which is the whole reason it missed this class — while the
+ * literal battery costs up to 16.5 ms for the most expensive benign rule.
+ *
+ * The two populations this has to separate are not close: benign tops out at
+ * ~16 ms, and the class being caught ran 100 ms to 6.8 s. 2x the base budget sits
+ * between them with ~3x headroom above the worst benign pattern and ~6x below the
+ * cheapest catastrophic one, so neither a GC pause nor a slow CI host can turn a
+ * working rule off (and REDOS_PROBE_PASSES re-measures on top of that).
+ */
+export const REDOS_LITERAL_BUDGET_MS = REDOS_PROBE_BUDGET_MS * 2;
+
+export function literalDerivedInputs(source: string): string[] {
+  const lits = [...new Set((source.match(/[A-Za-z]{3,}/g) ?? []).map((w) => w.toLowerCase()))]
+    .slice(0, LITERAL_FILL_MAX_TOKENS);
+  if (lits.length < 2) return [];
+  const out: string[] = [];
+  // Short-first, same as the static battery: a pattern whose cost explodes with
+  // length blows the budget while the input is still small, so the probe's own
+  // worst case stays bounded by the first length that trips it.
+  for (const n of LITERAL_FILL_LENGTHS) {
+    for (const sep of LITERAL_FILL_SEPARATORS) {
+      const unit = lits.join(sep) + sep;
+      out.push(unit.repeat(Math.ceil(n / unit.length)).slice(0, n));
+    }
+  }
+  return out;
+}
+
 const redosProbeCache = new Map<string, boolean>();
 const REDOS_PROBE_CACHE_MAX = 20_000;
 // Max number of full-battery passes before condemning a pattern. A genuinely
@@ -1517,14 +1577,14 @@ const REDOS_PROBE_CACHE_MAX = 20_000;
 const REDOS_PROBE_PASSES = 3;
 
 // Run the adversarial battery once; true if it stayed within the CPU budget.
-function probeBatteryOnce(re: RegExp): boolean {
+function probeBatteryOnce(re: RegExp, inputs: readonly string[], budgetMs: number): boolean {
   let totalMs = 0;
-  for (const input of REDOS_PROBE_INPUTS) {
+  for (const input of inputs) {
     const c0 = process.cpuUsage();
     try { re.test(input); } catch { /* engine error is a correctness issue, not a timing one */ }
     const c = process.cpuUsage(c0);
     totalMs += (c.user + c.system) / 1000; // cpuUsage is microseconds → ms
-    if (totalMs > REDOS_PROBE_BUDGET_MS) return false; // abort early; don't finish a slow battery
+    if (totalMs > budgetMs) return false; // abort early; don't finish a slow battery
   }
   return true;
 }
@@ -1558,9 +1618,20 @@ export function withinExecutionBudget(re: RegExp, source: string): boolean {
   // catastrophic pattern (the ~22 s-class rule burns ~140 ms of CPU at 512 chars)
   // is over budget on every pass and is still rejected. Re-measuring can only ever
   // REMOVE a false positive, never create a false negative — GC only ADDS time.
+  // Two batteries, each held to the budget INDEPENDENTLY rather than one summed
+  // run. probeBatteryOnce compares a running total against REDOS_PROBE_BUDGET_MS,
+  // so concatenating the literal-derived inputs onto the static ones would charge
+  // every pattern for the battery having grown: the shipped corpus's worst benign
+  // pattern went from ~4% of the budget to 77% on a single summed pass, which is
+  // precisely the margin that GC misattribution eats on a busy node (the failure
+  // that took ~16 rules dark per boot, see above). Judging each battery on its own
+  // keeps the static half's headroom exactly what it was and holds the new half to
+  // the same 25 ms standard.
+  const literalInputs = literalDerivedInputs(source);
   let ok = false;
   for (let pass = 0; pass < REDOS_PROBE_PASSES; pass++) {
-    if (probeBatteryOnce(re)) { ok = true; break; }
+    if (probeBatteryOnce(re, REDOS_PROBE_INPUTS, REDOS_PROBE_BUDGET_MS)
+        && probeBatteryOnce(re, literalInputs, REDOS_LITERAL_BUDGET_MS)) { ok = true; break; }
   }
   if (redosProbeCache.size >= REDOS_PROBE_CACHE_MAX) redosProbeCache.clear();
   redosProbeCache.set(source, ok);

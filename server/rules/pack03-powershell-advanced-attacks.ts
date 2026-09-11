@@ -477,7 +477,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects data exfiltration attempts using encrypted protocols over non-standard ports to bypass security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ssl.*non-standard.*port|tls.*port.*(4444|1337|8443|9443|4443)|encrypted.*non-standard.*port.*large.*data|tunnel.*custom.*port)" },
+      { field: "message", operator: "regex", value: "(?i)(ssl[^\\n]{0,100}non-standard[^\\n]{0,100}port|tls[^\\n]{0,100}port[^\\n]{0,100}(4444|1337|8443|9443|4443)|encrypted[^\\n]{0,100}non-standard[^\\n]{0,100}port[^\\n]{0,100}large[^\\n]{0,100}data|tunnel[^\\n]{0,100}custom[^\\n]{0,100}port)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip" },
     timeWindowMinutes: 15,
@@ -565,7 +565,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects processes with unusual names running for extended periods from temp directories, which may indicate stealthy malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process.*running.*[0-9]{3,}.*hours.*(\\bAppData|\\bTemp|ProgramData|\\\\Users\\\\Public)|long.*running.*suspicious.*process)" },
+      { field: "message", operator: "regex", value: "(?i)(process[^\\n]{0,100}running[^\\n]{0,100}[0-9]{3,}[^\\n]{0,100}hours[^\\n]{0,100}(\\bAppData|\\bTemp|ProgramData|\\\\Users\\\\Public)|long[^\\n]{0,100}running[^\\n]{0,100}suspicious[^\\n]{0,100}process)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -669,7 +669,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects execution of unexpected processes on OT engineering workstations, which should have highly predictable process baselines.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(engineering.*workstation.*(cmd\\.exe|\\bpowershell|\\bwscript|\\bcscript|\\bmshta)|EWS.*unexpected.*process|HMI.*workstation.*unusual.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(engineering[^\\n]{0,100}workstation[^\\n]{0,100}(cmd\\.exe|\\bpowershell|\\bwscript|\\bcscript|\\bmshta)|EWS[^\\n]{0,100}unexpected[^\\n]{0,100}process|HMI[^\\n]{0,100}workstation[^\\n]{0,100}unusual[^\\n]{0,100}exec)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -923,7 +923,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects badge access to server rooms or data centers by users not in the approved access control list.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(server.*room.*unauthori[sz]ed.*access|data.*center.*badge.*denied.*then.*entered|PACS.*server.*room.*anomaly|cage.*access.*unauthori[sz]ed)" },
+      { field: "message", operator: "regex", value: "(?i)(server[^\\n]{0,100}room[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}access|data[^\\n]{0,100}center[^\\n]{0,100}badge[^\\n]{0,100}denied[^\\n]{0,100}then[^\\n]{0,100}entered|PACS[^\\n]{0,100}server[^\\n]{0,100}room[^\\n]{0,100}anomaly|cage[^\\n]{0,100}access[^\\n]{0,100}unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1561,7 +1561,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
       // A word boundary keeps every real form — `list secrets/`, `get
       // secrets/admin-token`, `*v1.Secret: secrets is forbidden` — and excludes
       // `secretsmanager.amazonaws.com`, where the next character is a letter.
-      { field: "message", operator: "regex", value: "(?i)((\\bget|\\blist|\\bwatch).*\\bsecrets\\b|kubectl.*get.*\\bsecrets?\\b|\\bsecrets\\b.*enumerat)" },
+      { field: "message", operator: "regex", value: "(?i)((\\bget|\\blist|\\bwatch)[^\\n]{0,300}\\bsecrets\\b|kubectl[^\\n]{0,300}get[^\\n]{0,300}\\bsecrets?\\b|\\bsecrets\\b[^\\n]{0,300}enumerat)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 5,

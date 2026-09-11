@@ -81,7 +81,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects privileged accounts created without corresponding ITSM/ITSM change requests.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(privileged.*account.*created.*no.*ticket|admin.*account.*created.*without.*ITSM|privileged.*user.*create.*no.*change.*request|admin.*account.*ITSM.*bypass.*create|privileged.*account.*outside.*process)" },
+      { field: "message", operator: "regex", value: "(?i)(privileged[^\\n]{0,100}account[^\\n]{0,100}created[^\\n]{0,100}no[^\\n]{0,100}ticket|admin[^\\n]{0,100}account[^\\n]{0,100}created[^\\n]{0,100}without[^\\n]{0,100}ITSM|privileged[^\\n]{0,100}user[^\\n]{0,100}create[^\\n]{0,100}no[^\\n]{0,100}change[^\\n]{0,100}request|admin[^\\n]{0,100}account[^\\n]{0,100}ITSM[^\\n]{0,100}bypass[^\\n]{0,100}create|privileged[^\\n]{0,100}account[^\\n]{0,100}outside[^\\n]{0,100}process)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

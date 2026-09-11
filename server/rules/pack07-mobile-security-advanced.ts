@@ -137,7 +137,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects eDiscovery searches or content searches performed outside of legal/compliance team.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eDiscovery.*search.*non-legal|content.*search.*unauthori[sz]ed.*O365|compliance.*portal.*search.*unusual.*user|O365.*SearchQuery.*unauth|Microsoft.*Purview.*eDiscovery.*unusual)" },
+      { field: "message", operator: "regex", value: "(?i)(eDiscovery[^\\n]{0,100}search[^\\n]{0,100}non-legal|content[^\\n]{0,100}search[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}O365|compliance[^\\n]{0,100}portal[^\\n]{0,100}search[^\\n]{0,100}unusual[^\\n]{0,100}user|O365[^\\n]{0,100}SearchQuery[^\\n]{0,100}unauth|Microsoft[^\\n]{0,100}Purview[^\\n]{0,100}eDiscovery[^\\n]{0,100}unusual)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -167,7 +167,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects attempts to bypass Microsoft Defender for O365 Safe Links protection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Safe.*Links.*bypass.*O365|ATP.*Safe.*Links.*evade|Defender.*O365.*URL.*bypass|safelinks.*microsoft.*bypass|O365.*ATP.*link.*detonation.*bypass)" },
+      { field: "message", operator: "regex", value: "(?i)(Safe[^\\n]{0,100}Links[^\\n]{0,100}bypass[^\\n]{0,100}O365|ATP[^\\n]{0,100}Safe[^\\n]{0,100}Links[^\\n]{0,100}evade|Defender[^\\n]{0,100}O365[^\\n]{0,100}URL[^\\n]{0,100}bypass|safelinks[^\\n]{0,100}microsoft[^\\n]{0,100}bypass|O365[^\\n]{0,100}ATP[^\\n]{0,100}link[^\\n]{0,100}detonation[^\\n]{0,100}bypass)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -393,7 +393,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects SSL/TLS certificates expiring within 14 days on critical services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SSL.*certificate.*expire.*14.*days|TLS.*cert.*expiry.*critical.*soon|certificate.*expiration.*warning.*14|PKI.*cert.*renewal.*overdue|SSL.*cert.*expire.*production)" },
+      { field: "message", operator: "regex", value: "(?i)(SSL[^\\n]{0,100}certificate[^\\n]{0,100}expire[^\\n]{0,100}14[^\\n]{0,100}days|TLS[^\\n]{0,100}cert[^\\n]{0,100}expiry[^\\n]{0,100}critical[^\\n]{0,100}soon|certificate[^\\n]{0,100}expiration[^\\n]{0,100}warning[^\\n]{0,100}14|PKI[^\\n]{0,100}cert[^\\n]{0,100}renewal[^\\n]{0,100}overdue|SSL[^\\n]{0,100}cert[^\\n]{0,100}expire[^\\n]{0,100}production)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -476,7 +476,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects cloud resources deployed in regions that violate data residency policies.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*resource.*deploy.*unauthori[sz]ed.*region|AWS.*resource.*forbidden.*region|Azure.*deployment.*non-compliant.*region|GCP.*region.*violation.*policy|data.*residency.*violation.*cloud)" },
+      { field: "message", operator: "regex", value: "(?i)(cloud[^\\n]{0,100}resource[^\\n]{0,100}deploy[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}region|AWS[^\\n]{0,100}resource[^\\n]{0,100}forbidden[^\\n]{0,100}region|Azure[^\\n]{0,100}deployment[^\\n]{0,100}non-compliant[^\\n]{0,100}region|GCP[^\\n]{0,100}region[^\\n]{0,100}violation[^\\n]{0,100}policy|data[^\\n]{0,100}residency[^\\n]{0,100}violation[^\\n]{0,100}cloud)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1046,7 +1046,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects login at unusual times (2AM-5AM) for user accounts without overnight job justification.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(login.*unusual.*hour.*2am|auth.*3am.*workstation|logon.*04:.*unusual.*time|user.*login.*nighttime.*anomaly|authentication.*0[23]:.*unusual)" },
+      { field: "message", operator: "regex", value: "(?i)(login[^\\n]{0,100}unusual[^\\n]{0,100}hour[^\\n]{0,100}2am|auth[^\\n]{0,100}3am[^\\n]{0,100}workstation|logon[^\\n]{0,100}04:[^\\n]{0,100}unusual[^\\n]{0,100}time|user[^\\n]{0,100}login[^\\n]{0,100}nighttime[^\\n]{0,100}anomaly|authentication[^\\n]{0,100}0[23]:[^\\n]{0,100}unusual)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1228,7 +1228,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unsigned executables running from temp directories indicating dropped malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unsigned.*binary.*\\\\Temp\\\\|exe.*run.*%TEMP%.*unsigned|unsigned.*\\\\AppData.*Temp.*exec|no.*signature.*temp.*directory.*run|unsigned.*executable.*temp.*drop)" },
+      { field: "message", operator: "regex", value: "(?i)(unsigned[^\\n]{0,100}binary[^\\n]{0,100}\\\\Temp\\\\|exe[^\\n]{0,100}run[^\\n]{0,100}%TEMP%[^\\n]{0,100}unsigned|unsigned[^\\n]{0,100}\\\\AppData[^\\n]{0,100}Temp[^\\n]{0,100}exec|no[^\\n]{0,100}signature[^\\n]{0,100}temp[^\\n]{0,100}directory[^\\n]{0,100}run|unsigned[^\\n]{0,100}executable[^\\n]{0,100}temp[^\\n]{0,100}drop)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
