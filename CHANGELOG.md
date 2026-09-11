@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1286.0] - 2026-09-11
+
+### Fixed
+
+- **HIGH — Exchange message-tracking rows were read positionally without checking the schema.** `_msgtrkSplit` accepted any row with 23+ comma-separated fields. A 33-column export of a different layout cleared that floor, so directionality returned the client hostname, sender-address came back empty, and the recipient arrived wrapped in the curly braces of another format. The row is now confirmed against the source and event-id vocabularies the parser file already documents as unambiguous — the same check `_isMsgtrkRow` performs twenty lines above and that this call site never used. When a row is not MSGTRK, the direction comes from Exchange Online's self-identifying `FromEntity:` / `ToEntity:` token rather than a column position.
+- **On inbound mail the principal is now the recipient.** A tracking row is a message hop, not a verdict, so the party inside the organisation is the sender outbound and the recipient inbound. Previously it was always the sender, which on every inbound row named whoever wrote in — the corpus carries a spam-rejected invoice lure whose vendor domain had become a principal of the tenant. An unreadable direction keeps the previous behaviour instead of guessing.
+- **The open debt recorded last release is paid.** The email-identity gate has no exemptions left, and the ledger's open-defect ceiling is back down from 3 to 2.
+
 ## [2.1285.0] - 2026-09-11
 
 ### The sweep
