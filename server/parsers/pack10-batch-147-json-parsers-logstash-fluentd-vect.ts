@@ -1384,8 +1384,12 @@ export function parseArea1EmailJson(obj: any): NormalizedLog | null {
     // The RECIPIENT is the party inside the organisation. The sender on a BEC
     // is an attacker address, and putting it here makes every groupBy-user
     // rule count attackers as principals of the tenant.
+    // The `?? sender` tail defeated the rule the comment states: on the flat
+    // per-message shape Area 1 emits there IS no recipient field, so every such
+    // record fell through to the attacker address after all.
     user: safeUser((Array.isArray(obj.recipients) ? obj.recipients[0] : obj.recipient)
-      ?? obj.recipient_email ?? sender),
+      ?? obj.recipient_email),
+    ...(sender ? { fields: { senderAddress: String(sender).slice(0, 320) } } : {}),
     rawLine: JSON.stringify(obj), parserUsed: "parseArea1EmailJson",
   };
 }
@@ -1408,7 +1412,13 @@ export function parseAgariEmailJson(obj: any): NormalizedLog | null {
     // record actually carries an address (header_from).
     // Stump Industries, LLC
     action: typeof policyAction === "string" ? policyAction : undefined,
-    user: safeUser(typeof obj.header_from === "string" && obj.header_from.includes("@") ? obj.header_from : undefined),
+    // NOT `user`. header_from IS the From: header — the sender — and on the
+    // lookalike-domain phish this product exists to catch (newsletter@lookalike.io
+    // in the corpus) that address belongs to the attacker, not to anyone in the
+    // directory. The record carries no recipient, so there is no principal to
+    // name and inventing one from the adversary is worse than leaving it empty.
+    ...(typeof obj.header_from === "string" && obj.header_from.includes("@")
+      ? { fields: { senderAddress: obj.header_from.slice(0, 320) } } : {}),
     application: typeof fromDomain === "string" ? fromDomain : undefined,
     rawLine: JSON.stringify(obj), parserUsed: "parseAgariEmailJson",
   };
@@ -1447,7 +1457,10 @@ export function parseVadeSecureJson(obj: any): NormalizedLog | null {
     // set as no field at all.
     // Stump Industries, LLC
     action: typeof verdict === "string" ? verdict : undefined,
-    user: safeUser(sender),
+    // NOT `user`. This is a filter verdict on a message judged phishing or
+    // malware, so its sender is the adversary — the corpus record is
+    // attacker@evil.io. No recipient is present to stand in as the principal.
+    ...(sender ? { fields: { senderAddress: String(sender).slice(0, 320) } } : {}),
     rawLine: JSON.stringify(obj), parserUsed: "parseVadeSecureJson",
   };
 }

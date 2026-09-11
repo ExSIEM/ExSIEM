@@ -1346,7 +1346,14 @@ export function parseBarracudaB233Json(line: string): NormalizedLog | null {
       message: obj.message || obj.subject || obj.description || "",
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.sender_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username || obj.sender),
+      // Barracuda Email Security records a THREAT. `user`/`username` name a
+      // principal of the tenant and stay; the `|| obj.sender` tail did not — on
+      // a blocked phish that address is the attacker's, so the fallback quietly
+      // turned an adversary into the account the record is about. Prefer the
+      // recipient where the product names one, and otherwise leave the identity
+      // empty rather than fill it with the sender.
+      user: safeUser(obj.user || obj.username || obj.recipient || obj.rcpt_to),
+      ...(obj.sender ? { fields: { senderAddress: String(obj.sender).slice(0, 320) } } : {}),
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseBarracudaB233Json",

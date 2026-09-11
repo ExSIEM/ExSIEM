@@ -1239,7 +1239,11 @@ export function parseMimecastSyslog(line: string): NormalizedLog | null {
     level: isBlock ? "warn" : "info",
     category: "email-security",
     message: `[mimecast] from=${from || ""} to=${to || ""} status=${status || act || ""}`,
-    user: safeUser(from),
+    // The recipient is the tenant's mailbox; on a rejected, held or
+    // virus-flagged message the sender is the counterparty. `to` was already
+    // extracted and printed and then dropped from the identity column.
+    user: safeUser(to ?? from),
+    ...(from ? { fields: { senderAddress: String(from).slice(0, 320) } } : {}),
     action: isBlock ? "deny" : "allow",
     rawLine: line,
     parserUsed: "mimecast-syslog",

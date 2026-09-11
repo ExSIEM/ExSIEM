@@ -2769,7 +2769,13 @@ export function parseFortinet(line: string): NormalizedLog | null {
     port: safePort(fields.dstport),
     protocol: safeProto(fields.proto || fields.service),
     action: fields.action || fields.status,
-    user: safeUser(fields.user || fields.srcuser || fields.sender || fields.recipient || fields.authuser),
+    // `recipient` ahead of `sender`. A `recipient` key only appears on the mail
+    // subtypes (this same function routes devid FE* and emailfilter/spam records
+    // to the fortimail product), and there the recipient is the tenant's mailbox
+    // while the sender is whoever wrote in — an attacker on anything the gateway
+    // blocked. With sender first, a phishing run against fifty staff collapsed
+    // into one "user" and none of the fifty mailboxes appeared at all.
+    user: safeUser(fields.user || fields.srcuser || fields.recipient || fields.sender || fields.authuser),
     // NOT `|| fields.hostname` any more: on every UTM subtype that key is the
     // DESTINATION domain, so a record without a devname put the domain the user
     // was blocked from into the column naming the device that blocked it.

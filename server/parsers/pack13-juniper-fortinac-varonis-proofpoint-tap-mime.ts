@@ -1255,7 +1255,12 @@ export function parseExchangeOnlineSyslog(line: string): NormalizedLog | null {
     level: isBlocked ? "warn" : "info",
     category: "email",
     message: `Exchange Online: ${evtType ?? "event"} from=${sender ?? "?"} to=${recipient ?? "?"} rule="${ruleName ?? "?"}" action=${action ?? "?"}${subject ? " subject=" + subject.slice(0, 40) : ""}`,
-    user: safeUser(sender),
+    // This is a transport-RULE verdict — it carries rule= and blocks, rejects or
+    // quarantines — so the message it fires on is one the org refused, and its
+    // sender is the counterparty. The recipient is the tenant's mailbox, and it
+    // was already being extracted and printed before being dropped here.
+    user: safeUser(recipient ?? sender),
+    ...(sender ? { fields: { senderAddress: String(sender).slice(0, 320) } } : {}),
     action: action,
     rawLine: line,
     parserUsed: "parseExchangeOnlineSyslog",

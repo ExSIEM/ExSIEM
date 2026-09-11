@@ -4746,8 +4746,20 @@ const covered = new Set<string>();
   // — but the parser itself is still unreachable, and inventing a fourth marker
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
-  const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 478;    // may only grow
+  //
+  // Raised 2 -> 3. The third entry is
+  // `exchange-message-tracking-reads-a-server-name-into-the-direction-field`.
+  // Exchange message tracking is the one email parser still naming the SENDER as
+  // the principal, and the right fix is direction-aware: sender on outbound mail,
+  // recipient on inbound. It is not attempted, because the field that decision
+  // would rest on is itself wrong — of the two tracking rows in the corpus one
+  // yields `direction: "Incoming"` and the other `direction: "MAILEDGE01"`, a
+  // SERVER NAME, so that CSV layout is reading the wrong column. Guessing an
+  // identity from a field known to be misread would be worse than the defect.
+  // Recorded until the column is repaired; see the exemption ratchet in
+  // tests/email-principal-is-the-recipient.test.ts, which caps it at 2 records.
+  const OPEN_CEILING = 3;    // may only shrink
+  const FIXED_FLOOR = 479;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

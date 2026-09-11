@@ -1794,7 +1794,11 @@ export function parseSublimeSecurityJson(obj: any): NormalizedLog | null {
     level,
     category: "email",
     message: `Sublime Security: ${ruleName} → ${action} | from=${from ?? "?"} to=${to ?? "?"}`,
-    user: safeUser(from),
+    // Recipient, not sender — see the syslog sibling. `to` was extracted and
+    // printed and then dropped from the identity column, so the attacker was
+    // the principal and the targeted mailbox was nowhere.
+    user: safeUser(to),
+    ...(from ? { fields: { senderAddress: String(from).slice(0, 320) } } : {}),
     action,
     rawLine: JSON.stringify(obj),
     parserUsed: "sublime-security-json",

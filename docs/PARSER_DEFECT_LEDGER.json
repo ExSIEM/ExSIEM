@@ -3010,6 +3010,18 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "email-security-parsers-named-the-sender-as-the-principal",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "exchange-message-tracking-reads-a-server-name-into-the-direction-field",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true
     }
   ]
 }

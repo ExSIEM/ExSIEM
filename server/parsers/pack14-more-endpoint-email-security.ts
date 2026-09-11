@@ -140,7 +140,15 @@ export function parseSublimeSecurity(line: string): NormalizedLog | null {
     level,
     category: "email",
     message: `Sublime Security: rule=${rule ?? "?"} action=${action ?? "?"} from=${from ?? "?"} to=${to ?? "?"} score=${score ?? "?"}`,
-    user: safeUser(from),
+    // The RECIPIENT is the party inside the organisation. This is a verdict on a
+    // message the product judged malicious, so its sender is the adversary — one
+    // corpus record is `from_address=alerts@paypa1.com`, a PayPal lookalike, on a
+    // Credential_Phishing rule. `to` was already being extracted and printed and
+    // then dropped, so every groupBy-user rule counted the attacker as a
+    // principal of the tenant and the mailbox that was actually targeted
+    // appeared nowhere.
+    user: safeUser(to),
+    ...(from ? { fields: { senderAddress: String(from).slice(0, 320) } } : {}),
     action,
     rawLine: line,
     parserUsed: "sublime-security",
@@ -1222,7 +1230,11 @@ export function parseFortiMail(line: string): NormalizedLog | null {
     category: "email",
     message: `[FortiMail] action=${action} from=${from || ""} to=${to || ""} subject="${kv.subject || ""}"`,
     sourceIp: safeIp(kv.srcip || kv.client_ip),
-    user: safeUser(from),
+    // The recipient is the tenant's mailbox; on a blocked or quarantined message
+    // the sender is the counterparty. `to` was already extracted and printed and
+    // then dropped from the identity column.
+    user: safeUser(to),
+    ...(from ? { fields: { senderAddress: String(from).slice(0, 320) } } : {}),
     action: isDeny ? "deny" : "allow",
     rawLine: line,
     parserUsed: "fortimail",
