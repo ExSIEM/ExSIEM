@@ -461,6 +461,12 @@ failed and stops**, so `vite` is never installed, the build dies with
 `vite: not found`, and a rollback dies at the identical step. A production SIEM
 must not be taken down by a package production does not load.
 
+`.puppeteerrc.cjs` in the source tree sets `skipDownload: true` for the same
+reason, and reaches further than the scripts do: `exsiem-update` is generated at
+install time and frozen on disk, so a server running an older one has no env
+guard — but it still syncs the source tree in before running npm, so the config
+file covers that update too.
+
 If you do want the browser on a machine (to run `tools/ui-smoke.mjs` and
 friends): `cd /opt/exsiem && npx puppeteer browsers install chrome`.
 

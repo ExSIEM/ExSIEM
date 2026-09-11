@@ -233,6 +233,35 @@ try {
 
     const sh = readFileSync(INSTALL_SH, "utf8");
     ok(/PUPPETEER_SKIP_DOWNLOAD=1/.test(sh), "install.sh skips it too, so a fresh install cannot fail this way either");
+
+    // The env guards above live in scripts that are GENERATED at install time
+    // and then frozen on disk, so a server still running an older
+    // exsiem-update does not have them. It does rsync the source tree in before
+    // running npm — so a config file in the tree reaches further than the
+    // scripts do, and covers the very next update rather than the one after.
+    const rcPath = join(ROOT, ".puppeteerrc.cjs");
+    ok(existsSync(rcPath), ".puppeteerrc.cjs ships in the source tree");
+    const rc = existsSync(rcPath) ? readFileSync(rcPath, "utf8") : "";
+    ok(/skipDownload:\s*true/.test(rc), "…and sets skipDownload, which puppeteer's own resolver reads");
+
+    // If it ever moved to `dependencies`, production WOULD load it and skipping
+    // the browser would stop being free.
+    const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    ok(!pkgJson.dependencies?.puppeteer, "puppeteer is not a production dependency");
+    ok(!!pkgJson.devDependencies?.puppeteer, "…it is a devDependency, which is why skipping its browser costs nothing");
+
+    // rsync copies dotfiles; the exclude lists are literal names. A future
+    // wildcard or an added entry that swallows this file would put the very
+    // install path this protects back where it was.
+    for (const [label, re] of [
+      ["fresh install", /SYNC_EXCLUDES=\(([^)]*)\)/],
+      ["update", /_upd_excludes=\(([^)]*)\)/],
+    ] as const) {
+      const list = re.exec(sh)?.[1] ?? "";
+      ok(list.length > 0, `${label} exclude list found in install.sh`);
+      ok(!/puppeteer/i.test(list) && !/'\*'|"\*"|\.\*/.test(list),
+        `${label} sync does not exclude .puppeteerrc.cjs (list: ${list.trim().slice(0, 120)})`);
+    }
   }
 
   console.log("\n3f. a rollback that fails says why — it is the last thing left to try");
