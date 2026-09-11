@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1284.0] - 2026-09-11
+
+### Fixed
+
+- **HIGH — nine email parsers put the message's SENDER in the `user` column.** On a product that exists to judge messages malicious, the sender of a blocked message is the attacker; the recipient is the mailbox inside the organisation. `user` is what 81 shipped threshold rules group by, so a phishing campaign against fifty employees counted as one principal with fifty events — on an address that is in no directory — while the targeted mailboxes appeared nowhere and per-employee queries returned nothing. Sublime Security (syslog and JSON), FortiMail, Exchange Online transport rules, Mimecast and the Fortinet CEF parser all had the recipient in hand already; Area 1's expression ended `?? sender`, which defeated the rule its own comment stated.
+- **A missing recipient no longer promotes the sender.** Vade Secure, Agari, Barracuda and Area 1's flat per-message shape carry no recipient at all. Those records now leave `user` empty and keep the address in `fields.senderAddress`, matching the parsers in this repo that were already correct.
+- **Non-mail Fortinet records are unaffected.** The reordered expression is shared by every Fortinet product that parser recognises, so a FortiGate traffic record — which has no recipient — is pinned unchanged by the new gate.
+
+### Known
+
+- **Exchange message tracking still names the sender, and its `direction` column is misread.** A tracking row is a message hop through the organisation's own transport, not a verdict on a hostile message, so the principal is the sender outbound and the recipient inbound. The direction-aware fix is not attempted because the field it would rest on is wrong: of the two tracking rows in the corpus one yields `direction: "Incoming"` and the other `direction: "MAILEDGE01"` — a server name — so that CSV layout is reading the wrong column. Recorded as open debt, with the gate's exemption capped so it cannot widen.
+
 ## [2.1283.0] - 2026-09-11
 
 ### Fixed — default credentials that were accepted raised nothing
