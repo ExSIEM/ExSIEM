@@ -95,6 +95,47 @@ try {
   ok(/fetch-agent-msi\.sh/.test(update), "it refreshes the cached Windows MSI");
   ok(/validate-install\.sh/.test(update), "it runs the post-update validator");
 
+  console.log("\n3b. the update does not go silent for minutes, or throw away why it failed");
+  {
+    // An operator reported an update that sat on "Snapshotting node_modules
+    // before npm..." with nothing on screen. It was not hung — it was a
+    // byte-for-byte `cp -a` of ~950 packages, run with 2>/dev/null and no
+    // progress, into /var. The longest silent stretch in the updater was also
+    // the step least likely to be what anyone thought was happening.
+    const snapAt = update.indexOf("Snapshotting node_modules");
+    ok(snapAt > 0, "the snapshot step is still there — it is the rollback safety net for node_modules");
+    const snap = update.slice(snapAt, snapAt + 3000);
+
+    ok(/cp -a --reflink=always/.test(snap),
+      "it tries a copy-on-write clone first — instant, and no second copy of node_modules on disk");
+    ok(/cp -al/.test(snap), "…then hardlinks, which npm's unlink-and-replace cannot corrupt");
+    ok(snap.indexOf("cp -al") < snap.indexOf('cp -a "$_nm" "$_nm_bak"'),
+      "…and only falls back to the full copy when neither is possible");
+    ok(/df -Pk/.test(snap) && /du -sk/.test(snap),
+      "the slow path checks the space exists first — a snapshot that dies halfway would restore a TRUNCATED node_modules over a working one");
+    ok(/rm -rf "\$_nm_bak"[\s\S]{0,200}Snapshotting node_modules failed|Snapshotting node_modules failed/.test(snap),
+      "…and a failed copy removes its partial output and says so");
+    ok(/Snapshot ready in \$\(\( SECONDS - _snap_t0 \)\)s/.test(snap),
+      "the step reports how long it took and which strategy it used, so 'slow' is distinguishable from 'hung'");
+
+    // The other half of the same silence: both npm attempts discarded their
+    // output, so a dependency install that failed for a real reason (a proxy, a
+    // registry 403, a full disk) surfaced two steps later as "Build failed".
+    ok(!/npm ci --prefer-offline 2>\/dev\/null/.test(update),
+      "npm ci no longer discards its output");
+    ok(!/npm install 2>\/dev\/null/.test(update), "…nor does the npm install retry");
+    ok(/npm-update\.log/.test(update), "npm's output is kept in a log the operator is told about");
+    ok(/tail -n 20 "\$_npm_log"/.test(update),
+      "…and the tail of it is printed when the install is found to be broken, where the operator is looking");
+
+    // The restore branch used to fire on directory existence alone, which a
+    // partial snapshot would satisfy.
+    ok(/if \[\[ -n "\$_nm_snapshot" && -d "\$_nm_bak" \]\]/.test(update),
+      "the restore only runs when a snapshot was actually completed, not merely started");
+    ok(/mv "\$_nm_bak" "\$_nm"/.test(update),
+      "…and restores by rename rather than by copying every file a second time");
+  }
+
   console.log("\n4. and it replaces ITSELF, so the next improvement is not dead code again");
   ok(/create_update_script/.test(update),
     "the update regenerates the helpers from the source it just pulled");

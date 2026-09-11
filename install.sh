@@ -3896,26 +3896,96 @@ _nm="$INSTALL_DIR/node_modules"
 # Under the root-only snapshot dir, not a fixed /tmp name a local user could pre-own
 # (root later cp -a's it back INTO node_modules).
 _nm_bak="$BACKUP_DIR/node_modules.bak"
+_nm_snapshot=""
 if [[ -d "$_nm" ]]; then
-    log "Snapshotting node_modules before npm..."
-    rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
+    # WHY THIS IS NOT A PLAIN `cp -a`.
+    #
+    # node_modules is ~950 packages and six figures of inodes. A byte-for-byte
+    # copy of it takes MINUTES on ordinary disks and doubles its size on
+    # /var — and the old line did exactly that, with 2>/dev/null and no
+    # progress, so the update sat on "Snapshotting node_modules before npm..."
+    # with nothing on screen and no way to tell copying from hung. That is the
+    # single longest silent stretch in the whole updater, and it is the step
+    # least likely to be what an operator thinks is happening.
+    #
+    # Three strategies, fastest first:
+    #   reflink  copy-on-write clone (btrfs/xfs). Instant, no extra space, and
+    #            byte-identical semantics — nothing can alias.
+    #   hardlink instant, no extra space. Safe HERE because npm replaces files
+    #            by unlink-and-create, never by writing through an existing
+    #            inode, so the snapshot's links keep pointing at the old
+    #            content. Same filesystem only, hence the fallback.
+    #   copy     the old behaviour. Slow, so it now says so, checks that the
+    #            space exists first, and reports how long it took.
+    log "Snapshotting node_modules before npm (rollback safety net)..."
+    rm -rf "$_nm_bak"
+    _snap_t0=$SECONDS
+    if cp -a --reflink=always "$_nm" "$_nm_bak" 2>/dev/null; then
+        _nm_snapshot="reflink"
+    elif cp -al "$_nm" "$_nm_bak" 2>/dev/null; then
+        _nm_snapshot="hardlink"
+    else
+        # The slow path. Measure first: a snapshot that runs out of disk
+        # halfway is worse than no snapshot, because the restore below would
+        # then put back a TRUNCATED node_modules over a working one.
+        rm -rf "$_nm_bak"
+        _nm_kb=$(du -sk "$_nm" 2>/dev/null | cut -f1)
+        _free_kb=$(df -Pk "$BACKUP_DIR" 2>/dev/null | awk 'NR==2{print $4}')
+        if [[ -n "$_nm_kb" && -n "$_free_kb" ]] && (( _free_kb < _nm_kb + 262144 )); then
+            warn "Not enough space in $BACKUP_ROOT to snapshot node_modules ($(( _nm_kb / 1024 )) MB needed, $(( _free_kb / 1024 )) MB free)."
+            warn "Continuing WITHOUT the node_modules safety net. The rollback point itself is unaffected."
+        else
+            log "  Same-filesystem clone unavailable — copying $(( ${_nm_kb:-0} / 1024 )) MB. This can take a few minutes."
+            if cp -a "$_nm" "$_nm_bak"; then
+                _nm_snapshot="copy"
+            else
+                # NEVER leave a partial snapshot behind: the restore branch
+                # below only checks that the directory exists.
+                rm -rf "$_nm_bak"
+                warn "Snapshotting node_modules failed — continuing without that safety net."
+            fi
+        fi
+        unset _nm_kb _free_kb
+    fi
+    [[ -n "$_nm_snapshot" ]] && log "  Snapshot ready in $(( SECONDS - _snap_t0 ))s (${_nm_snapshot})"
+    unset _snap_t0
 fi
+
 # Same NODE_EXTRA_CA_CERTS dance as install.sh — TLS-intercepting proxies need it.
 _node_extra_ca=""
 [[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
 [[ -z "$_node_extra_ca" && -f /etc/pki/tls/certs/ca-bundle.crt ]] && _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm ci --prefer-offline 2>/dev/null || \
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm install 2>/dev/null || true
+
+# npm's output went to /dev/null on BOTH attempts, so a failed dependency
+# install produced no diagnosis at all — the operator learned only that the
+# build failed two steps later, with the actual cause (a proxy, a 403 from the
+# registry, a disk full, an engine mismatch) discarded. Keep the console quiet,
+# keep the evidence.
+_npm_log="$BACKUP_DIR/npm-update.log"
+log "Installing dependencies (log: $_npm_log)..."
+if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm ci --prefer-offline >>"$_npm_log" 2>&1; then
+    warn "npm ci failed — retrying with npm install (see $_npm_log)"
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm install >>"$_npm_log" 2>&1 || \
+        warn "npm install also failed — see $_npm_log"
+fi
+
 # Validate: vite and esbuild must be present for the build to succeed
 if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
-    if [[ -d "$_nm_bak" ]]; then
-        warn "npm left build tools missing — restoring node_modules from snapshot"
-        rm -rf "$_nm" && cp -a "$_nm_bak" "$_nm" 2>/dev/null || true
+    if [[ -n "$_nm_snapshot" && -d "$_nm_bak" ]]; then
+        warn "npm left build tools missing — restoring node_modules from snapshot (last 20 lines of $_npm_log:)"
+        tail -n 20 "$_npm_log" 2>/dev/null | sed 's/^/    /' >&2 || true
+        # mv, not cp: the snapshot is discarded immediately after either way,
+        # and a rename is instant where a second full copy is another few
+        # minutes. Falls back to a copy across filesystems, which is where a
+        # hardlink snapshot could not have been made either.
+        rm -rf "$_nm" && { mv "$_nm_bak" "$_nm" 2>/dev/null || cp -a "$_nm_bak" "$_nm"; }
         chown -R "$SVC_USER":"$SVC_USER" "$_nm" 2>/dev/null || true
+    else
+        warn "npm left build tools missing and there is no snapshot to restore — see $_npm_log"
     fi
 fi
 rm -rf "$_nm_bak" 2>/dev/null || true
-unset _nm _nm_bak
+unset _nm _nm_bak _nm_snapshot _npm_log
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
