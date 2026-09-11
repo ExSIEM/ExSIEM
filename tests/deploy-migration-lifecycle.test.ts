@@ -30,7 +30,7 @@
  *
  * Run: npx tsx tests/deploy-migration-lifecycle.test.ts
  */
-import { readFileSync } from "fs";
+import { readdirSync, readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
@@ -152,6 +152,80 @@ ok(/die "\$\{_mig_failed\} migration file\(s\) failed/.test(install),
   "fresh install DIES when a supplemental migration fails (no more schema-drift-by-warning)");
 ok(/npm run db:migrate/.test(install) && !/npx drizzle-kit push 2>\/dev\/null/.test(install),
   "update helper runs npm run db:migrate with visible output (raw silenced drizzle-kit push is gone)");
+
+// ── A runtime-added COLUMN on a schema-declared table ────────────────────────
+//
+// BOOT_CREATED_TABLES protects whole tables that live only in the server's
+// CREATE TABLE IF NOT EXISTS statements. Nothing protected a COLUMN added the
+// same way to a table that IS declared in shared/schema.ts — and to
+// `drizzle-kit push` a column present in the database but absent from the
+// schema is a column that has been REMOVED. It stopped a live update with:
+//
+//   You're about to delete last_manual_scan_at column in
+//   credential_monitoring_domains table with 8 items
+//   THIS ACTION WILL CAUSE DATA LOSS AND CANNOT BE REVERTED
+//
+// Unattended that needs a TTY, so nothing was applied and the service came back
+// on the old schema; interactively, "yes" destroys the data. Neither outcome is
+// one an update should be able to reach, and `tablesFilter` cannot help — the
+// table itself is legitimately managed by the schema.
+//
+// So: every runtime ADD COLUMN targeting a schema-declared, non-excluded table
+// must have that column declared in shared/schema.ts too.
+console.log("no runtime-added column is invisible to drizzle on a schema-managed table");
+{
+  const schemaSrc = readFileSync(join(root, "shared", "schema.ts"), "utf8");
+
+  // table -> declared snake_case columns
+  const declared = new Map<string, Set<string>>();
+  const tableRe = /pgTable\(\s*"([a-z0-9_]+)"\s*,\s*\{/g;
+  let t: RegExpExecArray | null;
+  while ((t = tableRe.exec(schemaSrc))) {
+    let i = schemaSrc.indexOf("{", t.index + t[0].length - 1), depth = 0;
+    const start = i;
+    for (; i < schemaSrc.length; i++) {
+      if (schemaSrc[i] === "{") depth++;
+      else if (schemaSrc[i] === "}") { depth--; if (depth === 0) break; }
+    }
+    const cols = new Set(
+      [...schemaSrc.slice(start, i).matchAll(
+        /\b(?:varchar|text|boolean|timestamp|integer|bigint|jsonb|json|real|doublePrecision|numeric|uuid|serial|date|time|inet|smallint|decimal)\(\s*"([a-z0-9_]+)"/g)]
+        .map((c) => c[1]));
+    if (!declared.has(t[1])) declared.set(t[1], new Set());
+    for (const c of cols) declared.get(t[1])!.add(c);
+  }
+  ok(declared.size > 50, `shared/schema.ts parsed (${declared.size} tables) — a parser that found nothing would pass everything`);
+
+  const excluded = new Set(
+    [...(drizzleConfig.match(/BOOT_CREATED_TABLES = \[([\s\S]*?)\];/)?.[1] ?? "")
+      .matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]));
+  ok(excluded.size > 10, `BOOT_CREATED_TABLES parsed (${excluded.size} entries)`);
+
+  const serverDir = join(root, "server");
+  const offenders: string[] = [];
+  let scanned = 0;
+  for (const f of readdirSync(serverDir).filter((x) => x.endsWith(".ts"))) {
+    // ClickHouse DDL is not Postgres and drizzle never diffs it.
+    if (f === "clickhouseClient.ts") continue;
+    const src = readFileSync(join(serverDir, f), "utf8");
+    const re = /ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?"?([a-z0-9_]+)"?\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+"?([a-z0-9_]+)"?/gi;
+    let a: RegExpExecArray | null;
+    while ((a = re.exec(src))) {
+      scanned++;
+      const [, table, col] = a;
+      if (excluded.has(table)) continue;          // whole table already protected
+      if (!declared.has(table)) continue;         // not a schema-managed table
+      if (!declared.get(table)!.has(col)) {
+        offenders.push(`${table}.${col} (server/${f}:${src.slice(0, a.index).split("\n").length})`);
+      }
+    }
+  }
+  ok(scanned > 20, `runtime ADD COLUMN statements found and checked (${scanned})`);
+  ok(offenders.length === 0,
+    offenders.length
+      ? `these runtime columns are on schema-managed tables but not declared, so db:push will propose DROPping them: ${offenders.join(", ")}`
+      : "every runtime-added column on a schema-managed table is declared in shared/schema.ts");
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

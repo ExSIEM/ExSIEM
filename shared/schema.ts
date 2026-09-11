@@ -4358,6 +4358,26 @@ export const credentialMonitoringDomains = pgTable("credential_monitoring_domain
   totalBreachesFound: integer("total_breaches_found").default(0),
   totalCredentialsExposed: integer("total_credentials_exposed").default(0),
   alertOnNewBreach: boolean("alert_on_new_breach").default(true),
+  // Per-domain manual-scan cooldown. Declared HERE, not only in the runtime
+  // `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` at server/darkWebMonitor.ts:62.
+  //
+  // A column that exists in the live database but not in this file is, to
+  // `drizzle-kit push`, a column that has been REMOVED — so every update on
+  // every install that had ever run the dark-web monitor stopped on:
+  //
+  //   You're about to delete last_manual_scan_at column in
+  //   credential_monitoring_domains table with 8 items
+  //   THIS ACTION WILL CAUSE DATA LOSS AND CANNOT BE REVERTED
+  //
+  // which needs a TTY to answer, so unattended upgrades applied NOTHING and the
+  // service restarted new code on the old schema. Answering "yes" would have
+  // destroyed the cooldown state instead. Neither is an outcome an update should
+  // be able to reach.
+  //
+  // timestamptz to match the runtime DDL exactly: a plain `timestamp` here would
+  // leave push proposing a type change on every run, trading one permanent diff
+  // for another.
+  lastManualScanAt: timestamp("last_manual_scan_at", { withTimezone: true }),
   createdBy: varchar("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
