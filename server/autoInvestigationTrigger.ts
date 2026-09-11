@@ -37,6 +37,7 @@ import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { isOverBudget } from "./aiTokenBudget";
 import { investigateOffense, investigationInFlight } from "./autonomousInvestigator";
+import { LOG_CATEGORY, sameLogCategory } from "@shared/logCategory";
 
 const log = createChildLogger("auto-investigate");
 
@@ -157,7 +158,11 @@ export function isEligible(severity: string, logCategory: string | null | undefi
   const scope = autoInvestigateScope();
   if (scope === "off") return false;
   if ((SEVERITY_RANK[String(severity ?? "").toLowerCase()] ?? -1) < minSeverityRank()) return false;
-  if (scope === "ai-platform" && String(logCategory ?? "").toLowerCase() !== "ai-platform") return false;
+  // Folded on both sides. `ai-platform` is the DEFAULT scope, and the stored
+  // category is `ai_platform` since the parser started folding separators —
+  // so this comparison used to be false for every offense ever raised, and
+  // autonomous investigation was off on a stock install with nothing saying so.
+  if (scope === "ai-platform" && !sameLogCategory(logCategory, LOG_CATEGORY.AI_PLATFORM)) return false;
   return true;
 }
 

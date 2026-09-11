@@ -59,6 +59,7 @@ const UEBA_MAX_TENANTS_PER_CYCLE = 300;
 import { offenseCreationAllowed } from "./offenseStormBreaker";
 import { bladeOffenseGate, bladeWarmupDays, bladeOffenseMaxPerCycle } from "./lib/bladeNoise";
 import { invalidateOffenseListCache } from "./cacheService";
+import { LOG_CATEGORY, sameLogCategory } from "@shared/logCategory";
 
 const log = createChildLogger("blade");
 
@@ -2391,7 +2392,7 @@ function buildAgentProfiles(tenantId: string, baselineLogs: any[]): void {
   const byAgent = new Map<string, AgentProfile>();
 
   for (const l of baselineLogs) {
-    if (l.category !== "ai-platform") continue;
+    if (!sameLogCategory(l.category, LOG_CATEGORY.AI_PLATFORM)) continue;
     // Historical ONLY — the analysis window is what we are about to judge.
     if (new Date(l.timestamp).getTime() >= windowStart) continue;
     const agent = _agentIdOf(l);
@@ -2437,7 +2438,7 @@ function detectAgentToolDivergence(tenantId: string, logs: any[]): DetectedAnoma
   const byAgent = new Map<string, { tools: Map<string, any[]>; servers: Set<string> }>();
 
   for (const l of logs) {
-    if (l.category !== "ai-platform") continue;
+    if (!sameLogCategory(l.category, LOG_CATEGORY.AI_PLATFORM)) continue;
     const agent = _agentIdOf(l);
     const tool = _agentToolOf(l);
     if (!agent || !tool) continue;
@@ -2503,7 +2504,7 @@ function detectAgentServerDivergence(tenantId: string, logs: any[]): DetectedAno
   const byAgent = new Map<string, Map<string, any[]>>();
 
   for (const l of logs) {
-    if (l.category !== "ai-platform") continue;
+    if (!sameLogCategory(l.category, LOG_CATEGORY.AI_PLATFORM)) continue;
     const agent = _agentIdOf(l);
     const server = _agentServerOf(l);
     if (!agent || !server) continue;

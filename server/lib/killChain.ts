@@ -11,6 +11,7 @@
  */
 
 import { MITRE_TACTICS } from "../mitreAttackLibrary";
+import { foldLogCategory } from "@shared/logCategory";
 
 export interface TacticMeta {
   id: string;    // "TA0001"
@@ -119,6 +120,6 @@ export function tacticsForTechniques(techniqueIds: (string | null | undefined)[]
 export function tacticForCategory(raw: string | null | undefined): string | null {
   if (!raw) return null;
   if (TACTIC_BY_ID.has(raw)) return raw; // already a tactic ID
-  const key = String(raw).toLowerCase().replace(/[\s-]+/g, "_");
+  const key = foldLogCategory(raw);
   return CATEGORY_TO_TACTIC_ID[key] ?? null;
 }

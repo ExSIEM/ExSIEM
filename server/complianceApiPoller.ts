@@ -50,6 +50,7 @@
 
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
+import { LOG_CATEGORY } from "@shared/logCategory";
 import {
   COMPLIANCE_API_BASE,
   complianceHeaders,
@@ -231,7 +232,7 @@ export async function pollComplianceApi(opts: PollerOptions): Promise<PollResult
         timestamp: a.created_at ? new Date(a.created_at) : new Date(),
         source: "claude-enterprise",
         level: sensitive ? "warn" : "info",
-        category: "ai-platform",
+        category: LOG_CATEGORY.AI_PLATFORM,
         message:
           `[AI] provider=claude-enterprise operation=admin auditType=${a.type ?? "unknown"}` +
           (principal ? ` principal=${principal}` : "") +

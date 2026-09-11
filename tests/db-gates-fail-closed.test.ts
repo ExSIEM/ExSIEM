@@ -68,6 +68,29 @@ function dbBearingJobs(ci: string): Map<string, string> {
   return dbJobs;
 }
 
+/** Every job, DB-bearing or not — the scan below needs the ones that are NOT. */
+function allJobs(ci: string): Map<string, string> {
+  const lines = ci.split("\n");
+  const jobs = new Map<string, string>();
+  let current: string | null = null;
+  let buf: string[] = [];
+  let inJobs = false;
+  for (const line of lines) {
+    if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
+    if (!inJobs) continue;
+    const header = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (header) {
+      if (current) jobs.set(current, buf.join("\n"));
+      current = header[1];
+      buf = [];
+      continue;
+    }
+    if (current) buf.push(line);
+  }
+  if (current) jobs.set(current, buf.join("\n"));
+  return jobs;
+}
+
 /**
  * A guard is a SILENT SKIP only if it can leave the process green having not
  * run the live half. Three shapes are deliberately NOT offenders:
@@ -123,6 +146,92 @@ function main() {
     offenders.length === 0
       ? "…and every one of them routes its database branch through requireLiveDb"
       : `these skip silently instead of failing closed: ${offenders.join(", ")}`);
+
+  // ── The hole this section closes ────────────────────────────────────────
+  //
+  // Everything above scans jobs that DECLARE a database. A test that skips
+  // silently inside one of those is usually still fine in practice, because the
+  // database is usually there. The worse case is the one that was invisible
+  // here: a wholly-live suite invoked by a job with NO database at all. It can
+  // never do anything, its step is green forever, and no amount of scanning
+  // DB-bearing jobs will ever see it.
+  //
+  // Measured: tests/agent-baseline.test.ts and tests/agent-identity.test.ts sat
+  // in typecheck-and-tests, which provisions no Postgres. Both printed one
+  // warning line and exited 0. When agent-baseline was finally given a
+  // database it came back 4-of-6 RED — three UEBA AI-agent detectors had been
+  // dead code, and nothing had ever been in a position to notice.
+  //
+  // So: run each candidate as a real process with no DATABASE_URL and require
+  // it to ASSERT SOMETHING. A step that reports nothing is a step that proves
+  // nothing, whatever its exit code.
+  console.log("\n=== a no-database job never runs a step that can only skip ===");
+  {
+    // Per STEP, not per job. A job whose body mentions DATABASE_URL anywhere is
+    // not thereby a job with a database: ci.yml deliberately uses step-level
+    // dummies (see the security-regression step's note), and treating one of
+    // those as covering the whole job is what made the first version of this
+    // scan find nothing at all.
+    const dbJobNames = dbBearingJobs(ci);
+    const candidates = new Map<string, string>();   // file -> job
+    let stepsSeen = 0;
+    for (const [jobName, body] of allJobs(ci)) {
+      if (dbJobNames.has(jobName)) continue;         // the job provides one for every step
+      // Steps start at `      - `; everything until the next one is that step.
+      const steps = body.split(/\n(?=      - )/);
+      for (const step of steps) {
+        const stepHasDb = /^ {8,}DATABASE_URL:/m.test(step);
+        if (stepHasDb) continue;
+        for (const m of step.matchAll(/npx tsx (tests\/[A-Za-z0-9._-]+\.test\.ts)/g)) {
+          const rel = m[1];
+          const abs = join(root, rel);
+          if (!existsSync(abs)) continue;
+          stepsSeen++;
+          // THIS file is not a candidate for itself. It writes a fixture that
+          // calls requireLiveDb, so the predicate below matches its own source —
+          // and running it as its own child recurses until the job times out.
+          if (rel.endsWith("db-gates-fail-closed.test.ts")) continue;
+          const src = readFileSync(abs, "utf8");
+          // Only a suite that GATES on the database can be hollow for lack of
+          // one. Merely mentioning DATABASE_URL is not gating — over 200 tests
+          // mention it, most to assign an import-only placeholder — and booting
+          // all of those would make this gate slower than everything it checks.
+          // silentlySkips() is the same predicate the DB-bearing scan uses, so
+          // both halves agree on what "gates on a database" means.
+          if (!silentlySkips(src) && !/requireLiveDb\s*\(/.test(src)) continue;
+          if (!candidates.has(rel)) candidates.set(rel, jobName);
+        }
+      }
+    }
+    // The sentinel is that the PARSE still works, not that offenders exist.
+    // Zero candidates is the correct end state — it means no wholly-live suite
+    // is sitting in a job that cannot run it — so asserting "> 0 candidates"
+    // would turn the fixed state into a failure.
+    ok(stepsSeen > 50,
+      `${stepsSeen} test step(s) run in jobs with no database — the job/step parse still finds them`);
+    console.log(`  · ${candidates.size} of those gate on a database and will be booted to check`);
+
+    const hollow: string[] = [];
+    for (const [rel, jobName] of candidates) {
+      let out = "";
+      try {
+        out = execFileSync("npx", ["tsx", join(root, rel)], {
+          cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 240_000,
+          env: { ...process.env, DATABASE_URL: "", CI: "", GITHUB_ACTIONS: "" },
+        });
+      } catch (e: any) {
+        out = `${e.stdout ?? ""}${e.stderr ?? ""}`;
+      }
+      // Did it assert anything at all? Any of this repo's result markers will do;
+      // the point is that SOMETHING was checked, not which style was used.
+      const asserted = /[✓✅✗❌]|\b\d+ passed\b|\bALL PASS\b/.test(out);
+      if (!asserted) hollow.push(`${rel} (job "${jobName}") produced no assertion at all without a database`);
+    }
+    ok(hollow.length === 0,
+      hollow.length === 0
+        ? "…and every one of them still checks something — no step is green for doing nothing"
+        : `these are permanently-green no-ops where CI runs them:\n      ${hollow.join("\n      ")}`);
+  }
 
   console.log("\n=== the gate that started this is wired into a job that HAS a database ===");
   // tiering-drain-tie-ordering said "needs a live schema'd DB" and was in no

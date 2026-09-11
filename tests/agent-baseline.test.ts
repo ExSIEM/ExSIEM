@@ -25,11 +25,14 @@
  *                   purely authority-based detector fails here, because
  *                   write_file is exactly what this agent is for.
  *
- * Requires DATABASE_URL; skips cleanly without one so the aggregate runner stays
- * green on a machine with no database.
+ * Entirely live — there is no source half. Runs in the db-simulation job, and
+ * requireLiveDb makes a missing database in CI a failure rather than a silent
+ * green (it sat in a no-database job for a long time, and the detectors it
+ * covers were dead the whole while with nothing to say so).
  */
 
 import { randomUUID } from "crypto";
+import { requireLiveDb } from "./_require-live-db";
 import { eq } from "drizzle-orm";
 
 const TENANT = "agent-baseline-test";
@@ -51,10 +54,12 @@ function mcpToolCall(agent: string, tool: string, server: string, args: Record<s
 }
 
 async function main(): Promise<void> {
-  if (!process.env.DATABASE_URL) {
-    console.log("⚠️  DATABASE_URL not set — skipping agent-baseline test.");
-    return;
-  }
+  // requireLiveDb, not a bare skip. This suite is ENTIRELY live — there is no
+  // source half — so on a missing database it used to print one line and exit 0.
+  // It sat in a CI job that has no database at all, so that green was permanent:
+  // the whole suite had never run once, and the detectors it covers had been
+  // dead for as long as nobody checked.
+  if (!requireLiveDb("agent behavioural baselining")) return;
 
   const { parseLogLine } = await import("../server/logParsers");
   const { runUebaAnalysis } = await import("../server/uebaEngine");

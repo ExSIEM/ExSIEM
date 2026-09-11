@@ -16,6 +16,7 @@
  * the dispatch chain below at the correct precedence point.
  */
 
+import { foldLogCategory } from "@shared/logCategory";
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _IOC_MAX, inferLevelFromText, _msgOrSummary, _restorePrimitiveCoercion, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, normalizeOutcomeFields, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
@@ -14005,8 +14006,15 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // the caller's default, which is right when a parser is choosing a bucket but
   // wrong here — it would erase ~150 legitimate vendor-specific categories that
   // are already in use. Normalising the spelling is the part that was missing.
+  //
+  // The fold lives in shared/logCategory.ts, not inline here. It used to be an
+  // expression in this one place, which is how the READING side came to miss
+  // it: three UEBA detectors, the auto-investigation scope and seven
+  // detection-coverage keys all went on comparing hyphenated literals against
+  // values this line had already folded, and every one of them silently
+  // stopped matching anything.
   if (result && typeof result.category === "string") {
-    const folded = result.category.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const folded = foldLogCategory(result.category);
     if (folded && folded !== result.category) result.category = folded;
   }
   return result;

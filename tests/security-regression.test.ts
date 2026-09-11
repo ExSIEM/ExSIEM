@@ -14589,8 +14589,12 @@ function goCaseWords(src: string, probe: string): string[] {
 
   // Every decision has to reach the detection layer, or the identity plane is
   // an enforcement point nobody can investigate.
-  ok(/category:\s*["']ai-platform["']/.test(aisCode),
-    "AIS: allow/deny/escalate decisions are emitted as ai-platform events the AI rules read");
+  // The CONCEPT, not a spelling. This pinned `category: "ai-platform"` in the
+  // source — the exact literal that the parser's separator fold makes
+  // unmatchable, and which the AI rules therefore could not read. Pinning it
+  // meant this assertion went red on the FIX and stayed green on the break.
+  ok(/category:\s*(?:LOG_CATEGORY\.AI_PLATFORM|["']ai[-_]platform["'])/.test(aisCode),
+    "AIS: allow/deny/escalate decisions are emitted into the AI-platform category the AI rules read");
 
   // The behavioural handshake. The UEBA profile builder keys agents on
   // `principal=` (parseMCPJson fills it from clientInfo.name). Emitting the

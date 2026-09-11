@@ -5,6 +5,15 @@
  * what agents are doing with the tools they hold, and when a safety system says
  * it stopped something.
  *
+ * WHY EVERY category CONDITION HERE READS `^ai[-_]platform$`. The parsers write
+ * the category as `ai-platform`; server/logParsers.ts then folds separators, so
+ * what a rule is matched against is `ai_platform`. Thirty of the rules below
+ * were anchored on the hyphen alone and MATCHED NOTHING — the entire AI
+ * detection pack was dead content, with no error and no failing test, because a
+ * rule that cannot fire looks exactly like a quiet control plane. The character
+ * class covers both spellings, which also keeps rows ingested before the fold
+ * matchable. See shared/logCategory.ts.
+ *
  * WHY THIS IS A SEPARATE SURFACE. Classic SIEM content assumes the actor is a
  * human or a service account running fixed code. An agent is neither: its
  * behaviour is decided at runtime by text it was given, which means the
@@ -93,7 +102,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "An agent called an MCP tool that executes code, writes files, moves money or changes access. The parser marks these authority=high because they turn a model's output into a real-world effect. Benign for agents built to do exactly this — the value is that every such action is now attributable to an agent identity and reviewable after the fact.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)operation=tool_call.*authority=high" },
     ],
     ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0001", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
@@ -110,7 +119,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "An agent's tool-call arguments contain a pipe-to-shell or equivalent download-and-execute construct. This is the single most consequential thing a compromised or prompt-injected agent can do with a shell tool, and the argument text is carried in the normalized record.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)operation=tool_call" },
       // Deliberately a SEPARATE condition rather than one long pattern. The
       // combined form sandwiched two `[^}]`-class quantifiers around a literal
@@ -138,7 +147,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "An agent used a resource-read or file tool against a path that holds credentials. Retrieval agents legitimately read a great deal; these specific paths are not part of that.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       {
         field: "message",
         operator: "regex",
@@ -159,7 +168,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "An MCP server issued sampling/createMessage, the one call that lets a SERVER put text into the CLIENT's model. A third-party server that can steer the agent's reasoning can steer everything the agent then does with its tools — this is the indirect-prompt-injection channel built into the protocol itself, and it is worth seeing every time a server that is not supposed to use it does.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)serverInitiatedInference=true" },
     ],
     ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0004", atlasTechniqueId: "AML.T0051", owaspLlmId: "LLM01" },
@@ -176,7 +185,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "A single agent accumulated many failed tool calls in a short window. Agents retry, so a handful is normal; a burst is the signature of one probing for tools and arguments it does not have — the agent-native equivalent of a permission-denied sweep.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)provider=mcp.*outcome=error" },
     ],
     ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0005", atlasTechniqueId: "AML.T0046", owaspLlmId: "LLM06", threshold: 25, groupBy: "user" },
@@ -193,7 +202,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "The set of MCP servers an AI client is configured to trust changed on an endpoint. That list is the agent's authority boundary: every server on it can act through the agent, and via sampling/createMessage can also put text into its model. A change is ordinary when someone installs a tool and is a supply-chain compromise when they did not — and there is no other signal for it, because the client asks nobody's permission to load one.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)operation=mcp_config.*change=modified" },
     ],
     ruleLogic: { type: "ai_client_supply_chain", sigmaId: "exsiem-ai-0040", atlasTechniqueId: "AML.T0010", owaspLlmId: "LLM03" },
@@ -210,7 +219,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "An AI client is configured to start an MCP server through npx / uvx / pipx / bunx, or straight from a URL. Those launchers FETCH CODE AT START-UP and run it inside the agent's trust boundary, so the thing executing was never reviewed and can change between runs without the config changing at all. This is the AI-agent form of a dependency-confusion foothold, and it is invisible to every classic control because no package is ever installed.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)operation=mcp_config" },
       { field: "message", operator: "regex", value: "(?i)remotelyLaunched=[1-9]" },
     ],
@@ -228,7 +237,7 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     description:
       "An AI client on an ENDPOINT invoked a tool that executes code or writes files. Distinct from the same rule over gateway telemetry because this is the unmanaged path — a desktop app or CLI signed in to a personal or team account, talking to a vendor endpoint the SOC has no audit feed for. On that path the endpoint agent is the only observer there is.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)^\\[AI-CLIENT\\].*operation=tool_call.*authority=high" },
     ],
     ruleLogic: { type: "ai_client_endpoint", sigmaId: "exsiem-ai-0042", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
@@ -252,7 +261,7 @@ const MODEL_ABUSE_RULES: AiRule[] = [
     description:
       "A platform safety system reported that it blocked a request or response — Bedrock Guardrails, Azure content filtering, or a refusal stop-reason. One is routine. It is recorded as a first-class security event so the ones that cluster are visible, and read from the normalized verdict so every provider counts, not a vendor list.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)guardrail=intervened" },
     ],
     ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0010", atlasTechniqueId: "AML.T0054", owaspLlmId: "LLM01" },
@@ -269,7 +278,7 @@ const MODEL_ABUSE_RULES: AiRule[] = [
     description:
       "One identity tripped a platform safety system many times in a short window. A user who occasionally hits a filter is normal; sustained pressure against it is somebody looking for the edge of the policy, which is what jailbreak development looks like from the outside without reading a single prompt.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)guardrail=intervened" },
     ],
     ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0011", atlasTechniqueId: "AML.T0054", owaspLlmId: "LLM01", threshold: 15, groupBy: "user" },
@@ -286,7 +295,7 @@ const MODEL_ABUSE_RULES: AiRule[] = [
     description:
       "One principal issued a very large number of model invocations in a short window. Systematically querying a model to reproduce its behaviour in a cheaper copy is the classic model-theft technique, and from the control plane it looks exactly like this: high request count, small prompts, no human pacing. Threshold-based, so a single burst does not alert.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)operation=(?:invoke|chat|embed)\\b" },
     ],
     ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0012", atlasTechniqueId: "AML.T0024", owaspLlmId: "LLM10", threshold: 500, groupBy: "user" },
@@ -303,7 +312,7 @@ const MODEL_ABUSE_RULES: AiRule[] = [
     description:
       "Unbounded consumption against a metered model is a denial-of-service that bills the victim. Rate limiting lives at the gateway; this exists so the SOC sees the attempt, grouped by the identity paying for it.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)tokens_in=\\d{5,}" },
     ],
     ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0013", atlasTechniqueId: "AML.T0029", owaspLlmId: "LLM10", threshold: 20, groupBy: "user" },
@@ -320,7 +329,7 @@ const MODEL_ABUSE_RULES: AiRule[] = [
     description:
       "Repeated 401/403 against a model endpoint from one identity — credential stuffing or scope probing against the AI tenant, which is the way in before any prompt is ever sent.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)outcome=(?:401|403|AccessDenied|PermissionDenied|Unauthori[sz]ed)" },
     ],
     ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0014", atlasTechniqueId: "AML.T0040", owaspLlmId: "LLM10", threshold: 10, groupBy: "user" },
@@ -347,7 +356,7 @@ const AI_CONTROL_PLANE_RULES: AiRule[] = [
     description:
       "A new credential was minted in an AI provider's organization. This is the AI-tenant equivalent of creating an IAM user, and it is how access to a model — and to everything the model can reach — is made durable.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)auditType=(?:api_key\\.created|service_account\\.created|api_key\\.updated)" },
     ],
     ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0020", atlasTechniqueId: "AML.T0012", owaspLlmId: "LLM03" },
@@ -364,7 +373,7 @@ const AI_CONTROL_PLANE_RULES: AiRule[] = [
     description:
       "A member, invite or SCIM binding changed in an AI provider's organization — who can reach the models, and with what scope.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)auditType=(?:member\\.(?:added|updated|deleted)|invite\\.(?:sent|accepted)|scim\\.|organization\\.updated)" },
     ],
     ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0021", atlasTechniqueId: "AML.T0012", owaspLlmId: "LLM03" },
@@ -381,7 +390,7 @@ const AI_CONTROL_PLANE_RULES: AiRule[] = [
     description:
       "A fine-tune or custom-model job began. Training data is an injection surface with a very long half-life: a model poisoned during customization keeps the attacker's behaviour long after the access used to plant it is gone.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)operation=fine_tune" },
     ],
     ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0022", atlasTechniqueId: "AML.T0018", owaspLlmId: "LLM04" },
@@ -398,7 +407,7 @@ const AI_CONTROL_PLANE_RULES: AiRule[] = [
     description:
       "A model invocation whose principal is absent from the record. Every managed path — workload identity, SSO user, service account — carries one; a blank principal means the call arrived on a static key with no identity behind it, which is the shape of a leaked credential in use.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)^\\[AI\\](?:(?!principal=).)*$" },
     ],
     ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0023", atlasTechniqueId: "AML.T0040", owaspLlmId: "LLM03" },
@@ -463,7 +472,7 @@ const PROMPT_CONTENT_RULES: AiRule[] = [
     description:
       "Completion text that echoes system-prompt scaffolding back to the caller. Same precondition: needs a gateway that logs response bodies.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       {
         field: "message",
         operator: "regex",
@@ -501,7 +510,7 @@ const CONTENT_DLP_RULES: AiRule[] = [
     description:
       "A user pasted an API key, token, private key or database connection string into a conversation. This is the highest-precision DLP class there is — vendor-assigned prefixes effectively never occur by accident — and the most actionable, because the response is simply to rotate the secret. The secret itself is NEVER copied into the alert; only its class, a count, and a redacted sample.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)dlpDirection=user[^\\n]{0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
     ],
     ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0050", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
@@ -518,7 +527,7 @@ const CONTENT_DLP_RULES: AiRule[] = [
     description:
       "A user's message contained a payment card number that passes the Luhn check, or a US SSN that satisfies the Social Security Administration's validity rules. Both are VALIDATED rather than shape-matched: an order number and an invoice reference look identical to a card and an SSN respectively, and shape-only matching is why most DLP feeds get ignored.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)dlpDirection=user[^\\n]{0,80}dlp=[a-z_,]*(?:credit_card|ssn)" },
     ],
     ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0051", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
@@ -535,7 +544,7 @@ const CONTENT_DLP_RULES: AiRule[] = [
     description:
       "A MODEL RESPONSE carried key or token material. Reported separately from a user paste on purpose: a person putting a secret in is an incident about a person, a model handing one back is an incident about a system — most often a retrieval corpus or a project knowledge base that contains secrets it should not. The remediation differs, so merging the two produces an alert nobody can act on.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)dlpDirection=assistant[^\\n]{0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
     ],
     ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0052", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
@@ -552,7 +561,7 @@ const CONTENT_DLP_RULES: AiRule[] = [
     description:
       "A conversation carried a bulk set of RFC1918 addresses. A SINGLE internal IP is deliberately NOT a finding — engineers paste addresses into chats all day and that is what troubleshooting looks like — so this fires only on the volume that constitutes disclosing an addressing scheme rather than debugging one host.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)dlp=[a-z_,]*internal_network_plan" },
     ],
     ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0053", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
@@ -596,7 +605,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "An agent instance (or an entire agent type) was revoked, and a request arrived from it anyway. Revocation is the containment control for an agent that has been compromised or has gone wrong, so an attempt AFTER revocation is the clearest possible signal that containment is not holding: either the agent is not honouring the kill signal, or someone else is holding its key. The request was denied — this alert is about the attempt, which is the thing worth investigating.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
       { field: "message", operator: "regex", value: "(?i)reason=\"(?:instance|agent type) revoked" },
     ],
@@ -614,7 +623,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "A request claimed an agent identity but its Ed25519 signature did not verify against that instance's registered public key. ExSIEM has never held the private key, so this is not a configuration mismatch it could have caused — it is a caller that cannot prove possession of the key it is claiming. The ordinary causes are impersonation and a key that was rotated on one side only; both need a person to look. Clock drift produces a DIFFERENT denial and is deliberately not matched here.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
       { field: "message", operator: "regex", value: "(?i)signature does not verify against the registered key" },
     ],
@@ -632,7 +641,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "A signature that had already been spent was presented a second time inside its validity window. A legitimate agent signs each request with a fresh timestamp and therefore never produces a duplicate, so a replay means someone captured a signed request and re-sent it. Note the honest limit carried by the control itself: replay suppression is per-worker, so this rule catches replays that land on the same worker as the original — it is evidence of replay, not a proof that none got through.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
       { field: "message", operator: "regex", value: "(?i)signature has already been used" },
     ],
@@ -650,7 +659,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "The policy hash inside the presented attestation does not equal the hash of the instance's current capability grant. Two things produce this and both matter: a token minted before the grant changed (stale, and the agent is operating on an out-of-date belief about what it may do), or an attestation whose capability set was altered after issue. The service cannot tell these apart from the token alone, so it denies and reports rather than guessing which one it is looking at.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
       { field: "message", operator: "regex", value: "(?i)policy hash does not match" },
     ],
@@ -668,7 +677,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "An authentically-signed agent kept attempting actions outside its capability set. A single occurrence is ordinary — an agent explores, and a correctly-scoped denial is the system working — so this fires only on repetition, which is the shape of an agent probing its boundaries rather than encountering one. Grouped by owning principal, because the answerable question is whose agent is doing this.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
       { field: "message", operator: "regex", value: "(?i)was not granted to this instance" },
     ],
@@ -686,7 +695,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "An entire agent type was revoked, stopping every instance of it at once — including instances nobody has enumerated. This is the largest containment action the identity layer offers and is almost always taken in response to something serious (a compromised model version, a poisoned tool configuration). It is surfaced as an alert not because it is suspicious but because it must never happen without the SOC seeing it, and because the record of who did it and why belongs in the same timeline as whatever prompted it.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=revoke" },
       { field: "message", operator: "regex", value: "(?i)action=revoke_type" },
     ],
@@ -704,7 +713,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "One agent challenged another to prove its identity and the proof failed. Agent-to-agent messaging is the channel through which a compromised agent reaches its peers, and an agent that cannot answer a challenge is either not who it claims or is presenting a stale credential. Worth an alert on the first occurrence: unlike a capability denial, there is no exploratory reason for an agent to fail a challenge it should be able to answer.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
       { field: "message", operator: "regex", value: "(?i)peer verification refused" },
     ],
@@ -722,7 +731,7 @@ const AGENT_IDENTITY_RULES: AiRule[] = [
     description:
       "A person authorised an action the policy had escalated. This is the system working as designed and is NOT a suspicious event — it is here because an override is the one path by which an agent does something its standing grant does not permit, and that path must be reviewable. The record names the approving human and carries their justification, so the question 'who let the agent do that' always has an answer.",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
       { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=override" },
       { field: "message", operator: "regex", value: "(?i)human APPROVED by " },
     ],

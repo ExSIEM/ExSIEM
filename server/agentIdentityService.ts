@@ -113,6 +113,7 @@ import { agentIdentities, agentTypeRevocations, agentPrincipalRevocations } from
 import { and, eq } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
+import { LOG_CATEGORY } from "@shared/logCategory";
 
 const log = createChildLogger("agent-identity-service");
 
@@ -904,7 +905,7 @@ function emitDecision(e: DecisionEvent): void {
       timestamp: new Date(),
       source: "agent-identity-service",
       level: e.level,
-      category: "ai-platform",
+      category: LOG_CATEGORY.AI_PLATFORM,
       message,
       user: e.principal ?? undefined,
       rawPayload: {},

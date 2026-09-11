@@ -46,6 +46,7 @@
  */
 
 import { scanForSensitiveData, dlpTokens } from "./aiContentDlp";
+import { LOG_CATEGORY } from "@shared/logCategory";
 
 export const COMPLIANCE_API_BASE = "https://api.anthropic.com/v1/compliance";
 
@@ -166,7 +167,7 @@ export function normalizeChat(
   return {
     message: message.slice(0, 2000),
     level: hasSecret ? "error" : hasRegulated ? "warn" : "info",
-    category: "ai-platform",
+    category: LOG_CATEGORY.AI_PLATFORM,
     source: "claude-enterprise",
     user: principal,
     timestamp: chat.updated_at ? new Date(chat.updated_at) : new Date(),

@@ -111,6 +111,7 @@ import { isSafeRegexShape } from "./customParserEngine";
 import { extractRegexRequiredSets } from "./lib/literalPrefilter";
 import { getSuppressionRules, shouldSuppress, buildSuppressionAlert } from "./suppressionEngine";
 import type { BatchLogEntry } from "./batchLogWriter";
+import { foldLogCategory } from "@shared/logCategory";
 
 const log = createChildLogger("detection-coverage");
 
@@ -271,7 +272,7 @@ const SOURCE_PATTERNS: Array<{ re: RegExp; classes: TelemetryClass[] }> = [
  * so using them costs nothing extra. The vocabulary below is taken from what
  * server/logParsers.ts actually emits, not invented.
  */
-const CATEGORY_TO_CLASSES: Record<string, TelemetryClass[]> = {
+const _CATEGORY_TO_CLASSES_RAW: Record<string, TelemetryClass[]> = {
   authentication: ["auth"], auth: ["auth"], account_management: ["identity", "auth"],
   identity: ["identity", "auth"], "privileged-access": ["identity", "auth"], iam: ["identity", "auth"],
   endpoint: ["endpoint", "process", "file"], edr: ["endpoint", "process", "file"],
@@ -291,6 +292,25 @@ const CATEGORY_TO_CLASSES: Record<string, TelemetryClass[]> = {
   "ot-security": ["ot", "network"], mdm: ["endpoint"], "asset-management": ["endpoint"],
   system: ["endpoint"], persistence: ["endpoint", "process"],
 };
+
+/**
+ * The same map, keyed canonically.
+ *
+ * Seven keys above are written with hyphens — privileged-access, api-gateway,
+ * cloud-security, ai-platform, supply-chain-security, ot-security,
+ * asset-management. Every one of them was UNREACHABLE: the parser folds
+ * separators to underscores before a row is stored, so the lookup below could
+ * never hit a hyphenated key, and telemetry in those categories earned no
+ * coverage credit at all. Three of them had an underscore twin elsewhere in the
+ * map and so half-worked; four did not and contributed nothing.
+ *
+ * Folding the keys here rather than rewriting them above is deliberate: it
+ * fixes the four silent ones, keeps the vendor spellings readable, and means a
+ * key added tomorrow with a hyphen still works.
+ */
+const CATEGORY_TO_CLASSES: Record<string, TelemetryClass[]> = Object.fromEntries(
+  Object.entries(_CATEGORY_TO_CLASSES_RAW).map(([k, v]) => [foldLogCategory(k), v]),
+) as Record<string, TelemetryClass[]>;
 
 /**
  * `security_logs.source_agent_type` → classes. A weak signal (it identifies the
@@ -333,7 +353,7 @@ export function classifyTelemetry(
     }
   }
   const cat = String(category ?? "").toLowerCase().trim();
-  if (cat) for (const c of CATEGORY_TO_CLASSES[cat] ?? []) out.add(c);
+  if (cat) for (const c of CATEGORY_TO_CLASSES[foldLogCategory(cat)] ?? []) out.add(c);
   const at = String(agentType ?? "").toLowerCase().trim();
   if (at) for (const c of AGENT_TYPE_TO_CLASSES[at] ?? []) out.add(c);
   return Array.from(out);

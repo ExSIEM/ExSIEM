@@ -47,6 +47,7 @@ import { eq, and, desc, sql, gte, or, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { probe, takeCapped } from "./sweepCoverage";
+import { foldLogCategory } from "@shared/logCategory";
 
 const log = createChildLogger("causality");
 
@@ -107,7 +108,7 @@ const CATEGORY_TO_TACTIC: Record<string, string> = {
 function toTactic(raw: string | null | undefined): string {
   if (!raw) return "";
   if (TACTIC_ORDER[raw] !== undefined) return raw; // already canonical
-  const key = raw.toLowerCase().replace(/[\s-]+/g, "_");
+  const key = foldLogCategory(raw);
   return CATEGORY_TO_TACTIC[key] ?? "";
 }
 

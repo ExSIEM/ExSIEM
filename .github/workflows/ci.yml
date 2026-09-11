@@ -646,6 +646,8 @@ jobs:
         env:
           SESSION_SECRET: ci-rollout-gate-0123456789abcdef
         run: npx tsx tests/agent-staged-rollout.test.ts
+      - name: 'Log category canonical (the parser folds ai-platform → ai_platform; three UEBA detectors, the auto-investigate default scope and seven coverage keys went on comparing the old spelling and matched nothing)'
+        run: npx tsx tests/log-category-canonical.test.ts
       - name: Agent host actions (the console names WHAT, never WHERE — remove_persistence takes the identifier the agent minted, refuses Winlogon and Windows services outright, and restart_host can never become a shutdown)
         env:
           SESSION_SECRET: ci-host-actions-gate-0123456789abcdef
@@ -658,8 +660,6 @@ jobs:
         run: npx tsx tests/agent-never-reported.test.ts
       - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)
         run: npx tsx tests/agent-rootcheck.test.ts
-      - name: AI agent behavioural baselining (first-seen tool/server; must stay silent on an agent doing its own job at volume)
-        run: npx tsx tests/agent-baseline.test.ts
       - name: AI client telemetry collector (endpoint AI artifacts; asserts the privacy contract — no prompt/completion text, no MCP env secrets)
         run: npx tsx tests/agent-aiclient.test.ts
       - name: AI content DLP (Luhn/SSA validation; lookalike order+invoice numbers must stay silent; findings never reproduce the secret)
@@ -745,8 +745,6 @@ jobs:
         run: npx tsx tests/agent-usbmon.test.ts
       - name: Agent endpoint deception (live decoy listener + canary file emit one critical event; parsers; rate limit)
         run: npx tsx tests/agent-decoy.test.ts
-      - name: Agent identity monitor (local user/group/sudoers drift, safe file reads)
-        run: npx tsx tests/agent-identity.test.ts
       - name: Agent durable persistence (spool/state round-trip, safe reads, corruption tolerance)
         run: npx tsx tests/agent-persist.test.ts
       - name: Agent detection alerts (server-side agent detection alerting path)
@@ -1391,6 +1389,14 @@ jobs:
         run: npx tsx tests/b84-audit-findings.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
+      # Moved here from typecheck-and-tests, which has no database at all: both
+      # suites are ENTIRELY live, so they printed one warning and exited 0 there
+      # and had never run once. agent-baseline was 4-of-6 RED the first time it
+      # was given a database — the UEBA agent detectors were dead code.
+      - name: AI agent behavioural baselining (first-seen tool/server; must stay silent on an agent doing its own job at volume)
+        run: npx tsx tests/agent-baseline.test.ts
+      - name: Agent Identity Service (signature forgery, replay, clock skew, attestation mismatch, revocation — and every denial covered by a rule that fires)
+        run: npx tsx tests/agent-identity.test.ts
       - name: Fleet enrollment against a real database (expiry correct under every server timezone, cap holds under a concurrent herd)
         run: npx tsx tests/agent-enrollment-live.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

@@ -27,10 +27,13 @@
  * So the last section takes the messages the service ACTUALLY emits and runs the
  * shipped rule regexes against them. A rule that cannot fire is not coverage.
  *
- * Requires DATABASE_URL; skips cleanly without one.
+ * Entirely live. Runs in the db-simulation job; requireLiveDb makes a missing
+ * database in CI a failure rather than a permanently-green skip.
  */
 
 import { createRequire } from "module";
+import { requireLiveDb } from "./_require-live-db";
+import { LOG_CATEGORY, sameLogCategory } from "@shared/logCategory";
 import { readFileSync } from "fs";
 import { generateKeyPairSync, createHash, sign as edSign } from "crypto";
 import { eq } from "drizzle-orm";
@@ -60,10 +63,11 @@ async function main(): Promise<void> {
   console.log("  Agent Identity Service");
   console.log("═══════════════════════════════════════════════════════════");
 
-  if (!process.env.DATABASE_URL) {
-    console.log("⚠️  DATABASE_URL not set — skipping agent-identity test.");
-    return;
-  }
+  // requireLiveDb, not a bare skip. 62 assertions covering signature forgery,
+  // replay, clock skew, attestation mismatch and revocation — and for a long
+  // time every one of them was behind a guard in a CI job that has no database,
+  // so the step was green and the suite had never run.
+  if (!requireLiveDb("the Agent Identity Service verification flow")) return;
   // The AIS signing key derives from the server secret and the module throws
   // without one. The runner sets this, but a direct `tsx tests/…` invocation
   // may not.
@@ -544,8 +548,12 @@ async function main(): Promise<void> {
   cap.restore();
   const emitted: string[] = cap.entries.map((e) => String(e.message));
   ok(emitted.length > 0, `the service emitted an audit trail (${emitted.length} events)`);
-  ok(cap.entries.every((e) => e.category === "ai-platform"),
-    "…every decision lands in the ai-platform category the AI rules read");
+  // The CONCEPT, not a pinned spelling. This assertion held the hyphen literal,
+  // which is the very spelling the parser's separator fold makes impossible to
+  // store — so it pinned the defect rather than the requirement, and would have
+  // gone red on the fix instead of on the break.
+  ok(cap.entries.every((e) => sameLogCategory(e.category, LOG_CATEGORY.AI_PLATFORM)),
+    "…every decision lands in the AI-platform category the AI rules read");
 
   const identityRules = ALL_AI_SECURITY_RULES.filter((r) => r.ruleLogic.type === "ai_agent_identity");
   ok(identityRules.length >= 8, `the agent-identity rule pack ships (${identityRules.length} rules)`);
