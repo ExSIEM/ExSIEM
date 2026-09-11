@@ -75,6 +75,61 @@ for (const [parser, recipient, sender, line] of WITH_RECIPIENT) {
     `1: ${parser} — and is never the sender ${JSON.stringify(sender)}`);
 }
 
+// ── 1c. Exchange message tracking: the direction decides ─────────────────────
+//
+// A tracking row is a message HOP, not a verdict, so the principal is the sender
+// on outbound mail and the recipient on inbound. That was only decidable once
+// `direction` became trustworthy — see 1d.
+{
+  const msgtrk = (dir: string, sender: string, recip: string, evt = "SEND") => [
+    "2026-08-10T14:22:31.847Z", "10.44.0.25", "mx-01.acme.example", "203.0.113.99", "mail99.partner.example",
+    "08D9F3C1B2D8E7A;2026-08-10T14:22:31.512Z;0", "mx-01\\Default mx-01", "SMTP", evt, "48213",
+    "<9f3c1b2d@acme.example>", "9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213", recip, "250 2.1.5 OK", "812048", "1", "", "",
+    "Q3 numbers", sender, "bounce@acme.example", "", dir, "9f3c1b2d-8e7a", "203.0.113.99", "10.44.0.25"].join(",");
+
+  const inbound = parse(msgtrk("Incoming", ATTACKER, "amcguire@acme.example", "FAIL"));
+  ok(inbound?.parserUsed === "exchange", `1c: the inbound row routes to exchange (got ${JSON.stringify(inbound?.parserUsed)})`);
+  ok(inbound?.user === "amcguire@acme.example",
+    `1c: on INBOUND mail the principal is the recipient (got ${JSON.stringify(inbound?.user)})`);
+  ok(String(inbound?.fields?.senderAddress) === ATTACKER,
+    `1c: …and the outside address is kept as senderAddress (got ${JSON.stringify(inbound?.fields?.senderAddress)})`);
+
+  for (const dir of ["Originating", "Outgoing"]) {
+    const out = parse(msgtrk(dir, "cfo@acme.example", "partner@vendor.example"));
+    ok(out?.user === "cfo@acme.example",
+      `1c: on OUTBOUND mail (${dir}) the principal is still the sender (got ${JSON.stringify(out?.user)})`);
+  }
+  // Unknown direction keeps the previous behaviour rather than guessing.
+  const unknown = parse(msgtrk("", "cfo@acme.example", "partner@vendor.example"));
+  ok(unknown?.user === "cfo@acme.example",
+    `1c: an unreadable direction keeps the old default instead of guessing (got ${JSON.stringify(unknown?.user)})`);
+}
+
+// ── 1d. …and the direction is read from something that identifies itself ─────
+//
+// The column read was only ever safe if the row really is MSGTRK. `_msgtrkSplit`
+// checked the column COUNT and nothing else, so a 33-column export of a
+// different layout cleared the floor and every positional read landed on the
+// wrong field — directionality came back "MAILEDGE01", a SERVER NAME. The schema
+// is now confirmed by the source/event-id vocabularies the parser file already
+// documents as unambiguous, and when the row is not MSGTRK the direction comes
+// from Exchange Online's named `FromEntity:` token instead of a position.
+{
+  const notMsgtrk = ["2026-07-02T14:15:22.331Z", "203.0.113.77", "MAILEDGE01", "10.10.5.20", "MBX01",
+    ";RECEIVE;SMTP;<a1@vendor.example>;250", "08DA1234ABCD5678", "1", "203.0.113.77", "10.10.5.20", "Invoice",
+    "sender@vendor.example", "{recipient@example.com}", "RECEIVE", "SMTP", "", "45211", "1", "", "", "Invoice",
+    "sender@vendor.example", "MAILEDGE01", "", "ToEntity:Hosted;FromEntity:Internet", "", "", "", "", "", "", ""].join(",");
+  const r = parse(notMsgtrk);
+  ok(r?.parserUsed === "exchange", `1d: the non-MSGTRK export still parses (got ${JSON.stringify(r?.parserUsed)})`);
+  ok(r?.fields?.direction !== "MAILEDGE01",
+    `1d: a server name never reaches the direction field (got ${JSON.stringify(r?.fields?.direction)})`);
+  ok(r?.fields?.direction === "Incoming",
+    `1d: FromEntity:Internet names the direction without any positional guess ` +
+    `(got ${JSON.stringify(r?.fields?.direction)})`);
+  ok(r?.user === "recipient@example.com",
+    `1d: …so this inbound row names the recipient too (got ${JSON.stringify(r?.user)})`);
+}
+
 // ── 2. No recipient means no principal, not the attacker ─────────────────────
 const SENDER_ONLY: Array<[string, string, string]> = [
   ["parseVadeSecureJson", ATTACKER,
@@ -122,17 +177,10 @@ for (const [parser, sender, line] of SENDER_ONLY) {
 // Ground truth over the corpus rather than a pinned list: any record whose
 // `fields.senderAddress` equals its `user` is a parser that picked the sender.
 //
-// `exchange` is EXCLUDED, deliberately and visibly, and the ceiling below stops
-// the exclusion growing. It parses Exchange MESSAGE TRACKING, a row per hop of a
-// message through the org's own transport rather than a verdict on a hostile
-// one, so the principal is the sender on outbound mail and the recipient on
-// inbound — and a previous round chose `sender` there on purpose. Making it
-// direction-aware is the right fix and is NOT attempted here, because the field
-// it would have to read is itself broken: of the two tracking rows in the
-// corpus one yields `direction: "Incoming"` and the other `direction:
-// "MAILEDGE01"`, a SERVER NAME, so that layout is reading the wrong CSV column.
-// Building an identity decision on that would be guesswork. Recorded as debt.
-const IDENTITY_EXEMPT = new Set(["exchange"]);
+// `exchange` was exempt from this when the check was written, because message
+// tracking needed a direction-aware identity and `direction` could return a
+// server name. Both are fixed (1c, 1d), the exemption is gone, and the assertion
+// now covers every parser that names a sender.
 {
   const { readFileSync, readdirSync } = await import("fs");
   const { fileURLToPath } = await import("url");
@@ -140,7 +188,6 @@ const IDENTITY_EXEMPT = new Set(["exchange"]);
   const dir = join(dirname(fileURLToPath(import.meta.url)), "fixtures/parser-corpus");
   let checked = 0;
   const guilty: string[] = [];
-  const exempt: string[] = [];
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".json"))) {
     let j: any;
     try { j = JSON.parse(readFileSync(join(dir, f), "utf8")); } catch { continue; }
@@ -151,24 +198,14 @@ const IDENTITY_EXEMPT = new Set(["exchange"]);
       const sender = r?.fields?.senderAddress;
       if (!sender) continue;
       checked++;
-      if (!(r?.user && String(r.user) === String(sender))) continue;
-      (IDENTITY_EXEMPT.has(String(r.parserUsed)) ? exempt : guilty).push(`${r.parserUsed} (${sender})`);
+      if (r?.user && String(r.user) === String(sender)) guilty.push(`${r.parserUsed} (${sender})`);
     }
   }
   console.log(`  corpus records carrying a senderAddress: ${checked}; ` +
-    `naming the sender as principal: ${guilty.length + exempt.length} (${exempt.length} exempt)`);
+    `naming the sender as principal: ${guilty.length}`);
   ok(guilty.length === 0,
-    `4: no parser outside the recorded exemption names its own senderAddress as the ` +
-    `principal (${guilty.slice(0, 5).join(", ")})`);
-  // The exemption is debt, not a policy. It may shrink, never grow.
-  const EXEMPT_CEILING = 2;
-  ok(exempt.length <= EXEMPT_CEILING,
-    `4: the message-tracking exemption covers ${exempt.length} <= ${EXEMPT_CEILING} records ` +
-    `(may only shrink — fix the direction column and this goes to zero) [${exempt.join(", ")}]`);
-  if (exempt.length < EXEMPT_CEILING) {
-    fails.push(`4: LOWER THE RATCHET — exempt is ${exempt.length}, ceiling still ${EXEMPT_CEILING}`);
-    failed++;
-  }
+    `4: NO parser names its own senderAddress as the principal, with no exemptions ` +
+    `(${guilty.slice(0, 5).join(", ")})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

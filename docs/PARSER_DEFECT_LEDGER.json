@@ -3020,7 +3020,13 @@
     {
       "id": "exchange-message-tracking-reads-a-server-name-into-the-direction-field",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "exchange-message-tracking-named-the-outside-sender-on-inbound-mail",
+      "severity": "high",
+      "status": "fixed",
       "hasRealisticFixture": true
     }
   ]

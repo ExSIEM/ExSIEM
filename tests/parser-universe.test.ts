@@ -1640,15 +1640,29 @@ const covered = new Set<string>();
   const receive = P('2026-08-03T10:06:00.000Z,203.0.113.9,evil.zz,10.0.0.9,mbx02.contoso.com,,'
     + 'Inbound from Internet,SMTP,RECEIVE,12347,<9912@evil.zz>,d3,"jsmith@contoso.com",,4211,1,,,'
     + '"Payroll update",attacker@evil.zz,attacker@evil.zz,,Incoming' + TAIL);
-  for (const [n, r, sender] of [["DELIVER", deliver, "jsmith@contoso.com"],
-                                ["FAIL", fail, "attacker@evil.zz"],
-                                ["RECEIVE", receive, "attacker@evil.zz"]] as [string, any, string][]) {
+  // This block asserts that the SENDER COLUMN is read correctly — the original
+  // defect was a regex that grabbed the recipient off a RECEIVE row. It used
+  // `user` as the proxy for that, which was fine while `user` was always the
+  // sender. It no longer is: a tracking row is a message hop, so the party
+  // inside the organisation is the sender outbound and the RECIPIENT inbound,
+  // and on these very rows the old expectation demanded `attacker@evil.zz` be
+  // the principal over `jsmith@contoso.com`, the mailbox that was written to.
+  // The sender assertion moves to fields.senderAddress, which exists for
+  // exactly this and is checked on every row; the Message-ID guard stays on
+  // `user`, and the principal is now asserted per direction.
+  for (const [n, r, sender, principal] of [["DELIVER", deliver, "jsmith@contoso.com", "jsmith@contoso.com"],
+                                ["FAIL", fail, "attacker@evil.zz", "jsmith@contoso.com"],
+                                ["RECEIVE", receive, "attacker@evil.zz", "jsmith@contoso.com"]] as [string, any, string, string][]) {
     if (!r) { bad.push(`msgtrk ${n}: not claimed`); continue; }
     if (String(r.parserUsed) !== "exchange")
       bad.push(`msgtrk ${n}: claimed by ${r.parserUsed}, which reads the wrong schema`);
     if (/^</.test(String(r.user ?? "")))
       bad.push(`msgtrk ${n}: the user pivot is a Message-ID, not a person (${r.user})`);
-    if (r.user !== sender) bad.push(`msgtrk ${n}: sender is ${r.user}, expected ${sender}`);
+    if (r.fields?.senderAddress !== sender)
+      bad.push(`msgtrk ${n}: sender column is ${r.fields?.senderAddress}, expected ${sender}`);
+    if (r.user !== principal)
+      bad.push(`msgtrk ${n}: the principal is ${r.user}, expected ${principal} ` +
+               `(sender outbound, recipient inbound)`);
   }
   if (deliver) {
     // The multi-recipient column is quoted and semicolon-separated.
@@ -4747,19 +4761,17 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   //
-  // Raised 2 -> 3. The third entry is
-  // `exchange-message-tracking-reads-a-server-name-into-the-direction-field`.
-  // Exchange message tracking is the one email parser still naming the SENDER as
-  // the principal, and the right fix is direction-aware: sender on outbound mail,
-  // recipient on inbound. It is not attempted, because the field that decision
-  // would rest on is itself wrong — of the two tracking rows in the corpus one
-  // yields `direction: "Incoming"` and the other `direction: "MAILEDGE01"`, a
-  // SERVER NAME, so that CSV layout is reading the wrong column. Guessing an
-  // identity from a field known to be misread would be worse than the defect.
-  // Recorded until the column is repaired; see the exemption ratchet in
-  // tests/email-principal-is-the-recipient.test.ts, which caps it at 2 records.
-  const OPEN_CEILING = 3;    // may only shrink
-  const FIXED_FLOOR = 479;    // may only grow
+  // Raised 2 -> 3 for
+  // `exchange-message-tracking-reads-a-server-name-into-the-direction-field`,
+  // and LOWERED back to 2 in the next release, which is the standard this
+  // ceiling is held to. The direction column was being read positionally out of
+  // a row whose schema had never been checked — only its column COUNT — so a
+  // 33-column export of a different layout returned a server name. The row is
+  // now confirmed against the source/event-id vocabularies the parser file
+  // already documents as unambiguous, and the identity that depended on it is
+  // direction-aware: sender outbound, recipient inbound.
+  const OPEN_CEILING = 2;    // may only shrink
+  const FIXED_FLOOR = 481;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

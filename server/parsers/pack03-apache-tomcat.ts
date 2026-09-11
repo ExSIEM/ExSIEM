@@ -455,13 +455,34 @@ export function parseExchange(line: string): NormalizedLog | null {
       //   1 client-ip · 8 event-id · 10 message-id · 12 recipient-address
       //   13 recipient-status · 18 message-subject · 19 sender-address
       //   22 directionality
-      const cols = _msgtrkSplit(line);
+      // A 23-column floor is not a schema check, and _msgtrkSplit only counts.
+      // The second Exchange export in the corpus clears that floor with 33
+      // columns of an entirely DIFFERENT layout — source and event-id sit at 13
+      // and 14 there, not 7 and 8 — so every positional read landed on the wrong
+      // field: col 22 (directionality) returned "MAILEDGE01", a SERVER NAME, and
+      // col 19 (sender-address) was empty. `_isMsgtrkRow` right above already
+      // does this correctly with the two vocabularies this file documents as
+      // identifying the schema unambiguously; it simply was not consulted here.
+      // Reuse the check rather than the column count, re-splitting once so the
+      // positional reads and the validation cannot disagree.
+      const rawCols = _msgtrkSplit(line);
+      const cols = rawCols
+        && _MSGTRK_SOURCES.has(String(rawCols[7] ?? "").toUpperCase())
+        && _MSGTRK_EVENTS.has(String(rawCols[8] ?? "").toUpperCase())
+        ? rawCols : null;
       const sender = cols?.[19] || line.match(/,([\w.+%-]+@[\w.-]+),/)?.[1];
       const recipList = (cols?.[12] || "").split(";").map((r) => r.trim()).filter(Boolean);
       const recipient = recipList[0] || line.match(/\{([\w.+%-]+@[\w.-]+)\}/)?.[1];
       const subject = cols?.[18];
       const recipStatus = cols?.[13];
-      const direction = cols?.[22];
+      // Directionality comes from the MSGTRK column when the row IS MSGTRK, and
+      // otherwise from the NAMED token Exchange Online writes into custom-data
+      // (`FromEntity:Internet` / `ToEntity:Internet`). That token identifies
+      // itself, so reading it costs no assumption about which layout this is —
+      // which is the mistake the column read made.
+      const direction = cols?.[22]
+        || (/\bFromEntity[:=]\s*Internet\b/i.test(line) ? "Incoming"
+          : /\bToEntity[:=]\s*Internet\b/i.test(line) ? "Outgoing" : undefined);
       const isFailure = /FAIL|DEFER|BADMAIL|POISON/i.test(event);
       return {
         timestamp: new Date(parts[0]),
@@ -478,9 +499,19 @@ export function parseExchange(line: string): NormalizedLog | null {
         sourceIp: safeIp(parts[1]),
         destinationIp: safeIp(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(parts[3] || "") ? parts[3] : undefined),
         action: event.toLowerCase(),
-        // The sender is the principal on a message-tracking row; the message-id
-        // that used to land here is not an identity at all.
-        user: safeUser(sender),
+        // A tracking row is a message HOP, not a verdict, so the party inside
+        // the organisation depends on which way the message was going: the
+        // sender on outbound mail, the recipient on inbound. Previously it was
+        // always the sender, which on every inbound row named whoever wrote in —
+        // the corpus row is a spam-rejected invoice lure from
+        // billing@vendor-invoices.example to amcguire@acme.example, and it was
+        // the vendor domain that became a principal of the tenant.
+        //
+        // This is only decidable now that `direction` is read from something
+        // that identifies itself; while it could return a server name, guessing
+        // an identity from it would have been worse than leaving it alone. When
+        // the direction is still unknown the old behaviour stands.
+        user: safeUser(/^incoming$/i.test(direction ?? "") ? (recipient || sender) : sender),
         fields: {
           ...(sender ? { senderAddress: String(sender).slice(0, 320) } : {}),
           ...(recipList.length ? { recipients: recipList.join(",").slice(0, 400) } : {}),
