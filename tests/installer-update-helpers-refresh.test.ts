@@ -136,6 +136,41 @@ try {
       "…and restores by rename rather than by copying every file a second time");
   }
 
+  console.log("\n3c. two updates cannot run at once, and an interrupt says what it left behind");
+  {
+    // There was no lock. An operator whose first update looked hung during the
+    // node_modules snapshot started a second one in another terminal; both then
+    // owned the same tree, one rsyncing source over it while the other ran npm
+    // in it. The interleaved log was the only sign anything was wrong.
+    ok(/exec 9>"\$BACKUP_ROOT\/\.update\.lock"/.test(update),
+      "the update takes a lock in the root-only state dir");
+    ok(/flock -n 9/.test(update), "…without waiting, so a second run fails fast instead of queueing");
+    ok(/Refusing to start a second update/.test(update),
+      "…and refuses rather than racing the first over $INSTALL_DIR");
+    ok(/can take several minutes on a slow disk/.test(update),
+      "…answering, in the refusal, the question that made someone start a second one");
+
+    ok(/trap _interrupted INT TERM/.test(update), "an interrupt is handled rather than dropping to a prompt mid-surgery");
+    const trapAt = update.indexOf("_interrupted() {");
+    const trap = update.slice(trapAt, trapAt + 1200);
+    ok(/node_modules is incomplete/.test(trap),
+      "…and says when node_modules was left unusable, which is what Ctrl-C during the dependency step does");
+    ok(/exsiem-rollback \$TIMESTAMP/.test(trap) && /npm ci/.test(trap),
+      "…with both ways out: roll back, or repair in place");
+    ok(/node_modules\.bak/.test(trap),
+      "…and mentions the snapshot still on disk, since the cleanup never ran");
+
+    // rm -rf then mv leaves a window with NO node_modules at all. On a big tree
+    // that is seconds, and an interrupt inside it takes the install from broken
+    // to empty.
+    ok(/_nm_old="\$\{_nm\}\.replacing-\$\$"/.test(update),
+      "the restore renames the broken tree aside instead of deleting it first");
+    ok(update.indexOf('mv "$_nm" "$_nm_old"') < update.indexOf('mv "$_nm_bak" "$_nm"'),
+      "…so the gap where node_modules does not exist is one atomic rename");
+    ok(/\[\[ -d "\$_nm_old" && ! -d "\$_nm" \]\] && mv "\$_nm_old" "\$_nm"/.test(update),
+      "…and a failed rename puts the original back rather than leaving nothing");
+  }
+
   console.log("\n4. and it replaces ITSELF, so the next improvement is not dead code again");
   ok(/create_update_script/.test(update),
     "the update regenerates the helpers from the source it just pulled");
