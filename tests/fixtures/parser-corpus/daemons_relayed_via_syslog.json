@@ -1,20 +1,76 @@
 [
-  { "label": "mysql-error-access-denied-relayed",
+  {
+    "label": "mysql-error-access-denied-relayed",
     "line": "Aug 23 02:11:04 db-prod-02 mysqld[4412]: 2026-08-23T02:11:04.556677Z 0 [ERROR] [MY-010311] [Server] Access denied for user 'root'@'203.0.113.9' (using password: YES)",
     "wantSourceIp": "203.0.113.9",
-    "wantFields": { "parserUsed": "mysql-error", "user": "root", "level": "error" } },
-
-  { "label": "mysql-error-aborted-connection-relayed",
+    "wantFields": {
+      "parserUsed": "mysql-error",
+      "user": "root",
+      "level": "error"
+    }
+  },
+  {
+    "label": "mysql-error-aborted-connection-relayed",
     "line": "Aug 23 02:12:00 db-prod-02 mysqld[4412]: 2026-08-23T02:12:00.100000Z 12 [Note] [MY-010914] [Server] Aborted connection 12 to db: 'appdb' user: 'appuser' host: '203.0.113.9' (Got an error reading communication packets)",
     "wantSourceIp": "203.0.113.9",
-    "wantFields": { "user": "appuser" } },
-
-  { "label": "nginx-error-upstream-refused-relayed",
+    "wantFields": {
+      "user": "appuser"
+    }
+  },
+  {
+    "label": "nginx-error-upstream-refused-relayed",
     "line": "Aug 15 09:12:33 web-01 nginx: 2026/08/15 09:12:33 [error] 2938#2938: *18273 connect() failed (111: Connection refused) while connecting to upstream, client: 203.0.113.9, server: shop.example, request: \"POST /checkout HTTP/1.1\", upstream: \"http://10.0.3.11:8080/checkout\"",
     "wantSourceIp": "203.0.113.9",
-    "wantFields": { "parserUsed": "nginx-error", "level": "error" } },
-
-  { "label": "redis-ready-relayed",
+    "wantFields": {
+      "parserUsed": "nginx-error",
+      "level": "error"
+    }
+  },
+  {
+    "label": "redis-ready-relayed",
     "line": "Aug 15 14:22:31 cache-01 redis[34521]: 34521:M 15 Aug 2026 14:22:31.456 * Ready to accept connections tcp",
-    "wantFields": { "parserUsed": "redis" } }
+    "wantFields": {
+      "parserUsed": "redis"
+    }
+  },
+  {
+    "label": "mysql-syseventlog-access-denied-relayed",
+    "line": "Aug 23 02:11:04 db-prod-02 mysqld[4412]: [ERROR] [MY-010311] [Server] Access denied for user 'root'@'203.0.113.9' (using password: YES)",
+    "wantSourceIp": "203.0.113.9",
+    "wantFields": {
+      "parserUsed": "mysql-error",
+      "user": "root",
+      "level": "error"
+    }
+  },
+  {
+    "label": "mysql-syseventlog-aborted-connection-relayed",
+    "line": "Aug 23 02:12:00 db-prod-02 mysqld[4412]: [Warning] [MY-010914] [Server] Aborted connection 12 to db: 'appdb' user: 'appuser' host: '203.0.113.9' (Got an error reading communication packets)",
+    "wantSourceIp": "203.0.113.9",
+    "wantFields": {
+      "parserUsed": "mysql-error",
+      "user": "appuser",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "exim-inbound-transaction-relayed",
+    "line": "Aug 10 14:22:31 mail01 exim[9912]: 2026-08-10 14:22:31 1sK9f3-0008e7-Ac <= billing@vendor-invoices.example H=mail99.vendor-invoices.example [203.0.113.99] P=esmtp S=4211 id=<9f3c@vendor-invoices.example> T=\"Overdue invoice\"",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "exim",
+      "user": "billing@vendor-invoices.example",
+      "action": "receive"
+    }
+  },
+  {
+    "label": "exim-delivery-transaction-relayed",
+    "line": "Aug 10 14:22:35 mail01 exim[9912]: 2026-08-10 14:22:35 1sK9f3-0008e7-Ac => amcguire@acme.example R=dnslookup T=remote_smtp H=mx.acme.example [10.44.0.25]",
+    "wantSourceIp": "10.44.0.25",
+    "wantFields": {
+      "parserUsed": "exim",
+      "user": "amcguire@acme.example",
+      "action": "deliver"
+    }
+  }
 ]

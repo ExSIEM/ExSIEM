@@ -129,6 +129,74 @@ for (const [parser, what, bare, relayed] of PAIRS) {
     `5: …and the user@host spelling still works (got ${JSON.stringify(atForm?.sourceIp)})`);
 }
 
+// ── 6. MySQL's system-log sink states no timestamp of its own ───────────────
+//
+// `log_sink_syseventlog` leaves the time to syslog, so the server emits only
+// `[ERROR] [MY-010311] [Server] …`. Every dispatcher alternative for MySQL began
+// with a timestamp, so a server configured that way reached no parser that could
+// read it — the SAME failed root login, on the other shape. The gate now also
+// accepts MySQL's own `[MY-` + six digits error code, which identifies the
+// product without inferring anything from a token invented for a probe.
+{
+  const DENIED = `[ERROR] [MY-010311] [Server] Access denied for user 'root'@'203.0.113.9' (using password: YES)`;
+  for (const [how, line] of [
+    ["relayed", `Aug 23 02:11:04 db-prod-02 mysqld[4412]: ${DENIED}`],
+    ["bare payload", DENIED],
+  ] as Array<[string, string]>) {
+    const r = parse(line);
+    ok(r?.parserUsed === "mysql-error",
+      `6: the syseventlog shape (${how}) reaches mysql-error (got ${JSON.stringify(r?.parserUsed)})`);
+    if (r?.parserUsed !== "mysql-error") continue;
+    ok(r?.user === "root", `6: …and names root (${how}, got ${JSON.stringify(r?.user)})`);
+    ok(r?.sourceIp === "203.0.113.9", `6: …and the address (${how}, got ${JSON.stringify(r?.sourceIp)})`);
+    ok(r?.level === "error", `6: …at error (${how}, got ${JSON.stringify(r?.level)})`);
+  }
+  // The relayed form has a time to take; the bare payload states none, and
+  // ingest time is the honest answer rather than a guess.
+  const relayed = parse(`Aug 23 02:11:04 db-prod-02 mysqld[4412]: ${DENIED}`);
+  const ts = relayed?.timestamp instanceof Date ? relayed.timestamp : new Date(String(relayed?.timestamp));
+  ok(Math.abs(ts.getTime() - Date.now()) > 60_000,
+    `6: the relayed record takes the syslog envelope's time, not ingest time (got ${ts.toISOString()})`);
+  // A line WITHOUT MySQL's error code must not be claimed on the severity alone.
+  const notMysql = parse(`[ERROR] [Server] something entirely unrelated happened`);
+  ok(notMysql?.parserUsed !== "mysql-error",
+    `6: a bracketed severity without the MY- code is not claimed as MySQL ` +
+    `(got ${JSON.stringify(notMysql?.parserUsed)})`);
+}
+
+// ── 7. Exim transactions survive the relay ──────────────────────────────────
+//
+// parseExim's transaction branch was anchored to `^`, so a forwarded line fell
+// to the rejection branch below it — which is written for connection events and
+// reads no sender or recipient. Every relayed Exim transaction arrived with no
+// `user` at all, on the parser for the mail transfer agent itself.
+{
+  const PAIRS: Array<[string, string, string, string]> = [
+    ["inbound", "billing@vendor.example",
+     `2026-08-10 14:22:31 1sK9f3-0008e7-Ac <= billing@vendor.example H=mail99.vendor.example [203.0.113.99] P=esmtp S=4211`,
+     `Aug 10 14:22:31 mail01 exim[9912]: 2026-08-10 14:22:31 1sK9f3-0008e7-Ac <= billing@vendor.example H=mail99.vendor.example [203.0.113.99] P=esmtp S=4211`],
+    ["delivery", "amcguire@acme.example",
+     `2026-08-10 14:22:35 1sK9f3-0008e7-Ac => amcguire@acme.example R=dnslookup T=remote_smtp H=mx.acme.example [10.44.0.25]`,
+     `Aug 10 14:22:35 mail01 exim[9912]: 2026-08-10 14:22:35 1sK9f3-0008e7-Ac => amcguire@acme.example R=dnslookup T=remote_smtp H=mx.acme.example [10.44.0.25]`],
+  ];
+  for (const [dir, addr, bare, relayed] of PAIRS) {
+    const b = parse(bare), r = parse(relayed);
+    ok(b?.user === addr, `7: the BARE ${dir} transaction is the baseline (got ${JSON.stringify(b?.user)})`);
+    ok(r?.user === addr,
+      `7: the RELAYED ${dir} transaction still names the address ` +
+      `(got ${JSON.stringify(r?.user)})`);
+    ok(r?.action === b?.action,
+      `7: …and the same direction (bare ${JSON.stringify(b?.action)} vs relayed ${JSON.stringify(r?.action)})`);
+  }
+  // The un-anchoring keys on exim's own tag, so a date inside a SUBJECT cannot
+  // start a phantom transaction.
+  const subject = parse(
+    `Aug 10 14:22:40 mail01 exim[9912]: 1sK9f4-0008e8-Bd H=[203.0.113.99] F=<a@b.example> rejected RCPT <c@d.example>: relay not permitted T="2026-08-10 09:00:00 meeting <= agenda"`);
+  ok(subject?.parserUsed === "exim" && subject?.action !== "receive",
+    `7: a date written inside a subject does not become a transaction ` +
+    `(parser ${JSON.stringify(subject?.parserUsed)}, action ${JSON.stringify(subject?.action)})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); fails.forEach((f) => console.log(`  - ${f}`)); process.exit(1); }
 console.log("\n✅ a relayed daemon record parses like the daemon's own line");

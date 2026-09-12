@@ -4973,6 +4973,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     // MariaDB / MySQL 5.x error log pads single-digit hours with a space:
     // '2026-03-20  3:22:41 140218374981376 [Warning] Aborted connection ...'
     /^\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}:\d{2}\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\]/.test(trimmed) ||
+    // A server using the system log (`log_sink_syseventlog`) writes NO timestamp
+    // of its own — syslog supplies it — so every alternative above, which all
+    // begin with one, missed such a line entirely and a failed root login
+    // reached no parser that could name the account. `[MY-` plus six digits is
+    // MySQL's own error code and identifies the product on its own; the tag
+    // alternative lets it match whether the line arrives bare or behind
+    // `mysqld[pid]:`.
+    /(?:^|:\s)\[(?:ERROR|Warning|Note|System|INFO)\]\s+\[MY-\d{6}\]/.test(trimmed) ||
     // MySQL general query log: '<iso-ts> <thread-id> <Command> <arg>' —
     // must dispatch before the k8s event-dump shape (25d), which shares
     // the '<ts> <number> <Word>' prefix and was stealing Connect lines.

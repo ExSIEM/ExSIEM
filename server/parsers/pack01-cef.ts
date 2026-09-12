@@ -5112,7 +5112,19 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
   // older space-separated 'YYYY-MM-DD HH:MM:SS' form (MariaDB / MySQL 5.x).
   // Timestamp accepts both 'HH' and MariaDB's space-padded single-digit
   // hour ('2023-10-15  3:22:41').
-  const mysqlErr = line.match(/^(\d{4}-\d{2}-\d{2}[T\s]\s?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\](?:\s+\[[^\]]+\])?\s+(.*)/);
+  // Two shapes, because MySQL drops its own timestamp when it logs to the system
+  // log: `log_sink_syseventlog` leaves the time to syslog and emits only
+  // `[ERROR] [MY-010311] [Server] …`. The anchored match below therefore never
+  // saw a server configured that way, and `Access denied for user
+  // 'root'@'203.0.113.9'` — a failed root login from outside — reached no parser
+  // that could name the account.
+  //
+  // The fallback requires MySQL's OWN error code, `[MY-` followed by six digits,
+  // immediately after the severity. That code is the product's unambiguous
+  // marker, so nothing here is inferred from a token invented for the probe; a
+  // line without it is left alone.
+  const mysqlErr = line.match(/^(\d{4}-\d{2}-\d{2}[T\s]\s?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\](?:\s+\[[^\]]+\])?\s+(.*)/)
+    ?? line.match(/()\[(ERROR|Warning|Note|System|INFO)\]\s+\[MY-\d{6}\](?:\s+\[[^\]]+\])?\s+(.*)/);
   if (mysqlErr) {
     const lvl = mysqlErr[2].toLowerCase();
     const body = mysqlErr[3];
@@ -5127,7 +5139,11 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
     if (!usr) usr = body.match(/\buser:\s*'?([^\s,;']+)/i)?.[1];
     if (!ip) ip = extractIPs(body)[0];
     return {
-      timestamp: new Date(mysqlErr[1]),
+      // Empty on the syseventlog shape — the server stated no time there, so
+      // read it from whatever framing carried the line rather than inventing
+      // one. The BSD re-dispatch prefers the syslog envelope's time over a
+      // near-now value, which is what a relayed record ends up with.
+      timestamp: mysqlErr[1] ? new Date(mysqlErr[1]) : new Date(extractTimestamp(line)),
       source: "mysql",
       level: lvl === "error" ? "error" : lvl === "warning" ? "warn" : "info",
       category: "database",

@@ -549,7 +549,18 @@ export function parseExchange(line: string): NormalizedLog | null {
 export function parseExim(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Standard transaction line: "<ISO TS> <msg-id> <direction> <rest>"
-  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(<=|=>|==|[*]{2}|@@)\s+(.*)/);
+  //
+  // The alternative to `^` is the parser's OWN syslog tag, not a loose search. A
+  // relayed transaction reads `Aug 10 14:22:31 mail01 exim[9912]: 2026-08-10
+  // 14:22:31 1sK9f3-0008e7-Ac <= billing@vendor.example H=… [203.0.113.99]`, so
+  // the anchored form never matched and the line fell to the rejection branch
+  // below — which is written for connection events and reads no sender or
+  // recipient at all. Every forwarded Exim transaction therefore arrived with no
+  // `user`: neither the address that sent the message nor the one it was
+  // delivered to, on the parser for the mail transfer agent itself.
+  // Requiring `exim[pid]:` immediately before the timestamp keeps a date written
+  // inside a subject line from being read as the start of a transaction.
+  const m = line.match(/(?:^|\bexim(?:\[\d+\])?:\s*)(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(<=|=>|==|[*]{2}|@@)\s+(.*)/);
   if (m) {
     const dir = m[3], rest = m[4];
     const emailM = rest.match(/[\w.+%-]+@[\w.-]+/);

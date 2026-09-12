@@ -4771,7 +4771,7 @@ const covered = new Set<string>();
   // already documents as unambiguous, and the identity that depended on it is
   // direction-aware: sender outbound, recipient inbound.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 485;    // may only grow
+  const FIXED_FLOOR = 487;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
