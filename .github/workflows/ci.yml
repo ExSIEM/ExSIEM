@@ -1215,6 +1215,8 @@ jobs:
         run: npx tsx tests/email-principal-is-the-recipient.test.ts
       - name: Relayed auditd parses like bare auditd, and the host is the server not the peer
         run: npx tsx tests/auditd-relayed-and-the-asset-column.test.ts
+      - name: A daemon logging via syslog still reaches its own parser (MySQL/nginx/Redis behind a relay header)
+        run: npx tsx tests/daemon-logs-relayed-via-syslog.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

@@ -13465,6 +13465,35 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         const parsed = parseAuthLog(trimmed);
         if (parsed) return _memoHit(parseAuthLog, parsed);
       } else {
+        // Before settling for the generic shape, try the PAYLOAD on its own —
+        // exactly what the <PRI> branch at step 5 already does, and for the same
+        // reason. A daemon configured to log via syslog writes its native line
+        // as the syslog MESSAGE, so the vendor gates above never saw the format
+        // they are anchored on: `Aug 23 02:11:04 db-prod-02 mysqld[4412]:
+        // 2026-08-23T02:11:04Z 0 [ERROR] [MY-010311] [Server] Access denied for
+        // user 'root'@'203.0.113.9'` came out as a generic record with NO user,
+        // while the same line WITH a <PRI> — which the step-5 path strips and
+        // re-dispatches — parsed as mysql-error and named root. A failed
+        // database login losing its account is the whole cost, and the same
+        // asymmetry applied to every daemon that offers a syslog destination
+        // (MySQL, Redis, nginx, libvirt, Exim…).
+        //
+        // Ordering is the step-5 ordering, and it was learned there: the
+        // TAG-BEARING candidate first, because for many vendors the syslog tag
+        // is the only thing identifying the product, then the tag-less body.
+        // Guards are step 5's too — a genuinely specific parser, and
+        // _retainsLineContent so a parser that merely recognised its own name
+        // cannot take the line. Nothing is stolen from a vendor gate: this runs
+        // AFTER all of them have already declined the full line.
+        const bsdTagBearing = trimmed.replace(/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+/, "").trim();
+        for (const cand of [bsdTagBearing, bsd[4].trim()]) {
+          if (!cand || cand === trimmed || cand.length <= 8) continue;
+          const specific = _parseInner(cand, tenantId);
+          if (specific && !_GENERIC_PARSER.test(String(specific.parserUsed))
+              && _retainsLineContent(cand, specific)) {
+            return { ..._preferEnvelopeTs(specific, _parseRfc3164Utc(bsd[1])), rawLine: line };
+          }
+        }
         // Generic BSD-syslog line with a non-auth program tag: preserve the
         // syslog framing and a neutral "syslog" category. Detection still runs
         // on the message text; only the misleading category is corrected.

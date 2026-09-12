@@ -3040,6 +3040,18 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "daemon-logs-relayed-via-syslog-never-reached-their-vendor-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "mysql-audit-read-the-client-host-into-the-message-and-no-column",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

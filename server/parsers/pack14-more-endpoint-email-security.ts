@@ -326,7 +326,13 @@ export function parseMySQLAudit(line: string): NormalizedLog | null {
   if (!/mysql|MySQL/i.test(line)) return null;
   if (!/\[Audit\]|\[Note\]|\[Warning\]|\[Error\]|audit_log|querytext=|CONNECT|QUERY|TABLE|FAILED CONNECTION/i.test(line)) return null;
   const user = line.match(/user[=@:\s]+([^\s@\[\],;]+)/i)?.[1];
-  const host = line.match(/@([^\s\[\],;]+)/)?.[1];
+  // Both spellings. The `@host` form covers `'root'@'203.0.113.9'`, but MySQL
+  // writes its aborted-connection records as `user: 'appuser' host:
+  // '203.0.113.9'` with no `@` at all, so the client on a dropped session was
+  // read as nothing. Quotes are stripped because the server writes them.
+  const host = (line.match(/@'?([^\s'\[\],;]+)/)?.[1]
+    ?? line.match(/\bhost:?\s*'([^']+)'/i)?.[1]
+    ?? line.match(/\bhost[=:]\s*([^\s'\[\],;]+)/i)?.[1])?.replace(/^'|'$/g, "");
   const query = line.match(/querytext="([^"]{0,200})"/i)?.[1];
   const status = line.match(/\bstatus[=:\s]+(\d+)/i)?.[1];
   const isFailure = /\[Error\]|\[Warning\]|FAILED|status=1/i.test(line) || (status && status !== "0");
@@ -337,6 +343,11 @@ export function parseMySQLAudit(line: string): NormalizedLog | null {
     category: "database",
     message: `[MySQL Audit] user=${user || ""}@${host || ""} ${query ? 'query="' + query + '"' : line.substring(0, 200)}`,
     user: safeUser(user),
+    // The client was already being read and then rendered into the message
+    // ONLY, so a connection from an outside address reached no typed column:
+    // nothing could group by source, match it against intel, or answer "which
+    // hosts are talking to this database".
+    sourceIp: safeIp(host),
     action: isFailure ? "deny" : "allow",
     rawLine: line,
     parserUsed: "mysql-audit",
