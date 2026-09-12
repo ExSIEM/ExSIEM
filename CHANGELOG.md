@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1288.0] - 2026-09-12
+
+### Fixed
+
+- **HIGH — auditd records relayed behind a plain syslog header were parsed as generic syslog.** The dispatcher gate was anchored to the start of the line, so only bare `audit.log` records and the `<PRI>`-prefixed relay form reached the auditd parser; a BSD header without a PRI fell through to the generic normalization, which kept the source address and discarded the account, the verdict, the process, the outcome and the severity. A failed SSH authentication as `admin` from an external host arrived as `info` with no user, so no rule grouping by account could see it. All four shipping forms now reach the parser.
+- **HIGH — the asset column named the machine that connected, not the one connected to.** On PAM and network record types auditd's `hostname=` is the remote peer, carrying the same value as `addr=`, which was already populating the source address. The attacker's host therefore occupied the asset column, and because it was non-empty the syslog-header fill could not put the real server there. The peer is now filed as `fields.sourceHostname`, and the generic key-value backfill declines a candidate that the parser marked as a peer or that equals the record's own source address.
+- **Measured blast radius: one corpus record in 3,198**, which is the record carrying the defect. A vendor that means its own device by `hostname=` is pinned unaffected, and rule firings are unchanged against a control build.
+
 ## [2.1287.0] - 2026-09-11
 
 ### The sweep
