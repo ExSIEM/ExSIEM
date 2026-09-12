@@ -1373,7 +1373,15 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // (2) The stems were exact, so "archivING customer DATA" and "copIED 900
       // documents" — the actual wording of real staging — did NOT match. It was
       // simultaneously too broad on paths and too narrow on verbs.
-      { field: "message", operator: "regex", value: "(?i)((?<![\\\\/])\\b(?:download(?:ed|ing|s)?|export(?:ed|ing|s)?|archiv(?:e|ed|ing)|compress(?:ed|ing)?|stag(?:e|ed|ing)|cop(?:y|ied|ying))\\b(?![\\\\/])|\\.zip\\b)[^\\n]{0,50}\\b(file|data|document|record)s?\\b" },
+      //
+      // (3) The NOUN had the same path problem and did not get the same guard.
+      // `COPY customers FROM '/data/import.csv'` — a routine PostgreSQL bulk
+      // import — satisfied the verb with `COPY` and the noun with the `data`
+      // in `/data/`, so every CSV load counted toward a 50-per-user staging
+      // window. Found by a decoy written for an unrelated rule, which is the
+      // argument for decoys: the guard the verb got in (1) is now on both ends
+      // of the noun too.
+      { field: "message", operator: "regex", value: "(?i)((?<![\\\\/])\\b(?:download(?:ed|ing|s)?|export(?:ed|ing|s)?|archiv(?:e|ed|ing)|compress(?:ed|ing)?|stag(?:e|ed|ing)|cop(?:y|ied|ying))\\b(?![\\\\/])|\\.zip\\b)[^\\n]{0,50}(?<![\\\\/])\\b(file|data|document|record)s?\\b(?![\\\\/])" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user" },
     timeWindowMinutes: 30,

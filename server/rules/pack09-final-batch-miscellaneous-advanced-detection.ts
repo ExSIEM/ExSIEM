@@ -261,6 +261,18 @@ export const RULES_PACK09: SeedRule[] = [
       // DRSUAPI now has to arrive with GetNCChanges or with the word that says
       // the peer was not a DC.
       { field: "message", operator: "regex", value: "(?i)(1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c|lsadump::dcsync|\\bdcsync\\b|\\bsecretsdump|DRSGetNCChanges|Get-ADReplAccount|DRSUAPI[^\\n]{0,40}(GetNCChanges|unexpected|unauthori[sz]|rogue|non-?DC)|replicat\\w{0,6}[^\\n]{0,50}(non-?DC\\b|workstation|member[\\s_-]?server|non[\\s_-]?domain[\\s_-]?controller)|replicat\\w{0,6}[^\\n]{0,40}(unexpected|unknown|unauthori[sz]ed|rogue)[^\\n]{0,20}(partner|source|peer|host))" },
+      // NOT an ACL change. The GUID branch above matches the replication
+      // extended right wherever it appears, and a 5136 directory-service ACL
+      // write names that GUID too — so granting DCSync rights read as
+      // "replication from a non-DC", and so did REMOVING them. A security team
+      // cleaning up the backdoor raised a critical alert saying replication had
+      // happened, which is the rules:healthy failure class: a rule firing on
+      // the state it exists to protect.
+      //
+      // The grant is a real and separate event, and
+      // "Active Directory Domain Object ACL Backdoored" owns it now — including
+      // the direction, which this rule could never have told apart.
+      { field: "message", operator: "not_regex", value: "(?i)(nTSecurityDescriptor|\\b5136\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

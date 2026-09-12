@@ -2223,6 +2223,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: "{\"CreationTime\": \"2026-09-19T09:13:30\", \"Operation\": \"New-ComplianceSearch\", \"UserId\": \"legal@corp.com\", \"Workload\": \"SecurityComplianceCenter\", \"Parameters\": [{\"Name\": \"ExchangeLocation\", \"Value\": \"jdoe@corp.com\"}], \"ClientIP\": \"10.0.0.9\"}" },
   { id: "m365-compliance-search-started", bucket: "clean", why: "A search being RUN. Running a search collects nothing off the tenant; the export is the step that does.",
     line: "{\"CreationTime\": \"2026-09-19T09:13:31\", \"Operation\": \"SearchStarted\", \"UserId\": \"legal@corp.com\", \"Workload\": \"SecurityComplianceCenter\", \"ObjectId\": \"case-1\", \"ClientIP\": \"10.0.0.9\"}" },
+
+  // Directory and database decoys: same event ids, same statements, the
+  // direction or the scope an estate actually uses.
+  { id: "ad-acl-delegation-on-ou", bucket: "clean", why: "An administrator delegating rights on an OU. Ordinary delegation, and the rule is scoped to the DOMAIN ROOT precisely so these do not bury it.",
+    line: `<13>Sep 20 09:22:0{i} DC01 Microsoft-Windows-Security-Auditing: EventID=5136 Directory Service Changes: Object DN: OU=Sales,DC=corp,DC=local Attribute: nTSecurityDescriptor Type: Value Added Subject Account Name: admin Value: (A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;S-1-5-21-1-2-3-512)` },
+  { id: "ad-acl-dcsync-right-removed", bucket: "clean", why: "The DCSync backdoor being REMOVED. Every token of the attack is present and the direction is opposite \u2014 remediation must not page anybody.",
+    line: `<13>Sep 20 09:22:1{i} DC01 Microsoft-Windows-Security-Auditing: EventID=5136 Directory Service Changes: Object DN: DC=corp,DC=local Attribute: nTSecurityDescriptor Type: Value Deleted Subject Account Name: admin Value: (OA;;CR;1131f6ad-9c07-11d1-f79f-00c04fc2dcd2;;S-1-5-21-1-2-3-1105)` },
+  { id: "ad-gplink-on-domain-root", bucket: "clean", why: "A GPO being linked at the domain root. Same object, same event id, and not a security-descriptor change at all.",
+    line: `<13>Sep 20 09:22:2{i} DC01 Microsoft-Windows-Security-Auditing: EventID=5136 Directory Service Changes: Object DN: DC=corp,DC=local Attribute: gPLink Type: Value Added Subject Account Name: admin Value: [LDAP://cn={GUID},cn=policies]` },
+  { id: "postgres-copy-from-csv", bucket: "clean", why: "A routine bulk import. COPY is the same statement; FROM a file is not FROM PROGRAM.",
+    line: `<86>Sep 20 09:22:3{i} pg0{i} postgres[441{i}]: LOG: statement: COPY customers FROM '/data/import.csv' WITH CSV HEADER user=app db=prod` },
+  { id: "azure-storage-listkeys-terraform", bucket: "clean", why: "Terraform reading a storage key on apply. listKeys is deliberately NOT a rule \u2014 see the note in pack02 \u2014 because this record is identical to the attacker's.",
+    line: "{\"eventTimestamp\": \"2026-09-20T09:20:00Z\", \"operationName\": {\"value\": \"Microsoft.Storage/storageAccounts/listKeys/action\", \"localizedValue\": \"Microsoft.Storage/storageAccounts/listKeys/action\"}, \"category\": {\"value\": \"Administrative\"}, \"status\": {\"value\": \"Succeeded\"}, \"resourceId\": \"/subscriptions/a/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/prodsa\", \"caller\": \"terraform@corp.com\", \"claims\": {\"ipaddr\": \"10.0.0.5\"}}" },
+  { id: "azure-storage-regeneratekey-denied", bucket: "clean", why: "A key regeneration the platform refused, which regenerated nothing.",
+    line: "{\"eventTimestamp\": \"2026-09-20T09:20:00Z\", \"operationName\": {\"value\": \"Microsoft.Storage/storageAccounts/regenerateKey/action\", \"localizedValue\": \"Microsoft.Storage/storageAccounts/regenerateKey/action\"}, \"category\": {\"value\": \"Administrative\"}, \"status\": {\"value\": \"Failed\"}, \"resourceId\": \"/subscriptions/a/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/prodsa\", \"caller\": \"intern@corp.com\", \"claims\": {\"ipaddr\": \"10.0.0.9\"}}" },
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

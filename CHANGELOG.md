@@ -3,6 +3,130 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1290.0] - 2026-09-12
+
+### The sweep
+
+Fourteen techniques replayed through the live pipeline. **Ten were caught
+cleanly** and are recorded as working rather than fixed: AdminSDHolder
+modification, GPO tampering, `xp_cmdshell` being enabled, MySQL
+`INTO OUTFILE` writing a webshell, Log4Shell in a User-Agent, SSRF to
+`169.254.169.254`, a webshell written by `w3wp.exe`, an anonymous privileged pod
+with `hostPath: /`, a GCP service-account key creation, and a FortiOS
+path-traversal exploit. Three of the four misses were real.
+
+### Added — the AD ACL grant that makes DCSync possible
+
+`nTSecurityDescriptor` appeared **nowhere** in the rule library. DCSync had two
+rules, both reading 4662 with the replication extended right — the attack in
+progress. Nothing read the ACL change that hands that right out.
+
+That grant is the single most common privilege-escalation path BloodHound finds.
+It is taken once from a foothold and used days or weeks later, so detecting only
+the use means detecting it only after it has worked.
+
+`Active Directory Domain Object ACL Backdoored` reads:
+
+- the event — a 5136 directory-service change **and** the
+  `nTSecurityDescriptor` attribute, in either order, because a record may state
+  the event id before the attribute or after it;
+- the object — a DN beginning `DC=` is the domain object itself. An ACL change
+  on an OU is ordinary delegation and firing on those would bury this.
+  `CN=AdminSDHolder` is deliberately excluded: it has its own rule, and two
+  alerts for one event is worse than one;
+- the right — the `DS-Replication-Get-Changes` GUIDs (a DCSync grant and nothing
+  else), or the full-control right set where WRITE_DAC and WRITE_OWNER land
+  adjacent as `WDWO`, plus `;GA;` and the English spellings tools render.
+
+An ACE being **removed** is suppressed. That direction is remediation and it
+carries every token of the attack.
+
+### Fixed — removing the backdoor raised a critical saying replication happened
+
+`Active Directory Replication to Non-DC` matched the bare replication GUID
+wherever it appeared, with no requirement that a replication had occurred. So a
+5136 ACL write naming that GUID read as "replication from a non-DC" — both when
+the right was **granted** and when it was **removed**.
+
+A security team cleaning up exactly this backdoor raised a critical alert. That
+is the `rules:healthy` failure class — a rule firing on the state it exists to
+protect — and it was invisible because the grant had no rule of its own to
+compare against. Directory-service ACL changes are now excluded from it; the new
+rule above owns them, and can tell the direction.
+
+### Fixed — `xp_cmdshell` had a rule, the same primitive in PostgreSQL did not
+
+`Database Stored Procedure Abuse` read `xp_cmdshell`, `sp_OACreate`,
+`OPENROWSET`, `xp_regwrite` — SQL Server, all of it. `COPY … FROM PROGRAM` and
+`COPY … TO PROGRAM` run a shell command as the postgres OS account: the
+identical primitive, on the database a small business is most likely to be
+running. `lo_import`/`lo_export`, the file read/write pair, went in with them.
+
+A plain `COPY … FROM '/data/import.csv'` stays quiet — same statement, and FROM
+a file is not FROM PROGRAM.
+
+### Added — Azure storage account keys regenerated
+
+Storage account keys are a shared secret granting full control of every blob in
+the account, and they bypass Entra ID entirely: no RBAC evaluation, no sign-in
+record, no conditional access. Nothing in the library read them.
+
+`regenerateKey` is the half that is clean — rare, destructive, and it
+invalidates every existing client at once, which an attacker does to lock the
+owner out or to cut off a key somebody else already stole. A failed call is
+suppressed; it regenerated nothing.
+
+**`listKeys` deliberately is not a rule**, and the reasoning is recorded in
+source and pinned by gate 888. Reading a key is the step that matters — what
+follows is invisible to identity monitoring — but the audit record is identical
+whether an attacker is stealing it or Terraform is reading it on apply, and the
+volumetric form fails for the same reason a bulk NSG-deletion rule was rejected
+three releases ago. The absence alone reads as an oversight and the next reader
+fills it; the note is what stops that.
+
+### Fixed — a decoy written for one rule found a third defect in another
+
+`Bulk File Download / Data Staging` carries a comment recording two path bugs
+already fixed: a bare `download` matched `C:\Users\<who>\Downloads\`, and the
+verb stems were too exact. The verb got a lookaround guard. **The noun never
+did** — so `COPY customers FROM '/data/import.csv'` satisfied the verb with
+`COPY` and the noun with the `data` in `/data/`, and every PostgreSQL bulk
+import counted toward a 50-per-user staging window.
+
+Found by a decoy aimed at the stored-procedure rule, which is the argument for
+writing decoys at all. The same guard is now on both ends of the noun. The
+Downloads-folder case it already handled stays handled, and real staging
+wording — "exported 900 customer records", "archiving customer data" — still
+counts.
+
+### Not reproducing — macOS LaunchDaemon persistence
+
+A `com.apple.xpc.launchd: … .plist loaded, ProgramArguments: /tmp/.hidden/agent`
+line missed, and the line was mine — launchd does not print `ProgramArguments`
+in a load message. The realistic form fires: an EndpointSecurity
+`ES_EVENT_TYPE_NOTIFY_CREATE` on `/Library/LaunchDaemons/*.plist` raises
+`macOS LaunchAgent / LaunchDaemon Persistence`. The genuine `… .plist loaded`
+line missing is **correct** — every Mac loads its daemons at every boot, and the
+benign corpus already carries that case from an earlier attempt.
+
+### Measured
+
+Detection efficacy 1279 → **1284/1284**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.39** with coverage
+1172 → **1177**. PROVEN 718 → **720**; UNTESTED flat at 613. `rules:healthy`,
+token-collision and dead-branch sweeps clean. Security-regression gate 11,542
+assertions. `tsc` clean.
+
+Nine mutations were reintroduced and shown to turn the suite red, then restored.
+Two are worth naming. One **measured nothing**: the false-positive bench reads
+rules from the database, so a source-only mutation never reached it — that case
+is pinned in the gate instead, where it is reliable. And one assertion did not
+discriminate the condition it was written for: a line lacking `Object DN:` was
+rejected by the *second* condition, so the first could be gutted with the gate
+still green. It is pinned now by a PowerView ACL enumeration, which carries the
+attribute, the domain-root DN and the right, and is reconnaissance rather than a
+change.
+
 ## [2.1289.0] - 2026-09-12
 
 ### Fixed

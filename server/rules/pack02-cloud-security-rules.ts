@@ -12,6 +12,87 @@ import type { SeedRule } from "./types";
 export const RULES_PACK02: SeedRule[] = [
   // ── Cloud Security Rules ───────────────────────────────────────────────────
   {
+    name: "Active Directory Domain Object ACL Backdoored",
+    description: "The security descriptor on the DOMAIN object itself was rewritten to grant a principal replication rights or full control. This is the grant that MAKES DCSync possible, and it is the single most common privilege-escalation path BloodHound finds: the attacker takes it once from a foothold, and uses it days or weeks later. The library detected DCSync being USED — 4662 on the replication GUIDs — and nothing at all read the ACL change that hands those rights out.",
+    ruleType: "pattern_match",
+    conditions: [
+      // A directory-service ACL change, which is what 5136 on
+      // nTSecurityDescriptor is. Requiring both keeps this off the object-create
+      // and attribute-write events that share the 5136 id.
+      // Order-independent, and BOTH halves are genuinely required. Written as a
+      // single alternation the first time, the leading branch was
+      // `nTSecurityDescriptor[^\\n]{0,400}` — which matches any line carrying the
+      // attribute and makes the 5136 requirement decorative. Lessons from the
+      // Cisco login rule: a real record may state the event id before the
+      // attribute or after it, so both orders are spelled out.
+      { field: "message", operator: "regex", value: "(?i)((\\b5136\\b|Directory Service Changes)[^\\n]{0,300}nTSecurityDescriptor|nTSecurityDescriptor[^\\n]{0,300}(\\b5136\\b|Directory Service Changes))" },
+      // Scoped to the DOMAIN ROOT. A DN that begins with `DC=` IS the domain
+      // object; an ACL change on an OU or a user is ordinary delegation and
+      // firing on those would bury this. CN=AdminSDHolder is deliberately NOT
+      // here — "AdminSDHolder Modification" already owns it, and adding it would
+      // raise two alerts for one event.
+      { field: "message", operator: "regex", value: "(?i)Object\\s*DN:\\s*DC=[^,\\n]{1,64},\\s*DC=" },
+      // The right that was granted. Two forms, because two things write it:
+      //   · the DS-Replication-Get-Changes extended-right GUIDs, which is a
+      //     DCSync grant and nothing else — 1131f6aa / 1131f6ad, and
+      //     89e95b76-… for the filtered set;
+      //   · the full-control right set as Windows serialises it, where WRITE_DAC
+      //     and WRITE_OWNER land adjacent as `WDWO`, plus the explicit `GA`
+      //     (generic all). Matching `WD` alone would hit any rights string
+      //     containing those two letters in sequence.
+      // The English spellings are for the tools that render an ACE rather than
+      // the raw SDDL.
+      { field: "message", operator: "regex", value: "(?i)(1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c|DS-Replication-Get-Changes|WDWO|;GA;|\\bGenericAll\\b|\\bWriteDacl\\b|\\bAllExtendedRights\\b)" },
+      // An ACE being REMOVED is remediation — somebody cleaning up exactly this
+      // backdoor — and it carries all the same tokens.
+      { field: "message", operator: "not_regex", value: "(?i)(Value\\s*Deleted|\\bremoved\\b|\\brevoked\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Active Directory Domain Object ACL Backdoored",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1222.001"],
+  },
+  {
+    name: "Azure Storage Account Keys Regenerated",
+    description: "A storage account's access keys were regenerated. The keys are a shared secret that grants full control of every blob in the account and bypasses Entra ID entirely — no RBAC evaluation, no sign-in record, no conditional access. Regenerating them is rare, it invalidates every existing client at once, and an attacker does it either to lock the owner out of their own data or to cut off a key somebody else already stole.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)Microsoft\\.Storage\\/storageAccounts\\/regenerateKey" },
+      // A failed call regenerated nothing.
+      { field: "message", operator: "not_regex", value: "(?i)(errorCode|AccessDenied|Unauthorized|\\bFailed\\b|\\bForbidden\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Impact",
+    alertTitle: "Azure Storage Account Keys Regenerated",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1531"],
+  },
+  // NOT A RULE: `Microsoft.Storage/storageAccounts/listKeys/action`.
+  //
+  // Reading a storage account key is the step that matters to an attacker — the
+  // key then grants full blob access with no Entra sign-in and no RBAC check, so
+  // everything after it is invisible to identity monitoring. It is also what
+  // Terraform does on every apply, what a backup agent does on every run, what
+  // Storage Explorer does when somebody opens it, and what an ARM template does
+  // during deployment. The audit record is identical in all of those cases.
+  //
+  // A volumetric form was considered — one principal reading keys across several
+  // accounts is enumeration rather than tooling — and rejected on the same
+  // grounds a bulk NSG-deletion rule was rejected two releases ago: the
+  // threshold false-positive bench models repeated benign traffic, and a rule
+  // that needs "several in a window" fires on any estate whose deploy pipeline
+  // touches several accounts. The discriminator that would work is the CALLER
+  // being interactive rather than a service principal, and the Activity Log
+  // record does not reliably say which.
+  //
+  // Left open and named, rather than filled with something that fires on a
+  // deploy. `regenerateKey` above is the half that IS clean.
+  {
     name: "AWS Role Trust Policy Opened to an External Principal",
     description: "A role's trust policy was rewritten to let a principal outside this account assume it — another AWS account, or `Principal: \"*\"`. This is the durable form of AWS persistence: it survives every credential rotation on this side, because the attacker never needed a credential here. The library detected policies being ATTACHED to identities and never the door being opened to an outside one.",
     ruleType: "pattern_match",
@@ -360,7 +441,14 @@ export const RULES_PACK02: SeedRule[] = [
       // only the xp_cmdshell half. One enabled-and-used xp_cmdshell raised four
       // criticals. Union adds xp_regwrite and the xp_dirtree UNC coercion, which
       // none of the four read.
-      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell|sp_OACreate|sp_OAMethod|\\bOPENROWSET|OPENDATASOURCE|sp_addextendedproc|sp_configure[^\\n]{0,60}xp_cmdshell|sp_executesql[^\\n]{0,80}EXEC|xp_regwrite|xp_dirtree[^\\n]{0,40}\\\\\\\\)" },
+      // PostgreSQL's equivalents were absent. `COPY … FROM PROGRAM` and
+      // `COPY … TO PROGRAM` run a shell command as the postgres OS account —
+      // the same primitive as xp_cmdshell, on the database a small business is
+      // most likely to be running, and the library read only the SQL Server
+      // side. `lo_import`/`lo_export` are the file-read/write pair that goes
+      // with them. Measured MISS on
+      // `COPY cmd_out FROM PROGRAM 'curl … | sh'` from a real postgres log.
+      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell|sp_OACreate|sp_OAMethod|\\bOPENROWSET|OPENDATASOURCE|sp_addextendedproc|sp_configure[^\\n]{0,60}xp_cmdshell|sp_executesql[^\\n]{0,80}EXEC|xp_regwrite|xp_dirtree[^\\n]{0,40}\\\\\\\\|\\bCOPY\\b[^\\n]{0,80}\\b(FROM|TO)\\s+PROGRAM\\b|\\blo_(import|export)\\s*\\()" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
