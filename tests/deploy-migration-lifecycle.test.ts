@@ -227,5 +227,52 @@ console.log("no runtime-added column is invisible to drizzle on a schema-managed
       : "every runtime-added column on a schema-managed table is declared in shared/schema.ts");
 }
 
+// ── The operator must be able to answer the prompt the tool tells them to ────
+//
+// drizzle-kit's prompt renderer needs BOTH streams to be terminals:
+//
+//   if (!process.stdin.isTTY || !process.stdout.isTTY)   // bin.cjs render10
+//
+// db-push.cjs spawned it with stdio ["inherit","pipe","pipe"] — stdin
+// inherited, stdout PIPED — to capture the abort signature, which drizzle-kit
+// reports only in its text while still exiting 0. Sound reason, but the
+// consequence was that `process.stdout.isTTY` was false in the child on EVERY
+// run, including an operator sitting at a terminal. The prompt could not be
+// answered by anyone, ever, and the abort message then advised them to "re-run
+// this command in an interactive terminal" — the one thing the spawn had made
+// impossible. Reported from a live install: three attempts by hand, all refused
+// for want of a TTY that was right there.
+//
+// Verified against a real pty: with stdout piped the same command throws the
+// TTY error; inheriting it renders the real "No, abort / Yes, remove 1 column"
+// selector.
+console.log("db-push.cjs lets a terminal answer drizzle-kit's prompt");
+{
+  const push = readFileSync(join(root, "tools", "db-push.cjs"), "utf8");
+
+  ok(/const interactive = Boolean\(process\.stdin\.isTTY && process\.stdout\.isTTY\)/.test(push),
+    "it checks whether BOTH streams are terminals, which is drizzle-kit's own condition");
+  ok(/stdio: interactive \? "inherit" : \["inherit", "pipe", "pipe"\]/.test(push),
+    "…and inherits stdout when they are, so the prompt can render and be answered");
+  ok(!push.includes('stdio: ["inherit", "pipe", "pipe"],'),
+    "…rather than piping it unconditionally, which is what made the prompt unreachable");
+
+  // The capture path must survive: it is the only way to catch an abort that
+  // exits 0, and that is the unattended case the update helper runs in.
+  ok(/Interactive prompts require a TTY\|prompts require a TTY terminal/.test(push),
+    "the non-interactive abort signature is still detected");
+  ok(/process\.exit\(1\)/.test(push.slice(push.indexOf("ABORTED: drizzle-kit needed"))),
+    "…and still fails loudly rather than trusting drizzle-kit's exit code");
+
+  // The advice must be followable.
+  const advice = push.slice(push.indexOf("ABORTED: drizzle-kit needed"), push.indexOf("ABORTED: drizzle-kit needed") + 1200);
+  ok(!/Re-run this command in an interactive terminal to answer the prompt/.test(advice),
+    "the abort no longer advises the thing the old stdio prevented");
+  ok(/NOT piped/.test(advice),
+    "…it names the actual constraint, which is that output must not be redirected");
+  ok(/answering 'no' is safe/.test(advice),
+    "…and tells the operator that a destructive proposal on a boot-created column is a bug, not their decision");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -119,11 +119,28 @@ async function main() {
 
   // Hand off to drizzle-kit. Forward extra args (e.g. --force) verbatim.
   const args = ["drizzle-kit", "push", ...process.argv.slice(2)];
-  // Capture stdout/stderr (and tee them straight back out, so operators still
-  // see drizzle-kit's own output verbatim) — the abort signature below is only
-  // visible in its text, never in its exit code.
+
+  // STDIO MODE DECIDES WHETHER A HUMAN CAN ANSWER THE PROMPT AT ALL.
+  //
+  // Capturing stdout is what makes the abort detection below possible, because
+  // drizzle-kit signals that abort only in its text and still exits 0. But
+  // drizzle-kit's prompt renderer requires BOTH streams to be terminals:
+  //
+  //   if (!process.stdin.isTTY || !process.stdout.isTTY)   // bin.cjs render10
+  //
+  // so piping stdout made `process.stdout.isTTY` false IN THE CHILD on every
+  // run — including an operator sitting at a terminal. The prompt could
+  // therefore never be answered by anyone, and the abort message below told
+  // them to "re-run this command in an interactive terminal" to do the one
+  // thing this function had made impossible. Reported from a live install:
+  // three attempts, all by hand, all refused for want of a TTY that was there.
+  //
+  // So: inherit when there IS a terminal, and let the human answer. The
+  // detection is not lost — it is unnecessary in that mode, because the abort
+  // it detects happens only when no TTY is attached.
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const res = spawnSync("npx", args, {
-    stdio: ["inherit", "pipe", "pipe"],
+    stdio: interactive ? "inherit" : ["inherit", "pipe", "pipe"],
     encoding: "utf8",
     env: process.env,
   });
@@ -151,8 +168,15 @@ async function main() {
   const drizzleOut = `${res.stdout ?? ""}${res.stderr ?? ""}`;
   if (/Interactive prompts require a TTY|prompts require a TTY terminal/i.test(drizzleOut)) {
     console.error("[db:push] ABORTED: drizzle-kit needed interactive confirmation for a destructive schema change, but no TTY was attached — so it applied NOTHING (it still exited 0; that exit code cannot be trusted).");
-    console.error("[db:push] Your schema has NOT been updated. Re-run this command in an interactive terminal to answer the prompt, or clear/repair the blocking rows first, then re-run.");
+    console.error("[db:push] Your schema has NOT been updated. Run it again from a terminal — NOT piped, and not through a wrapper that redirects output — and answer the prompt:");
+    console.error("[db:push]   cd <install dir> && npm run db:migrate");
+    console.error("[db:push] A destructive proposal on a column the SERVER creates at boot is a bug, not a decision for you: answering 'no' is safe and keeps your data. Report the column named above.");
     process.exit(1);
+  }
+  if (interactive) {
+    // Output went straight to the terminal, so there is nothing to scan. Say
+    // that rather than implying the absence of a detected abort is a pass.
+    console.log("[db:push] ran interactively — drizzle-kit's own output above is the record of what was applied.");
   }
 
   await restoreDroppedIndexes(url, before);
