@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1289.0] - 2026-09-12
+
+### Fixed
+
+- **HIGH — daemon logs relayed over syslog never reached their vendor parser.** MySQL, Redis, nginx and others write their native line as the syslog message when configured with a syslog destination, which defeats every vendor gate anchored on that format. Such records fell to the generic BSD normalization, keeping only the framing and the first address: `Access denied for user 'root'@'203.0.113.9'` arrived with no account, so no rule grouping by user could see a failed root login from outside. The same line carrying a `<PRI>` parsed correctly all along, because that path already strips the envelope and re-dispatches; the bare BSD branch now does the same, with the same guards and ordering. It runs only after every vendor gate has declined the full line, and an unrecognised daemon line still lands on the generic shape with its framing intact.
+- **MySQL audit records name the client they came from.** `parseMySQLAudit` read the client host into its message text and set no typed column, so a connection from an outside address reached nothing that could group by source or match it against threat intelligence. It also understood only the `user@host` spelling, while MySQL writes aborted connections as `user: 'x' host: 'y'` with no `@`. Both now populate the source address.
+- **Four corpus fixtures added for relayed daemon logs**, a shape the corpus did not cover — which is why this went unseen. All 3,198 pre-existing records are unchanged against a control build across parser, severity, category, user, host, both addresses, action and message.
+
+### Known
+
+- MySQL's other syslog shape, where the server writes the message without its own ISO timestamp, still falls to the generic parser: the vendor gate is anchored on that timestamp, which is a parser-gate question rather than a dispatch one. Exim keeps its parser when relayed but does not carry `user` through.
+
 ## [2.1288.0] - 2026-09-12
 
 ### Fixed
