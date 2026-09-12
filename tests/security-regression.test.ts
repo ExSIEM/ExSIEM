@@ -21030,6 +21030,95 @@ function goCaseWords(src: string, probe: string): string[] {
     "888: …and the reason listKeys is not a rule is recorded in source, so it is not re-derived and shipped");
 }
 
+
+// ── 889. The control has a registry value; the rule read everything else ───
+//
+// Two rules named for Windows credential protections could not see those
+// protections being switched off.
+//
+//   `Credential Guard Bypass Attempt` read the WDigest key
+//   (`UseLogonCredential`) and then three prose branches waiting for a product
+//   to SAY "Credential Guard disabled". `LsaCfgFlags` — the registry value that
+//   actually controls the feature in the rule's own title — was absent.
+//
+//   `PPL (Protected Process Light) Bypass` read vulnerable drivers by name
+//   (RTCore64.sys, dbutildrv2.sys) and a verdict that protection had been
+//   "stripped". `RunAsPPL` set to zero was absent, and that one-line reg write
+//   is the documented step before an LSASS dump.
+//
+// Both now require the VALUE, and require it to be zero. Alerting on the key
+// alone would fire on the hardening that switches the control ON, which is the
+// rules:healthy failure class and the direction these rules exist to protect.
+//
+// And ESC4: write access to a certificate template is the escalation — whoever
+// holds it can set the template to supply its own subject and mint a
+// certificate for a Domain Admin. The ADCS rule is named ESC1-8, reads ESC1,
+// ESC6 and ESC8, and the template ACL reached it through none of its branches.
+// It went in as its OWN rule rather than another branch, because that pattern
+// stands at 462 of its 500 permitted characters and going over silently
+// disables the whole thing.
+{
+  const compile889 = (file: string, name: string) => {
+    const src = read(file).replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+    const at = src.indexOf(`name: "${name}"`);
+    ok(at >= 0, `889: the rule "${name}" is in the library`);
+    const blk = src.slice(at, src.indexOf("ruleLogic", at));
+    const pos: RegExp[] = [], neg: RegExp[] = [];
+    for (const m of blk.matchAll(/operator: "(not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const cleaned = (JSON.parse('"' + m[2] + '"') as string).replace(/^\(\?[imsx]+\)/i, "");
+      ok(cleaned.length <= 500, `889: "${name}" stays inside the 500-char shape cap  [${cleaned.length}]`);
+      (m[1] ? neg : pos).push(new RegExp(cleaned, "i"));
+    }
+    return (line: string) => pos.every((r) => r.test(line)) && !neg.some((r) => r.test(line));
+  };
+  const P05 = "server/rules/pack05-saas-cloud-application-security.ts";
+  const firesCg = compile889(P05, "Credential Guard Bypass Attempt");
+  const firesPpl = compile889(P05, "PPL (Protected Process Light) Bypass");
+  const firesEsc4 = compile889("server/rules/pack02-cloud-security-rules.ts",
+    "Certificate Template Security Descriptor Modified (ESC4)");
+
+  const regSet = (key: string, dword: string) =>
+    `C:\\Windows\\System32\\reg.exe Registry value set target=HKLM\\SYSTEM\\CurrentControlSet\\Control\\${key} details=DWORD (${dword})`;
+
+  ok(firesPpl(regSet("Lsa\\RunAsPPL", "0x00000000")),
+    "889: LSA protection being turned OFF fires — the registry write that does it left no driver name and no verdict");
+  ok(!firesPpl(regSet("Lsa\\RunAsPPL", "0x00000001")),
+    "889: …and being turned ON does not. Same key, same tool, opposite direction");
+  ok(firesCg(regSet("DeviceGuard\\LsaCfgFlags", "0x00000000")),
+    "889: Credential Guard being turned OFF fires — the value controlling the feature in the rule's own title");
+  ok(!firesCg(regSet("DeviceGuard\\LsaCfgFlags", "0x00000001")),
+    "889: …and enabling it with the UEFI lock does not");
+  ok(!firesCg(regSet("DeviceGuard\\LsaCfgFlags", "0x00000002")),
+    "889: …nor does enabling it without the lock — 1 and 2 are both ON, and only 0 is off");
+  // The value is required, not just the key. Without that, a policy report
+  // merely NAMING the setting would alert.
+  ok(!firesPpl("gpresult: Lsa\\RunAsPPL is configured by policy GPO-Baseline-Server"),
+    "889: …and a policy report naming the setting is not a change to it — the VALUE is required, not the key");
+
+  for (const [line, want, why] of [
+    ["[EventID 4899] Certificate Services template was updated: Template=UserAuth Attribute: nTSecurityDescriptor granted Write to CORP\\jdoe", true,
+      "a template's security descriptor granting Write — the ESC4 primitive"],
+    ["[EventID 4900] Certificate Services template security was updated: Template=WebServer DACL modified by CORP\\jdoe", true,
+      "…and the 4900 spelling a newer CA emits instead"],
+    ["[EventID 4900] Certificate Services template security was updated: Template=WebServer Write removed for CORP\\jdoe", false,
+      "Write being REMOVED — somebody closing the hole, carrying every token of it"],
+    ["[EventID 4899] Certificate Services template was updated: Template=UserAuth validity period changed to 2 years", false,
+      "a validity period change: same event id, same template, not a security descriptor"],
+  ] as Array<[string, boolean, string]>) {
+    ok(firesEsc4(line) === want, `889: the ESC4 rule ${want ? "fires on" : "stays quiet on"} ${why}`);
+  }
+
+  // The reason it is a separate rule, asserted rather than remembered.
+  const adcs = read("server/rules/pack11-cryptocurrency-blockchain-security.ts")
+    .replace(/^[ \t]*\/\/[^\n]*$/gm, "");
+  const aAt = adcs.indexOf('name: "Active Directory Certificate Services (ADCS) ESC1-8 Abuse"');
+  ok(aAt >= 0, "889: the ADCS ESC1-8 rule is still in the library");
+  const am = /operator: "regex", value: "((?:[^"\\]|\\.)*)"/.exec(adcs.slice(aAt, adcs.indexOf("ruleLogic", aAt)));
+  const aLen = (JSON.parse('"' + (am?.[1] ?? "") + '"') as string).replace(/^\(\?[imsx]+\)/i, "").length;
+  ok(aLen > 400 && aLen <= 500,
+    `889: …and it sits at ${aLen} of 500 characters, which is why ESC4 is a separate rule and not another branch on it`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

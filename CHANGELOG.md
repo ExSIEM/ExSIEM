@@ -3,6 +3,97 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1292.0] - 2026-09-12
+
+### The sweep
+
+Fourteen techniques replayed through the live pipeline. **Seven were caught
+cleanly** and are recorded as working rather than fixed: an RBCD write to
+`msDS-AllowedToActOnBehalfOfOtherIdentity`, ESC8 NTLM relay to
+`certsrv/certfnsh.asp`, sudoers modification, a SUID bit set on a binary in
+`/tmp`, `setcap cap_setuid+ep`, a domain password policy flattened to zero, and
+`rundll32` patching `EtwEventWrite`.
+
+### Fixed — Credential Guard disabled through the value that controls it
+
+`Credential Guard Bypass Attempt` read the WDigest key (`UseLogonCredential`)
+and then three prose branches waiting for a product to *say* "Credential Guard
+disabled". **`LsaCfgFlags` — the registry value that actually controls the
+feature in the rule's own title — was absent**, so a `reg.exe` write turning the
+protection off matched nothing.
+
+### Fixed — LSA protection disabled through `RunAsPPL`
+
+`PPL (Protected Process Light) Bypass` read vulnerable drivers by name
+(`RTCore64.sys`, `dbutildrv2.sys`, `PPLdump`, `mimidrv.sys`) and a verdict that
+protection had been "stripped" or "removed". **`RunAsPPL` set to zero was
+absent** — and `reg add … /v RunAsPPL /t REG_DWORD /d 0` is the documented
+one-line step before an LSASS dump. It leaves no driver name and no verdict.
+
+Both fixes require the **value**, and require it to be zero:
+
+- `RunAsPPL` is 1 when LSA protection is on; 0 turns it off.
+- `LsaCfgFlags` is 1 (enabled with UEFI lock) or 2 (enabled without); only 0 is
+  off, and the gate asserts all three.
+
+Matching the key alone would fire on the hardening that switches the control ON,
+which is the `rules:healthy` failure class. It would also fire on a `gpresult`
+listing merely naming the setting — pinned separately, because that is a
+different way of being wrong.
+
+### Added — certificate template security descriptor modified (ESC4)
+
+Write access to an AD certificate template *is* the escalation: whoever holds it
+can set the template to supply its own subject, enrol as any user in the domain,
+and mint a certificate for a Domain Admin. A template nobody audits becomes a
+path to the whole directory.
+
+The library's ADCS rule is named **ESC1-8**. It reads ESC1
+(`ENROLLEE_SUPPLIES_SUBJECT`), ESC6 (`EDITF_ATTRIBUTESUBJECTALTNAME2`), ESC8
+(`certfnsh.asp`, `ntlmrelayx`) and several tools by name. The template ACL —
+ESC4 — reached it through none of its branches.
+
+`Certificate Template Security Descriptor Modified (ESC4)` is a **separate rule
+rather than another branch**, and that is a deliberate choice with a number
+behind it: the ADCS pattern stands at 462 of its 500 permitted characters, and a
+pattern that goes over the cap is silently dropped at runtime — disabling the
+whole rule. This repo has shipped that defect once. Gate 889 asserts the 462
+rather than trusting this paragraph.
+
+Both 4899 ("a Certificate Services template was updated") and 4900 ("…template
+security was updated") are read, since which one a CA emits depends on its
+version, and the security-descriptor attribute is required either way — a
+template's validity period changing is the same event id and not an ACL change.
+Write being **removed** is suppressed: that is somebody closing the hole, and it
+carries every token of the attack.
+
+### Not acted on — four misses, and why
+
+- **4722, a disabled account re-enabled.** Re-enabling an account is what a
+  helpdesk does for a returning employee, and the event says nothing else. The
+  attack shape is a re-enable followed by *use* from somewhere new, which is a
+  sequence this batch could not verify honestly.
+- **4769 carrying `Transited Services` (S4U2Proxy).** Legitimate constrained
+  delegation produces exactly this record. The abuse signal is *which* account
+  is being impersonated, and deciding that needs a notion of which accounts are
+  protected — not something the line carries.
+- **Salesforce Bulk API, 482k rows** and **a Slack download from an external
+  shared channel**: both arrived unparsed, as raw JSON. Those are parser gaps,
+  not rule gaps, and a rule written against a raw document would break the day
+  the parser lands. Named here so the next sweep starts from the right layer.
+
+### Measured
+
+Detection efficacy 1284 → **1288/1288**. False positives **0.00%**.
+Threshold-bench false positives **0**. Alert multiplicity **1.39** with coverage
+1177 → **1181**. PROVEN 720 → **721**; UNTESTED flat at 613. `rules:healthy`
+clean. Security-regression gate 11,567 assertions. `tsc` clean.
+
+Five mutations were reintroduced and shown to turn the suite red, then restored:
+dropping the `LsaCfgFlags` branch, dropping the `RunAsPPL` branch, matching both
+keys without requiring the value, dropping the ESC4 security-descriptor
+requirement, and dropping its revocation negation.
+
 ## [2.1291.0] - 2026-09-12
 
 ### Fixed

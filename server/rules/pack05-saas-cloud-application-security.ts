@@ -231,7 +231,14 @@ export const RULES_PACK05: SeedRule[] = [
       // the signed driver is loaded legitimately and then used to clear the
       // protection bit, so the driver NAME is the observable, not the phrase
       // "PPL bypass".
-      { field: "message", operator: "regex", value: "(?i)(\\bPPLdump\\b|\\bPPLKiller\\b|\\bPPLBlade\\b|\\bmimidrv\\.sys|\\bRTCore64\\.sys|\\bDBUtil_2_3\\.sys|\\bdbutildrv2\\.sys|\\bgdrv\\.sys|\\bPROCEXP15[0-9]\\.sys|\\bkprocesshacker\\.sys|_PS_PROTECTED_SIGNER|Protected[\\s_-]?Process[\\s_-]?Light[^\\n]{0,40}(bypass|disabl|strip|unprotect|remov)|(lsass|PPL)[^\\n]{0,40}protection[^\\n]{0,30}(removed|stripped|disabled|cleared))" },
+      // `RunAsPPL` set to zero was absent, and it is the one-line way LSA
+      // protection is turned off — `reg add … /v RunAsPPL /t REG_DWORD /d 0`,
+      // the documented step before an LSASS dump. Everything here read either a
+      // vulnerable DRIVER by name or a product's own verdict that protection
+      // had been "stripped"; the registry write that does it leaves neither.
+      // The value must be zero for the same reason as above: setting it to 1 is
+      // the hardening.
+      { field: "message", operator: "regex", value: "(?i)(\\bPPLdump\\b|\\bPPLKiller\\b|\\bPPLBlade\\b|\\bmimidrv\\.sys|\\bRTCore64\\.sys|\\bDBUtil_2_3\\.sys|\\bdbutildrv2\\.sys|\\bgdrv\\.sys|\\bPROCEXP15[0-9]\\.sys|\\bkprocesshacker\\.sys|_PS_PROTECTED_SIGNER|Protected[\\s_-]?Process[\\s_-]?Light[^\\n]{0,40}(bypass|disabl|strip|unprotect|remov)|(lsass|PPL)[^\\n]{0,40}protection[^\\n]{0,30}(removed|stripped|disabled|cleared)|RunAsPPL[^\\n]{0,40}(0x0{1,8}\\b|\\bDWORD\\s*\\(0\\)|=\\s*0\\b|\\s0$))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -246,7 +253,19 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects attempts to bypass Windows Credential Guard which protects NTLM hashes and Kerberos tickets.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Credential.*Guard.*bypass|WDigest.*authentication.*enabled|UseLogonCredential.*1|CredentialGuard.*disabled|wdigest.*cleartext.*enable)" },
+      // `LsaCfgFlags` is the registry value that actually controls Credential
+      // Guard, and the rule named for it could not see it. The WDigest key
+      // (`UseLogonCredential`) was here; the one belonging to the feature in the
+      // rule's own title was not, so the branch that was left had to wait for a
+      // product to say "Credential Guard disabled" — which a registry write
+      // does not. Measured MISS on `LsaCfgFlags` set to 0 by reg.exe.
+      //
+      // The VALUE is required, and required to be zero. LsaCfgFlags is 1
+      // (enabled with UEFI lock) or 2 (enabled without) when the feature is on;
+      // 0 is the only setting that turns it off. Alerting on the key alone would
+      // fire on the hardening that switches it ON, which is the direction this
+      // rule exists to protect.
+      { field: "message", operator: "regex", value: "(?i)(Credential.*Guard.*bypass|WDigest.*authentication.*enabled|UseLogonCredential.*1|CredentialGuard.*disabled|wdigest.*cleartext.*enable|LsaCfgFlags[^\\n]{0,40}(0x0{1,8}\\b|\\bDWORD\\s*\\(0\\)|=\\s*0\\b|\\s0$))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

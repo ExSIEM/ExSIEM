@@ -2238,6 +2238,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: "{\"eventTimestamp\": \"2026-09-20T09:20:00Z\", \"operationName\": {\"value\": \"Microsoft.Storage/storageAccounts/listKeys/action\", \"localizedValue\": \"Microsoft.Storage/storageAccounts/listKeys/action\"}, \"category\": {\"value\": \"Administrative\"}, \"status\": {\"value\": \"Succeeded\"}, \"resourceId\": \"/subscriptions/a/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/prodsa\", \"caller\": \"terraform@corp.com\", \"claims\": {\"ipaddr\": \"10.0.0.5\"}}" },
   { id: "azure-storage-regeneratekey-denied", bucket: "clean", why: "A key regeneration the platform refused, which regenerated nothing.",
     line: "{\"eventTimestamp\": \"2026-09-20T09:20:00Z\", \"operationName\": {\"value\": \"Microsoft.Storage/storageAccounts/regenerateKey/action\", \"localizedValue\": \"Microsoft.Storage/storageAccounts/regenerateKey/action\"}, \"category\": {\"value\": \"Administrative\"}, \"status\": {\"value\": \"Failed\"}, \"resourceId\": \"/subscriptions/a/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/prodsa\", \"caller\": \"intern@corp.com\", \"claims\": {\"ipaddr\": \"10.0.0.9\"}}" },
+
+  // Hardening, and revocation: the same keys, events and templates, moving in
+  // the direction an administrator moves them.
+  { id: "registry-runasppl-enabled", bucket: "clean", why: "LSA protection being switched ON. Same key, same tool, opposite direction \u2014 this is the hardening the rule exists to protect.",
+    line: `<13>Sep 21 09:21:0{i} WS0{i} Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\RunAsPPL Details: DWORD (0x00000001) Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin` },
+  { id: "registry-credentialguard-enabled", bucket: "clean", why: "Credential Guard being enabled with the UEFI lock. LsaCfgFlags is 1 or 2 when the feature is on; only 0 turns it off.",
+    line: `<13>Sep 21 09:21:1{i} WS0{i} Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\LsaCfgFlags Details: DWORD (0x00000001) Image: C:\\Windows\\System32\\reg.exe User: CORP\\admin` },
+  { id: "adcs-template-write-revoked", bucket: "clean", why: "Write access being REMOVED from a certificate template \u2014 somebody closing the ESC4 hole, carrying every token of it.",
+    line: `<13>Sep 21 09:21:2{i} CA01 Microsoft-Windows-Security-Auditing: EventID=4900 Certificate Services template security was updated: Template=WebServer Write removed for CORP\\jdoe` },
+  { id: "adcs-template-validity-changed", bucket: "clean", why: "A template's validity period being changed. Same event id, same template, and not a security descriptor.",
+    line: `<13>Sep 21 09:21:3{i} CA01 Microsoft-Windows-Security-Auditing: EventID=4899 Certificate Services template was updated: Template=UserAuth validity period changed to 2 years by CORP\\admin` },
   // The Microsoft-ZAP collision is NOT a decoy here and must not become one:
   // `mdo: ZAP moved message to quarantine, ThreatsAndTypes: Phish` is a real
   // phishing event, so alerting on it is correct and this bench — which counts

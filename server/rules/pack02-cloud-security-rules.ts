@@ -12,6 +12,31 @@ import type { SeedRule } from "./types";
 export const RULES_PACK02: SeedRule[] = [
   // ── Cloud Security Rules ───────────────────────────────────────────────────
   {
+    name: "Certificate Template Security Descriptor Modified (ESC4)",
+    description: "The security descriptor on an Active Directory certificate template was changed. Write access to a template IS the ESC4 escalation: whoever holds it can set the template to supply its own subject, enrol as any user in the domain, and mint a certificate for a Domain Admin — turning a template nobody audits into a path to the whole directory. The library's ADCS rule is named ESC1-8 and reads ESC1, ESC6 and ESC8; the template ACL, which is ESC4, reached it through none of its branches.",
+    ruleType: "pattern_match",
+    conditions: [
+      // 4899 is "a Certificate Services template was updated" and 4900 is
+      // "…template security was updated"; which of the two a CA emits depends on
+      // its version, so both are read, and the security-descriptor attribute is
+      // required either way. A separate rule rather than another branch on the
+      // ADCS pattern, which is already 462 of its 500 permitted characters —
+      // pushing it over silently DISABLES the whole rule, which this repo has
+      // shipped once before.
+      { field: "message", operator: "regex", value: "(?i)(\\b(4899|4900)\\b|Certificate\\s?Services[^\\n]{0,40}template)[^\\n]{0,120}(nTSecurityDescriptor|securit\\w{0,3}\\s?descriptor|\\bDACL\\b|template\\s?securit)" },
+      // Granting, not revoking. A template ACL being tightened carries the same
+      // attribute name and is the remediation.
+      { field: "message", operator: "not_regex", value: "(?i)(\\bremoved\\b|\\brevoked\\b|Value\\s*Deleted|\\bdenied\\b|\\bfailed\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Certificate Template Security Descriptor Modified (ESC4)",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1649"],
+  },
+  {
     name: "Active Directory Domain Object ACL Backdoored",
     description: "The security descriptor on the DOMAIN object itself was rewritten to grant a principal replication rights or full control. This is the grant that MAKES DCSync possible, and it is the single most common privilege-escalation path BloodHound finds: the attacker takes it once from a foothold, and uses it days or weeks later. The library detected DCSync being USED — 4662 on the replication GUIDs — and nothing at all read the ACL change that hands those rights out.",
     ruleType: "pattern_match",
