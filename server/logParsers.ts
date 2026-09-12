@@ -4879,7 +4879,24 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 10. Linux auditd
-  if (/^type=\w+\s+msg=audit/.test(trimmed)) {
+  //
+  // NOT anchored to `^` any more. auditd writes bare records to audit.log, but
+  // audispd and rsyslog relay them with a syslog header in front, and only the
+  // `<PRI>`-prefixed form ever reached this parser — that path strips the header
+  // and re-dispatches, so the inner text starts with `type=`. A plain BSD header
+  // (`Aug  8 14:22:31 db-prod-01 audispd: type=USER_AUTH msg=audit(…)`) matched
+  // nothing here and fell all the way to the generic syslog3164-bsd
+  // normalization, which took the source address and DROPPED everything else:
+  // a failed SSH authentication as `admin` from an external host arrived with no
+  // user, no verdict, no process, no outcome, and level `info` instead of `warn`.
+  // This is the same anchoring mistake the rfc3164 branch of extractTimestamp
+  // already records fixing, in the same shape.
+  //
+  // `msg=audit(` is required rather than `type=` alone, which is the marker
+  // parseAuditd's own guard calls the thing that identifies a kernel audit
+  // record — a Macie line reads `type=SensitiveData:S3Object/…` and must not
+  // land here.
+  if (/(?:^|\s)type=\w+\s+msg=audit\(/.test(trimmed)) {
     const parsed = parseAuditd(trimmed);
     if (parsed) return _memoHit(parseAuditd, parsed);
   }
@@ -13800,7 +13817,21 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     }
     if (!result.hostname) {
       const h = kv(["hostname", "host_name", "dvchost", "dvc", "computername", "device_name", "devname"]);
-      if (h && h.length <= 253) result.hostname = h;
+      // …unless the parser already said this token is the REMOTE PEER. auditd
+      // writes `hostname=` for the party that connected, not for the machine
+      // being connected to, and files it as `sourceHostname` for that reason.
+      // Without this the backfill put it straight back into the asset column —
+      // and because it runs ahead of the syslog-header fill below, the server
+      // actually named in the header never got the chance. A vendor that means
+      // its own device by `hostname=` sets no sourceHostname and is unaffected.
+      // …and never when the candidate is the record's own SOURCE ADDRESS. On
+      // auditd's PAM records `hostname=` and `addr=` are both the peer and carry
+      // the same value, so the asset column came out holding the attacker's IP —
+      // identical to sourceIp, which is the tell. A machine is not the address
+      // that connected to it, whoever wrote the field.
+      const peer = (result.fields as Record<string, unknown> | undefined)?.sourceHostname;
+      const isPeer = (peer != null && String(peer) === h) || (result.sourceIp != null && String(result.sourceIp) === h);
+      if (h && h.length <= 253 && !isPeer) result.hostname = h;
     }
     if (!result.action) {
       const a = kv(["action", "act", "disposition", "verdict", "outcome"]);

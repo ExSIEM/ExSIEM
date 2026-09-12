@@ -1213,6 +1213,8 @@ jobs:
         run: npx tsx tests/stated-severity-reaches-level.test.ts
       - name: On an email verdict the principal is the recipient (the sender of a blocked phish is the attacker, not a tenant user)
         run: npx tsx tests/email-principal-is-the-recipient.test.ts
+      - name: Relayed auditd parses like bare auditd, and the host is the server not the peer
+        run: npx tsx tests/auditd-relayed-and-the-asset-column.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

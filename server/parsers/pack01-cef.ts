@@ -779,6 +779,11 @@ export function parseAuditd(line: string): NormalizedLog | null {
   // lookups with a bogus "?" address. Treat "?" (and empty) as absent.
   const auditAddr = fields.addr && fields.addr !== "?" ? fields.addr : undefined;
   const auditHost = fields.hostname && fields.hostname !== "?" ? fields.hostname : undefined;
+  // The peer as a NAME. `auditHost` doubles as an address on most records and
+  // safeIp already takes that path into sourceIp, so only keep it here when it
+  // is not one — otherwise the same value would sit in two columns again.
+  const auditPeerName = auditHost && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(auditHost)
+    && !/^[0-9a-f:]+$/i.test(auditHost) ? auditHost : undefined;
 
   // SYSCALL records state their outcome in success=yes|no, and it was never read:
   // a DENIED syscall was byte-identical to a permitted one, so an EPERM on a
@@ -824,16 +829,26 @@ export function parseAuditd(line: string): NormalizedLog | null {
               auditKey ? `key=${auditKey}` : ""].filter(Boolean).join(" "),
     user: safeUser(auditUser),
     sourceIp: safeIp(auditAddr || auditHost),
-    hostname: auditHost,
+    // NOT `hostname: auditHost`. On the PAM and network record types — which is
+    // where auditd populates this at all — `hostname=` is the REMOTE PEER, the
+    // same party as `addr=`, and it was already going to sourceIp one line up.
+    // Putting it here made the asset column name whoever connected: a failed SSH
+    // authentication came back with hostname `attacker-box.evil.io`, and because
+    // the column was non-empty the post-parse fill could not replace it with the
+    // server from the syslog header — so the machine actually being attacked was
+    // discarded on every relayed record. Leaving it unset lets that fill supply
+    // the real asset; the peer keeps its own field below.
     action,
     // Populating `fields` here also stops the post-parse extractor from running
     // on this line at all, which is what filed the command line as a user agent.
-    fields: (commandLine || processName || auditKey || auditPath) ? {
+    fields: (commandLine || processName || auditKey || auditPath || auditPeerName) ? {
       ...(commandLine ? { commandLine: commandLine.slice(0, 500) } : {}),
       ...(processName ? { processName: processName.slice(0, 300) } : {}),
       ...(auditKey ? { auditRuleKey: auditKey } : {}),
       ...(auditPath ? { targetObject: auditPath.slice(0, 400) } : {}),
       ...(auditPath ? { filePath: auditPath.slice(0, 400) } : {}),
+      // The peer, kept only when it is a NAME — an address is already sourceIp.
+      ...(auditPeerName ? { sourceHostname: auditPeerName.slice(0, 253) } : {}),
       ...(auditSuccess ? { outcome: auditFailed ? "failure" : "success" } : {}),
     } : undefined,
     rawLine: line,
