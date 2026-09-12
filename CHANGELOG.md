@@ -3,6 +3,15 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1291.0] - 2026-09-12
+
+### Fixed
+
+- **HIGH — relayed Exim transactions carried no sender or recipient.** The transaction branch of `parseExim` was anchored to the start of the line, so a forwarded record fell through to the rejection branch, which is written for connection events and reads neither party. Every Exim transaction arriving over syslog therefore had an empty `user`. The branch now also anchors on exim's own `exim[pid]:` tag, which keeps a date written inside a message Subject from being read as the start of a transaction.
+- **HIGH — a MySQL server using the system log reached no parser.** `log_sink_syseventlog` omits the server's timestamp because syslog supplies one, and every dispatcher alternative for MySQL required that timestamp. `[ERROR] [MY-010311] [Server] Access denied for user 'root'@'203.0.113.9'` — a failed root login from outside — was unparsed in both the bare and relayed framings. The gate and the parser now also accept MySQL's own `[MY-` + six-digit error code; a bracketed severity without that code is not claimed as MySQL.
+- **Event time where the record states one.** A relayed system-log record takes the time from its syslog envelope; the bare payload states no time at all and is stamped at ingest rather than being guessed.
+- **Four more corpus fixtures**, covering both shapes in both framings. All 3,202 pre-existing records are unchanged against a control build, and the treatment reproduces the control's rule firings exactly when run over the control's own corpus.
+
 ## [2.1290.0] - 2026-09-12
 
 ### The sweep
