@@ -81,13 +81,52 @@ console.log("\n=== the address an agent is given is never the agent's own machin
   }
 }
 {
-  // A resolvable name beats a bare IP: it survives the DHCP lease that a
-  // hard-coded address does not, and it is what the endpoint's resolver uses.
+  // The resolver takes the FIRST candidate, whatever it is — the policy about
+  // which comes first lives in installerAddressCandidates and is pinned below.
   const r = await resolveInstallerBaseUrl(fakeReq("127.0.0.1:5000"), { discover: discover(NAMED) });
-  ok(r.url === "http://siem.corp.local:5000", "a forward-confirmed DNS name is preferred over the raw address");
-  ok(r.source === "dns-name", "…and the source says so, so the page can explain the choice");
+  ok(r.url === "http://siem.corp.local:5000", "the best candidate is what gets baked in");
+  ok(r.source === "dns-name", "…and the source names what kind it was, so the page can explain the choice");
   ok(r.candidates.some((c) => c.url === "http://192.168.1.10:5000"),
-    "…with the address still offered as an alternative the operator can pick");
+    "…with the others still offered for the operator to pick");
+}
+
+console.log("\n=== the automatic choice never depends on someone else's DNS ===");
+{
+  // This test USED to assert the opposite: "a resolvable name beats a bare IP —
+  // it survives the DHCP lease that a hard-coded address does not, and it is
+  // what the endpoint's resolver uses". The first clause is true. The second
+  // was an assumption this host cannot make, and it was wrong on a real
+  // network: `dns.lookup` confirmed a name that existed only in this machine's
+  // own resolver stack (/etc/hosts, mDNS), the boot banner advertised it, and
+  // nothing else on the LAN could reach it. Same "proved it here, assumed it
+  // holds there" error as the loopback address this module was written to stop.
+  //
+  // An IP needs no resolver at all, so it is the only candidate this host can
+  // offer on its own authority. The name is still offered — and is genuinely
+  // better once DNS serves it fleet-wide — but choosing it is the operator's
+  // call now, made with knowledge of their network.
+  const lib = readFileSync(join(ROOT, "server", "lib", "installerBaseUrl.ts"), "utf8");
+  const fn = lib.slice(lib.indexOf("export async function installerAddressCandidates"));
+  const addrAt = fn.indexOf("kind: \"interface\"");
+  const nameAt = fn.indexOf("kind: \"dns-name\"");
+  ok(addrAt > 0 && nameAt > 0, "both candidate kinds are produced");
+  ok(addrAt < nameAt,
+    "addresses are pushed BEFORE names, so candidates[0] — the automatic pick — never needs a resolver");
+
+  ok(/dnsPromises\.resolve4\(name\)/.test(lib),
+    "name confirmation asks real DNS servers (resolve4)");
+  ok(!/dnsPromises\.lookup\(name/.test(lib),
+    "…not getaddrinfo (lookup), which would accept a name only this machine can resolve");
+
+  // And the real function, on this host, must agree.
+  const { installerAddressCandidates } = await import("../server/lib/installerBaseUrl");
+  const live = await installerAddressCandidates("http", "5000");
+  if (live.length > 0) {
+    ok(live[0].kind === "interface",
+      `the live best candidate is an address, not a name (got ${live[0].kind}: ${live[0].url})`);
+  } else {
+    ok(true, "(this host has no routable address — nothing to order)");
+  }
 }
 {
   // Nothing to offer is the one case where refusing beats answering: a file

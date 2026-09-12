@@ -30,10 +30,11 @@
  *   2. PUBLIC_BASE_URL, the durable answer
  *   3. the request's own host, when it is not loopback (a reverse proxy, or an
  *      administrator already browsing by IP or name)
- *   4. this host's DNS name, forward-confirmed to resolve back to an address
- *      this host actually holds — preferred over a bare IP because it survives
- *      DHCP, and because that is what an endpoint's resolver will use
- *   5. this host's routable LAN address
+ *   4. this host's routable LAN address — an address needs no resolver, so it
+ *      is the one thing this host can offer that does not depend on what some
+ *      other machine's DNS happens to know
+ *   5. this host's DNS name, when a real DNS server serves it — offered, and
+ *      pickable, but not chosen automatically (see resolvableHostNames)
  *
  * Loopback never appears in 3–5. It CAN be reached through 1 — an agent on the
  * SIEM host itself is a real deployment — but only because someone typed it.
@@ -161,13 +162,23 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 }
 
 /**
- * A DNS name for this host that actually resolves back to it.
+ * A DNS name for this host that a real DNS server serves.
  *
- * FORWARD CONFIRMATION IS THE POINT. `os.hostname()` is whatever the machine
- * calls itself, which on a cloud instance is frequently a name only that
- * machine can resolve (`ip-10-0-1-5`) and on a laptop is often nothing at all.
- * A name is returned only when resolving it yields an address this host holds,
- * so an endpoint's own resolver will land here and not somewhere else.
+ * THIS WAS WRONG, AND WRONG IN THE WAY THIS WHOLE MODULE EXISTS TO PREVENT.
+ * It confirmed names with `dns.lookup()`, which is getaddrinfo: /etc/hosts,
+ * mDNS, LLMNR, the nsswitch stack. All of that is local. A name only THIS
+ * machine can resolve passed the check and was then handed to the fleet as the
+ * address to dial. Reported from a live install: the boot banner advertised
+ * `http://jstump-ubuntu.lan:5000`, which nothing else on the network could
+ * reach — the same "proved it here, assumed it holds there" error as the
+ * loopback address it replaced, one layer further in.
+ *
+ * `dns.resolve4` asks the configured DNS servers instead, so a name that lives
+ * only in /etc/hosts or mDNS is now rejected. An endpoint on the same network
+ * usually uses the same resolvers, which makes this a far better proxy for
+ * "they can resolve it too" — but it is still a proxy, not proof, and this host
+ * cannot obtain proof. That is exactly why a name is no longer CHOSEN
+ * automatically: see installerAddressCandidates, which ranks addresses first.
  *
  * Both directions are tried: the configured hostname, and the PTR record of
  * each routable address (which is how a DHCP-registered host usually gets a
@@ -198,9 +209,11 @@ export async function resolvableHostNames(own: OwnAddress[], timeoutMs = 1500): 
 
   const confirmed: string[] = [];
   for (const name of names) {
-    const looked = await withTimeout(dnsPromises.lookup(name, { all: true, family: 4 }), timeoutMs);
+    // resolve4, NOT lookup: lookup would accept a name that exists only in this
+    // machine's /etc/hosts or over mDNS, which no endpoint can use.
+    const looked = await withTimeout(dnsPromises.resolve4(name), timeoutMs);
     if (!looked) continue;
-    if (looked.some((r) => ours.has(r.address))) confirmed.push(name);
+    if (looked.some((addr) => ours.has(addr))) confirmed.push(name);
   }
   // A fully-qualified name beats a bare label: it resolves from anywhere the
   // domain does, rather than only where the search suffix matches.
@@ -254,18 +267,36 @@ export async function installerAddressCandidates(proto: string, port: string): P
   const authority = (host: string) => (port ? `${host}:${port}` : host);
   const candidates: InstallerAddressCandidate[] = [];
 
-  for (const name of await resolvableHostNames(own)) {
-    candidates.push({
-      url: `${proto}://${authority(name)}`,
-      kind: "dns-name",
-      detail: `DNS name of this host — resolves to an address this machine holds`,
-    });
-  }
+  // ADDRESSES FIRST, AND THE ORDER IS THE DECISION.
+  //
+  // candidates[0] is what gets chosen automatically, and it used to be the DNS
+  // name — "it survives DHCP, and it is what an endpoint's resolver will use".
+  // The first half is true. The second was an assumption this host is not in a
+  // position to make, and it was wrong on a real network: the name resolved
+  // here and nowhere else, so the banner advertised an address the fleet could
+  // not reach.
+  //
+  // An IP address needs no resolver at all. On the network it is on, it either
+  // routes or it does not, and nothing in between can silently differ between
+  // this machine and an endpoint. That makes it the only candidate this host
+  // can offer on its own authority, so it is the one chosen without asking.
+  //
+  // The name is still offered — it is genuinely the better address once DNS is
+  // known to serve it fleet-wide, and the install dialog lets an operator pick
+  // it in one click. What changed is that picking it is now THEIR call, made
+  // with knowledge of their network, rather than this host's guess about it.
   for (const a of own) {
     candidates.push({
       url: `${proto}://${authority(a.address)}`,
       kind: "interface",
-      detail: `${a.originClass === "public" ? "Public" : "LAN"} address on interface ${a.iface}`,
+      detail: `${a.originClass === "public" ? "Public" : "LAN"} address on interface ${a.iface} — needs no DNS`,
+    });
+  }
+  for (const name of await resolvableHostNames(own)) {
+    candidates.push({
+      url: `${proto}://${authority(name)}`,
+      kind: "dns-name",
+      detail: `DNS name of this host — better than an address IF your endpoints' DNS serves it, which this host cannot verify`,
     });
   }
 
