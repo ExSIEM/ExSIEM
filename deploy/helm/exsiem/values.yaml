@@ -1,0 +1,332 @@
+# Default values for the ExSIEM chart.
+#
+# The defaults RENDER but do not INSTALL a working system: DATABASE_URL,
+# SESSION_SECRET and FIELD_ENCRYPTION_KEY have no safe default and the server
+# refuses to boot without them. Copy values-example.yaml, or pre-create a
+# Secret and name it in `secrets.existingSecret`. See README.md next to this
+# file for every value, and DEPLOYMENT.md at the repo root for the install path.
+
+# Number of app pods. Sessions live in PostgreSQL, so no sticky sessions are
+# needed. Above 1, CLUSTER_LEADER_ELECTION is switched on automatically so the
+# singleton engines (retention, tiering, SOAR scheduler, UEBA, …) run on exactly
+# one pod — see docs/HA_AND_RECOVERY.md §3. Ignored when autoscaling.enabled.
+replicaCount: 1
+
+image:
+  # No image is published by this repository's CI. Build deploy/Dockerfile
+  # (the production image: tini, curl, tools/db-push.cjs, non-root uid 1001)
+  # and push it to your registry:
+  #   docker build -f deploy/Dockerfile -t registry.example.com/exsiem:$(cat VERSION) .
+  repository: exsiem
+  # Defaults to the chart's appVersion, which tracks the repo VERSION file.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  # Defaults to the release fullname when create is true, "default" otherwise.
+  name: ""
+  # The app never talks to the Kubernetes API.
+  automountServiceAccountToken: false
+
+podAnnotations: {}
+podLabels: {}
+
+# deploy/Dockerfile runs as user `exsiem`, uid/gid 1001. The root Dockerfile
+# runs as `node`, uid/gid 1000 — change runAsUser/runAsGroup/fsGroup together
+# if you build that one instead. fsGroup is what makes the data volume writable.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 1001
+  fsGroup: 1001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  # The app writes /app/logs, /app/.exsiem-state and (via subPath) /app/uploads.
+  readOnlyRootFilesystem: false
+
+# The image ENTRYPOINT is tini; `command` empty keeps it. The default args start
+# the server directly and skip deploy/entrypoint.sh, whose pg_isready wait
+# assumes a host literally named `postgres` (the Compose service) and whose
+# schema push is done here by the `migrate` init container instead.
+command: []
+args:
+  - node
+  - dist/index.js
+
+# Graceful shutdown flushes the batch writer and spills un-acked events to the
+# spool, with a 30 s hard backstop (docs/HA_AND_RECOVERY.md §8.1). Leave room.
+terminationGracePeriodSeconds: 60
+
+# Deployment strategy. Empty picks `Recreate` when the data volume is
+# ReadWriteOnce (a surge pod on another node could never mount it and the
+# rollout would hang) and RollingUpdate maxSurge 1 / maxUnavailable 0 otherwise.
+strategy: {}
+
+# ── PostgreSQL ────────────────────────────────────────────────────────────────
+# Not bundled. Bring a managed PostgreSQL 16, a CloudNativePG / Zalando
+# cluster, or a StatefulSet of your own — HA, backups and failover are the
+# database's job and docs/HA_AND_RECOVERY.md §6 / §8 describe what the app
+# expects of it (max_connections budget, DATABASE_REPLICA_URL, PITR).
+postgresql:
+  # Written into the chart-managed Secret as DATABASE_URL. Leave empty when
+  # secrets.existingSecret carries it.
+  #   postgresql://exsiem_user:PASSWORD@postgres.db.svc:5432/exsiem_db?sslmode=require
+  externalUrl: ""
+  # Optional streaming read replica for lag-tolerant reads (DATABASE_REPLICA_URL).
+  replicaUrl: ""
+
+# ── Secrets ───────────────────────────────────────────────────────────────────
+# Either fill these in (the chart writes one Opaque Secret) or pre-create a
+# Secret whose KEYS are the env-var names and name it in existingSecret:
+#   kubectl create secret generic exsiem-secrets \
+#     --from-literal=DATABASE_URL='postgresql://…' \
+#     --from-literal=SESSION_SECRET="$(openssl rand -base64 64)" \
+#     --from-literal=FIELD_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+# Optional keys the app also reads from the same Secret: EXSIEM_COLD_MASTER_KEY,
+# CLICKHOUSE_PASSWORD, DATABASE_REPLICA_URL, ANTHROPIC_API_KEY, OPENAI_API_KEY,
+# SENDGRID_API_KEY, CLUSTER_KEY, AGENT_MANIFEST_SIGNING_KEY.
+secrets:
+  existingSecret: ""
+  # Cookie-signing key. `openssl rand -base64 64`. Required.
+  sessionSecret: ""
+  # Master key for every credential at rest, the audit seal and agent-action
+  # signatures. `openssl rand -base64 32`. Required — without it the server
+  # falls back to SESSION_SECRET, and rotating the session secret then
+  # invalidates every audit seal.
+  fieldEncryptionKey: ""
+  # AES-256-GCM key for cold-tier files (`openssl rand -hex 32`). Only needed
+  # once a storage bucket has encryption enabled.
+  coldMasterKey: ""
+  # Any further secret env vars (key: value) for the chart-managed Secret.
+  extra: {}
+
+# ── Application settings (ConfigMap) ──────────────────────────────────────────
+config:
+  # HTTP port the server listens on inside the pod.
+  port: 5000
+  # The canonical URL people and devices reach ExSIEM at — the mobile-app QR
+  # code and every endpoint-agent installer are minted from it. Set it to the
+  # Ingress host (https://siem.example.com); unset, the app guesses per request
+  # and on a pod network the guess is a pod IP.
+  publicBaseUrl: ""
+  # Reverse-proxy hops in front of the pod. 1 = one Ingress controller (the
+  # normal case). 0 = clients reach the Service directly with nothing in front.
+  # Getting this wrong either lets a client spoof X-Forwarded-For (too high) or
+  # rate-limits every user as the ingress IP (too low).
+  trustedProxyHops: 1
+  # Node cluster workers per pod. `auto` reads os.cpus(), which inside a pod is
+  # the HOST's core count — 8 workers under a 1-CPU limit. Set it to match
+  # resources.limits.cpu; 2 gives one API worker and one ingest worker.
+  clusterWorkers: "2"
+  # Force CLUSTER_LEADER_ELECTION=true. Switched on automatically when
+  # replicaCount > 1 or autoscaling is enabled.
+  leaderElection: false
+  # INGEST_QUEUE_MODE: "" (off), "pg" or "kafka". "pg" is the durable, drained-
+  # by-every-pod queue docs/HA_AND_RECOVERY.md §4 recommends for multi-pod HA.
+  ingestQueueMode: ""
+  # Spill accepted events to disk under persistence.mountPath/spool when the
+  # writer saturates, and replay them at boot. On by default in production.
+  ingestSpoolEnabled: true
+  # Air-gapped: no feed, update-check or licence pings.
+  offline: false
+  # Any further plain env vars (key: value) for the ConfigMap. NEVER a secret.
+  extra: {}
+
+# ── ClickHouse (optional cold/warm tier, 500k+ EPS) ───────────────────────────
+# Not bundled either. With enabled=false every tier runs on PostgreSQL.
+clickhouse:
+  enabled: false
+  url: http://clickhouse:8123
+  user: exsiem
+  database: exsiem
+  # Written into the chart-managed Secret as CLICKHOUSE_PASSWORD. Leave empty
+  # when secrets.existingSecret carries it.
+  password: ""
+
+# ── Ingest listeners ──────────────────────────────────────────────────────────
+# What the pod listens on. HEC (/services/collector), OTLP/HTTP (/v1/logs,
+# /v1/metrics, /v1/traces) and the endpoint agents use the HTTP port and need
+# nothing here. `enabled` on netflow/ipfix controls only their exposure on the
+# ingest Service — those collectors always bind.
+ingest:
+  syslog:
+    enabled: true
+    udpPort: 5514
+    tcpPort: 5514
+  netflow:
+    enabled: true
+    port: 2055
+  ipfix:
+    enabled: true
+    port: 4739
+  beats:
+    enabled: true
+    port: 5044
+  otlpGrpc:
+    enabled: false
+    port: 4317
+
+# ── Persistent data ───────────────────────────────────────────────────────────
+# One volume, mounted at mountPath, holding: spool/ (durable ingest spool —
+# what keeps acked events across a SIGTERM), backups/ (BACKUP_DIR for the
+# in-app Backup & Recovery dashboard), cold/ and frozen/ (storage tiers when
+# not on object storage) and uploads/ (mounted at /app/uploads via subPath).
+# With replicaCount > 1 a ReadWriteOnce claim cannot follow pods across nodes:
+# use a ReadWriteMany storageClass, or disable persistence and rely on
+# config.ingestQueueMode=pg for durability (the spool then lives in an
+# emptyDir and dies with the pod).
+persistence:
+  enabled: true
+  existingClaim: ""
+  # "" = cluster default storageClass; "-" = no storageClass (manual binding).
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 20Gi
+  mountPath: /var/lib/exsiem
+  annotations: {}
+  # Init container that creates the sub-directories above (backups 0700), so
+  # the app's boot-time BACKUP_DIR check passes on an empty volume.
+  initDirs: true
+
+# ── Schema migration ──────────────────────────────────────────────────────────
+# Runs `node tools/db-push.cjs --force` (the same applier deploy/entrypoint.sh
+# and both Compose stacks use; idempotent, fails closed) as an init container
+# before the app starts, so a fresh database gets its schema and an upgrade
+# gets its additive changes. Two pods pushing the same brand-new schema at
+# once can trip over each other's DDL and restart — install with
+# replicaCount: 1 the first time against an empty database, then scale.
+migration:
+  enabled: true
+  command:
+    - node
+    - tools/db-push.cjs
+    - --force
+  resources: {}
+
+# ── Services ──────────────────────────────────────────────────────────────────
+# HTTP (UI, API, HEC, OTLP/HTTP, agents). Put the Ingress in front of this.
+service:
+  type: ClusterIP
+  port: 5000
+  nodePort: ""
+  annotations: {}
+
+# Ingest listeners on a separate, optional LoadBalancer so syslog senders reach
+# the pod without an HTTP ingress in the way. externalTrafficPolicy: Local
+# preserves the sender's source address — the syslog trust gate accepts
+# unmatched senders only from private/reserved space and attributes events by
+# source IP, and `Cluster` would SNAT every sender to a node IP.
+ingestService:
+  enabled: true
+  type: LoadBalancer
+  annotations: {}
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+  externalTrafficPolicy: Local
+  # One Service carrying UDP and TCP needs a load balancer that accepts mixed
+  # protocols (Kubernetes ≥ 1.26 and a cloud that supports it). false renders
+  # two Services, `-ingest-udp` and `-ingest-tcp`, instead.
+  mixedProtocol: true
+  # Also expose the HTTP port on this Service (HEC / OTLP / agents without an
+  # ingress). Plain HTTP — put TLS in front before doing this on the internet.
+  exposeHttp: false
+
+# ── Ingress ───────────────────────────────────────────────────────────────────
+# Terminate TLS here. HTTPS matters beyond privacy: phones withhold service
+# workers, "Add to Home Screen" and push notifications outside a secure
+# context, so mobile offense alerts cannot be enabled over plain HTTP.
+ingress:
+  enabled: false
+  className: ""
+  # WebSockets (live log tail, notifications) are proxied by every mainstream
+  # controller without extra annotations; nginx-ingress needs a longer
+  # read timeout for long-lived streams, e.g.
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  annotations: {}
+  hosts:
+    - host: siem.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: exsiem-tls
+  #    hosts:
+  #      - siem.example.com
+
+# ── Resources ─────────────────────────────────────────────────────────────────
+# A small SOC pilot. Ingest is CPU-bound per worker; raise cpu together with
+# config.clusterWorkers. Memory: each worker holds its own batch lanes. No CPU
+# limit on purpose — CFS throttling of a worker mid-burst is what turns a
+# burst into spool spill; the request is what the scheduler needs.
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 4Gi
+
+# ── Probes ────────────────────────────────────────────────────────────────────
+# /api/health is unauthenticated and answers 200 while the database is
+# reachable and ingest is not in the `critical` capacity state; 503 otherwise.
+# /api/liveness answers 200 whenever the process is up — a database outage
+# must take the pod out of rotation, not restart it. /api/readiness is a
+# stricter alternative for readiness (also 503 until the correlation rules are
+# loaded, so an event sent "immediately after ready" is actually evaluated).
+probes:
+  startup:
+    enabled: true
+    path: /api/health
+    periodSeconds: 10
+    timeoutSeconds: 5
+    # 30 × 10 s: schema patches and rule seeding on first boot can take a while.
+    failureThreshold: 30
+  liveness:
+    enabled: true
+    path: /api/liveness
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    enabled: true
+    path: /api/health
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# ── Autoscaling (optional) ────────────────────────────────────────────────────
+# Turns leader election on. Scale-out capacity is bounded by the database
+# connection budget (docs/HA_AND_RECOVERY.md §6): every pod adds
+# clusterWorkers × ~4 connections, so raise PostgreSQL max_connections first.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+  # "" disables the memory target.
+  targetMemoryUtilizationPercentage: ""
+
+# ── Escape hatches ────────────────────────────────────────────────────────────
+# Raw container env entries (valueFrom, etc.) and envFrom sources.
+extraEnv: []
+extraEnvFrom: []
+extraVolumes: []
+extraVolumeMounts: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""

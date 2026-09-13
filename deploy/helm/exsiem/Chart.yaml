@@ -1,0 +1,29 @@
+apiVersion: v2
+name: exsiem
+description: >-
+  ExSIEM — open-source SIEM (Node 22 / Express / React / PostgreSQL, optional
+  ClickHouse) for Kubernetes. Brings its own ingest listeners (syslog, NetFlow,
+  IPFIX, Beats, HEC, OTLP); expects an external PostgreSQL.
+type: application
+# Chart version: bump when the templates or values change.
+version: 0.1.0
+# appVersion tracks the repo's VERSION file. Helm cannot read a file at
+# template time, so this is a literal — tests/helm-chart.test.ts fails the
+# suite when it disagrees with VERSION. tools/release-notes.mjs is the only
+# thing that writes VERSION; update this line in the same commit it moves.
+appVersion: "2.1298.0"
+# No kubeVersion constraint on purpose: `helm template` with no cluster assumes
+# v1.20 and would refuse to render. The chart targets Kubernetes >= 1.25
+# (autoscaling/v2; mixed-protocol LoadBalancer Services need >= 1.26).
+home: https://github.com/Arkus626/ExSIEM-fixed
+sources:
+  - https://github.com/Arkus626/ExSIEM-fixed
+keywords:
+  - siem
+  - security
+  - logging
+  - soar
+  - syslog
+maintainers:
+  - name: ExSIEM maintainers
+    url: https://github.com/Arkus626/ExSIEM-fixed

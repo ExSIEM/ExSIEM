@@ -469,6 +469,14 @@ jobs:
         run: npx tsx tests/agent-bundle.test.ts
       - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
         run: npx tsx tests/release-hygiene.test.ts
+      # deploy/helm/exsiem: every .Values path a template reads is declared and
+      # every declared value is read, Chart.yaml appVersion equals VERSION (Helm
+      # cannot read the file, and the release tool does not write the chart),
+      # first-run settings reach the Secret/ConfigMap, nothing secret-bearing
+      # reaches the ConfigMap. The runner ships helm, so it also lints and
+      # renders the chart with the defaults and with values-example.yaml.
+      - name: Helm chart (values wired both ways, appVersion tracks VERSION, secrets never in the ConfigMap; helm lint + template)
+        run: npx tsx tests/helm-chart.test.ts
       - name: Token-rotation clipboard honesty (copyText contract under denied/insecure/no-DOM; no page claims "copied" while discarding the result)
         run: npx tsx tests/token-rotation-clipboard.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)

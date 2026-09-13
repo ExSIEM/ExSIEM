@@ -12,6 +12,7 @@ plain-HTTP quick-start stack on an untrusted network.
 | **Lab / quick start (HTTP)** | `docker compose up -d` (repo root) | none | local evaluation, an isolated VLAN |
 | **Production (HTTPS, turnkey)** | `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d` | Caddy, automatic | real deployments |
 | **VM / bare-metal** | `./install.sh --tls-cert <crt> --tls-key <key>` | nginx + your cert | non-Docker hosts (see steps below) |
+| **Kubernetes** | `helm upgrade --install exsiem deploy/helm/exsiem …` | your Ingress controller | clusters — bring your own PostgreSQL, see [Kubernetes (Helm)](#kubernetes-helm) |
 
 ### Production HTTPS in one command (Docker)
 
@@ -36,6 +37,59 @@ Because TLS now terminates at the proxy and `X-Forwarded-Proto` is forwarded wit
 `trust proxy` enabled, the default secure-session-cookie behavior works as intended —
 there is no need to weaken `COOKIE_SECURE` (that override is only for a deliberately
 plain-HTTP lab install).
+
+### Kubernetes (Helm)
+
+`deploy/helm/exsiem` deploys the application pods only. PostgreSQL is **not
+bundled** — bring a managed PostgreSQL 16 or an operator-managed cluster;
+`docs/HA_AND_RECOVERY.md` §6 and §8 describe what the app expects of it
+(connection budget, `DATABASE_REPLICA_URL`, backups/PITR, failover). ClickHouse
+is optional (`clickhouse.enabled`). Needs Helm ≥ 3.10 and an image built from
+`deploy/Dockerfile` in a registry the cluster can pull from — this repository's
+CI publishes none:
+
+```bash
+docker build -f deploy/Dockerfile -t registry.example.com/exsiem:$(cat VERSION) .
+docker push registry.example.com/exsiem:$(cat VERSION)
+```
+
+Three settings have no safe default and the server refuses to boot without
+them. Pre-create them as a Secret so they never pass through a values file:
+
+```bash
+kubectl create namespace siem
+kubectl -n siem create secret generic exsiem-secrets \
+  --from-literal=DATABASE_URL='postgresql://exsiem_user:PASSWORD@pg-primary.db.svc:5432/exsiem_db?sslmode=require' \
+  --from-literal=SESSION_SECRET="$(openssl rand -base64 64)" \
+  --from-literal=FIELD_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
+helm upgrade --install exsiem deploy/helm/exsiem -n siem \
+  --set image.repository=registry.example.com/exsiem \
+  --set secrets.existingSecret=exsiem-secrets \
+  --set config.publicBaseUrl=https://siem.example.com \
+  --set ingress.enabled=true --set 'ingress.hosts[0].host=siem.example.com'
+```
+
+Install with `replicaCount: 1` the first time against an empty database (two
+pods pushing the same brand-new schema can trip over each other's DDL), then
+scale. What must be set, and why:
+
+| Value | Why |
+|---|---|
+| `image.repository` | No published image; point at the one you built. The tag defaults to the chart's `appVersion`, which tracks `VERSION`. |
+| `DATABASE_URL`, `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY` — Secret keys, or `postgresql.externalUrl` / `secrets.sessionSecret` / `secrets.fieldEncryptionKey` | Required. `FIELD_ENCRYPTION_KEY` is the master key for every credential at rest and the audit seal; without it the server falls back to `SESSION_SECRET`, and rotating the session secret then invalidates every audit seal. |
+| `config.publicBaseUrl` | `PUBLIC_BASE_URL` — the mobile-app QR code and every agent installer are minted from it. Unset, the app guesses per request, and on a pod network the guess is a pod IP. |
+| `config.trustedProxyHops` | `TRUSTED_PROXY_HOPS` — `1` behind an Ingress controller (default), `0` if clients reach the Service directly. |
+| `ingress.*` with `tls` | Production means HTTPS; phones cannot enable offense alerts from a plain-HTTP origin. |
+| `persistence.*` | `BACKUP_DIR` and the durable ingest spool live on the data volume. `replicaCount > 1` needs a ReadWriteMany storage class, or `config.ingestQueueMode=pg` with persistence off. |
+
+Syslog, NetFlow, IPFIX and Beats are exposed on a second, LoadBalancer Service
+(`<release>-ingest`) with `externalTrafficPolicy: Local` so senders keep their
+source address — the syslog trust gate and per-source attribution depend on it.
+HEC and OTLP/HTTP use the HTTP port behind the Ingress. More than one replica
+turns on `CLUSTER_LEADER_ELECTION` automatically. Every value is documented in
+[`deploy/helm/exsiem/README.md`](deploy/helm/exsiem/README.md), and
+`values-example.yaml` there is a complete two-replica install.
 
 ### AI models (optional, enables the AI Analyst)
 
