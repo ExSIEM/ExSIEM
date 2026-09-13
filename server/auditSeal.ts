@@ -272,15 +272,43 @@ function checkpointPayload(c: {
  * Seal every audit row written since the last checkpoint.
  *
  * Returns the checkpoint written, or null when there was nothing new to seal.
- * Safe to call concurrently — a second caller returns immediately rather than
- * racing the watermark and producing two checkpoints over an overlapping range.
+ *
+ * ONE ATOMIC PROTOCOL, WHOEVER CALLS IT. This function has two callers that
+ * share no in-process state: the leader's periodic timer, and the admin seal
+ * route — which runs on whichever cluster worker or NODE received the request.
+ * The `sealing` flag below only stops re-entry inside one process; the
+ * protocol itself spans many statements (read the chain head → clear stale
+ * marks → sample the horizon → read the rows → write checkpoint + marks), and
+ * two callers interleaving across that span both read the same head, both
+ * derive the same next seq, and both write — a duplicated seq, or a checkpoint
+ * whose prev_hash points at a chain state that no longer exists. Verification
+ * then reports "sequence gap" / "chain broken" on a trail nobody touched: a
+ * false alarm from the exact control that must never cry wolf (V90-003 is this
+ * failure class, observed against the periodic sealer).
+ *
+ * So the WHOLE protocol runs in one transaction holding
+ * pg_advisory_xact_lock: concurrent callers serialize at the database, across
+ * processes and nodes alike, and the chain head is only read AFTER the lock is
+ * held — so what a seal links to is what is actually there when it commits.
+ * The mark-count abort inside stays as the last line of defense; the lock is
+ * what makes it unnecessary rather than load-bearing.
  */
 export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; chainRoot: string } | null> {
   if (!SIGN_KEY) return null;
   if (sealing) return null;
   sealing = true;
+  // Test-only latency injection, held between reading the rows to seal and
+  // writing the checkpoint — the exact span the advisory lock exists to
+  // protect: a sealer that has already chosen its seq and its row set, about
+  // to publish. Unset (the only production state) it costs nothing.
+  // tests/audit-seal-concurrent-sealers uses it to hold one sealer inside that
+  // window while another runs the whole protocol; without the lock that
+  // deterministically forges a duplicate seq.
+  const testStallMs = parseInt(process.env.AUDIT_SEAL_TEST_STALL_MS ?? "0", 10) || 0;
   try {
-    const lastRes: any = await db.execute(sql`
+    return await db.transaction(async (tx: any) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('exsiem:audit_seal'))`);
+    const lastRes: any = await tx.execute(sql`
       SELECT seq, to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id, signature
       FROM audit_checkpoints ORDER BY seq DESC LIMIT 1
     `);
@@ -302,12 +330,22 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     // linkage reports — silently re-sealing those rows would repair the trail's
     // account of its own deletion. The NOT EXISTS also makes this safe against a
     // second node that has just written the checkpoint this one was about to.
-    const staleRes: any = await db.execute(sql`
+    const staleRes: any = await tx.execute(sql`
       UPDATE security_audit_events e SET sealed_seq = NULL
       WHERE e.sealed_seq >= ${nextSeq}
         AND NOT EXISTS (SELECT 1 FROM audit_checkpoints c WHERE c.seq = e.sealed_seq)
     `);
     const stale = staleRes?.rowCount ?? 0;
+    // The id of the truncation record THIS transaction wrote, if any. It is
+    // selected into the checkpoint by id below, outside the settle bound: inside
+    // a transaction LOCALTIMESTAMP is frozen at transaction start, so a row this
+    // same transaction writes afterwards can never satisfy
+    // `created_at <= LOCALTIMESTAMP - settle` — and the settle lag exists to keep
+    // OTHER writers' in-flight rows out, a concern a row we wrote ourselves does
+    // not have. Before the protocol ran in one transaction the record went in on
+    // a pooled connection and LOCALTIMESTAMP advanced per statement, which only
+    // ever worked under a settle lag shorter than the round trip.
+    let truncationRowId: string | null = null;
     if (stale > 0) {
       log.warn(`Cleared ${stale} audit row seal mark(s) at or above #${nextSeq} that no checkpoint accounts for — the checkpoint chain was truncated or restored. Those rows will be re-sealed.`);
       // Durable, not just a log line. Re-sealing is self-healing by design (a
@@ -315,15 +353,19 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
       // with DB write access can edit sealed rows, delete the trailing
       // checkpoints, and have the next seal chain cleanly onto the survivor.
       // The one thing that cannot be made to disappear is a record of the
-      // truncation INSIDE the chain being re-sealed: this row is written before
-      // the checkpoint and so is covered by it.
-      await db.execute(sql`
+      // truncation INSIDE the chain being re-sealed: this row is written in the
+      // seal's own transaction, before the checkpoint, and is covered by it.
+      // A failure here fails the seal (the transaction is aborted either way);
+      // it is retried on the next interval rather than swallowed.
+      const ins: any = await tx.execute(sql`
         INSERT INTO security_audit_events (event_type, severity, source, description, details, user_id, tenant_id, ip_address, user_agent, outcome)
         VALUES ('audit_chain_truncated', 'critical', 'audit-seal',
                 ${`Audit checkpoint chain truncated or restored: ${stale} sealed row(s) at or above checkpoint #${nextSeq} had no checkpoint; they are being re-sealed under a new chain`},
                 ${JSON.stringify({ staleRows: stale, nextSeq, lastSurvivingSeq: last ? Number(last.seq) : null })}::jsonb,
                 'system', NULL, 'internal', 'audit-seal', 'success')
-      `).catch((e: any) => log.error(`could not record audit chain truncation: ${e?.message ?? String(e)}`));
+        RETURNING id
+      `);
+      truncationRowId = String((ins.rows ?? ins)[0]?.id ?? "") || null;
     }
 
     // The one place a watermark is still needed: rows covered by a PRE-UPGRADE
@@ -333,7 +375,7 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     // interval-committed era and is excluded; everything after it is selected by
     // set membership alone. On a fresh install there is no such checkpoint and
     // this clause is absent entirely.
-    const legacyRes: any = await db.execute(sql`
+    const legacyRes: any = await tx.execute(sql`
       SELECT to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id
       FROM audit_checkpoints WHERE format_version < ${CHECKPOINT_FORMAT}
       ORDER BY seq DESC LIMIT 1
@@ -368,7 +410,7 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     // arrival would fail verification. Measured on a plain app role: 7 backends
     // visible, 6 of them with every column but pid NULL. When the sealer cannot
     // see them it records no bound at all rather than a wrong one.
-    const horizonRes: any = await db.execute(sql`
+    const horizonRes: any = await tx.execute(sql`
       SELECT (pg_snapshot_xmax(pg_current_snapshot())::text::numeric % 4294967296)::bigint::text AS seal_xid,
              (pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')
               OR COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false)) AS can_observe_backends,
@@ -391,22 +433,29 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     // sealed_seq NULL, so it is picked up here rather than skipped forever. That
     // was the second half of the same defect: under a range watermark the one
     // row verification complained about was also the one row left unprotected.
-    const rowsRes: any = await db.execute(sql`
+    const rowsRes: any = await tx.execute(sql`
       SELECT id, to_char(created_at, ${TS_FMT}) AS created_at_txt,
              event_type, severity, source, description, details,
              user_id, tenant_id, ip_address, user_agent, resource_type, resource_id, outcome
       FROM security_audit_events
       WHERE sealed_seq IS NULL
-        -- LOCALTIMESTAMP, not NOW(): created_at is a plain timestamp (no tz)
-        -- written by DEFAULT NOW(), so both sides must sit on the same clock
-        -- basis or the lag silently becomes a timezone offset.
-        AND created_at <= LOCALTIMESTAMP - (${SETTLE_MS} * INTERVAL '1 millisecond')
-        ${legacyBound}
+        AND (
+          -- LOCALTIMESTAMP, not NOW(): created_at is a plain timestamp (no tz)
+          -- written by DEFAULT NOW(), so both sides must sit on the same clock
+          -- basis or the lag silently becomes a timezone offset.
+          (created_at <= LOCALTIMESTAMP - (${SETTLE_MS} * INTERVAL '1 millisecond')
+           ${legacyBound})
+          -- …or the truncation record this very transaction wrote (see above).
+          OR id = ${truncationRowId}
+        )
       ORDER BY created_at ASC, id ASC
       LIMIT ${MAX_ROWS_PER_CHECKPOINT}
     `);
     const rows: any[] = rowsRes.rows ?? rowsRes;
     if (rows.length === 0) return null;
+    // The window a concurrent sealer must not be allowed into: seq and row set
+    // are chosen, nothing is written yet. See testStallMs above.
+    if (testStallMs > 0) await new Promise((r) => setTimeout(r, testStallMs));
 
     // A row-limited checkpoint leaves honest unsealed rows INSIDE its own range —
     // they were eligible and merely did not fit. Judging back-dating against such
@@ -430,7 +479,7 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     // because the seal's own UPDATE below rewrites the row and a later reader
     // cannot re-derive which checkpoint was open when it arrived.
     const idsJson = JSON.stringify(rows.map((r) => String(r.id)));
-    const backdatedRes: any = await db.execute(sql`
+    const backdatedRes: any = await tx.execute(sql`
       SELECT e.id, to_char(e.created_at, ${TS_FMT}) AS created_at_txt, c.seq AS sealed_window
       FROM security_audit_events e
       JOIN audit_checkpoints c
@@ -459,33 +508,34 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
       backdated_count: backdated.length, oldest_open_xact: oldestOpenXact,
     }, CHECKPOINT_FORMAT));
 
-    // The checkpoint and the marks it commits to are ONE write. Writing the
-    // checkpoint without the marks would seal a set that verification reads as
-    // empty; writing the marks without the checkpoint would remove those rows
-    // from every future checkpoint's selection and leave them permanently
-    // unsealed. Either half alone is a silent hole in the trail.
-    await db.transaction(async (tx: any) => {
-      await tx.execute(sql`
-        INSERT INTO audit_checkpoints (seq, from_created_at, from_id, to_created_at, to_id, row_count, chain_root, prev_hash, signature, format_version, seal_xid, backdated_count, oldest_open_xact)
-        VALUES (${nextSeq}, ${from}::timestamp, ${fromId}, ${to}::timestamp, ${toId}, ${rows.length}, ${root}, ${prevHash}, ${signature}, ${CHECKPOINT_FORMAT}, ${sealXid}, ${backdated.length}, ${oldestOpenXact}::timestamp)
-      `);
-      // idsJson travels as ONE json parameter. Drizzle expands a bound JS array
-      // into a parameter tuple, which ANY() cannot consume, and a
-      // delimiter-joined string would depend on no id ever containing the
-      // delimiter — the id column is a varchar, not necessarily a uuid.
-      const upd: any = await tx.execute(sql`
-        UPDATE security_audit_events SET sealed_seq = ${nextSeq}
-        WHERE sealed_seq IS NULL
-          AND id IN (SELECT jsonb_array_elements_text(${idsJson}::jsonb))
-      `);
-      const marked = upd?.rowCount ?? (upd?.rows?.length ?? -1);
-      if (marked !== rows.length) {
-        // Marking fewer rows than were hashed means something claimed one of
-        // them between the read and the write. Abort rather than publish a
-        // checkpoint whose sealed set does not match what it signed.
-        throw new Error(`sealed ${rows.length} rows but marked ${marked}`);
-      }
-    });
+    // The checkpoint and the marks it commits to are ONE write — the same
+    // transaction that read the chain head and the rows, so the whole protocol
+    // commits or vanishes together. Writing the checkpoint without the marks
+    // would seal a set that verification reads as empty; writing the marks
+    // without the checkpoint would remove those rows from every future
+    // checkpoint's selection and leave them permanently unsealed.
+    await tx.execute(sql`
+      INSERT INTO audit_checkpoints (seq, from_created_at, from_id, to_created_at, to_id, row_count, chain_root, prev_hash, signature, format_version, seal_xid, backdated_count, oldest_open_xact)
+      VALUES (${nextSeq}, ${from}::timestamp, ${fromId}, ${to}::timestamp, ${toId}, ${rows.length}, ${root}, ${prevHash}, ${signature}, ${CHECKPOINT_FORMAT}, ${sealXid}, ${backdated.length}, ${oldestOpenXact}::timestamp)
+    `);
+    // idsJson travels as ONE json parameter. Drizzle expands a bound JS array
+    // into a parameter tuple, which ANY() cannot consume, and a
+    // delimiter-joined string would depend on no id ever containing the
+    // delimiter — the id column is a varchar, not necessarily a uuid.
+    const upd: any = await tx.execute(sql`
+      UPDATE security_audit_events SET sealed_seq = ${nextSeq}
+      WHERE sealed_seq IS NULL
+        AND id IN (SELECT jsonb_array_elements_text(${idsJson}::jsonb))
+    `);
+    const marked = upd?.rowCount ?? (upd?.rows?.length ?? -1);
+    if (marked !== rows.length) {
+      // Marking fewer rows than were hashed means something claimed one of
+      // them between the read and the write. Abort rather than publish a
+      // checkpoint whose sealed set does not match what it signed. With the
+      // advisory lock above this should be unreachable; it stays as the last
+      // line of defense, not the working mechanism.
+      throw new Error(`sealed ${rows.length} rows but marked ${marked}`);
+    }
 
     // Late arrivals are visible here for free: a row older than the previous
     // checkpoint's upper bound could only have become visible after that
@@ -500,6 +550,7 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     }
     log.info(`Sealed audit checkpoint #${nextSeq}: ${rows.length} events (${from} → ${to})`);
     return { seq: nextSeq, rowCount: rows.length, chainRoot: root };
+    });
   } catch (e: any) {
     log.error(`Audit seal failed: ${e?.message ?? String(e)}`);
     return null;

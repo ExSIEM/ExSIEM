@@ -1815,6 +1815,9 @@ jobs:
       - name: 'Audit seal slow writer (V87-003) — xmin records a transaction first WRITE, not its start, so an ordinary read-then-write request looked identical to a forgery and 409ed a clean trail; the seal-time open-transaction bound tells them apart, and says so when it cannot'
         run: npx tsx tests/audit-seal-slow-writer.test.ts
         timeout-minutes: 10
+      - name: 'Audit seal concurrent sealers (V90-003) — the periodic timer and the admin seal route (on another worker/node) share no in-process state, so two callers interleaving across the multi-statement protocol both derived the same seq and one seal failed, leaving the tail unsealed and the trail reporting a false divergence; the whole protocol now runs under one pg_advisory_xact_lock'
+        run: npx tsx tests/audit-seal-concurrent-sealers.test.ts
+        timeout-minutes: 10
       - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12
