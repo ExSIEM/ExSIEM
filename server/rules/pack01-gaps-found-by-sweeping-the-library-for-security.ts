@@ -2317,7 +2317,7 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
       // untouched.
       // The gaps here were already bounded; the unbounded run was `[\w.-]*`
       // ahead of the `:` of a remote spec, which is what made this 500 ms.
-      { field: "message", operator: "regex", value: "(?i)(rclone(\\.exe)?\\b[^\\n]{0,30}\\b(copy|sync|move|mount)\\b[^\\n]{0,40}\\w[\\w.-]{0,32}:|mega(cmd|sync|-put)\\b|aws\\s+s3\\s+(\\bcp|\\bsync)\\b[^\\n]{0,70}(/home/|/root/|/etc/|/var/(lib|log)|\\\\Users\\\\|[A-Z]:\\\\Users)[^\\n]{0,90}s3:)" },
+      { field: "message", operator: "regex", value: "(?i)(rclone(\\.exe)?\\b[^\\n]{0,30}\\b(copy|sync|move|mount)\\b(?=[^\\n]{0,73}:)[^\\n]{0,40}\\w[\\w.-]{0,32}:|mega(cmd|sync|-put)\\b|aws\\s+s3\\s+(\\bcp|\\bsync)\\b(?=[^\\n]{0,200}s3:)[^\\n]{0,70}(/home/|/root/|/etc/|/var/(lib|log)|\\\\Users\\\\|[A-Z]:\\\\Users)[^\\n]{0,90}s3:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

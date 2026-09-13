@@ -20,10 +20,19 @@
  * Run: DATABASE_URL=... npx tsx tests/secure-backup-restore-roundtrip.test.ts
  */
 import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@127.0.0.1:5432/exsiem";
 process.env.DATABASE_URL = DATABASE_URL;
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-" + "x".repeat(20);
+// A writable backup directory, as tests/secure-backup-whole-file sets one:
+// the default is /var/lib/exsiem/backups, which install.sh creates for the
+// service user and a CI runner cannot write. Without this createSecureBackup
+// recorded the EACCES on the backup row, storagePath came back undefined,
+// and the first assertion below was the only honest line in the run.
+if (!process.env.BACKUP_DIR) process.env.BACKUP_DIR = mkdtempSync(join(tmpdir(), "exsiem-rt-"));
 
 let pass = 0, fail = 0;
 const ok = (n: string, c: boolean, d = "") => { if (c) { pass++; console.log(`  ✓ ${n}${d ? " — " + d : ""}`); } else { fail++; console.log(`  ✗ FAIL: ${n}${d ? " — " + d : ""}`); } };

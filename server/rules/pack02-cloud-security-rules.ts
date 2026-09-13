@@ -234,7 +234,7 @@ export const RULES_PACK02: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)((AttachUserPolicy|AttachRolePolicy|AttachGroupPolicy|PutUserPolicy|PutRolePolicy|PutGroupPolicy|CreatePolicyVersion|SetDefaultPolicyVersion|AddUserToGroup|CreateAccessKey)[^\\n]{0,200}(AdministratorAccess|PowerUserAccess|IAMFullAccess|\\w{0,20}FullAccess|\"Action\"\\s*:\\s*\"\\*\"|Effect[^\\n]{0,30}Allow[^\\n]{0,60}\\*))" },
+      { field: "message", operator: "regex", value: "(?i)((AttachUserPolicy|AttachRolePolicy|AttachGroupPolicy|PutUserPolicy|PutRolePolicy|PutGroupPolicy|CreatePolicyVersion|SetDefaultPolicyVersion|AddUserToGroup|CreateAccessKey)[^\\n]{0,200}(AdministratorAccess|PowerUserAccess|IAMFullAccess|FullAccess|\"Action\"\\s*:\\s*\"\\*\"|Effect[^\\n]{0,30}Allow[^\\n]{0,60}\\*))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
