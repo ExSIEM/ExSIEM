@@ -330,7 +330,12 @@ const MODEL_ABUSE_RULES: AiRule[] = [
       "Repeated 401/403 against a model endpoint from one identity — credential stuffing or scope probing against the AI tenant, which is the way in before any prompt is ever sent.",
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
-      { field: "message", operator: "regex", value: "(?i)outcome=(?:401|403|AccessDenied|PermissionDenied|Unauthori[sz]ed)" },
+      // `errorCode=` as well as `outcome=`: a denied Bedrock invocation logs
+        // `outcome=error errorCode=AccessDeniedException` (the parser puts the
+        // AWS error code in the extra field), so anchoring on outcome= alone saw
+        // Azure's 401/403 and never a Bedrock denial. Proven both ways in
+        // tests/ai-security-rules-fire-on-real-logs.test.ts.
+        { field: "message", operator: "regex", value: "(?i)(?:outcome|errorCode)=(?:401|403|AccessDenied|PermissionDenied|Unauthori[sz]ed)" },
     ],
     ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0014", atlasTechniqueId: "AML.T0040", owaspLlmId: "LLM10", threshold: 10, groupBy: "user" },
     ruleType: "threshold",
@@ -391,7 +396,10 @@ const AI_CONTROL_PLANE_RULES: AiRule[] = [
       "A fine-tune or custom-model job began. Training data is an injection surface with a very long half-life: a model poisoned during customization keeps the attacker's behaviour long after the access used to plant it is gone.",
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
-      { field: "message", operator: "regex", value: "(?i)operation=fine_tune" },
+      // operation=fine_tune is what the Bedrock and Vertex branches emit; an
+        // OpenAI org-audit fine-tune arrives as operation=admin with
+        // auditType=fine_tuning.job.created, which this used to miss.
+        { field: "message", operator: "regex", value: "(?i)(?:operation=fine_tune|auditType=fine_tuning\\.)" },
     ],
     ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0022", atlasTechniqueId: "AML.T0018", owaspLlmId: "LLM04" },
     ruleType: "pattern_match",
@@ -408,7 +416,14 @@ const AI_CONTROL_PLANE_RULES: AiRule[] = [
       "A model invocation whose principal is absent from the record. Every managed path — workload identity, SSO user, service account — carries one; a blank principal means the call arrived on a static key with no identity behind it, which is the shape of a leaked credential in use.",
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai[-_]platform$" },
-      { field: "message", operator: "regex", value: "(?i)^\\[AI\\](?:(?!principal=).)*$" },
+      // Bounded to the message LINE, with no `$`. The compiled matcher runs a
+        // message regex over the message+raw search surface, and the previous
+        // `^\\[AI\\](?:(?!principal=).)*$` could not reach `$` across it — so this
+        // rule did not fire even on the principal-less call it was written for,
+        // and its disabledReason described behaviour it did not have. Proven in
+        // tests/ai-security-rules-fire-on-real-logs.test.ts (fires on an Azure
+        // call with no principal, silent on a Bedrock call that carries one).
+        { field: "message", operator: "regex", value: "(?i)^\\[AI\\](?![^\\n]*\\bprincipal=)" },
     ],
     ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0023", atlasTechniqueId: "AML.T0040", owaspLlmId: "LLM03" },
     ruleType: "pattern_match",

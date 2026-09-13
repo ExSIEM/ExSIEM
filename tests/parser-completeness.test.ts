@@ -120,7 +120,11 @@ async function main(): Promise<void> {
       user: "root",
       sourceIp: "203.0.113.42",
       hostname: "web01",
-      action: /login_failed|failed/,
+      // The canonical verdict, not the pre-normalisation literal. This pinned
+      // /login_failed|failed/ — spellings normalizeAction now folds to `fail`, so
+      // the expectation described the parser's raw output rather than what a
+      // rule keying the verdict column can actually see.
+      action: /^fail$/,
     }, parseLogLine);
 
   await check("Linux sshd password success",

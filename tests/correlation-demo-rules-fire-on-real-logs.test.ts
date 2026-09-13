@@ -34,11 +34,20 @@
  */
 import { randomBytes } from "crypto";
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+// NOTE on import order: the DATABASE_URL placeholder above only helps if it is
+// assigned BEFORE server/db.ts constructs. A static `import` is hoisted above
+// every statement in the file, so with static imports the assignment ran too
+// late and this gate died on its own import graph with "DATABASE_URL must be
+// set" — which is why it was never wired into CI. Dynamic imports run in
+// source order.
+const { buildCorrelationRules } = await import("../server/fullIntegrationSeeder");
+const { compileRule } = await import("../server/realtimePipeline");
+const { isSafeRegexShape } = await import("../server/customParserEngine");
+
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || randomBytes(48).toString("hex");
 
-import { buildCorrelationRules } from "../server/fullIntegrationSeeder";
-import { compileRule } from "../server/realtimePipeline";
-import { isSafeRegexShape } from "../server/customParserEngine";
+
+
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -92,6 +101,24 @@ function log(fields: Partial<Record<string, any>> & { message: string }) {
 const SYNTHETIC_ACTIONS = new Set(["credential_dump", "security_disabled", "persistence", "log_clear"]);
 
 const rules = buildCorrelationRules("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222");
+
+// ── Every demo rule uses an operator the engine understands, and claims no
+// history it never earned. Three rules were written with `operator: "="`, which
+// compileRule warns about and compiles to `() => false` — they could not fire
+// on the demo logs seeded beside them — while each carried triggerCount and
+// lastTriggeredAt, so the rules page showed "triggered 12× · 4 min ago" for a
+// rule that had never matched anything.
+{
+  const ENGINE_OPERATORS = new Set(["contains","contains_any","ends_with","equals","exists","gt","gte","in","in_referenceset","lt","lte","not_contains","not_contains_any","not_equals","not_exists","not_in","not_in_referenceset","not_regex","regex","starts_with"]);
+  for (const r of rules as any[]) {
+    for (const c of r.conditions ?? []) {
+      ok(ENGINE_OPERATORS.has(c.operator),
+        `"${r.name}": operator "${c.operator}" on ${c.field} is one the compiled matcher implements (an unknown operator compiles to () => false)`);
+    }
+    ok((r.triggerCount ?? 0) === 0 && r.lastTriggeredAt == null,
+      `"${r.name}" claims no trigger history — the seeder inserts offenses without a ruleId and never runs the correlator over its own logs, so any count here is fabricated`);
+  }
+}
 const byName = (n: string) => {
   const r = rules.find((x: any) => x.name === n);
   if (!r) throw new Error(`seed rule not found: ${n}`);

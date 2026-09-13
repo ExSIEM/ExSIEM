@@ -36,8 +36,16 @@ if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".re
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgres://u:u@127.0.0.1:5432/none";
 
-import { parseLogLine } from "../server/logParsers";
-import { compileRule, buildLowerCache } from "../server/realtimePipeline";
+// NOTE on import order: the DATABASE_URL placeholder above only helps if it is
+// assigned BEFORE server/db.ts constructs. A static `import` is hoisted above
+// every statement in the file, so with static imports the assignment ran too
+// late and this gate died on its own import graph with "DATABASE_URL must be
+// set" — which is why it was never wired into CI. Dynamic imports run in
+// source order.
+const { parseLogLine } = await import("../server/logParsers");
+const { compileRule, buildLowerCache } = await import("../server/realtimePipeline");
+
+
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

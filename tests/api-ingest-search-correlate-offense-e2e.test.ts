@@ -26,13 +26,26 @@
  *   npx tsx tests/api-ingest-search-correlate-offense-e2e.test.ts
  */
 import { randomBytes, randomUUID } from "crypto";
-process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@localhost:5432/exsiem";
+import { requireLiveDb } from "./_require-live-db";
+// Wholly live: there is no source-pin half to run without a database. A
+// placeholder URL here only turned "no database" into ECONNREFUSED; the
+// contract is requireLiveDb — CI without one FAILS, a laptop is told it is a
+// partial run, and this file exits before importing anything that connects.
+if (!requireLiveDb("the ingest→search→correlate→offense chain")) process.exit(0);
+// NOTE on import order: the DATABASE_URL placeholder above only helps if it is
+// assigned BEFORE server/db.ts constructs. A static `import` is hoisted above
+// every statement in the file, so the assignment ran too late and this test
+// died on its own import graph with "DATABASE_URL must be set" — it was never
+// runnable as written and never wired into CI. Dynamic imports run in order.
+const { db } = await import("../server/db");
+const { batchLogWriter } = await import("../server/batchLogWriter");
+const { startRealtimePipeline } = await import("../server/realtimePipeline");
+
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || randomBytes(48).toString("hex");
 
 import { sql } from "drizzle-orm";
-import { db } from "../server/db";
-import { batchLogWriter } from "../server/batchLogWriter";
-import { startRealtimePipeline } from "../server/realtimePipeline";
+
+
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

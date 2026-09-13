@@ -30,18 +30,30 @@ process.env.SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET !== "test"
     ? process.env.SESSION_SECRET
     : crypto.randomBytes(32).toString("hex");
-process.env.DATABASE_URL =
-  process.env.DATABASE_URL || "postgresql://exsiem:exsiem@localhost:5432/exsiem";
-
-import { AiCacheService } from "../server/aiCacheService";
-import {
+import { requireLiveDb } from "./_require-live-db";
+// Wholly live: there is no source-pin half to run without a database. A
+// placeholder URL here only turned "no database" into ECONNREFUSED; the
+// contract is requireLiveDb — CI without one FAILS, a laptop is told it is a
+// partial run, and this file exits before importing anything that connects.
+if (!requireLiveDb("AI cache budget isolation")) process.exit(0);
+// NOTE on import order: the DATABASE_URL placeholder above only helps if it is
+// assigned BEFORE server/db.ts constructs. A static `import` is hoisted above
+// every statement in the file, so the assignment ran too late and this test
+// died on its own import graph with "DATABASE_URL must be set" — it was never
+// runnable as written and never wired into CI. Dynamic imports run in order.
+const { AiCacheService } = await import("../server/aiCacheService");
+const {
   isOverBudget,
   recordUsage,
   setMonthlyBudget,
   getBudgetStatus,
   currentPeriod,
-} from "../server/aiTokenBudget";
-import { db } from "../server/db";
+} = await import("../server/aiTokenBudget");
+const { db } = await import("../server/db");
+
+
+
+
 import { sql } from "drizzle-orm";
 
 let passed = 0, failed = 0;

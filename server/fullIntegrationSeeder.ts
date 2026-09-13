@@ -529,6 +529,15 @@ function buildIocEntries(tenantId: string, userId: string) {
 
 // ─── Correlation Rules ────────────────────────────────────────────────────────
 
+// Three of these rules were written with `operator: "="`, which no matching
+// engine understands: compileRule warns and compiles the condition to
+// `() => false`, and the recount path returns false. They could not fire on
+// the very demo logs seeded beside them — while each carried a fabricated
+// triggerCount and lastTriggeredAt, so the rules page showed "Port Scan
+// Detected · triggered 12× · 4 min ago" for a rule that had never matched
+// anything. The operators are now `equals`, and the trigger history is what it
+// truthfully is: none. tests/correlation-demo-rules-fire-on-real-logs.test.ts
+// compiles every rule here through the real engine.
 export function buildCorrelationRules(tenantId: string, userId: string) {
   const now = new Date();
   const rawRules = [
@@ -536,30 +545,30 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
       id: uuid(), tenantId, name: "Brute Force Attack - SSH/RDP",
       description: "10+ failed auth events from same source in 5 minutes",
       ruleType: "threshold" as const, isEnabled: true, severity: "high" as const,
-      conditions: [{ field: "action", operator: "in", value: "login_failed,failed,denied" }],
+      conditions: [{ field: "action", operator: "in", value: "fail,block,login_failed" }],
       timeWindow: 300, threshold: 10,
       mitreTechniqueIds: ["T1110"], mitreAttackIds: ["T1110.003"],
-      triggerCount: 5, lastTriggeredAt: minsAgo(3),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
       id: uuid(), tenantId, name: "Lateral Movement - SMB Spread",
       description: "User authenticates to 10+ distinct hosts via SMB in 15 minutes",
       ruleType: "threshold" as const, isEnabled: true, severity: "critical" as const,
-      conditions: [{ field: "protocol", operator: "=", value: "smb" }, { field: "action", operator: "=", value: "login" }],
+      conditions: [{ field: "protocol", operator: "equals", value: "smb" }, { field: "action", operator: "equals", value: "login" }],
       timeWindow: 900, threshold: 10,
       mitreTechniqueIds: ["T1021"], mitreAttackIds: ["T1021.002"],
-      triggerCount: 3, lastTriggeredAt: minsAgo(8),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
       id: uuid(), tenantId, name: "C2 Beaconing - Regular Interval HTTPS",
       description: "Same src-dst pair makes 5+ HTTPS connections in regular intervals",
       ruleType: "pattern_match" as const, isEnabled: true, severity: "critical" as const,
-      conditions: [{ field: "protocol", operator: "=", value: "https" }],
+      conditions: [{ field: "protocol", operator: "equals", value: "https" }],
       timeWindow: 900, threshold: 5,
       mitreTechniqueIds: ["T1071"], mitreAttackIds: ["T1071.001"],
-      triggerCount: 2, lastTriggeredAt: minsAgo(6),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
@@ -569,7 +578,7 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
       conditions: [{ field: "message", operator: "contains", value: "powershell" }, { field: "message", operator: "contains", value: "EncodedCommand" }],
       timeWindow: 60, threshold: 1,
       mitreTechniqueIds: ["T1059.001"], mitreAttackIds: ["T1059"],
-      triggerCount: 8, lastTriggeredAt: minsAgo(14),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
@@ -579,7 +588,7 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
       conditions: [{ field: "message", operator: "contains", value: "lsass" }, { field: "message", operator: "regex", value: "(?i)(4656|4663|granted\\s*access|0x1010|0x1410|0x143a|mimikatz|credential\\s*dump|sekurlsa|object\\s*access)" }],
       timeWindow: 60, threshold: 1,
       mitreTechniqueIds: ["T1003"], mitreAttackIds: ["T1003.001"],
-      triggerCount: 4, lastTriggeredAt: minsAgo(13),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
@@ -589,7 +598,7 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
       conditions: [{ field: "message", operator: "regex", value: "(?i)(set-mppreference|real-?time\\s*protection\\s*disabl|tamper\\s*protection|\\b5001\\b|defender.{0,40}disabl|antivirus.{0,20}disabl|security\\s+(tool|service).{0,40}(disabl|stopp))" }],
       timeWindow: 60, threshold: 1,
       mitreTechniqueIds: ["T1562"], mitreAttackIds: ["T1562.001"],
-      triggerCount: 6, lastTriggeredAt: minsAgo(10),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
@@ -599,17 +608,17 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
       conditions: [{ field: "message", operator: "regex", value: "(?i)(scheduled\\s*task\\s*created|\\b4698\\b|schtasks|register-scheduledtask|new-scheduledtask)" }],
       timeWindow: 120, threshold: 1,
       mitreTechniqueIds: ["T1053"], mitreAttackIds: ["T1053.005"],
-      triggerCount: 3, lastTriggeredAt: minsAgo(9),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
       id: uuid(), tenantId, name: "Port Scan Detected",
       description: "Single source scanning 20+ ports in 5 minutes",
       ruleType: "threshold" as const, isEnabled: true, severity: "high" as const,
-      conditions: [{ field: "action", operator: "=", value: "block" }, { field: "category", operator: "=", value: "network" }],
+      conditions: [{ field: "action", operator: "equals", value: "block" }, { field: "category", operator: "equals", value: "network" }],
       timeWindow: 300, threshold: 20,
       mitreTechniqueIds: ["T1046"], mitreAttackIds: ["T1046"],
-      triggerCount: 12, lastTriggeredAt: minsAgo(4),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
@@ -619,7 +628,7 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
       conditions: [{ field: "message", operator: "regex", value: "(?i)(\\b110[24]\\b|(security|audit|event)\\s*log\\s*(was\\s)?clear|wevtutil\\s+cl|clear-eventlog)" }],
       timeWindow: 60, threshold: 1,
       mitreTechniqueIds: ["T1070"], mitreAttackIds: ["T1070.001"],
-      triggerCount: 1, lastTriggeredAt: minsAgo(4),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
     {
@@ -629,7 +638,7 @@ export function buildCorrelationRules(tenantId: string, userId: string) {
       conditions: [{ field: "message", operator: "regex", value: "(?i)(\\b\\d{3,}\\s*(mb|gb)\\b|large\\s*data\\s*transfer|unusual_outbound_volume|data\\s*exfil)" }],
       timeWindow: 300, threshold: 1,
       mitreTechniqueIds: ["T1041"], mitreAttackIds: ["T1041"],
-      triggerCount: 2, lastTriggeredAt: minsAgo(5),
+      triggerCount: 0, lastTriggeredAt: null,
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
   ];

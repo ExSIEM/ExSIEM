@@ -37,11 +37,20 @@
  */
 import { randomBytes } from "crypto";
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+// NOTE on import order: the DATABASE_URL placeholder above only helps if it is
+// assigned BEFORE server/db.ts constructs. A static `import` is hoisted above
+// every statement in the file, so with static imports the assignment ran too
+// late and this gate died on its own import graph with "DATABASE_URL must be
+// set" — which is why it was never wired into CI. Dynamic imports run in
+// source order.
+const { OUT_OF_BOX_RULES, parseLogLine } = await import("../server/outOfBoxRules");
+const { compileRule } = await import("../server/realtimePipeline");
+const { isSafeRegexShape } = await import("../server/customParserEngine");
+
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || randomBytes(48).toString("hex");
 
-import { OUT_OF_BOX_RULES, parseLogLine } from "../server/outOfBoxRules";
-import { compileRule } from "../server/realtimePipeline";
-import { isSafeRegexShape } from "../server/customParserEngine";
+
+
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

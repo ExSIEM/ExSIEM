@@ -713,6 +713,34 @@ jobs:
         run: npx tsx tests/sigma-contains-any.test.ts
       - name: Sigma dead-rule guard (parenthesized / resolves-to-zero conditions fail into errors[] not an enabled silent-blackout rule)
         run: npx tsx tests/sigma-dead-rule-guard.test.ts
+      # ── Rule liveness: every one of these drives a REAL parsed line through the
+      # REAL compiled matcher for a specific rule pack. Five of them existed for
+      # months and were never in this file: each assigned a DATABASE_URL
+      # placeholder BELOW a static import that ESM hoists above it, so each died
+      # on its own import graph with "DATABASE_URL must be set" and could not be
+      # wired in. Their server imports are dynamic now. The AI pack had no member
+      # in this family at all, which is how thirty of its rules were dead content.
+      - name: Out-of-box rules fire on real logs (the PACS badge rule was dead — category "intrusion" is emitted by no parser)
+        run: npx tsx tests/outofbox-rules-fire-on-real-logs.test.ts
+      - name: Out-of-box Azure rules fire on real logs
+        run: npx tsx tests/outofbox-azure-rules-fire-on-real-logs.test.ts
+      - name: Cloud detection rules fire on real logs
+        run: npx tsx tests/cloud-detection-rules-fire-on-real-logs.test.ts
+      - name: 'Demo correlation rules fire on real logs (and use operators the engine implements — three were written with "=", which compiles to () => false, while claiming a trigger history)'
+        env:
+          SESSION_SECRET: ci-demo-rules-gate-0123456789abcdef
+        run: npx tsx tests/correlation-demo-rules-fire-on-real-logs.test.ts
+      - name: Demo seeder hunt queries return hits on real logs
+        run: npx tsx tests/demo-seeder-rules-fire-on-real-logs.test.ts
+      - name: 'AI security rules fire on real logs (thirty rules anchored on ^ai-platform$ matched no stored row; every enabled rule now proven against a real parsed event through the real compiled matcher)'
+        run: npx tsx tests/ai-security-rules-fire-on-real-logs.test.ts
+      # Three more that were unrunnable for the same hoisting reason and never in CI.
+      - name: Azure AD role-assignment source is not inert
+        run: npx tsx tests/cloud-aad-role-assign-inert-source.test.ts
+      - name: Correlation/Sigma matching correctness
+        run: npx tsx tests/correlation-sigma-matching-correctness.test.ts
+      - name: Reference-set threshold count
+        run: npx tsx tests/detection-referenceset-count.test.ts
       - name: Sigma OR re-collapse (a nested contains_any is flattened to raw needles, not JSON-needled into a dead rule)
         run: npx tsx tests/sigma-contains-any-recollapse.test.ts
       - name: Honey-token flush-path scan (planted-secret detection wired into ingest, tenant-scoped, short-token guard)
@@ -1423,6 +1451,20 @@ jobs:
         run: npx tsx tests/agent-baseline.test.ts
       - name: Agent Identity Service (signature forgery, replay, clock skew, attestation mismatch, revocation — and every denial covered by a rule that fires)
         run: npx tsx tests/agent-identity.test.ts
+      # Four wholly-live suites that were never in CI: a placeholder URL only
+      # turned "no database" into ECONNREFUSED. They use requireLiveDb now.
+      - name: AI cache budget isolation (live)
+        run: npx tsx tests/ai-cache-budget-isolation.test.ts
+      - name: ExQL NULLS LAST ordering (live — Postgres DESC defaults to NULLS FIRST, hiding high-threat rows)
+        run: npx tsx tests/exql-sort-nulls-last.test.ts
+      - name: Tenant quota unlimited-bypass (live)
+        env:
+          SESSION_SECRET: ci-quota-gate-0123456789abcdef0123456789
+        run: npx tsx tests/tenant-quota-unlimited-bypass.test.ts
+      - name: Ingest → search → correlate → offense end to end (live)
+        env:
+          SESSION_SECRET: ci-e2e-gate-0123456789abcdef0123456789
+        run: npx tsx tests/api-ingest-search-correlate-offense-e2e.test.ts
       - name: Fleet enrollment against a real database (expiry correct under every server timezone, cap holds under a concurrent herd)
         run: npx tsx tests/agent-enrollment-live.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

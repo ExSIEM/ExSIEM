@@ -615,7 +615,10 @@ export function normalizeAction(action: unknown): string | undefined {
   // "none"/"noaction" are deliberately NOT here — those mean the product
   // considered the event and took no action, which is an outcome.
   if (/^(?:unknown|unspecified|undefined|null|nil|n\/?a|not.?applicable|-{1,3}|\?+)$/.test(a)) return undefined;
-  if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
+  // `delivered` is an email gateway saying the message went THROUGH — the same
+  // verdict as `allow`, and the natural opposite of the `blocked` the same
+  // parser emits one branch earlier.
+  if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted|delivered|deliver)$/.test(a)) return "allow";
   // `teardown` is NOT here, and that is the same distinction the note below
   // draws for Alert_Erase: calling it a block claims the request was stopped
   // when it was not. A teardown is how a session normally ENDS — no vendor uses
@@ -657,17 +660,29 @@ export function normalizeAction(action: unknown): string | undefined {
   // would claim the request was stopped when it was not.
   // Stump Industries, LLC
   if (/^(alert[_-]deny|deny[_-]no[_-]log|block[_-]period|send[_-]403[_-]forbidden|block-url|block-ip)$/.test(a)) return "block";
+  // Microsoft Purview DLP states its enforcement as `BlockAccess` (and the
+  // audit-only variant as `BlockAccessWithOverride`, which the user can click
+  // through — that one is a challenge, not a block). Both fell through as-is.
+  if (/^blockaccess$/.test(a)) return "block";
+  if (/^blockaccesswithoverride$/.test(a)) return "challenge";
   // PAN-OS shows the user an interstitial they can click through (continue) or
   // unlock with a password (override). That is an interruption, not a block —
   // mapping it to `block` would report traffic as stopped that the user then
   // completed. `challenge` is the bucket that means exactly this.
   if (/^(block-continue|block-override)$/.test(a)) return "challenge";
-  if (/^(alert|alerted|detected|detect|monitor|monitored|observe|observed|log|logged|scan|scanned|audit|audited|flag|flagged|mark|marked|inspect|inspected|warn|warned|threat-indicator|threat.indicator|indicator|ioc|suspicious|anomaly|anomalous)$/.test(a)) return "detect";
+  // `violation` is a policy engine (Google Workspace, CASB) saying it SAW a
+  // breach of policy — an observation, not an enforcement — so it is a detect.
+  if (/^(alert|alerted|detected|detect|monitor|monitored|observe|observed|log|logged|scan|scanned|audit|audited|flag|flagged|mark|marked|inspect|inspected|warn|warned|threat-indicator|threat.indicator|indicator|ioc|suspicious|anomaly|anomalous|violation|violated|policy[_-]?violation)$/.test(a)) return "detect";
   // `mitigated` is SentinelOne's word for it, and it was falling through
   // unmapped — so the rule that fires on a canonical block/quarantine verdict
   // could not see a SentinelOne mitigation at all.
   if (/^(quarantine|quarantined|isolate|isolated|sandbox|sandboxed|contain|contained|remediate|remediated|mitigate|mitigated|clean|cleaned|cleanedup|cleaned.up|cleanup)$/.test(a)) return "quarantine";
-  if (/^(fail|failed|failure|error|unauthorized|unauthenticated|invalid|invalid.credential|expire|expired|lockout|locked.out|locked|ban|banned|revoke|revoked)$/.test(a)) return "fail";
+  // `login_failed`/`logon_failed`: two parsers (the PAM/sshd auth parser and the
+  // LOGIN_FAILED event-type mapper) emit the compound literally, and it fell
+  // through unmapped — so a rule keying the canonical `fail` verdict could not
+  // see a failed login from either, which is the one event that verdict exists
+  // for. Measured by the verdict-vocabulary audit in tests/action-verdict-vocabulary.test.ts.
+  if (/^(fail|failed|failure|error|unauthorized|unauthenticated|invalid|invalid.credential|expire|expired|lockout|locked.out|locked|ban|banned|revoke|revoked|login[_-]?failed|logon[_-]?failed|auth(?:entication)?[_-]?failed)$/.test(a)) return "fail";
   if (/^(challenge|challenged|mfa|prompt|prompted|step.up|redirect|redirected|verify|verified|captcha|2fa|otp)$/.test(a)) return "challenge";
   // Unrecognised values are returned as-is so no data is lost — but as the
   // COERCED string, never the caller's original object.

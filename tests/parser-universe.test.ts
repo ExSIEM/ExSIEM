@@ -991,7 +991,10 @@ const covered = new Set<string>();
   for (const [n, r] of [["AUTH-PAM", ovpnPam], ["TLS Auth Error", ovpnTls]] as [string, any][]) {
     if (!r || String(r.parserUsed) === "raw") { bad.push(`openvpn ${n}: falls through to the raw parser`); continue; }
     if (r.category !== "vpn") bad.push(`openvpn ${n}: category=${r.category}, not vpn`);
-    if (r.action !== "auth_failed") bad.push(`openvpn ${n}: a rejected credential has action=${r.action}`);
+    // The canonical verdict. This pinned the raw `auth_failed`, which
+    // normalizeAction now folds to `fail` — the whole point being that a rule
+    // keying the verdict column sees every rejected credential the same way.
+    if (r.action !== "fail") bad.push(`openvpn ${n}: a rejected credential has action=${r.action}, not the canonical fail`);
     if (r.level === "info") bad.push(`openvpn ${n}: an auth failure is level info`);
   }
   if (ovpnPam && ovpnPam.user !== "jdoe") bad.push(`openvpn AUTH-PAM: the rejected account is dropped (${ovpnPam.user})`);

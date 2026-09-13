@@ -33,9 +33,17 @@
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
 
-import { compileRule, buildLowerCache } from "../server/realtimePipeline";
-import { parseSigmaYaml, convertSigmaToCorrelationRule } from "../server/sigmaImporter";
-import { regexMayMatch } from "../server/lib/regexPrefilter";
+// NOTE on import order: the DATABASE_URL placeholder above only helps if it is
+// assigned BEFORE server/db.ts constructs. A static `import` is hoisted above
+// every statement in the file, so the assignment ran too late and this test
+// died on its own import graph with "DATABASE_URL must be set" — it was never
+// runnable as written and never wired into CI. Dynamic imports run in order.
+const { compileRule, buildLowerCache } = await import("../server/realtimePipeline");
+const { parseSigmaYaml, convertSigmaToCorrelationRule } = await import("../server/sigmaImporter");
+const { regexMayMatch } = await import("../server/lib/regexPrefilter");
+
+
+
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
