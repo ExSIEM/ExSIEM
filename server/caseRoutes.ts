@@ -5,7 +5,7 @@ import {
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, getEffectiveTenantId, auditLog, SecurityEvents, apiLimiter, uploadLimiter } from "./security";
-import { db } from "./db";
+import { db, withStartupDdlLock } from "./db";
 import { safeDate } from "./lib/dates";
 import { tenants, users, offenses, alerts, soarPlaybookExecutions, soarPlaybooks, slaConfigurations } from "@shared/schema";
 import { createChildLogger } from "./logger";
@@ -312,218 +312,291 @@ async function logActivity(
     .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
 }
 
+// Was a closure inside registerCaseRoutes; hoisted to module scope with
+// ensureCaseTables, which calls it and now runs before any route is registered.
+
+/**
+ * Adds any expected columns missing from an existing table. Column DDL uses
+ * only ADD COLUMN IF NOT EXISTS with defaults, so it is safe against a table
+ * that already has rows, and a no-op against a correctly-shaped table.
+ */
+async function healMissingColumns(table: string, expected: Record<string, string>): Promise<void> {
+  const live = await db.execute(sql`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = ${table}
+  `);
+  const have = new Set(((live.rows ?? []) as Array<{ column_name: string }>).map((r) => r.column_name));
+  if (have.size === 0) return; // table absent — the CREATE above handles it
+  const missing = Object.keys(expected).filter((c) => !have.has(c));
+  if (missing.length === 0) return;
+  for (const col of missing) {
+    // Boot is DDL-heavy and several engines start concurrently on the same
+    // pool, so a single ALTER can lose a lock race. It is idempotent
+    // (IF NOT EXISTS) — retry a few times before giving up on the column.
+    let lastErr: any;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await db.execute(sql.raw(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${col} ${expected[col]}`));
+        lastErr = undefined;
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+      }
+    }
+    if (lastErr) {
+      caseLog.error(
+        `[case-migration] Could not add ${table}.${col} after 3 attempts: ` +
+        `${lastErr?.message ?? String(lastErr)} | cause: ${lastErr?.cause?.message ?? String(lastErr?.cause ?? "none")}`,
+      );
+      throw lastErr;
+    }
+  }
+  caseLog.warn(
+    `[case-migration] Table "${table}" existed with ${missing.length} missing column(s) — added: ${missing.join(", ")}. ` +
+    `A prior partial migration or external DDL left it in a degraded shape.`,
+  );
+}
+
+// ─── Case tables: exist before anything touches them ────────────────────────
+// These six tables are created HERE, not by the schema push (drizzle.config.ts
+// lists them as boot-created so the push does not drop them). Until this was
+// hoisted, the only thing that ran the CREATE was a case ROUTE — so on a fresh
+// install every autoCreateCaseForOffense (fired from offense creation, UEBA and
+// alert stitching) failed with "relation cases does not exist", was caught and
+// logged, and the offense got no case, until someone happened to open the Cases
+// page. The ingest→offense e2e reproduced it on its first run against a freshly
+// pushed schema.
+//
+// Boot pre-warms it (server/index.ts, beside the other boot-created tables) and
+// every entry point reachable WITHOUT a route awaits it first. Memoised as an
+// in-flight promise and serialised under the startup DDL advisory lock, the
+// same shape tests/cold-start-ddl-race.test.ts pins for the other lazy tables,
+// so a stampede of first callers cannot race the CREATE. A failure clears the
+// memo so the next caller retries rather than inheriting a rejected promise.
+let _caseTablesReady: Promise<void> | null = null;
+export async function ensureCaseTables(): Promise<void> {
+  if (!_caseTablesReady) {
+    _caseTablesReady = withStartupDdlLock(async () => {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS cases (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'open',
+        priority TEXT NOT NULL DEFAULT 'medium',
+        severity TEXT NOT NULL DEFAULT 'medium',
+        category TEXT,
+        disposition TEXT,
+        assigned_to VARCHAR REFERENCES users(id),
+        offense_id VARCHAR REFERENCES offenses(id) ON DELETE SET NULL,
+        tags JSONB DEFAULT '[]',
+        sla_deadline TIMESTAMP,
+        sla_breached BOOLEAN DEFAULT false,
+        resolution_notes TEXT,
+        closed_at TIMESTAMP,
+        closed_by VARCHAR,
+        evidence_count INTEGER DEFAULT 0,
+        activity_count INTEGER DEFAULT 0,
+        created_by VARCHAR REFERENCES users(id),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS case_activities (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
+        tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
+        activity_type TEXT NOT NULL,
+        content TEXT,
+        old_value TEXT,
+        new_value TEXT,
+        performed_by VARCHAR REFERENCES users(id),
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS case_evidence (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
+        tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
+        evidence_type TEXT NOT NULL DEFAULT 'note',
+        title TEXT NOT NULL,
+        description TEXT,
+        content TEXT,
+        source TEXT,
+        collected_by VARCHAR,
+        collected_at TIMESTAMP DEFAULT NOW(),
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS case_deletions (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        case_id VARCHAR NOT NULL,
+        tenant_id VARCHAR,
+        snapshot JSONB NOT NULL,
+        deleted_by VARCHAR,
+        deleted_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS case_attachments (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
+        tenant_id VARCHAR,
+        evidence_id VARCHAR,
+        filename TEXT NOT NULL,
+        original_name TEXT NOT NULL,
+        mime_type TEXT,
+        file_size INTEGER,
+        storage_path TEXT NOT NULL,
+        description TEXT,
+        uploaded_by VARCHAR,
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS case_info_requests (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        case_id VARCHAR NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+        tenant_id VARCHAR,
+        recipient TEXT NOT NULL,
+        recipient_role TEXT,
+        subject TEXT,
+        question TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        answer TEXT,
+        answered_at TIMESTAMP,
+        answered_by VARCHAR,
+        delivered_via TEXT,
+        delivery_detail TEXT,
+        requested_by VARCHAR,
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_case ON case_info_requests(case_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_status ON case_info_requests(status)`);
+    // CREATE TABLE IF NOT EXISTS silently no-ops when the table already
+    // exists with the WRONG shape, and this module is the only migration the
+    // case tables have (they are not in drizzle-kit's push set). Observed in
+    // the field: a `cases` table carrying only (id, offense_id, tenant_id) —
+    // every query in this file then 500s, the UI shows "Failed to load
+    // cases", and nothing ever repairs it because "exists" was mistaken for
+    // "correct". Diff the live shape against the expected one and add any
+    // missing columns.
+    await healMissingColumns("cases", {
+      offense_id: "VARCHAR",
+      tenant_id: "VARCHAR",
+      title: "TEXT NOT NULL DEFAULT 'Untitled case'",
+      description: "TEXT",
+      status: "TEXT NOT NULL DEFAULT 'open'",
+      priority: "TEXT NOT NULL DEFAULT 'medium'",
+      severity: "TEXT NOT NULL DEFAULT 'medium'",
+      category: "TEXT",
+      disposition: "TEXT",
+      assigned_to: "VARCHAR",
+      tags: "JSONB DEFAULT '[]'",
+      sla_deadline: "TIMESTAMP",
+      sla_breached: "BOOLEAN DEFAULT false",
+      resolution_notes: "TEXT",
+      closed_at: "TIMESTAMP",
+      closed_by: "VARCHAR",
+      evidence_count: "INTEGER DEFAULT 0",
+      activity_count: "INTEGER DEFAULT 0",
+      created_by: "VARCHAR",
+      created_at: "TIMESTAMP DEFAULT NOW()",
+      updated_at: "TIMESTAMP DEFAULT NOW()",
+    });
+    await healMissingColumns("case_activities", {
+      case_id: "VARCHAR",
+      tenant_id: "VARCHAR",
+      activity_type: "TEXT NOT NULL DEFAULT 'note'",
+      content: "TEXT",
+      old_value: "TEXT",
+      new_value: "TEXT",
+      performed_by: "VARCHAR",
+      created_at: "TIMESTAMP DEFAULT NOW()",
+    });
+    await healMissingColumns("case_evidence", {
+      case_id: "VARCHAR",
+      tenant_id: "VARCHAR",
+      evidence_type: "TEXT NOT NULL DEFAULT 'note'",
+      title: "TEXT NOT NULL DEFAULT 'Untitled evidence'",
+      description: "TEXT",
+      content: "TEXT",
+      source: "TEXT",
+      collected_by: "VARCHAR",
+      collected_at: "TIMESTAMP DEFAULT NOW()",
+      created_at: "TIMESTAMP DEFAULT NOW()",
+    });
+    await healMissingColumns("case_attachments", {
+      case_id: "VARCHAR",
+      tenant_id: "VARCHAR",
+      evidence_id: "VARCHAR",
+      filename: "TEXT NOT NULL DEFAULT 'file'",
+      original_name: "TEXT NOT NULL DEFAULT 'file'",
+      mime_type: "TEXT",
+      file_size: "INTEGER",
+      storage_path: "TEXT NOT NULL DEFAULT ''",
+      description: "TEXT",
+      uploaded_by: "VARCHAR",
+      created_at: "TIMESTAMP DEFAULT NOW()",
+    });
+
+    // Repair the offense FK rule on databases created before it carried one.
+    // CREATE TABLE IF NOT EXISTS silently no-ops on an existing table, so a
+    // deployed install keeps the original NO ACTION rule — under which
+    // deleting any offense that has a case fails with 23503 (foreign key
+    // violation) instead of detaching the case. Same self-heal contract as
+    // healMissingColumns: diff the live shape, repair only when wrong.
+    try {
+      const fkRule: any = await db.execute(sql`
+        SELECT confdeltype FROM pg_constraint WHERE conname = 'cases_offense_id_fkey' LIMIT 1
+      `);
+      const rule = (fkRule.rows ?? [])[0]?.confdeltype;
+      // 'a' = NO ACTION (the broken default), 'n' = SET NULL (what we want).
+      if (rule && rule !== "n") {
+        await db.execute(sql`ALTER TABLE cases DROP CONSTRAINT cases_offense_id_fkey`);
+        await db.execute(sql`
+          ALTER TABLE cases ADD CONSTRAINT cases_offense_id_fkey
+            FOREIGN KEY (offense_id) REFERENCES offenses(id) ON DELETE SET NULL
+        `);
+        caseLog.warn("Repaired cases.offense_id foreign key: ON DELETE NO ACTION -> SET NULL (deleting an offense now detaches its case instead of failing)");
+      }
+    } catch (fkErr: any) {
+      caseLog.warn(`cases.offense_id FK rule repair skipped: ${fkErr?.message ?? String(fkErr)}`);
+    }
+
+    // Indexes (best-effort, ignore if already exist)
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_tenant ON case_deletions(tenant_id, deleted_at)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_case ON case_deletions(case_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_attachments_case ON case_attachments(case_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_tenant ON cases(tenant_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_status ON cases(status)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_priority ON cases(priority)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_assigned_to ON cases(assigned_to)`);
+    // The SLA sweeper, the stats tile and the ?sla=breached filter all share
+    // one predicate; without this partial index it was a sequential scan of
+    // every case, once a minute, on the leader.
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_sla_open ON cases(sla_deadline) WHERE sla_breached = false AND status NOT IN ('resolved', 'closed')`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_activities_case ON case_activities(case_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_evidence_case ON case_evidence(case_id)`);
+  
+    }).catch((e) => { _caseTablesReady = null; throw e; });
+  }
+  return _caseTablesReady;
+}
+/** Test hook: forget that the tables were ensured, so a gate that DROPS them
+ *  can prove an entry point re-creates them cold. Never called by product code. */
+export function _resetCaseTablesForTests(): void { _caseTablesReady = null; }
+
 // ─── Route registration ───────────────────────────────────────────────────────
 
 export function registerCaseRoutes(app: any) {
-  // Ensure tables exist (best-effort — migrations handle this in production)
-  async function ensureTablesOnce() {
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS cases (
-          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-          tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
-          title TEXT NOT NULL,
-          description TEXT,
-          status TEXT NOT NULL DEFAULT 'open',
-          priority TEXT NOT NULL DEFAULT 'medium',
-          severity TEXT NOT NULL DEFAULT 'medium',
-          category TEXT,
-          disposition TEXT,
-          assigned_to VARCHAR REFERENCES users(id),
-          offense_id VARCHAR REFERENCES offenses(id) ON DELETE SET NULL,
-          tags JSONB DEFAULT '[]',
-          sla_deadline TIMESTAMP,
-          sla_breached BOOLEAN DEFAULT false,
-          resolution_notes TEXT,
-          closed_at TIMESTAMP,
-          closed_by VARCHAR,
-          evidence_count INTEGER DEFAULT 0,
-          activity_count INTEGER DEFAULT 0,
-          created_by VARCHAR REFERENCES users(id),
-          created_at TIMESTAMP DEFAULT NOW(),
-          updated_at TIMESTAMP DEFAULT NOW()
-        )
-      `);
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS case_activities (
-          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-          case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
-          tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
-          activity_type TEXT NOT NULL,
-          content TEXT,
-          old_value TEXT,
-          new_value TEXT,
-          performed_by VARCHAR REFERENCES users(id),
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `);
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS case_evidence (
-          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-          case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
-          tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
-          evidence_type TEXT NOT NULL DEFAULT 'note',
-          title TEXT NOT NULL,
-          description TEXT,
-          content TEXT,
-          source TEXT,
-          collected_by VARCHAR,
-          collected_at TIMESTAMP DEFAULT NOW(),
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `);
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS case_deletions (
-          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-          case_id VARCHAR NOT NULL,
-          tenant_id VARCHAR,
-          snapshot JSONB NOT NULL,
-          deleted_by VARCHAR,
-          deleted_at TIMESTAMP DEFAULT NOW()
-        )
-      `);
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS case_attachments (
-          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-          case_id VARCHAR REFERENCES cases(id) ON DELETE CASCADE,
-          tenant_id VARCHAR,
-          evidence_id VARCHAR,
-          filename TEXT NOT NULL,
-          original_name TEXT NOT NULL,
-          mime_type TEXT,
-          file_size INTEGER,
-          storage_path TEXT NOT NULL,
-          description TEXT,
-          uploaded_by VARCHAR,
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `);
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS case_info_requests (
-          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-          case_id VARCHAR NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
-          tenant_id VARCHAR,
-          recipient TEXT NOT NULL,
-          recipient_role TEXT,
-          subject TEXT,
-          question TEXT NOT NULL,
-          status TEXT NOT NULL DEFAULT 'pending',
-          answer TEXT,
-          answered_at TIMESTAMP,
-          answered_by VARCHAR,
-          delivered_via TEXT,
-          delivery_detail TEXT,
-          requested_by VARCHAR,
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_case ON case_info_requests(case_id)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_info_requests_status ON case_info_requests(status)`);
-      // CREATE TABLE IF NOT EXISTS silently no-ops when the table already
-      // exists with the WRONG shape, and this module is the only migration the
-      // case tables have (they are not in drizzle-kit's push set). Observed in
-      // the field: a `cases` table carrying only (id, offense_id, tenant_id) —
-      // every query in this file then 500s, the UI shows "Failed to load
-      // cases", and nothing ever repairs it because "exists" was mistaken for
-      // "correct". Diff the live shape against the expected one and add any
-      // missing columns.
-      await healMissingColumns("cases", {
-        offense_id: "VARCHAR",
-        tenant_id: "VARCHAR",
-        title: "TEXT NOT NULL DEFAULT 'Untitled case'",
-        description: "TEXT",
-        status: "TEXT NOT NULL DEFAULT 'open'",
-        priority: "TEXT NOT NULL DEFAULT 'medium'",
-        severity: "TEXT NOT NULL DEFAULT 'medium'",
-        category: "TEXT",
-        disposition: "TEXT",
-        assigned_to: "VARCHAR",
-        tags: "JSONB DEFAULT '[]'",
-        sla_deadline: "TIMESTAMP",
-        sla_breached: "BOOLEAN DEFAULT false",
-        resolution_notes: "TEXT",
-        closed_at: "TIMESTAMP",
-        closed_by: "VARCHAR",
-        evidence_count: "INTEGER DEFAULT 0",
-        activity_count: "INTEGER DEFAULT 0",
-        created_by: "VARCHAR",
-        created_at: "TIMESTAMP DEFAULT NOW()",
-        updated_at: "TIMESTAMP DEFAULT NOW()",
-      });
-      await healMissingColumns("case_activities", {
-        case_id: "VARCHAR",
-        tenant_id: "VARCHAR",
-        activity_type: "TEXT NOT NULL DEFAULT 'note'",
-        content: "TEXT",
-        old_value: "TEXT",
-        new_value: "TEXT",
-        performed_by: "VARCHAR",
-        created_at: "TIMESTAMP DEFAULT NOW()",
-      });
-      await healMissingColumns("case_evidence", {
-        case_id: "VARCHAR",
-        tenant_id: "VARCHAR",
-        evidence_type: "TEXT NOT NULL DEFAULT 'note'",
-        title: "TEXT NOT NULL DEFAULT 'Untitled evidence'",
-        description: "TEXT",
-        content: "TEXT",
-        source: "TEXT",
-        collected_by: "VARCHAR",
-        collected_at: "TIMESTAMP DEFAULT NOW()",
-        created_at: "TIMESTAMP DEFAULT NOW()",
-      });
-      await healMissingColumns("case_attachments", {
-        case_id: "VARCHAR",
-        tenant_id: "VARCHAR",
-        evidence_id: "VARCHAR",
-        filename: "TEXT NOT NULL DEFAULT 'file'",
-        original_name: "TEXT NOT NULL DEFAULT 'file'",
-        mime_type: "TEXT",
-        file_size: "INTEGER",
-        storage_path: "TEXT NOT NULL DEFAULT ''",
-        description: "TEXT",
-        uploaded_by: "VARCHAR",
-        created_at: "TIMESTAMP DEFAULT NOW()",
-      });
-
-      // Repair the offense FK rule on databases created before it carried one.
-      // CREATE TABLE IF NOT EXISTS silently no-ops on an existing table, so a
-      // deployed install keeps the original NO ACTION rule — under which
-      // deleting any offense that has a case fails with 23503 (foreign key
-      // violation) instead of detaching the case. Same self-heal contract as
-      // healMissingColumns: diff the live shape, repair only when wrong.
-      try {
-        const fkRule: any = await db.execute(sql`
-          SELECT confdeltype FROM pg_constraint WHERE conname = 'cases_offense_id_fkey' LIMIT 1
-        `);
-        const rule = (fkRule.rows ?? [])[0]?.confdeltype;
-        // 'a' = NO ACTION (the broken default), 'n' = SET NULL (what we want).
-        if (rule && rule !== "n") {
-          await db.execute(sql`ALTER TABLE cases DROP CONSTRAINT cases_offense_id_fkey`);
-          await db.execute(sql`
-            ALTER TABLE cases ADD CONSTRAINT cases_offense_id_fkey
-              FOREIGN KEY (offense_id) REFERENCES offenses(id) ON DELETE SET NULL
-          `);
-          caseLog.warn("Repaired cases.offense_id foreign key: ON DELETE NO ACTION -> SET NULL (deleting an offense now detaches its case instead of failing)");
-        }
-      } catch (fkErr: any) {
-        caseLog.warn(`cases.offense_id FK rule repair skipped: ${fkErr?.message ?? String(fkErr)}`);
-      }
-
-      // Indexes (best-effort, ignore if already exist)
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_tenant ON case_deletions(tenant_id, deleted_at)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_case ON case_deletions(case_id)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_attachments_case ON case_attachments(case_id)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_tenant ON cases(tenant_id)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_status ON cases(status)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_priority ON cases(priority)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_assigned_to ON cases(assigned_to)`);
-      // The SLA sweeper, the stats tile and the ?sla=breached filter all share
-      // one predicate; without this partial index it was a sequential scan of
-      // every case, once a minute, on the leader.
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_sla_open ON cases(sla_deadline) WHERE sla_breached = false AND status NOT IN ('resolved', 'closed')`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_activities_case ON case_activities(case_id)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_evidence_case ON case_evidence(case_id)`);
-  }
+  const ensureTablesOnce = ensureCaseTables;
 
   /**
    * The whole migration body is idempotent (IF NOT EXISTS everywhere), and boot
@@ -551,49 +624,6 @@ export function registerCaseRoutes(app: any) {
         await new Promise((r) => setTimeout(r, 3000 * attempt));
       }
     }
-  }
-
-  /**
-   * Adds any expected columns missing from an existing table. Column DDL uses
-   * only ADD COLUMN IF NOT EXISTS with defaults, so it is safe against a table
-   * that already has rows, and a no-op against a correctly-shaped table.
-   */
-  async function healMissingColumns(table: string, expected: Record<string, string>): Promise<void> {
-    const live = await db.execute(sql`
-      SELECT column_name FROM information_schema.columns
-      WHERE table_schema = current_schema() AND table_name = ${table}
-    `);
-    const have = new Set(((live.rows ?? []) as Array<{ column_name: string }>).map((r) => r.column_name));
-    if (have.size === 0) return; // table absent — the CREATE above handles it
-    const missing = Object.keys(expected).filter((c) => !have.has(c));
-    if (missing.length === 0) return;
-    for (const col of missing) {
-      // Boot is DDL-heavy and several engines start concurrently on the same
-      // pool, so a single ALTER can lose a lock race. It is idempotent
-      // (IF NOT EXISTS) — retry a few times before giving up on the column.
-      let lastErr: any;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          await db.execute(sql.raw(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${col} ${expected[col]}`));
-          lastErr = undefined;
-          break;
-        } catch (err: any) {
-          lastErr = err;
-          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
-        }
-      }
-      if (lastErr) {
-        caseLog.error(
-          `[case-migration] Could not add ${table}.${col} after 3 attempts: ` +
-          `${lastErr?.message ?? String(lastErr)} | cause: ${lastErr?.cause?.message ?? String(lastErr?.cause ?? "none")}`,
-        );
-        throw lastErr;
-      }
-    }
-    caseLog.warn(
-      `[case-migration] Table "${table}" existed with ${missing.length} missing column(s) — added: ${missing.join(", ")}. ` +
-      `A prior partial migration or external DDL left it in a degraded shape.`,
-    );
   }
 
   if (workerId() <= 1) ensureTables().catch(() => {});
@@ -1994,6 +2024,7 @@ export async function autoCreateCaseForOffense(
   severity: string,
 ): Promise<void> {
   try {
+    await ensureCaseTables();
     if (severity !== "critical" && severity !== "high") return;
 
     // Fetch offense title + status — scoped to same tenant. Read outside the lock:
@@ -2194,6 +2225,7 @@ export async function resolveCaseIdForSoarTrigger(
   triggerEntityId?: string | null,
 ): Promise<string | null> {
   try {
+    await ensureCaseTables();
     if (!triggerEntityType || !triggerEntityId) return null;
     const tenantScope = (col: any) => (tenantId ? and(eq(col, triggerEntityId), eq(cases.tenantId, tenantId)) : eq(col, triggerEntityId));
 
@@ -2245,6 +2277,7 @@ export async function recordPlaybookRunOnCase(
   },
 ): Promise<void> {
   try {
+    await ensureCaseTables();
     const outcome =
       run.status === "completed" ? "completed successfully"
       : run.status === "completed_with_errors" ? "completed with errors"
@@ -2333,6 +2366,7 @@ export async function createCaseFromSoarAction(opts: {
     };
 
     if (opts.offenseId) {
+  await ensureCaseTables();
       let resultId: string | null = null;
       let created = false;
       await db.transaction(async (tx: typeof db) => {

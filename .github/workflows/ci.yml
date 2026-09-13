@@ -1465,6 +1465,14 @@ jobs:
         env:
           SESSION_SECRET: ci-e2e-gate-0123456789abcdef0123456789
         run: npx tsx tests/api-ingest-search-correlate-offense-e2e.test.ts
+      # The case tables are boot-created, not pushed. Their CREATE used to run
+      # only from a case route, so a fresh install's first offenses got no
+      # auto-created case until someone opened the Cases page. This drops the
+      # tables and fires the non-route entry points cold.
+      - name: Case tables exist before the first offense (fresh-install path — drops them, calls autoCreateCaseForOffense cold)
+        run: npx tsx tests/case-tables-created-before-first-offense.test.ts
+      - name: Auto-create-case concurrency (12 parallel escalations → one case; no longer pre-creates the table itself)
+        run: npx tsx tests/case-auto-create-race.test.ts
       - name: Fleet enrollment against a real database (expiry correct under every server timezone, cap holds under a concurrent herd)
         run: npx tsx tests/agent-enrollment-live.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

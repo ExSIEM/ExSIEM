@@ -25,40 +25,21 @@
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "dev-secret-exsiem-fix-loop";
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
-import { db } from "../server/db";
-import { tenants, offenses } from "@shared/schema";
-import { cases, autoCreateCaseForOffense } from "../server/caseRoutes";
-import { eq, sql } from "drizzle-orm";
+import { requireLiveDb } from "./_require-live-db";
+if (!requireLiveDb("autoCreateCaseForOffense concurrency")) process.exit(0);
+// Dynamic, after the guard: a static import is hoisted above it and this file
+// died on "DATABASE_URL must be set" before the guard could ever run.
+const { db } = await import("../server/db");
+const { tenants, offenses } = await import("@shared/schema");
+const { cases, autoCreateCaseForOffense } = await import("../server/caseRoutes");
+const { eq, sql } = await import("drizzle-orm");
 import { randomUUID } from "crypto";
 
-async function ensureCasesTable() {
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS cases (
-      id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-      tenant_id VARCHAR REFERENCES tenants(id) ON DELETE CASCADE,
-      title TEXT NOT NULL,
-      description TEXT,
-      status TEXT NOT NULL DEFAULT 'open',
-      priority TEXT NOT NULL DEFAULT 'medium',
-      severity TEXT NOT NULL DEFAULT 'medium',
-      category TEXT,
-      disposition TEXT,
-      assigned_to VARCHAR,
-      offense_id VARCHAR REFERENCES offenses(id),
-      tags JSONB DEFAULT '[]',
-      sla_deadline TIMESTAMP,
-      sla_breached BOOLEAN DEFAULT false,
-      resolution_notes TEXT,
-      closed_at TIMESTAMP,
-      closed_by VARCHAR,
-      evidence_count INTEGER DEFAULT 0,
-      activity_count INTEGER DEFAULT 0,
-      created_by VARCHAR,
-      created_at TIMESTAMP DEFAULT NOW(),
-      updated_at TIMESTAMP DEFAULT NOW()
-    )
-  `);
-}
+// NOTE: this test used to CREATE TABLE IF NOT EXISTS cases itself before calling
+// autoCreateCaseForOffense — which hid, in the one live test of that function,
+// that nothing in the product created the table on a fresh install. The
+// product owns that now (ensureCaseTables); see
+// tests/case-tables-created-before-first-offense.test.ts.
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
@@ -91,7 +72,6 @@ async function cleanup(tenantId: string, offenseId: string) {
 
 async function run() {
   console.log("auto-create-case-for-offense concurrency");
-  await ensureCasesTable();
   const N = 12;
   const ITER = 5;
   let raceFree = true;

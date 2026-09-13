@@ -92,7 +92,7 @@ import { alertOnExpiredActions } from "./expiredActionAlerts";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
 import { scheduleAssetRiskScoring } from "./assetRiskEngine";
-import { registerCaseRoutes } from "./caseRoutes";
+import { registerCaseRoutes, ensureCaseTables } from "./caseRoutes";
 import { registerNetflowRoutes } from "./netflowRoutes";
 import { startNetflowCollector } from "./netflowCollector";
 import { initDeceptionEngine, mountHoneypotDispatcher } from "./deceptionEngine";
@@ -489,6 +489,11 @@ async function startServer(): Promise<void> {
   // Same for attack_chains (created lazily by the attack-chain analyzer cycle).
   ensureAttackChainsTable().catch((e: any) => startLog.warn(`attack_chains ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   ensureMaintenanceTable().catch((e: any) => startLog.warn(`maintenance_alerts ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // The six case tables are boot-created too (drizzle.config.ts protects them
+  // from the push). Their CREATE used to run only from a case ROUTE, so a fresh
+  // install's first offenses got no auto-created case until someone opened the
+  // Cases page. Pre-warmed here; the non-route entry points also await it.
+  ensureCaseTables().catch((e: any) => startLog.warn(`case tables ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Enterprise API-key columns (allowlist, usage telemetry, rotation lineage) —
   // idempotent ALTER so existing installs gain them without a manual migration.
   ensureApiKeyColumns().catch((e: any) => startLog.warn(`api_keys columns ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
