@@ -175,6 +175,20 @@ async function sendRepeated(buf: Buffer, port: number): Promise<void> {
   sock.close();
 }
 
+// Poll for the persisted row rather than sleep a guessed interval: the
+// collector batches its writes, and a fixed 1.2 s was enough here and not
+// necessarily on a slower runner. Returns the query result once a row exists,
+// or the last (empty) result after `ms` so the assertions below name what is
+// missing.
+async function awaitRow(query: () => Promise<any>, ms = 15_000): Promise<any> {
+  const t0 = Date.now();
+  for (;;) {
+    const rows = await query();
+    if (rows?.rows?.[0] || Date.now() - t0 > ms) return rows;
+    await sleep(250);
+  }
+}
+
 async function main(): Promise<void> {
   const { db } = await import("../server/db");
   const { sql } = await import("drizzle-orm");
@@ -187,9 +201,8 @@ async function main(): Promise<void> {
     // ── NetFlow v5 ────────────────────────────────────────────────────────────
     await db.execute(sql`DELETE FROM network_flows WHERE src_ip='8.8.4.4' AND dst_ip='1.2.3.4'`);
     await sendRepeated(buildV5(), NF_PORT);
-    await sleep(1200);
     {
-      const rows = await db.execute(sql`SELECT src_ip,dst_ip,src_port,dst_port,protocol,protocol_name,bytes,packets,flow_direction,src_asn,dst_asn,duration_ms,flow_version FROM network_flows WHERE src_ip='8.8.4.4' AND dst_ip='1.2.3.4' ORDER BY created_at DESC LIMIT 1`);
+      const rows = await awaitRow(() => db.execute(sql`SELECT src_ip,dst_ip,src_port,dst_port,protocol,protocol_name,bytes,packets,flow_direction,src_asn,dst_asn,duration_ms,flow_version FROM network_flows WHERE src_ip='8.8.4.4' AND dst_ip='1.2.3.4' ORDER BY created_at DESC LIMIT 1`));
       const r = rows.rows[0] as any;
       ok(!!r, "v5: flow persisted");
       ok(r?.src_ip === "8.8.4.4" && r?.dst_ip === "1.2.3.4", "v5: src/dst IP not swapped");
@@ -206,9 +219,8 @@ async function main(): Promise<void> {
     // ── NetFlow v9 (template-based) ───────────────────────────────────────────
     await db.execute(sql`DELETE FROM network_flows WHERE src_ip='10.0.0.5' AND dst_ip='93.184.216.34'`);
     await sendRepeated(buildV9(), NF_PORT);
-    await sleep(1200);
     {
-      const rows = await db.execute(sql`SELECT src_ip,dst_ip,src_port,dst_port,protocol,protocol_name,bytes,packets,flow_direction,duration_ms,flow_version FROM network_flows WHERE src_ip='10.0.0.5' AND dst_ip='93.184.216.34' ORDER BY created_at DESC LIMIT 1`);
+      const rows = await awaitRow(() => db.execute(sql`SELECT src_ip,dst_ip,src_port,dst_port,protocol,protocol_name,bytes,packets,flow_direction,duration_ms,flow_version FROM network_flows WHERE src_ip='10.0.0.5' AND dst_ip='93.184.216.34' ORDER BY created_at DESC LIMIT 1`));
       const r = rows.rows[0] as any;
       ok(!!r, "v9: flow persisted");
       ok(r?.src_ip === "10.0.0.5" && r?.dst_ip === "93.184.216.34", "v9: src(field8)/dst(field12) IP correct");
@@ -224,9 +236,8 @@ async function main(): Promise<void> {
     // ── IPFIX (enterprise + variable-length fields) ───────────────────────────
     await db.execute(sql`DELETE FROM network_flows WHERE src_ip='172.16.0.9' AND dst_ip='8.8.8.8'`);
     await sendRepeated(buildIpfix(), IPFIX_PORT);
-    await sleep(1200);
     {
-      const rows = await db.execute(sql`SELECT src_ip,dst_ip,src_port,dst_port,protocol,protocol_name,bytes,packets,flow_direction,tags,flow_version FROM network_flows WHERE src_ip='172.16.0.9' AND dst_ip='8.8.8.8' ORDER BY created_at DESC LIMIT 1`);
+      const rows = await awaitRow(() => db.execute(sql`SELECT src_ip,dst_ip,src_port,dst_port,protocol,protocol_name,bytes,packets,flow_direction,tags,flow_version FROM network_flows WHERE src_ip='172.16.0.9' AND dst_ip='8.8.8.8' ORDER BY created_at DESC LIMIT 1`));
       const r = rows.rows[0] as any;
       ok(!!r, "ipfix: flow persisted (enterprise/varlen stride not desynced)");
       ok(r?.src_ip === "172.16.0.9" && r?.dst_ip === "8.8.8.8", "ipfix: src/dst IP correct after enterprise+varlen fields");
