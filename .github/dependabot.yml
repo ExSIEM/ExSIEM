@@ -6,6 +6,15 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    # Majors are taken deliberately, not on a weekly timer: each one needs BOTH
+    # lockfiles regenerated under the release-age window (tools/regenerate-npm-lock.mjs),
+    # a clean `npm ci` and `pnpm install --frozen-lockfile`, and the migration
+    # work the major actually implies (zod 4, framer-motion 13, uppy 5,
+    # react-day-picker 10 all sat unmerged for months as auto-opened PRs).
+    # Dependabot closes its open major PRs once this rule lands.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       # Batch low-risk dev/build tooling so it doesn't spam individual PRs
       dev-tooling:
