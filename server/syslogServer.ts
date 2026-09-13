@@ -163,7 +163,16 @@ const SYSLOG_MAX_QUEUE = Math.max(0, Number.isFinite(_syslogMaxQueue) ? _syslogM
 // Soft threshold: shed at 75% so there's headroom before the hard maxQueue reject.
 const SYSLOG_QUEUE_SHED_AT = Math.floor(SYSLOG_MAX_QUEUE * 0.75);
 
-const stubPool = { run: async () => { throw new Error("syslog worker disabled"); } } as unknown as Piscina;
+// The stand-in for a pool that never started (SYSLOG_ENABLED=false, or the
+// worker bundle missing) has to answer everything the real one is asked:
+// run() refuses, and destroy() — which stopSyslogServer awaits on every clean
+// shutdown — resolves. It had only run(), so every restart of an install
+// without syslog logged "Application Error pool.destroy is not a function"
+// on the way down.
+const stubPool = {
+  run: async () => { throw new Error("syslog worker disabled"); },
+  destroy: async () => {},
+} as unknown as Piscina;
 let pool: Piscina;
 if (workerFile) {
   try {

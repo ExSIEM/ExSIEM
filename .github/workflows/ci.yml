@@ -1278,6 +1278,8 @@ jobs:
       # reach the target AND the proxy must have carried it.
       - name: The server reaches the internet through a corporate egress proxy (guarded fetches, the web-push agent and global fetch, through a real proxy; SSRF policy unchanged; NO_PROXY direct)
         run: npx tsx tests/egress-proxy.test.ts
+      - name: A server without syslog shuts down cleanly (the stub worker pool answers destroy(); every restart of such an install logged an Application Error on the way down)
+        run: npx tsx tests/syslog-disabled-clean-shutdown.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)
         run: npx tsx tests/installer-build-stamp.test.ts
       - name: Installer names the version it installs and refuses a silent downgrade (a local source tree always wins, so re-running from an old download reinstalled old code with nothing on screen saying so)
