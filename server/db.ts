@@ -1,4 +1,5 @@
 import * as schema from "@shared/schema";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createChildLogger } from "./logger";
 const dbConnLog = createChildLogger("dbConn");
 import { RESOLVED_WORKER_COUNT } from "./cluster";
@@ -758,7 +759,28 @@ const STARTUP_DDL_LOCK_NAME = "exsiem:startup-ddl";
 // Bounded still (a holder that never releases must not wedge boot), just
 // sized for a cold start rather than a query.
 const STARTUP_DDL_LOCK_WAIT_MS = Math.max(1_000, Number(process.env.STARTUP_DDL_LOCK_WAIT_MS) || 120_000);
-export async function withStartupDdlLock<T>(fn: () => Promise<T>): Promise<T> {
+
+// Re-entrant within a process, and one waiter per process. index.ts takes the
+// lock once around its whole boot migration and, inside it, ensureCaseTables()
+// takes it again on its own pool client — a session-level advisory lock is
+// re-entrant only on the SAME session, so the inner call waited for the outer
+// one to finish, which was waiting for the inner. The 30 s query timeout used
+// to cancel the inner wait and let it "run unserialized" (the warning every
+// boot logged); a wait sized for a cold start turned that into a two-minute
+// stall before /api/health. So: a call made from inside the callback of a
+// holder runs inline (AsyncLocalStorage knows), and siblings queue in-process
+// so one pool client at a time waits on the database lock rather than one per
+// caller.
+const ddlLockContext = new AsyncLocalStorage<true>();
+let ddlLockQueue: Promise<unknown> = Promise.resolve();
+export function withStartupDdlLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (ddlLockContext.getStore()) return fn();
+  const run = ddlLockQueue.then(() => acquireStartupDdlLockAndRun(fn));
+  ddlLockQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function acquireStartupDdlLockAndRun<T>(fn: () => Promise<T>): Promise<T> {
   let client: any = null;
   let sessionAltered = false;
   try {
@@ -773,7 +795,7 @@ export async function withStartupDdlLock<T>(fn: () => Promise<T>): Promise<T> {
     client = null;
   }
   try {
-    return await fn();
+    return await ddlLockContext.run(true, fn);
   } finally {
     if (client) await releaseDdlLockClient(client, sessionAltered, true);
   }

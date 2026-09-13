@@ -56,6 +56,9 @@ COPY --from=builder --chown=exsiem:exsiem /app/dist ./dist
 # run that got this far).
 COPY --chown=exsiem:exsiem drizzle.config.ts VERSION .env.example ./
 COPY --chown=exsiem:exsiem shared/ ./shared/
+# The endpoint agents the server installs, AND the proxy module the server's
+# own egress goes through (server/lib/egressProxy.ts loads it at run time).
+COPY --chown=exsiem:exsiem agent/ ./agent/
 COPY --chown=exsiem:exsiem migrations/ ./migrations/
 COPY --chown=exsiem:exsiem scripts/ ./scripts/
 # deploy/entrypoint.sh prefers tools/db-push.cjs and only falls back to an

@@ -16,6 +16,9 @@ COPY package*.json ./
 RUN npm ci --production=true --ignore-scripts
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/client/public ./client/public
+# The endpoint agents the server installs, AND the proxy module the server's
+# own egress goes through (server/lib/egressProxy.ts loads it at run time).
+COPY --from=builder /app/agent ./agent
 # VERSION, or every runtime version read falls back to a literal.
 # server/routes/health.ts reads cwd/VERSION and falls back to "2.0.0";
 # server/updateService.ts and server/aiAgentIdentity.ts fall back to "unknown".

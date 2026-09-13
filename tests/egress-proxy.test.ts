@@ -121,7 +121,8 @@ const CHILD = `
 process.env.DATABASE_URL ||= "postgres://ci:ci@localhost:5432/ci_import_only";
 const out = {};
 const { guardedFetch, safeFetchJson, guardedHttpsAgent, guardedHttpsAgentFor } = await import(${JSON.stringify(join(ROOT, "server", "lib", "ssrfGuard.ts"))});
-const { installGlobalFetchProxy } = await import(${JSON.stringify(join(ROOT, "server", "lib", "egressProxy.ts"))});
+const { installGlobalFetchProxy, describeEgress } = await import(${JSON.stringify(join(ROOT, "server", "lib", "egressProxy.ts"))});
+out.banner = describeEgress();
 const TP = ${TP}, HP = ${HP};
 try { const r = await guardedFetch("https://localhost:" + TP + "/ok", {}, { allowPrivateExceptMetadata: true }); out.guardedFetch = { status: r.status, text: await r.text() }; } catch (e) { out.guardedFetch = { error: String(e.message || e) }; }
 try { const r = await safeFetchJson("http://localhost:" + HP + "/json"); out.safeFetchJson = { ok: r.ok, status: r.status, json: r.json() }; } catch (e) { out.safeFetchJson = { error: String(e.message || e) }; }
@@ -188,6 +189,15 @@ try {
   const r2 = await runChild({ HTTPS_PROXY: PROXY, HTTP_PROXY: PROXY, NO_PROXY: "localhost" });
   ok(!r2.crash && r2.guardedFetch?.status === 200 && r2.fetchGet?.status === 200 && r2.safeFetchJson?.ok === true, `every path still reaches the target (${JSON.stringify({ g: r2.guardedFetch, f: r2.fetchGet, s: r2.safeFetchJson })})`);
   ok(seen.connects.length === before.c && seen.absolute.length === before.a, "…and the proxy saw none of it — NO_PROXY means direct");
+
+  console.log("  (the proxy module is absent — a container image without agent/)");
+  const before2 = { c: seen.connects.length, a: seen.absolute.length };
+  const r3 = await runChild({ HTTPS_PROXY: PROXY, HTTP_PROXY: PROXY, NO_PROXY: "", EXSIEM_EGRESS_MODULE_PATH: join(work, "no-such-module.js") });
+  ok(!r3.crash, `the server code still loads and runs — the first version threw at import and took the whole server down (${r3.crash ? r3.crash.slice(0, 200) : "ok"})`);
+  ok(r3.guardedFetch?.status === 200 && r3.fetchGet?.status === 200 && r3.safeFetchJson?.ok === true, `every path reaches the target directly (${JSON.stringify({ g: r3.guardedFetch, f: r3.fetchGet, s: r3.safeFetchJson })})`);
+  ok(r3.installed === false, "global fetch is left untouched when the module cannot proxy it");
+  ok(r3.banner && /DIRECT although a proxy is configured/.test(r3.banner) && /agent\/exsiem-proxy\.js/.test(r3.banner), `the banner says so, naming the missing module (${r3.banner})`);
+  ok(seen.connects.length === before2.c && seen.absolute.length === before2.a, "…and the proxy saw nothing");
 } finally {
   proxy.close(); tlsSrv.close(); plainSrv.close();
   rmSync(work, { recursive: true, force: true });

@@ -145,11 +145,18 @@ child.stdout?.on("data", (b) => { srvLog.push(String(b)); if (process.env.BOOT_V
 child.stderr?.on("data", (b) => { srvLog.push(String(b)); if (process.env.BOOT_VERBOSE) process.stdout.write(`[srv] ${b}`); });
 
 let healthy = false;
+const tBoot = Date.now();
 for (let i = 0; i < 180; i++) {
   try { if ((await fetch(`${BASE}/api/health`)).ok) { healthy = true; break; } } catch { /* not up */ }
   await new Promise((r) => setTimeout(r, 1000));
 }
+const healthSecs = Math.round((Date.now() - tBoot) / 1000);
 ok(healthy, "the server boots and serves /api/health");
+// The browser and container lanes give a boot 90 s to answer /api/health. A
+// stall inside the startup migration (a lock waiting on itself for its whole
+// two-minute bound) passed this gate's 180 s and failed four of those lanes;
+// this lane runs first, so it holds the same line.
+ok(healthSecs <= 90, `…within the 90 s the other lanes allow (took ${healthSecs}s)`);
 if (!healthy) { console.log(srvLog.slice(-30).join("")); cleanup(); await client.end(); process.exit(1); }
 
 // ── Poll until every expected table exists, or the window closes ───────────

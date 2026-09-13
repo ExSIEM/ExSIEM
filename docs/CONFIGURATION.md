@@ -698,6 +698,7 @@ proxy, and how".
 | `NO_PROXY` | unset | Hosts reached directly: exact host, `.suffix` or bare suffix (`corp.example` matches `siem.corp.example`, never `notcorp.example`), `host:port`, `*`. Put loopback and cluster peers here. |
 | `EXSIEM_PROXY` | unset | Beats the environment for every target; a bare `host:port` is accepted. For a service started with no environment to speak of. |
 | `EXSIEM_OFFLINE` | `false` | Air-gapped: threat-intel polling, the update check and the licence registration ping stop trying and say so, rather than failing every cycle. |
+| `EXSIEM_EGRESS_MODULE_PATH` | unset | Where the proxy module lives, if not `agent/exsiem-proxy.js` beside the server. The server reuses the agent's module; a deployment that ships `dist/` without `agent/` boots and runs **direct**, and the boot line says `Egress: DIRECT although a proxy is configured — …`. Both Dockerfiles ship `agent/`. |
 
 Three things are worth knowing:
 

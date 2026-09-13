@@ -78,6 +78,35 @@ console.log("\n3. the session that waited returns to the pool with the default s
   ok(![...seen].some((v) => v === "1500ms" || v === "1500"), `no pooled session carries the lock's timeout (saw ${[...seen].join(", ")})`);
 }
 
+// ── 4. re-entrant within a process, serialised between siblings
+console.log("\n4. a call from inside a holder's callback runs at once; sibling calls wait their turn");
+{
+  // index.ts takes the lock once around its boot migration and, inside it,
+  // ensureCaseTables() takes it again on its own pool client. A session-level
+  // advisory lock is re-entrant only on the same session, so the inner call
+  // waited on the outer one — masked while the 30 s query timeout cancelled
+  // it, a two-minute stall before /api/health once the wait was sized for a
+  // cold start (CI: "Server did not become healthy in 90s" on four lanes).
+  const t0 = Date.now();
+  let innerRanAfter = -1;
+  const outer = withStartupDdlLock(async () => {
+    await withStartupDdlLock(async () => { innerRanAfter = Date.now() - t0; });
+    return "outer";
+  });
+  const outerResult = await outer;
+  ok(outerResult === "outer" && innerRanAfter >= 0 && innerRanAfter < 1000,
+    `a nested call runs inline, not after the wait bound (inner ran ${innerRanAfter} ms in)`);
+
+  // Siblings: two callbacks that each hold for 300 ms must not overlap.
+  const spans: Array<[number, number]> = [];
+  await Promise.all([1, 2, 3].map(() => withStartupDdlLock(async () => {
+    const a = Date.now(); await sleep(300); spans.push([a, Date.now()]);
+  })));
+  spans.sort((x, y) => x[0] - y[0]);
+  const overlaps = spans.slice(1).filter((sp, i) => sp[0] < spans[i][1]);
+  ok(overlaps.length === 0, `three concurrent callers were serialised (${overlaps.length} overlapping spans)`);
+}
+
 await holder.end();
 console.log(`\n${failed === 0 ? "✅" : "❌"} startup-ddl-lock-wait: ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:\n" + fails.map((f) => "  - " + f).join("\n")); process.exit(1); }

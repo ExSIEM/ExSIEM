@@ -57,17 +57,40 @@ import type * as ProxyModule from "../../agent/exsiem-proxy.js";
 // is `../../agent` from server/lib under tsx and `../agent` from dist/.
 const here = dirname(fileURLToPath(import.meta.url));
 const PROXY_MODULE_CANDIDATES = [
+  // An explicit location wins (and, set to a path that does not exist, is how
+  // the gate exercises the "module absent" behaviour without touching files).
+  ...(process.env.EXSIEM_EGRESS_MODULE_PATH ? [resolve(process.env.EXSIEM_EGRESS_MODULE_PATH)] : []),
   resolve(here, "..", "..", "agent", "exsiem-proxy.js"),
   resolve(here, "..", "agent", "exsiem-proxy.js"),
   resolve(process.cwd(), "agent", "exsiem-proxy.js"),
 ];
-const proxyModulePath = PROXY_MODULE_CANDIDATES.find((p) => existsSync(p));
-if (!proxyModulePath) {
-  throw new Error(`agent/exsiem-proxy.js not found beside the server (looked in ${PROXY_MODULE_CANDIDATES.join(", ")}) — the install ships it for the endpoint agents and the server's egress proxy reuses it`);
+const proxyModulePath = process.env.EXSIEM_EGRESS_MODULE_PATH
+  ? (existsSync(PROXY_MODULE_CANDIDATES[0]) ? PROXY_MODULE_CANDIDATES[0] : null)
+  : (PROXY_MODULE_CANDIDATES.find((p) => existsSync(p)) ?? null);
+// Absent (a container image that ships dist/ without agent/), egress is
+// direct and the banner says why — the first version THREW here and took the
+// whole server down at import, which is precisely the wrong trade for an
+// optional feature: the documented Compose stack failed its smoke test on
+// exactly that line.
+let proxyMod: typeof ProxyModule | null = null;
+try {
+  proxyMod = proxyModulePath ? (createRequire(import.meta.url)(proxyModulePath) as typeof ProxyModule) : null;
+} catch (e: any) {
+  console.warn(`[egress] agent/exsiem-proxy.js at ${proxyModulePath} could not be loaded (${e?.message ?? e}) — outbound traffic goes direct`);
+  proxyMod = null;
 }
-const proxyMod = createRequire(import.meta.url)(proxyModulePath) as typeof ProxyModule;
-
-const { resolveProxy, applyProxy, describeProxy, createTunnelAgent } = proxyMod;
+/** Why the proxy module is unavailable, or null when it loaded. */
+export function egressModuleProblem(): string | null {
+  if (proxyMod) return null;
+  return `agent/exsiem-proxy.js not found beside the server (looked in ${PROXY_MODULE_CANDIDATES.join(", ")}) — HTTPS_PROXY / HTTP_PROXY cannot be honoured; ship the agent directory with the server`;
+}
+const resolveProxy: typeof ProxyModule.resolveProxy = (t, env, cfg) => proxyMod ? proxyMod.resolveProxy(t, env, cfg) : null;
+const applyProxy: typeof ProxyModule.applyProxy = (o, t, env, cfg) => proxyMod ? proxyMod.applyProxy(o, t, env, cfg) : { options: o, proxied: false, proxy: null };
+const describeProxy: typeof ProxyModule.describeProxy = (t, env, cfg) => proxyMod ? proxyMod.describeProxy(t, env, cfg) : "direct (no proxy)";
+const createTunnelAgent: typeof ProxyModule.createTunnelAgent = (proxy, tls) => {
+  if (!proxyMod) throw new Error(egressModuleProblem()!);
+  return proxyMod.createTunnelAgent(proxy, tls);
+};
 
 function cfgProxy(): string | null {
   const v = (process.env.EXSIEM_PROXY || "").trim();
@@ -87,6 +110,8 @@ export function egressConfigured(): boolean {
 
 /** One line for the boot banner. Credentials are never printed. */
 export function describeEgress(): string {
+  const problem = egressModuleProblem();
+  if (problem && egressConfigured()) return `DIRECT although a proxy is configured — ${problem}`;
   if (!egressConfigured()) return "direct (no proxy configured — set HTTPS_PROXY / HTTP_PROXY / NO_PROXY in .env if this host reaches the internet through one)";
   const https = describeProxy("https://egress.invalid/", process.env, cfgProxy());
   const http = describeProxy("http://egress.invalid/", process.env, cfgProxy());
@@ -263,7 +288,7 @@ let installed: { active: boolean; description: string } | null = null;
 export function installGlobalFetchProxy(): { active: boolean; description: string } {
   if (installed) return installed;
   const description = describeEgress();
-  if (!egressConfigured()) return (installed = { active: false, description });
+  if (!egressConfigured() || egressModuleProblem()) return (installed = { active: false, description });
   const direct = globalThis.fetch.bind(globalThis) as Fetch;
   const wrapped = ((input: any, init?: RequestInit) => proxiedFetch(input, init, direct)) as Fetch;
   (wrapped as any).__exsiemDirectFetch = direct;
