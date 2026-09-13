@@ -3,6 +3,67 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1297.0] - 2026-09-13
+
+### Fixed
+
+- **Two wire formats had their event time replaced with ingest time.**
+  `extractTimestamp` is the one helper ~1,300 parser call sites fall back to,
+  and its last line returns `new Date()`. That is correct for a line carrying no
+  time and destructive for a line that states one: the event sorts to whenever
+  the collector happened to read it, which reorders the timeline an analyst
+  reads and empties every "N events in M seconds" rule spanning a burst.
+
+  - **`YYYY Mon DD HH:MM:SS`** — the RFC3164 shape the helper already knew, with
+    the year moved to the front, which is what Cisco NX-OS and IOS-XE emit under
+    `logging timestamp`. The ISO branch needs dashes, the `Mon DD YYYY` branch
+    needs the year third, and the yearless branch needs a month name immediately
+    after the PRI, so nothing matched it. Also emitted by Firepower Management
+    Center, Proofpoint TAP, CyberArk, Guardium and BeyondTrust.
+  - **C `ctime()`** — `Ddd Mon DD HH:MM:SS[.frac] YYYY`, optionally zoned.
+    Apache and ModSecurity bracket it, osquery puts it in `calendarTime`,
+    Oracle's audit trail opens every record with it.
+
+  A stated zone is honoured (`UTC`, `GMT`, `±HH:MM`); a ctime stating none is
+  read as UTC, matching the convention the RFC3164 branch already uses. The
+  ctime pattern requires its leading weekday, which is what lets it run
+  unwindowed without mistaking a date in prose for the event time.
+
+- **`parser-universe`'s event-time probe was ISO-only.** It skipped anything it
+  could not match before it compared, so both formats above sat outside it while
+  it printed "0 parsers ingest-stamping" — an honest check with a blind spot
+  exactly where the defect lived, not a false green. It now reads year-first and
+  ctime too, and covers 1,926 dated records where it covered 1,900. Its
+  expectation is still derived from V8's own `Date.parse` and never from
+  `extractTimestamp`, because a probe that asks the code under test what the
+  answer should be cannot fail.
+
+### Testing
+
+- `tests/stated-event-times-are-not-ingest-stamped.test.ts` sweeps the corpus
+  for every line stating an unambiguous time (1,954 records) and asserts none is
+  ingest-stamped — detecting that by parsing twice and watching for the answer
+  to move, rather than by comparing against the clock, which needs a fudge
+  factor and starts lying as fixtures age toward today. It then pins the exact
+  instant for each new shape, pins the three neighbouring formats as unchanged,
+  and asserts the deliberate non-fix below.
+- Shown to fail: with the two branches reverted, the new gate reports 5 parsers
+  ingest-stamping plus 7 wrong instants, and `parser-universe` — the probe that
+  printed "0" while this defect was live — now reports 10 and fails 3ba.
+- Blast radius against a control worktree on the same base commit: **14 records
+  rescued, 0 regressions** — no record that already had a stable extracted time
+  changed, and nothing became newly nondeterministic. Rule firings identical at
+  747/176 and 702/177.
+
+### Known, recorded, not fixed
+
+- A purely numeric slash date (`07/02/2026:14:23:11`, Citrix ADC) is still
+  ingest-stamped, deliberately. That is 2 July or 7 February depending on the
+  device's locale and the line says nothing about which; guessing would trade a
+  visible, measurable gap for a silent five-month error. The gate asserts the
+  non-fix, so that finishing the job later has to start by establishing which
+  order the device emits.
+
 ## [2.1296.0] - 2026-09-13
 
 ### Added — the transport rule that diverts everybody's mail
